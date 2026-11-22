@@ -1,0 +1,15 @@
+# Secret scanning rules. Extends gitleaks' built-in rules with ours.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "trishool-api-key"
+description = "Trishool customer (trsk_) or staff (trsa_) API key"
+regex = '''\btrs[ka]_[A-Za-z0-9]{24,}\b'''
+keywords = ["trsk_", "trsa_"]
+
+[[rules]]
+id = "bittensor-keyfile-secret"
+description = "Secret field from a Bittensor wallet keyfile"
+regex = '''"(secretPhrase|secretSeed|privateKey)"\s*:\s*"[^"]{16,}"'''
+keywords = ["secretphrase", "secretseed", "privatekey"]

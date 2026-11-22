@@ -1,0 +1,20 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - name: Hooks on all files (incl. gitleaks secret scan)
+        run: uv run pre-commit run --all-files --show-diff-on-failure
+      - run: uv run pytest -q
+      - name: Container image builds
+        run: docker build -f image/Dockerfile -t trishool-miner:ci .

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets and keys: never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+wallets/
+.bittensor/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
