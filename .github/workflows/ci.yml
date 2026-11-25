@@ -1,20 +1,43 @@
 name: ci
+# Kept lean to save Actions minutes: cached tools, no work on superseded pushes.
+# No image build until the container registry exists (task PL-19 adds build + push).
+# See CODING_STANDARDS §7.
 on:
   pull_request:
   push:
     branches: [main]
 
+# A newer push to the same pull request or branch cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@v6
+          fetch-depth: 0 # the secret scan reads every commit
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
       - run: uv sync --frozen
-      - name: Hooks on all files (incl. gitleaks secret scan)
+      # Hook tools (gitleaks, ruff...) are built once per config change, not every run.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      - name: Hooks on all files (lint, format, lock, private keys)
         run: uv run pre-commit run --all-files --show-diff-on-failure
+      # The gitleaks hook only checks staged changes, and CI stages nothing, so the
+      # commits themselves are scanned here, with the same binary and rules.
+      - name: Secret scan of every commit
+        run: |
+          gitleaks=$(find ~/.cache/pre-commit -path '*golangenv*/bin/gitleaks' -type f | head -1)
+          "$gitleaks" git --config .gitleaks.toml --redact --no-banner .
       - run: uv run pytest -q
-      - name: Container image builds
-        run: docker build -f image/Dockerfile -t trishool-miner:ci .

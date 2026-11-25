@@ -166,6 +166,12 @@ real code lands, not before.
   excluding tests and lock files.
 - **Refactors go in their own PR**, not mixed into a feature.
 - **Squash-merge.** CI must pass: lock check, Ruff, tests, secret scan.
+- **CI is lean: Actions minutes are a budget** (GitHub bills each job rounded up to the
+  whole minute). Cache tool installs (uv, pre-commit) keyed on their config; cancel a
+  run when a newer push to the same branch or PR replaces it; build images only when
+  code lands on `dev`/`main`; set `timeout-minutes`; pin actions by commit. A run that
+  checks nothing (like a staged-only secret hook in CI) is worse than none: scan the
+  commits themselves. Target: one Python repo's CI under 1 minute.
 - No force-push to `main`. Nobody merges their own security-sensitive PR.
 
 ## 8. Logging and metrics
