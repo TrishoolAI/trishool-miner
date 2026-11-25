@@ -143,7 +143,7 @@ real code lands, not before.
 - **Pre-commit secret scanning is mandatory** (gitleaks, plus our own rules for
   Trishool keys and Bittensor wallet files). Never commit with `--no-verify`.
   If a secret is ever pushed, treat it as leaked: rotate it first, then clean history.
-- **Trishool keys carry a prefix** (`trsk_`, `trsa_`) so scanners catch them.
+- **Trishool keys carry a prefix** (`trsk_` customer, `trsa_` staff, `trmk_` Miner Key) so scanners catch them; each prefix has a gitleaks rule.
 - **Never log** prompts, completions, API keys, tokens, wallet files, mnemonics,
   private keys or full request bodies.
 - **Crypto only through vetted libraries** (`cryptography`, `pynacl`, the

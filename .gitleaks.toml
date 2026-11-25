@@ -9,6 +9,12 @@ regex = '''\btrs[ka]_[A-Za-z0-9]{24,}\b'''
 keywords = ["trsk_", "trsa_"]
 
 [[rules]]
+id = "trishool-miner-key"
+description = "Trishool Miner Key (trmk_), which a miner's servers use to join the network"
+regex = '''\btrmk_[A-Za-z0-9]{24,}\b'''
+keywords = ["trmk_"]
+
+[[rules]]
 id = "bittensor-keyfile-secret"
 description = "Secret field from a Bittensor wallet keyfile"
 regex = '''"(secretPhrase|secretSeed|privateKey)"\s*:\s*"[^"]{16,}"'''
