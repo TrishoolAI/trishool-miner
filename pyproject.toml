@@ -5,7 +5,9 @@ description = "Trishool miner for Bittensor subnet 23: sealed-VM bootstrap, work
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 # Every dependency has an upper bound (docs/CODING_STANDARDS.md §2). Ask before adding one.
-dependencies = []
+dependencies = [
+    "cryptography>=46,<51",
+]
 
 [project.scripts]
 trishool-miner = "trishool_miner.cli.main:main"
