@@ -77,9 +77,25 @@ box                                   platform
 
 - `hello` must arrive within 5 s of connecting.
 - `evidence` must answer this challenge's `nonce` before `expires_at`.
-- A box that reconnects with the same session key (no reboot) is admitted without a new
-  challenge. After a reboot it has a new session key and gets the full check.
+- A box that reconnects with the same session key (no reboot) still gets a `challenge` and
+  answers it with an `evidence` frame for that nonce, signed by its session key. The
+  platform then checks only the nonce and the signature, not the hardware, so the box may
+  send `evidence: {}`. This stops a captured `hello` being replayed. After a reboot the box
+  has a new session key and gets the full check.
 - Then the box sends a `heartbeat` every `heartbeat_s` seconds (15).
+
+## Codes a box may send
+
+- `failed.code`: `engine_error`, `context_too_long`, `overloaded`, `cancelled`,
+  `interrupted`, `policy_refused`. Any other value is treated as `box_error`.
+- `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
+  `engine_error`, `refused`.
+
+## Limits after joining
+
+The platform may close a line that sends more than about 200 frames per second
+(`4429 too_many_frames`). It may also stop an answer that grows too large, or that nobody
+is reading any more, by sending `cancel` for it.
 
 ## Orders
 
@@ -106,7 +122,7 @@ The platform closes a line with a WebSocket close code and a reason naming why:
 | 4403 | refused by a check (the reason is the `refused` code) |
 | 4408 | `hello_timeout`, `evidence_timeout`, `heartbeat_timeout`, `recheck_timeout` |
 | 4409 | `second_line`, `replaced` |
-| 4429 | `too_many_connects`, `too_many_hellos` |
+| 4429 | `too_many_connects`, `too_many_hellos`, `too_many_failed_keys`, `busy`, `too_many_frames` |
 
 ## Test vectors
 
