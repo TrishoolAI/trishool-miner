@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 
 from trishool_miner.protocol import orders, signing
@@ -9,8 +11,16 @@ BOX_SESSION = signing.public_key_text(signing.new_private_key())
 NOW_MS = 1_800_000_000_000
 
 
-def order() -> dict:
-    return orders.make_order(CONTROL, seq=1, action="drain", to=BOX_SESSION, now_ms=NOW_MS, args={})
+def order(action: str = "drain") -> dict:
+    """What the platform sends: an order signed by its control key."""
+    body = {
+        "order_id": uuid.uuid4().hex,
+        "action": action,
+        "args": {},
+        "to": BOX_SESSION,
+        "expires_at": NOW_MS + orders.ORDER_TTL_MS,
+    }
+    return signing.sign(CONTROL, {"v": 1, "type": "order", "seq": 1, "body": body})
 
 
 def test_accepts_a_fresh_order_for_this_box() -> None:
@@ -60,7 +70,9 @@ def test_refuses_the_same_order_twice() -> None:
 
 
 def test_refuses_an_unknown_action() -> None:
+    guard = orders.OrderGuard(CONTROL_PUBLIC, BOX_SESSION)
+
     with pytest.raises(ProtocolError) as refused:
-        orders.make_order(CONTROL, seq=1, action="shell", to=BOX_SESSION, now_ms=NOW_MS, args={})
+        guard.check(order("shell"), now_ms=NOW_MS)
 
     assert refused.value.code == "bad_field"

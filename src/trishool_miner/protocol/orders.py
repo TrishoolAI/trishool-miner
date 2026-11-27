@@ -1,40 +1,15 @@
-"""Orders from the platform (drain, load model, restart engine, re-check), signed by its
-control key. Each names the box's session key and expires 60 s after it was made; a box
-obeys an order once, and only while it is fresh."""
+"""The box's check of orders from the platform (drain, load model, restart engine,
+re-check), signed by its control key. Each names the box's session key and expires 60 s
+after it was made; a box obeys an order once, and only while it is fresh."""
 
-import uuid
 from typing import Any
-
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from trishool_miner.protocol import signing
 from trishool_miner.protocol.errors import ProtocolError
-from trishool_miner.protocol.messages import VERSION, check_body
+from trishool_miner.protocol.messages import check_body
 
 ORDER_TTL_MS = 60_000
 ACTIONS = frozenset({"drain", "load_model", "restart_engine", "recheck"})
-
-
-def make_order(
-    control_key: Ed25519PrivateKey,
-    *,
-    seq: int,
-    action: str,
-    to: str,
-    now_ms: int,
-    args: dict[str, Any],
-) -> dict[str, Any]:
-    if action not in ACTIONS:
-        raise ProtocolError("bad_field", "action")
-    body = {
-        "order_id": uuid.uuid4().hex,
-        "action": action,
-        "args": args,
-        "to": to,
-        "expires_at": now_ms + ORDER_TTL_MS,
-    }
-    check_body("order", body)
-    return signing.sign(control_key, {"v": VERSION, "type": "order", "seq": seq, "body": body})
 
 
 class OrderGuard:
