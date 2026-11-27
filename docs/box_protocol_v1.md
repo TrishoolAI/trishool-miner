@@ -84,6 +84,14 @@ box                                   platform
   has a new session key and gets the full check.
 - Then the box sends a `heartbeat` every `heartbeat_s` seconds (15).
 
+## Reconnecting
+
+A line can drop at any time: network trouble, a platform restart (close `1012`), or a slow
+handshake. The box dials again without being told, waiting a random 1 s up to 1, 2, 4, 8,
+then at most 10 s between tries, so that many boxes don't all redial at once. It uses the same
+session key until it reboots, so it comes back as the same server after answering a fresh
+`challenge`. A refusal (`4401`, `4403`) is not retried in a loop: the reason has to change first.
+
 ## Codes a box may send
 
 - `failed.code`: `engine_error`, `context_too_long`, `overloaded`, `cancelled`,
@@ -117,6 +125,7 @@ The platform closes a line with a WebSocket close code and a reason naming why:
 |---|---|
 | 1000 | `drained`, `drain_cap` |
 | 1011 | `internal_error` (try again later) |
+| 1012 | the platform is restarting (reconnect) |
 | 4400 | malformed or unexpected frames (`bad_frame`, `bad_field`, `unknown_type`, `out_of_order`, …) |
 | 4401 | `bad_signature`, `bad_key`, `unknown_key`, `session_mismatch` |
 | 4403 | refused by a check (the reason is the `refused` code) |
