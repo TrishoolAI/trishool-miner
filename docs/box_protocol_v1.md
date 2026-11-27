@@ -84,6 +84,13 @@ box                                   platform
   has a new session key and gets the full check.
 - Then the box sends a `heartbeat` every `heartbeat_s` seconds (15).
 
+## Keepalive
+
+Besides `heartbeat` messages, both sides use WebSocket pings: each sends one every 20 s and
+treats the line as dead only if its pong is more than 30 s late. A box must answer pings
+promptly and must not use a shorter pong timeout than 30 s, or one slow pong on a long network
+path drops a healthy line.
+
 ## Reconnecting
 
 A line can drop at any time: network trouble, a platform restart (close `1012`), or a slow
