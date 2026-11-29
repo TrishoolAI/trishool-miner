@@ -99,6 +99,27 @@ then at most 10 s between tries, so that many boxes don't all redial at once. It
 session key until it reboots, so it comes back as the same server after answering a fresh
 `challenge`. A refusal (`4401`, `4403`) is not retried in a loop: the reason has to change first.
 
+## Answers: always streamed
+
+Every answer travels as a stream, whatever the customer asked for. The platform turns the
+stream into one whole answer for a customer who did not ask for `stream: true`.
+
+- `request.payload` is the customer's OpenAI chat request as JSON text. The box always runs
+  it as a stream and asks its engine for usage on the last event: it sets `"stream": true`
+  and `"stream_options": {"include_usage": true}` whatever the payload says.
+- `chunk.data` is one or more whole events of the engine's OpenAI-compatible stream, each
+  exactly `data: <chat.completion.chunk JSON>\n\n`, in order. An event is never split across
+  two chunks. The engine's closing `data: [DONE]` is not sent: `done` ends the answer.
+- **The first piece goes at once.** The box sends a `chunk` the moment its engine produces
+  the first event, so time to first token is never delayed.
+- **Then bundle.** After that, at most one `chunk` per answer every 50 ms, carrying every
+  event produced since the last chunk. A customer still sees a smooth stream, and a box
+  answering many requests at once sends about 20 frames a second per answer, not one per
+  token. Whatever is left is sent in a last `chunk` before `done`.
+- **Usage is on the last event** (the one with `usage` and no `choices`), as engines send it.
+- `cancel` stops the answer: the box stops generating for that request and sends nothing
+  more for it (a `failed` with `cancelled` is allowed).
+
 ## Codes a box may send
 
 - `failed.code`: `engine_error`, `context_too_long`, `overloaded`, `cancelled`,
@@ -108,8 +129,11 @@ session key until it reboots, so it comes back as the same server after answerin
 
 ## Limits after joining
 
-The platform may close a line that sends more than about 200 frames per second
-(`4429 too_many_frames`). It may also stop an answer that grows too large, or that nobody
+A box says in `hello` how many answers it runs at once: `declared.max_in_flight`, an
+integer from 1 to 256 (missing, not an integer, or below 1 counts as 8; above 256 counts
+as 256). The platform allows about 200 frames a second per line plus 25 per declared answer
+(e.g. 64 answers: 1,800 a second) and may close a line that sends more
+(`4429 too_many_frames`). A box that bundles as above never comes near it. It may also stop an answer that grows too large, or that nobody
 is reading any more, by sending `cancel` for it.
 
 ## Orders
@@ -126,6 +150,11 @@ A `recheck` carries `args.nonce`; the box answers with a fresh `evidence` for it
 
 ## Closing
 
+Too many new connections from one address are turned away before any WebSocket handshake:
+an HTTP `429` with `Retry-After` (seconds until the box may try again). A box waits at least
+that long before dialling again.
+
+
 The platform closes a line with a WebSocket close code and a reason naming why:
 
 | Code | Reasons |
@@ -138,7 +167,7 @@ The platform closes a line with a WebSocket close code and a reason naming why:
 | 4403 | refused by a check (the reason is the `refused` code) |
 | 4408 | `hello_timeout`, `evidence_timeout`, `heartbeat_timeout`, `recheck_timeout` |
 | 4409 | `second_line`, `replaced` |
-| 4429 | `too_many_connects`, `too_many_hellos`, `too_many_failed_keys`, `busy`, `too_many_frames` |
+| 4429 | `too_many_hellos`, `too_many_failed_keys`, `busy`, `too_many_frames` |
 
 ## Test vectors
 
