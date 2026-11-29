@@ -131,10 +131,12 @@ stream into one whole answer for a customer who did not ask for `stream: true`.
 
 A box says in `hello` how many answers it runs at once: `declared.max_in_flight`, an
 integer from 1 to 256 (missing, not an integer, or below 1 counts as 8; above 256 counts
-as 256). The platform allows about 200 frames a second per line plus 25 per declared answer
-(e.g. 64 answers: 1,800 a second) and may close a line that sends more
-(`4429 too_many_frames`). A box that bundles as above never comes near it. It may also stop an answer that grows too large, or that nobody
-is reading any more, by sending `cancel` for it.
+as 256). The platform allows about 200 frames a second per line plus 25 per answer it has
+sent the box and not yet seen finish (at least 2 are counted, and never more than the box
+declared; e.g. 64 answers open: 1,800 a second). Chunks for a request the platform never
+sent are dropped but still count. The platform may close a line that sends more
+(`4429 too_many_frames`). A box that bundles as above never comes near it. It may also stop
+an answer that grows too large, or that nobody is reading any more, by sending `cancel` for it.
 
 ## Orders
 
