@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "about": "Shared test vectors for the Trishool box wire protocol v1. Test keys only: each private key is sha256 of 'trishool box protocol v1 test <name>'. Ed25519 is deterministic, so each valid frame's sig is exactly reproducible.",
+  "test_key_seed_text": "trishool box protocol v1 test {name}",
+  "public_keys": {
+    "box_session": "CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY",
+    "control": "7KjHQNNrEN68bWxveQZ1ZWuHE9f9fTXxZqJY7hm9f2M",
+    "line": "XySl2BIRaojO8eO4b7KzTmD7-oAwOwhTbCDe232qYAc"
+  },
+  "valid": [
+    {
+      "name": "hello",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"gpus\":8,\"gpu_model\":\"H200\"}},\"sig\":\"ORd1zZ3_EQcG2Of9xr0GhQAlqfxQIbBomWi6BoMRjuG7esg73dOjgO_mK4MhsuC8X7mnbsQQtUeJqx9ndHwmDA\"}",
+      "canonical": "{\"body\":{\"declared\":{\"gpu_model\":\"H200\",\"gpus\":8},\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":1,\"type\":\"hello\",\"v\":1}"
+    },
+    {
+      "name": "challenge",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"challenge\",\"seq\":1,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"expires_at\":1800000060000},\"sig\":\"1N7n5UoPLLVqj0hjA-oK4LOyMeFezn4RyyT2PNU3il-DVwh3-sJH82sN9xjMUU8cmkjKO_LNWGWt9jFzS-nPCA\"}",
+      "canonical": "{\"body\":{\"expires_at\":1800000060000,\"nonce\":\"bm9uY2Utb25l\"},\"seq\":1,\"type\":\"challenge\",\"v\":1}"
+    },
+    {
+      "name": "evidence",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"evidence\",\"seq\":2,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"evidence\":{\"report_data\":\"example\",\"gpus\":{\"model\":\"H200\",\"count\":8}}},\"sig\":\"ITZlzkJj1LJjIV_1OPDd9ju0uqmrEupJN_n3CE-l5HPFrhr6WzFD_E4chHbWTtorLuwb4AUjHwWauVpy_u3nBQ\"}",
+      "canonical": "{\"body\":{\"evidence\":{\"gpus\":{\"count\":8,\"model\":\"H200\"},\"report_data\":\"example\"},\"nonce\":\"bm9uY2Utb25l\"},\"seq\":2,\"type\":\"evidence\",\"v\":1}"
+    },
+    {
+      "name": "admitted",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"admitted\",\"seq\":2,\"body\":{\"server_id\":\"01960000-0000-7000-8000-000000000001\",\"line_key\":\"XySl2BIRaojO8eO4b7KzTmD7-oAwOwhTbCDe232qYAc\",\"heartbeat_s\":15},\"sig\":\"go7NQGtZ9rUnno7WilGdGGAfB9DWvcySjT1f_B42LYj7M0s6XbreVYoaWxmUBlhDRxZf9pRQiWvn5KpcrkQsDA\"}",
+      "canonical": "{\"body\":{\"heartbeat_s\":15,\"line_key\":\"XySl2BIRaojO8eO4b7KzTmD7-oAwOwhTbCDe232qYAc\",\"server_id\":\"01960000-0000-7000-8000-000000000001\"},\"seq\":2,\"type\":\"admitted\",\"v\":1}"
+    },
+    {
+      "name": "refused",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"refused\",\"seq\":2,\"body\":{\"code\":\"report_data_mismatch\"},\"sig\":\"y0YuYUqU1VwdWpMXVdRuEo-Z93dDvMKVC8zlZtSwESRxs-OJQ9noTTB5mO0qQreiNPggcBAZgEiCP4HQbmg2BA\"}",
+      "canonical": "{\"body\":{\"code\":\"report_data_mismatch\"},\"seq\":2,\"type\":\"refused\",\"v\":1}"
+    },
+    {
+      "name": "heartbeat",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":2},\"sig\":\"XSS3kkPz69T_qNf3S4wpeeGlqWaJfMpQM8LRLV5yUKo1VWQOUIYQE0NNoJSmUbsgVzYFO7FrYF567NqCYaHACA\"}",
+      "canonical": "{\"body\":{\"in_flight\":2},\"seq\":3,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "request",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"request\",\"seq\":3,\"body\":{\"request_id\":\"r-1\",\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"héllo ✓\\\"}],\\\"temperature\\\":0.7}\"},\"sig\":\"Vlby_Ke-bkElX_4jt3wg_82REsMR7h3q6BFhsG9jRoJfHHCkMLYfn7_iMTC0VQi7dSQORtNg2A-pK4mOHLJ0DA\"}",
+      "canonical": "{\"body\":{\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"héllo ✓\\\"}],\\\"temperature\\\":0.7}\",\"request_id\":\"r-1\"},\"seq\":3,\"type\":\"request\",\"v\":1}"
+    },
+    {
+      "name": "chunk",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"chunk\",\"seq\":4,\"body\":{\"request_id\":\"r-1\",\"index\":0,\"data\":\"data: {\\\"x\\\":1}\"},\"sig\":\"TAemt_Y_vNan2YGZdq9uaMy0txGYpgYplrX0Je4x7Z6DFk_Gq71wY_1JdXqEwNUM9vre6nP8VzT8x1jykmsmAA\"}",
+      "canonical": "{\"body\":{\"data\":\"data: {\\\"x\\\":1}\",\"index\":0,\"request_id\":\"r-1\"},\"seq\":4,\"type\":\"chunk\",\"v\":1}"
+    },
+    {
+      "name": "done",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"done\",\"seq\":5,\"body\":{\"request_id\":\"r-1\",\"receipt\":{}},\"sig\":\"1flT03xsbcsSQL_dLw22Xo2k3lVtfeIyPR5fIuPqyJQKU28owwkYriAYFMCmJ4SzXdlDpwT7Hk2N6ge5GaCGAg\"}",
+      "canonical": "{\"body\":{\"receipt\":{},\"request_id\":\"r-1\"},\"seq\":5,\"type\":\"done\",\"v\":1}"
+    },
+    {
+      "name": "failed",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":6,\"body\":{\"request_id\":\"r-2\",\"code\":\"engine_error\"},\"sig\":\"N_o8Mop6XXjUluRrPculGbyEVi0pNIyeGYnSSMQRDn5e7cWQPTbdGvBNU2gYadr1gjzdYd3xT49RzXA1K-DFBg\"}",
+      "canonical": "{\"body\":{\"code\":\"engine_error\",\"request_id\":\"r-2\"},\"seq\":6,\"type\":\"failed\",\"v\":1}"
+    },
+    {
+      "name": "cancel",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"cancel\",\"seq\":4,\"body\":{\"request_id\":\"r-2\"},\"sig\":\"C_OIPi5WJe7tMBdl5TKlzYdgb7kpm7a-oF0BRARa3bAxHAGTNshT7BSjuq5ailMle6g7amXEOrjBFUV2P6w0Dg\"}",
+      "canonical": "{\"body\":{\"request_id\":\"r-2\"},\"seq\":4,\"type\":\"cancel\",\"v\":1}"
+    },
+    {
+      "name": "order",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"order\",\"seq\":5,\"body\":{\"order_id\":\"o-1\",\"action\":\"drain\",\"args\":{},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"e4TKvFUAz6efh1P9dUuq6K7Z_Mo8KoTkNW4WiVHnmynfUmUcWyb0T03MtEvNK9y3HkU8NVeVcpuHre6qlfEBAQ\"}",
+      "canonical": "{\"body\":{\"action\":\"drain\",\"args\":{},\"expires_at\":1800000060000,\"order_id\":\"o-1\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":5,\"type\":\"order\",\"v\":1}"
+    },
+    {
+      "name": "order_result",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"order_result\",\"seq\":7,\"body\":{\"order_id\":\"o-1\",\"ok\":true,\"code\":\"ok\"},\"sig\":\"Pv3cEQvoJ3H622LaAWRworPgSkyj0uzWsW8R-yHXnMSsfO92aB2RHau5GV8BT6dPFl8qt1vH8knwG9YYWCpXDQ\"}",
+      "canonical": "{\"body\":{\"code\":\"ok\",\"ok\":true,\"order_id\":\"o-1\"},\"seq\":7,\"type\":\"order_result\",\"v\":1}"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "tampered_body",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":3},\"sig\":\"XSS3kkPz69T_qNf3S4wpeeGlqWaJfMpQM8LRLV5yUKo1VWQOUIYQE0NNoJSmUbsgVzYFO7FrYF567NqCYaHACA\"}",
+      "code": "bad_signature"
+    },
+    {
+      "name": "signed_by_other_key",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":2},\"sig\":\"EN9qD5g4Sp89bYntkTIifk3lxlPF6BtHvxOUVXuPgIqScG37rFfykxiDubekDHk9cY6cSFfESm1NeoNxMTcTBQ\"}",
+      "code": "bad_signature"
+    },
+    {
+      "name": "not_json",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{nope",
+      "code": "bad_frame"
+    },
+    {
+      "name": "float_field",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":0.5},\"sig\":\"AA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "unknown_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"shell\",\"seq\":3,\"body\":{},\"sig\":\"AA\"}",
+      "code": "unknown_type"
+    },
+    {
+      "name": "wrong_direction",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"challenge\",\"seq\":3,\"body\":{\"nonce\":\"n\",\"expires_at\":1},\"sig\":\"AA\"}",
+      "code": "wrong_direction"
+    },
+    {
+      "name": "extra_field",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":0,\"extra\":1},\"sig\":\"AA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "bad_version",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":2,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":0},\"sig\":\"AA\"}",
+      "code": "bad_version"
+    },
+    {
+      "name": "zero_seq",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":0,\"body\":{\"in_flight\":0},\"sig\":\"AA\"}",
+      "code": "bad_field"
+    }
+  ]
+}
