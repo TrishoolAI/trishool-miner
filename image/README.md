@@ -33,6 +33,10 @@ Engine tuning: on 1× H100 vLLM's default `max_num_seqs` of 1024 fails for this 
 signed engine settings should set `max_num_seqs` to 256 (the box never hardcodes it). The compile cache
 is `/data/engine/cache` (`VLLM_CACHE_ROOT` in the engine image), so a later run reuses it. The base
 `vllm/vllm-openai` image already carries the CUDA runtime, so the Dockerfile installs no second toolkit.
+Every engine command includes `--enable-prompt-tokens-details` (vLLM 0.34.0, default off). That flag
+lives in the engine image, and the measured compose pins that image by digest, so a release cannot
+turn the cached-token count off. vLLM 0.34.0 accepts a request field `cache_salt` of 1 to 1024
+characters; the agent sets it from `trishool.cache_salt`.
 
 ## Miner Key (secret, per miner, not in the compose hash)
 The compose only contains `TRISHOOL_MINER_KEY: ${TRISHOOL_MINER_KEY}`. `app-compose.json` has
@@ -76,8 +80,10 @@ Then use `REGISTRY/trishool-agent@sha256:<pushed digest>` in the values. The age
 `nvidia-smi`; the GPU reservation with capabilities `gpu, utility` makes the NVIDIA container toolkit
 inject it. The agent has `/bin/sh` (python:3.12-slim) for the ops shell. Pinned uv, no apt upgrade,
 `SOURCE_DATE_EPOCH` set (bit-for-bit reproducibility is not yet verified).
-The data volume is a named docker volume (on dstack's encrypted disk); `/data` is pre-owned by uid
-10001 in the agent image, the engine runs as root, so both can write.
+The data volume is a named docker volume (on dstack's encrypted disk). The agent image owns `/data`
+as uid 10001, and the measured pre-launch script chowns the volume the same way after it creates
+`models/` (that early directory would otherwise leave the volume root-owned). The engine runs as
+root, so both can write.
 
 ## Render + hash
 

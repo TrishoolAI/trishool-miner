@@ -21,6 +21,7 @@ class ChatRequest:
     params: dict[str, Any]
     messages: list[dict[str, Any]]
     tier: str
+    cache_salt: str
     client_nonce: str | None = None
 
 

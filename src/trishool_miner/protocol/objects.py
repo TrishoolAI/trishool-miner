@@ -133,3 +133,4 @@ class Extension(Shape):
 
     tier: Literal["blue", "red"]
     client_nonce: str | None = None
+    cache_salt: str = Field(min_length=1)

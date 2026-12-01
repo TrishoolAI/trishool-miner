@@ -39,6 +39,7 @@ def test_valid_settings_build_argv(tmp_path: Path) -> None:
     )
     assert argv[:3] == ["vllm", "serve", str(tmp_path / "models" / REL)]
     assert argv[3:7] == ["--host", "0.0.0.0", "--port", "8000"]  # noqa: S104
+    assert "--enable-prompt-tokens-details" in argv
     for pair in (
         ["--served-model-name", "m1"],
         ["--tensor-parallel-size", "2"],

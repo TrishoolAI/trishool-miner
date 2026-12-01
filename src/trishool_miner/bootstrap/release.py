@@ -315,7 +315,11 @@ def pre_launch_script(images: list[dict[str, str]]) -> str:
         "wm=$(docker volume inspect -f '{{.Mountpoint}}' dstack_"
         + DATA_VOLUME
         + " 2>/dev/null) || wm=",
-        'if [ -n "$wm" ]; then mkdir -p "$wm/models" || true; fi',
+        # docker volume create plus this directory makes the volume non-empty, so Docker
+        # does not copy the agent image's /data (uid 10001). chown restores that owner;
+        # the engine runs as root and can still create its cache under /data.
+        'if [ -n "$wm" ]; then mkdir -p "$wm/models" || true; '
+        'chown 10001:10001 "$wm" "$wm/models" || true; fi',
         f"trishool_reboot_loop='{REBOOT_HELPER_LOOP}'",
         "if command -v systemd-run >/dev/null 2>&1; then",
         '  systemd-run --unit=trishool-reboot-helper --collect sh -c "$trishool_reboot_loop"'

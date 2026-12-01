@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from trishool_miner.agent.serve.policy import BadRequestError, parse_request
+from trishool_miner.agent.serve.policy import BadRequestError, engine_stream_options, parse_request
 
 
 def payload(**overrides: Any) -> str:
@@ -14,7 +14,7 @@ def payload(**overrides: Any) -> str:
         "messages": [{"role": "user", "content": "hi"}],
         "temperature": 0.7,
         "stream": False,
-        "trishool": {"tier": "red", "client_nonce": "n-1"},
+        "trishool": {"tier": "red", "client_nonce": "n-1", "cache_salt": "salt-1"},
     }
     return json.dumps(body | overrides)
 
@@ -24,6 +24,7 @@ def test_reads_the_customer_body_and_the_platform_extension() -> None:
 
     assert request.request_id == "r-1"
     assert request.tier == "red" and request.client_nonce == "n-1"
+    assert request.cache_salt == "salt-1"
     assert request.messages == [{"role": "user", "content": "hi"}]
     assert request.params == {"model": "m", "temperature": 0.7, "stream": False}
 
@@ -33,9 +34,33 @@ def test_the_extension_never_stays_in_the_params() -> None:
 
 
 def test_client_nonce_is_optional() -> None:
-    request = parse_request("r-1", payload(trishool={"tier": "blue"}))
+    request = parse_request("r-1", payload(trishool={"tier": "blue", "cache_salt": "salt-1"}))
 
     assert request.client_nonce is None
+
+
+def test_customer_cache_salt_stays_out_of_the_platform_salt() -> None:
+    request = parse_request("r-1", payload(cache_salt="from-the-customer"))
+
+    assert request.cache_salt == "salt-1"
+    assert request.params["cache_salt"] == "from-the-customer"
+
+
+def test_stream_options_keep_continuous_usage_and_add_include_usage() -> None:
+    request = parse_request("r-1", payload(stream_options={"continuous_usage_stats": True}))
+
+    assert engine_stream_options(request.params) == {
+        "continuous_usage_stats": True,
+        "include_usage": True,
+    }
+
+
+def test_an_explicit_include_usage_is_kept() -> None:
+    request = parse_request(
+        "r-1", payload(stream_options={"include_usage": False, "continuous_usage_stats": True})
+    )
+
+    assert engine_stream_options(request.params)["include_usage"] is False
 
 
 @pytest.mark.parametrize(
@@ -44,8 +69,11 @@ def test_client_nonce_is_optional() -> None:
         "not json",
         "[]",
         json.dumps({"messages": []}),
-        payload(trishool={"tier": "gold"}),
-        payload(trishool={"tier": "blue", "extra": 1}),
+        payload(trishool={"tier": "gold", "cache_salt": "salt-1"}),
+        payload(trishool={"tier": "blue", "extra": 1, "cache_salt": "salt-1"}),
+        payload(trishool={"tier": "blue"}),
+        payload(trishool={"tier": "blue", "cache_salt": ""}),
+        payload(stream_options="yes"),
         payload(messages="hi"),
         payload(messages=["hi"]),
     ],

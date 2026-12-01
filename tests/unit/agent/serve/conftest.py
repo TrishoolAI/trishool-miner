@@ -137,12 +137,14 @@ def make_req(
     tier: str = "blue",
     messages: list[dict[str, Any]] | None = None,
     params: dict[str, Any] | None = None,
+    cache_salt: str = "salt-1",
 ) -> ChatRequest:
     return ChatRequest(
         request_id=request_id,
         params=params if params is not None else {"temperature": 0.2},
         messages=messages or [{"role": "user", "content": "hi"}],
         tier=tier,
+        cache_salt=cache_salt,
         client_nonce="nonce-1",
     )
 

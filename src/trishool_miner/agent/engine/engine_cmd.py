@@ -151,6 +151,10 @@ def build_argv(model_dir: str | Path, settings: dict[str, Any]) -> list[str]:
         VLLM_HOST,
         "--port",
         str(VLLM_PORT),
+        # Always on: usage then includes prompt_tokens_details.cached_tokens. Not a signed
+        # setting, so a release cannot turn billing's cached-token count off. vLLM 0.34.0
+        # registers this flag (default false) and accepts request field cache_salt.
+        "--enable-prompt-tokens-details",
         *args,
         *REQUEST_LOG_FLAGS,
     ]

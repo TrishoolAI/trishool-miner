@@ -21,6 +21,7 @@ def test_argv_has_only_allowed_flags_and_no_request_log_flags() -> None:
         "0.0.0.0",  # noqa: S104
         "--port",
         "8000",
+        "--enable-prompt-tokens-details",
         "--served-model-name",
         "m",
         "--max-num-seqs",

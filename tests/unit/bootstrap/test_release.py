@@ -298,6 +298,7 @@ def test_pre_launch_script_always_has_reboot_helper() -> None:
     for r in (plain, rel.build_release(values(PRELOAD_IMAGES=PRELOAD), True)):
         script = json.loads(r["app_compose"])["pre_launch_script"]
         assert 'mkdir -p "$wm/models"' in script
+        assert 'chown 10001:10001 "$wm" "$wm/models"' in script
         assert "systemd-run --unit=trishool-reboot-helper --collect" in script
         assert "dstack_trishool-data" in script
         assert ".trishool/reboot-request" in script
