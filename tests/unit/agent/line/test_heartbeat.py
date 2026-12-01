@@ -1,7 +1,8 @@
 import asyncio
 
 from trishool_miner.agent.interfaces import LineDownError
-from trishool_miner.agent.line.heartbeat import HeartbeatSender, due
+from trishool_miner.agent.line import heartbeat
+from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader, due
 
 
 def test_a_heartbeat_is_early_only_after_a_10_point_move_and_one_second() -> None:
@@ -93,6 +94,44 @@ async def test_gpu_slowdown_is_the_longest_single_gpu() -> None:
     assert sent[0]["gpu_slowdown_ms"] == 0
     assert sent[1]["gpu_slowdown_ms"] == 5_000
     assert sent[1]["gpu_errors"] == 0
+
+
+async def test_metric_reader_resolves_on_the_running_loop(monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    class _Loop:
+        async def getaddrinfo(self, host: str, port: object) -> list[object]:
+            seen["host"] = host
+            seen["port"] = port
+            return []
+
+    class _Response:
+        status_code = 200
+        text = "metrics"
+
+    class _Client:
+        def __init__(self, timeout: float) -> None:
+            seen["timeout"] = timeout
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def get(self, url: str) -> _Response:
+            seen["url"] = url
+            return _Response()
+
+    monkeypatch.setattr(asyncio, "get_running_loop", lambda: _Loop())
+    monkeypatch.setattr(heartbeat.httpx, "AsyncClient", _Client)
+    assert await MetricReader("http://engine:8000")() == "metrics"
+    assert seen == {
+        "host": "engine",
+        "port": None,
+        "timeout": 0.2,
+        "url": "http://engine:8000/metrics",
+    }
 
 
 async def _steady() -> str:
