@@ -59,7 +59,7 @@ async def test_1_admission_to_active_and_receipt(world: World) -> None:
     tr = _receipt(events)
     assert tr["verify"] == {"ok": True, "failed_step": None}
     receipt = tr["receipt"]
-    assert receipt["outcome"] == "completed" and receipt["tokens"]["output"] == 4
+    assert receipt["outcome"] == "completed" and receipt["tokens"]["output"] == 9
     assert receipt["attestation_id"] == rec.attestation_id
     # independent re-verification, including the attestation step
     res = verify_receipt(

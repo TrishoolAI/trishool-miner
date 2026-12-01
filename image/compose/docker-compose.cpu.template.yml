@@ -48,6 +48,12 @@
       "TRISHOOL_ENGINE_HEALTH_URL": "http://127.0.0.1:8000/health"
     "volumes":
       - "trishool-data:/data"
+      - "type": "volume"
+        "source": "trishool-data"
+        "target": "/weights"
+        "read_only": true
+        "volume":
+          "subpath": "models"
     "networks":
       - "box"
     "shm_size": "16gb"

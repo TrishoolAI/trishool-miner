@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -85,6 +86,42 @@ async def test_policy_refused_no_engine_call(rig: RigFactory) -> None:
     await r.server.handle(make_req(tier="red"), sink)
     assert sink.msgs == [("failed", {"request_id": "r1", "code": "policy_refused"})]
     assert r.engine.seen == [] and r.engine.models_calls == 0
+
+
+async def test_policy_marker_fails_request_and_never_leaves_the_box(
+    rig: RigFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    marker = "[[TRISHOOL_POLICY_REFUSED]]"
+    parts = sse(ROLE, delta("[[TRISHOOL_"), delta("POLICY_REFUSED]]"), finish("stop"), usage())
+    r = rig(
+        Engine(parts=parts),
+        settings={"served_model_name": "m", "system_policy": {"blue": "SECRET-POLICY-TEXT"}},
+    )
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    assert sink.msgs == [("failed", {"request_id": "r1", "code": "policy_refused"})]
+    assert marker not in json.dumps(sink.msgs)
+    assert marker not in caplog.text and "SECRET-POLICY-TEXT" not in caplog.text
+    assert r.server.in_flight == 0
+
+
+async def test_policy_marker_after_release_still_fails_without_receipt(rig: RigFactory) -> None:
+    parts = sse(ROLE, delta("x" * 40), delta("[[TRISHOOL_POLICY"), delta("_REFUSED]]"), usage())
+    r = rig(Engine(parts=parts), settings={"served_model_name": "m"})
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    assert sink.types[-1] == "failed" and sink.of("done") == []
+    assert sink.msgs[-1][1]["code"] == "policy_refused"
+
+
+async def test_held_events_are_flushed_in_order(rig: RigFactory) -> None:
+    r = rig(Engine(parts=sse(ROLE, delta("a" * 30), delta("b"), finish("stop"), usage())))
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    texts = [e["choices"][0]["delta"].get("content") for e in sink.events if e["choices"]]
+    assert texts == [None, "a" * 30, "b", None]
+    assert sink.types[-1] == "done"
 
 
 async def test_system_policy_prepended(rig: RigFactory) -> None:
@@ -181,7 +218,7 @@ async def test_not_admitted(rig: RigFactory) -> None:
 
 
 async def test_line_down_mid_stream_stops_and_sends_no_receipt(rig: RigFactory) -> None:
-    eng = Engine(parts=[*sse(ROLE, delta("a"), done=False), 5.0, *sse(delta("b"))])
+    eng = Engine(parts=[*sse(ROLE, delta("a" * 30), done=False), 5.0, *sse(delta("b"))])
     r = rig(eng)
     sink = Sink(fail_on_chunk=1)
     await asyncio.wait_for(r.server.handle(make_req(), sink), 3)
@@ -283,8 +320,8 @@ async def test_first_event_goes_at_once_and_the_rest_bundles(rig: RigFactory) ->
     assert [c["index"] for c in sink.of("chunk")] == [0, 1]
 
 
-async def test_first_event_is_not_held_back_by_a_slow_engine(rig: RigFactory) -> None:
-    eng = Engine(parts=[*sse(ROLE, done=False), 30.0])
+async def test_safe_text_goes_out_at_once_even_if_the_engine_then_stalls(rig: RigFactory) -> None:
+    eng = Engine(parts=[*sse(ROLE, delta("a" * 30), done=False), 30.0])
     r = rig(eng, chunk_interval_s=60.0)
     sink = Sink()
     task = asyncio.create_task(r.server.handle(make_req(), sink))
@@ -297,7 +334,7 @@ async def test_first_event_is_not_held_back_by_a_slow_engine(rig: RigFactory) ->
 
 
 async def test_cancel_stops_the_answer_and_sends_nothing_more(rig: RigFactory) -> None:
-    eng = Engine(parts=[*sse(ROLE, delta("a"), done=False), 30.0])
+    eng = Engine(parts=[*sse(ROLE, delta("a" * 30), done=False), 30.0])
     r = rig(eng, chunk_interval_s=60.0)
     sink = Sink()
     task = asyncio.create_task(r.server.handle(make_req(), sink))

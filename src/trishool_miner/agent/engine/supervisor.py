@@ -1,7 +1,9 @@
 """Engine-container supervisor. STDLIB ONLY; runs as a script: `python3 supervisor.py`.
 
-Deployed next to controlfile.py in the engine image. Waits for `start.json` in the control dir
-(shared encrypted data volume), validates it, runs vLLM and keeps `state.json` current.
+Deployed next to controlfile.py and engine_cmd.py in the engine image. Waits for `start.json` in
+the control dir (shared encrypted data volume), validates it, writes the checked settings to
+`engine.json`, runs the command that engine_cmd builds from that file (never one from start.json)
+and keeps `state.json` current. Ready = /health is 200 and /v1/models lists the served model name.
 
 Privacy: the VM console is host-readable, so this process prints ONLY state lines
 (`engine_state=...`, `engine_exit code=N`). vLLM's stdout/stderr go to a size-capped rotating file
@@ -10,13 +12,15 @@ Privacy: the VM console is host-readable, so this process prints ONLY state line
 Env: TRISHOOL_DATA_DIR (/data), TRISHOOL_CONTROL_DIR (<data>/engine/control),
 TRISHOOL_ENGINE_LOG_DIR (<data>/engine/logs), TRISHOOL_ENGINE_HEALTH_URL
 (http://127.0.0.1:8000/health), TRISHOOL_ENGINE_LOG_MAX_BYTES (50 MB), TRISHOOL_SUPERVISOR_POLL_S
-(1.0), TRISHOOL_ENGINE_KILL_AFTER_S (30), TRISHOOL_AGENT_UID / TRISHOOL_AGENT_GID (10001; owner of
-the control dir, so the non-root agent can write `start.json`).
+(1.0), TRISHOOL_ENGINE_KILL_AFTER_S (30), TRISHOOL_ENGINE_FILE (/run/trishool/engine.json),
+TRISHOOL_WEIGHTS_DIR (/weights; read-only mount of <data>/models), TRISHOOL_AGENT_UID /
+TRISHOOL_AGENT_GID (10001; owner of the control dir, so the non-root agent can write `start.json`).
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import logging.handlers
 import os
@@ -31,6 +35,7 @@ from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import controlfile as cf  # type: ignore[import-not-found,unused-ignore]
+import engine_cmd  # type: ignore[import-not-found,unused-ignore]
 
 LOG_BACKUPS = 1  # engine.log + engine.log.1 -> 2 x cap
 
@@ -45,13 +50,18 @@ class Supervisor:
         data_dir: Path,
         control_dir: Path,
         log_dir: Path,
+        engine_file: Path = Path("/run/trishool/engine.json"),
+        weights_dir: Path = Path("/weights"),
         health_url: str = "http://127.0.0.1:8000/health",
         poll_s: float = 1.0,
         kill_after_s: float = 30.0,
         log_max_bytes: int = 50 * 1024 * 1024,
     ) -> None:
         self.data_dir, self.control_dir, self.log_dir = data_dir, control_dir, log_dir
+        self.engine_file, self.weights_dir = engine_file, weights_dir
         self.health_url, self.poll_s, self.kill_after_s = health_url, poll_s, kill_after_s
+        self.models_url = health_url.removesuffix("/health") + "/v1/models"
+        self._served_name = ""
         self._stop = False
         self._proc: subprocess.Popen[bytes] | None = None
         self._reader: threading.Thread | None = None
@@ -73,18 +83,41 @@ class Supervisor:
     def _state(self, gen: int, state: str, **kw: Any) -> None:
         cf.write_state(self.control_dir, gen, state, **kw)
 
-    def _healthy(self) -> bool:
+    def _ready(self) -> bool:
         try:
             with urllib.request.urlopen(self.health_url, timeout=2) as r:  # noqa: S310
-                return bool(r.status == 200)
+                if r.status != 200:
+                    return False
+            with urllib.request.urlopen(self.models_url, timeout=2) as r:  # noqa: S310
+                listed = json.load(r)["data"]
+            return any(entry["id"] == self._served_name for entry in listed)
         except Exception:
             return False
 
-    def _spawn(self, start: dict[str, Any]) -> subprocess.Popen[bytes]:
+    def _weights_path(self, model_dir: str) -> Path | None:
+        try:
+            relative = Path(model_dir).resolve().relative_to((self.data_dir / "models").resolve())
+        except ValueError:
+            return None
+        return self.weights_dir / relative
+
+    def _write_engine_file(self, start: dict[str, Any]) -> list[str] | None:
+        """Write engine.json for this generation and return the command read back from it."""
+        weights = self._weights_path(start["model_dir"])
+        if weights is None:
+            return None
+        cf.write_json_atomic(
+            self.engine_file, {"model_dir": str(weights), "settings": start["settings"]}, 0o644
+        )
+        _, settings = engine_cmd.load_engine_file(self.engine_file)
+        self._served_name = engine_cmd.served_model_name(settings)
+        return engine_cmd.argv_from_file(self.engine_file)
+
+    def _spawn(self, argv: list[str]) -> subprocess.Popen[bytes]:
         env = dict(os.environ)
         env["VLLM_LOGGING_LEVEL"] = "WARNING"
         proc = subprocess.Popen(  # noqa: S603
-            start["argv"],
+            argv,
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -170,12 +203,20 @@ class Supervisor:
             self._state(gen, cf.EXITED, error=err)
             say(f"engine_state=exited generation={gen} error={err}")
             return
+        try:
+            argv = self._write_engine_file(start)
+        except (OSError, engine_cmd.SettingsError):
+            argv = None
+        if argv is None:
+            self._state(gen, cf.EXITED, error="engine_file_failed")
+            say(f"engine_state=exited generation={gen} error=engine_file_failed")
+            return
         retried = False
         while not self._stop:
             self._state(gen, cf.STARTING)
             say(f"engine_state=starting generation={gen}")
             try:
-                self._proc = self._spawn(start)
+                self._proc = self._spawn(argv)
             except OSError:
                 self._state(gen, cf.EXITED, error="spawn_failed")
                 say(f"engine_state=exited generation={gen} error=spawn_failed")
@@ -192,7 +233,7 @@ class Supervisor:
                 code = self._proc.poll()
                 if code is not None:
                     break
-                if not ready and self._healthy():
+                if not ready and self._ready():
                     ready = True
                     retried = False  # recovered: a later crash gets a fresh automatic restart
                     self._state(gen, cf.READY, pid=self._proc.pid)
@@ -215,6 +256,8 @@ def main() -> int:
         data,
         Path(os.environ.get("TRISHOOL_CONTROL_DIR", str(data / "engine" / "control"))),
         Path(os.environ.get("TRISHOOL_ENGINE_LOG_DIR", str(data / "engine" / "logs"))),
+        engine_file=Path(os.environ.get("TRISHOOL_ENGINE_FILE", "/run/trishool/engine.json")),
+        weights_dir=Path(os.environ.get("TRISHOOL_WEIGHTS_DIR", "/weights")),
         health_url=os.environ.get("TRISHOOL_ENGINE_HEALTH_URL", "http://127.0.0.1:8000/health"),
         poll_s=float(os.environ.get("TRISHOOL_SUPERVISOR_POLL_S", "1.0")),
         kill_after_s=float(os.environ.get("TRISHOOL_ENGINE_KILL_AFTER_S", "30")),

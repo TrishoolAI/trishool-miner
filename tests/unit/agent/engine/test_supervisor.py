@@ -7,14 +7,17 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from trishool_miner.agent.engine import controlfile as cf
+from trishool_miner.agent.engine import engine_cmd
 from trishool_miner.agent.engine.supervisor import Supervisor
 
 pytestmark = pytest.mark.skipif(
@@ -23,6 +26,9 @@ pytestmark = pytest.mark.skipif(
 
 SUPERVISOR = Path(cf.__file__).with_name("supervisor.py")
 FAKE_VLLM_SRC = Path(__file__).with_name("fake_vllm.py")
+
+
+SETTINGS = {"served_model_name": "m", "max_model_len": 4096}
 
 
 def free_port() -> int:
@@ -43,8 +49,7 @@ class Rig:
     def request(self, mode: str = "ok") -> int:
         (self.model_dir / "mode").write_text(mode)
         self.gen += 1
-        argv = ["vllm", "serve", str(self.model_dir), "--port", str(self.port)]
-        cf.write_start(self.control, self.gen, str(self.model_dir), argv, "rel")
+        cf.write_start(self.control, self.gen, str(self.model_dir), "rel", SETTINGS)
         return self.gen
 
     def wait_state(self, gen: int, state: str, timeout: float = 20.0) -> dict[str, object]:
@@ -86,11 +91,16 @@ def rig(tmp_path: Path) -> Iterator[Callable[[], Rig]]:
         )
         fake.chmod(0o755)
         port = free_port()
+        weights = tmp_path / "weights"
+        weights.symlink_to(data / "models")
         env = {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "FAKE_VLLM_PRINT_SECRET": "1",
+            "FAKE_VLLM_PORT": str(port),
             "TRISHOOL_DATA_DIR": str(data),
+            "TRISHOOL_ENGINE_FILE": str(tmp_path / "run" / "engine.json"),
+            "TRISHOOL_WEIGHTS_DIR": str(weights),
             "TRISHOOL_ENGINE_HEALTH_URL": f"http://127.0.0.1:{port}/health",
             "TRISHOOL_SUPERVISOR_POLL_S": "0.05",
             "TRISHOOL_ENGINE_KILL_AFTER_S": "5",
@@ -176,12 +186,10 @@ def test_crash_once_recovers(rig: Callable[[], Rig]) -> None:
 
 def test_invalid_start_refused(rig: Callable[[], Rig]) -> None:
     r = rig()
-    bad = ["vllm", "serve", str(r.model_dir), "--trust-remote-code"]
-    cf.write_start(r.control, 1, str(r.model_dir), bad, "rel")
+    cf.write_start(r.control, 1, str(r.model_dir), "rel", {"trust_remote_code": False})
     st = r.wait_state(1, "exited")
     assert st["error"] == "trust_remote_code"
-    outside = ["vllm", "serve", "/etc"]
-    cf.write_start(r.control, 2, "/etc", outside, "rel")
+    cf.write_start(r.control, 2, "/etc", "rel", SETTINGS)
     st = r.wait_state(2, "exited")
     assert st["error"] == "model_dir_outside_data"
     assert r.runs() == []
@@ -191,7 +199,7 @@ def test_invalid_start_refused(rig: Callable[[], Rig]) -> None:
 def test_stale_start_from_previous_boot_ignored(tmp_path: Path) -> None:
     data = tmp_path / "data"
     control = data / "engine" / "control"
-    cf.write_start(control, 7, str(data / "models" / "x"), ["vllm", "serve", "x"], "rel")
+    cf.write_start(control, 7, str(data / "models" / "x"), "rel", SETTINGS)
     env = {**os.environ, "TRISHOOL_DATA_DIR": str(data), "TRISHOOL_SUPERVISOR_POLL_S": "0.05"}
     proc = subprocess.Popen(  # noqa: S603
         [sys.executable, str(SUPERVISOR)], env=env, stdout=subprocess.PIPE, text=True
@@ -238,3 +246,78 @@ def test_control_dir_not_chowned_when_not_root(
     monkeypatch.setattr(os, "chown", lambda *a: calls.append(a))
     sup._grant_agent_control()
     assert calls == []
+
+
+def test_command_comes_from_engine_json_not_start_json(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    sup = Supervisor(
+        data,
+        data / "control",
+        tmp_path / "logs",
+        engine_file=tmp_path / "run" / "engine.json",
+        weights_dir=Path("/weights"),
+    )
+    start = cf.write_start(sup.control_dir, 1, str(data / "models" / "rel"), "rel", SETTINGS)
+    start["argv"] = ["vllm", "serve", "/etc", "--trust-remote-code", "--api-key", "x"]
+    assert cf.validate_start(start, data) is None
+    argv = sup._write_engine_file(start)
+    assert argv == engine_cmd.argv_from_file(sup.engine_file)
+    assert argv[:3] == ["vllm", "serve", "/weights/rel"]
+    assert "--trust-remote-code" not in argv and "--api-key" not in argv and "/etc" not in argv
+    assert json.loads(sup.engine_file.read_text()) == {
+        "model_dir": "/weights/rel",
+        "settings": SETTINGS,
+    }
+    assert sup.engine_file.stat().st_mode & 0o777 == 0o644
+    assert not any(a.startswith("--enable-log-requests") for a in argv)
+
+
+def test_model_dir_outside_models_gets_no_command(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    sup = Supervisor(data, data / "control", tmp_path / "logs", engine_file=tmp_path / "e.json")
+    start = {"generation": 1, "model_dir": str(data / "other"), "settings": SETTINGS}
+    assert sup._write_engine_file(start) is None
+    assert not sup.engine_file.exists()
+
+
+def test_trust_remote_code_never_gets_a_command(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    sup = Supervisor(data, data / "control", tmp_path / "logs", engine_file=tmp_path / "e.json")
+    start = {
+        "generation": 1,
+        "model_dir": str(data / "models" / "rel"),
+        "settings": {**SETTINGS, "trust_remote_code": True},
+    }
+    with pytest.raises(ValueError, match="setting_not_allowed"):  # supervisor's flat engine_cmd
+        sup._write_engine_file(start)
+
+
+class ModelsServer(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        body = b"{}" if self.path == "/health" else b'{"data": [{"id": "served"}]}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+def test_ready_needs_models_id_equal_to_served_name(tmp_path: Path) -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ModelsServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        sup = Supervisor(
+            tmp_path,
+            tmp_path / "control",
+            tmp_path / "logs",
+            health_url=f"http://127.0.0.1:{server.server_port}/health",
+        )
+        sup._served_name = "other"
+        assert not sup._ready()
+        sup._served_name = "served"
+        assert sup._ready()
+    finally:
+        server.shutdown()
+        server.server_close()

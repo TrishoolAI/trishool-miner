@@ -15,6 +15,7 @@ Compose hash (verified against github.com/Dstack-TEE/dstack, v0.6 line):
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import re
@@ -112,6 +113,17 @@ FORBIDDEN_SERVICE_KEYS = (
 )
 
 
+# vLLM reads the weights through this read-only view of the data volume's `models` directory; the
+# agent downloads to /data/models/<release>, which is the same files.
+WEIGHTS_MOUNT: dict[str, Any] = {
+    "type": "volume",
+    "source": DATA_VOLUME,
+    "target": "/weights",
+    "read_only": True,
+    "volume": {"subpath": "models"},
+}
+
+
 class ReleaseError(ValueError):
     pass
 
@@ -172,7 +184,7 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
             "TRISHOOL_DATA_DIR": "/data",
             "TRISHOOL_ENGINE_HEALTH_URL": "http://127.0.0.1:8000/health",
         },
-        "volumes": [f"{DATA_VOLUME}:/data"],
+        "volumes": [f"{DATA_VOLUME}:/data", copy.deepcopy(WEIGHTS_MOUNT)],
         "networks": ["box"],
         "shm_size": "16gb",
         "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "2"}},
@@ -297,6 +309,13 @@ REBOOT_HELPER_LOOP = (
 def pre_launch_script(images: list[dict[str, str]]) -> str:
     """dstack 0.6 sources this under `set -euo pipefail` after dockerd, before compose up."""
     lines = [
+        # The read-only /weights mount is the volume subpath `models`. Docker refuses the
+        # mount when that directory does not exist yet, which is before the first download.
+        "docker volume create dstack_" + DATA_VOLUME + " >/dev/null 2>&1 || true",
+        "wm=$(docker volume inspect -f '{{.Mountpoint}}' dstack_"
+        + DATA_VOLUME
+        + " 2>/dev/null) || wm=",
+        'if [ -n "$wm" ]; then mkdir -p "$wm/models" || true; fi',
         f"trishool_reboot_loop='{REBOOT_HELPER_LOOP}'",
         "if command -v systemd-run >/dev/null 2>&1; then",
         '  systemd-run --unit=trishool-reboot-helper --collect sh -c "$trishool_reboot_loop"'
@@ -446,11 +465,16 @@ def lint_compose(
         vols = list(svc.get("volumes") or [])
         sockets = [v for v in vols if DSTACK_SOCKET in str(v)]
         data = [v for v in vols if str(v) == f"{DATA_VOLUME}:/data"]
-        others = [v for v in vols if v not in sockets and v not in data]
+        weights = [v for v in vols if name == ENGINE and v == WEIGHTS_MOUNT]
+        others = [v for v in vols if v not in sockets and v not in data and v not in weights]
         if others:
             errors.append(f"{name}: volumes other than the data volume/dstack socket: {others}")
         if len(data) != 1:
             errors.append(f"{name}: must mount exactly the data volume at /data")
+        if name == ENGINE and len(weights) != 1:
+            errors.append(
+                f"{ENGINE}: must mount the weights read-only at /weights (subpath models)"
+            )
         if name == AGENT and sockets != [f"{DSTACK_SOCKET}:{DSTACK_SOCKET}"]:
             errors.append(f"{AGENT}: must mount the dstack socket (only)")
         if name != AGENT and sockets:

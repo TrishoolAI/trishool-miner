@@ -137,6 +137,45 @@ def test_sealed_box_violation_caught(needle: str, mutate: Any) -> None:
         rel.lint_compose(c)
 
 
+def test_engine_weights_mount_is_read_only_subpath_of_data_volume() -> None:
+    engine = good_compose()["services"]["engine"]
+    assert engine["volumes"] == [
+        "trishool-data:/data",
+        {
+            "type": "volume",
+            "source": "trishool-data",
+            "target": "/weights",
+            "read_only": True,
+            "volume": {"subpath": "models"},
+        },
+    ]
+    assert "ports" not in engine and engine["networks"] == ["box"]
+
+
+@pytest.mark.parametrize(
+    ("needle", "mutate"),
+    [
+        ("weights read-only", lambda e: e["volumes"].pop()),
+        ("weights read-only", lambda e: e["volumes"][1].__setitem__("read_only", False)),
+        ("weights read-only", lambda e: e["volumes"][1]["volume"].__setitem__("subpath", ".")),
+        ("weights read-only", lambda e: e["volumes"][1].__setitem__("target", "/models")),
+        ("forbidden key 'ports'", lambda e: e.__setitem__("ports", ["8000:8000"])),
+    ],
+)
+def test_engine_weights_and_ports_lint(needle: str, mutate: Any) -> None:
+    c = good_compose()
+    mutate(c["services"]["engine"])
+    with pytest.raises(rel.ReleaseError, match=needle):
+        rel.lint_compose(c)
+
+
+def test_weights_mount_only_allowed_on_engine() -> None:
+    c = good_compose()
+    c["services"]["trishool-agent"]["volumes"].append(copy.deepcopy(rel.WEIGHTS_MOUNT))
+    with pytest.raises(rel.ReleaseError, match="volumes other"):
+        rel.lint_compose(c)
+
+
 def test_dstack_socket_not_on_engine_and_required_on_agent() -> None:
     c = good_compose()
     c["services"]["engine"]["volumes"].append("/var/run/dstack.sock:/var/run/dstack.sock")
@@ -258,6 +297,7 @@ def test_pre_launch_script_always_has_reboot_helper() -> None:
     plain = rel.build_release(values())
     for r in (plain, rel.build_release(values(PRELOAD_IMAGES=PRELOAD), True)):
         script = json.loads(r["app_compose"])["pre_launch_script"]
+        assert 'mkdir -p "$wm/models"' in script
         assert "systemd-run --unit=trishool-reboot-helper --collect" in script
         assert "dstack_trishool-data" in script
         assert ".trishool/reboot-request" in script

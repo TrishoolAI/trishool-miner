@@ -120,10 +120,15 @@ class Engine:
             FAKE_VLLM.read_text().replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1)
         )
         fake.chmod(0o755)
+        weights = self.data.parent / "weights"
+        if not weights.exists():
+            weights.symlink_to(self.data / "models")
         env = {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "TRISHOOL_DATA_DIR": str(self.data),
+            "TRISHOOL_ENGINE_FILE": str(self.data.parent / "run" / "engine.json"),
+            "TRISHOOL_WEIGHTS_DIR": str(weights),
             "TRISHOOL_ENGINE_HEALTH_URL": f"http://127.0.0.1:{self.port}/health",
             "TRISHOOL_SUPERVISOR_POLL_S": "0.1",
             "TRISHOOL_ENGINE_KILL_AFTER_S": "5",
@@ -417,7 +422,7 @@ class ScriptedBox:
 
 
 async def make_world(
-    tmp: Path, *, answer: str = "hello from fake vllm", **cfg_kw: Any
+    tmp: Path, *, answer: str = "hello from fake vllm with enough words to stream", **cfg_kw: Any
 ) -> AsyncIterator[World]:
     tmp.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240
     src = tmp / "model-src"

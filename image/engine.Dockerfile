@@ -10,10 +10,12 @@ ENV VLLM_LOGGING_LEVEL=WARNING \
     PYTHONUNBUFFERED=1 \
     HF_HUB_OFFLINE=1 \
     VLLM_NO_USAGE_STATS=1 \
-    DO_NOT_TRACK=1
+    DO_NOT_TRACK=1 \
+    VLLM_CACHE_ROOT=/data/engine/cache
 
-# supervisor.py + controlfile.py are stdlib-only and live flat next to each other.
-COPY src/trishool_miner/agent/engine/supervisor.py src/trishool_miner/agent/engine/controlfile.py /opt/trishool/
+# supervisor.py + controlfile.py + engine_cmd.py are stdlib-only and live flat next to each other.
+COPY src/trishool_miner/agent/engine/supervisor.py src/trishool_miner/agent/engine/controlfile.py \
+     src/trishool_miner/agent/engine/engine_cmd.py /opt/trishool/
 
 # No EXPOSE and no ports: vLLM listens on 8000 inside the internal `box` network only.
 ENTRYPOINT ["python3", "/opt/trishool/supervisor.py"]

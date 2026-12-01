@@ -25,7 +25,14 @@ GPU only via `deploy.resources.reservations.devices` (nvidia; `gpu`/`utility`); 
 `TRISHOOL_MINER_KEY` must be the literal `${TRISHOOL_MINER_KEY}`; release mode also requires
 `TEE_MODE=dstack`, `ALLOW_INSECURE_LINE=false`, `EXPECT_GPUS=true` + GPU reservation.
 Agent: `read_only` rootfs + tmpfs `/tmp`, `cap_drop: ALL`, `no-new-privileges`, non-root user.
-Engine: `shm_size: 16gb` (no `ipc: host`).
+Engine: `shm_size: 16gb` (no `ipc: host`), no `ports`, network `box` only, and the weights read-only at
+`/weights` (the data volume's `models` subpath; the agent downloads to `/data/models/<release>`, the
+supervisor points vLLM at `/weights/<release>`).
+
+Engine tuning: on 1× H100 vLLM's default `max_num_seqs` of 1024 fails for this model family, so the
+signed engine settings should set `max_num_seqs` to 256 (the box never hardcodes it). The compile cache
+is `/data/engine/cache` (`VLLM_CACHE_ROOT` in the engine image), so a later run reuses it. The base
+`vllm/vllm-openai` image already carries the CUDA runtime, so the Dockerfile installs no second toolkit.
 
 ## Miner Key (secret, per miner, not in the compose hash)
 The compose only contains `TRISHOOL_MINER_KEY: ${TRISHOOL_MINER_KEY}`. `app-compose.json` has

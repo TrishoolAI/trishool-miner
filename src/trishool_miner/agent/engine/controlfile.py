@@ -4,7 +4,9 @@ STDLIB ONLY: this file is also copied next to supervisor.py inside the engine im
 
 Files in the control dir (on the shared encrypted data volume):
   start.json  written atomically by the agent:
-              {generation, model_dir, argv, model_release_id, ts}
+              {generation, model_dir, settings, model_release_id, ts}
+              `settings` is the checked settings dict; the supervisor builds the command from it
+              (through engine_cmd), never from a command line in this file.
               A restart request = same content with generation + 1.
   state.json  written atomically by the supervisor:
               {generation, state: idle|starting|ready|exited, pid, exit_code, error, ts}
@@ -18,19 +20,25 @@ import time
 from pathlib import Path
 from typing import Any
 
+try:
+    from . import engine_cmd
+except ImportError:  # copied flat next to supervisor.py in the engine image
+    import engine_cmd  # type: ignore[no-redef,import-not-found,unused-ignore]
+
 IDLE, STARTING, READY, EXITED = "idle", "starting", "ready", "exited"
 STATES = (IDLE, STARTING, READY, EXITED)
 START_FILE = "start.json"
 STATE_FILE = "state.json"
-FORBIDDEN_ARG_PREFIXES = ("--api-key", "--ssl-")
 
 
-def write_json_atomic(path: Path, obj: dict[str, Any]) -> None:
+def write_json_atomic(path: Path, obj: dict[str, Any], mode: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".tmp{os.getpid()}")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, sort_keys=True)
         f.flush()
+        if mode is not None:
+            os.fchmod(f.fileno(), mode)
         os.fsync(f.fileno())
     os.replace(tmp, path)
 
@@ -56,14 +64,14 @@ def write_start(
     control_dir: Path,
     generation: int,
     model_dir: str,
-    argv: list[str],
     model_release_id: str,
+    settings: dict[str, Any],
 ) -> dict[str, Any]:
     start = {
         "generation": generation,
         "model_dir": model_dir,
-        "argv": list(argv),
         "model_release_id": model_release_id,
+        "settings": settings,
         "ts": time.time(),
     }
     write_json_atomic(control_dir / START_FILE, start)
@@ -104,23 +112,20 @@ def write_state(
 
 def validate_start(start: dict[str, Any], data_dir: Path) -> str | None:
     """Return an error code if the start request must not be executed, else None."""
-    argv = start.get("argv")
     model_dir = start.get("model_dir")
     if not isinstance(start.get("generation"), int) or isinstance(start.get("generation"), bool):
         return "bad_generation"
-    if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
-        return "bad_argv"
-    if argv[:2] != ["vllm", "serve"] or len(argv) < 3:
-        return "bad_argv"
-    if not isinstance(model_dir, str) or argv[2] != model_dir:
+    if not isinstance(model_dir, str):
         return "bad_model_dir"
-    for a in argv:
-        if a.startswith("--trust-remote-code"):
-            return "trust_remote_code"
-        if a.startswith(FORBIDDEN_ARG_PREFIXES):
-            return "forbidden_arg"
     try:
         Path(model_dir).resolve().relative_to(Path(data_dir).resolve())
     except ValueError:
         return "model_dir_outside_data"
+    settings = start.get("settings")
+    if isinstance(settings, dict) and any("trust_remote_code" in key for key in settings):
+        return "trust_remote_code"
+    try:
+        engine_cmd.build_argv(model_dir, settings)  # type: ignore[arg-type]
+    except engine_cmd.SettingsError:
+        return "bad_settings"
     return None

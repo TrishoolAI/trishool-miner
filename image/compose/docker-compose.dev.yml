@@ -22,7 +22,9 @@ services:
       dockerfile: image/engine.Dockerfile
       args: {VLLM_IMAGE: "${VLLM_IMAGE:-vllm/vllm-openai:v0.34.0}"}
     restart: "no"
-    volumes: ["data:/data"]
+    volumes:
+      - "data:/data"
+      - {type: volume, source: data, target: /weights, read_only: true, volume: {subpath: models}}
     networks: [box]
 networks:
   egress: {}

@@ -14,7 +14,7 @@ from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.logs import log_event
 
 from . import controlfile as cf
-from .allowlist import NOT_ALLOWED, EngineSettings, build_argv, parse_settings
+from .allowlist import NOT_ALLOWED, EngineSettings, parse_settings
 from .errors import EngineError
 
 log = logging.getLogger("trishool_miner.agent.engine")
@@ -60,11 +60,12 @@ class EngineController:
         except ValueError:
             raise EngineError(NOT_ALLOWED) from None
         parsed = parse_settings(engine_settings, model_dir, model_release_id)
-        argv = build_argv(model_dir, parsed)
         prev = cf.read_start(self.control_dir)
         gen = (int(prev["generation"]) if prev else 0) + 1
         try:
-            cf.write_start(self.control_dir, gen, str(model_dir), argv, model_release_id)
+            cf.write_start(
+                self.control_dir, gen, str(model_dir), model_release_id, parsed.engine_settings
+            )
         except OSError as e:
             raise EngineError("engine_control_unwritable") from e
         self._generation = gen
@@ -93,7 +94,7 @@ class EngineController:
             st = cf.read_state(self.control_dir)
             if st is not None and int(st.get("generation", -1)) >= self._generation:
                 if st.get("state") == cf.EXITED:
-                    raise EngineError("engine_crashed")
+                    raise EngineError("engine_crash")
                 if st.get("state") == cf.READY and await self._probe():
                     return
             elif not rewritten and time.monotonic() - start > self.ack_timeout_s:
@@ -118,12 +119,16 @@ class EngineController:
         return await self._probe()
 
     async def served_model(self) -> str | None:
+        """The configured served model name, if the engine lists exactly that id."""
+        if self.parsed is None:
+            return None
+        expected = self.parsed.served_model_name
         try:
             r = await self._http.get(f"{self.base_url}/v1/models")
             r.raise_for_status()
-            data = r.json().get("data") or []
-            return str(data[0]["id"]) if data else None
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            listed = r.json().get("data") or []
+            return expected if any(entry["id"] == expected for entry in listed) else None
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             return None
 
     # ---- helpers ----------------------------------------------------------------------------

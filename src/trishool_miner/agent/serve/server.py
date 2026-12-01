@@ -9,6 +9,10 @@ one delta is normally one token).
 Streaming: every engine event is forwarded whole as `data: <json>\\n\\n`, bundled by ChunkBundler
 (first event at once, then at most one chunk per 50 ms); the engine's `[DONE]` is not sent.
 
+Guardrail: engine events are held until the answer text is longer than POLICY_REFUSED_MARKER and
+does not contain it. If the model emits the marker, nothing held is sent and the request fails as
+`policy_refused` (no receipt).
+
 Privacy: prompt and answer text only ever appear inside `chunk` messages. Logs carry request ids,
 codes, counts and durations only.
 """
@@ -41,6 +45,7 @@ log = logging.getLogger("trishool_miner.agent.serve")
 MAX_DRAIN_S = 900.0
 FINISH_OK = ("stop", "length", "tool_calls")
 MODEL_CACHE_S = 30.0
+POLICY_REFUSED_MARKER = "[[TRISHOOL_POLICY_REFUSED]]"
 _CONTEXT_MARKERS = ("context length", "context_length", "maximum context", "too many tokens")
 # What the box tells the platform for each reason it cannot answer (`failed.code`).
 FAILED_CODES = {
@@ -77,6 +82,10 @@ class _Req:
     stream_broken: bool = False
     line_down: bool = False
     first_token_mono: float | None = None
+    # guardrail: events not yet handed to the bundler, and the answer text seen so far
+    held: list[str] = field(default_factory=list)
+    text: str = ""
+    released: bool = False
 
 
 def _delta_has_token(choice: dict[str, Any]) -> bool:
@@ -87,6 +96,18 @@ def _delta_has_token(choice: dict[str, Any]) -> bool:
         or delta.get("reasoning_content")
         or delta.get("reasoning")
     )
+
+
+def _content_text(obj: dict[str, Any]) -> str:
+    choices = obj.get("choices")
+    pieces = []
+    for choice in choices if isinstance(choices, list) else []:
+        if not isinstance(choice, dict):
+            continue
+        content = (choice.get("delta") or {}).get("content")
+        if isinstance(content, str):
+            pieces.append(content)
+    return "".join(pieces)
 
 
 class RequestServer:
@@ -273,9 +294,15 @@ class RequestServer:
                 reason="cancelled" if rs.cancelled else "line_down",
             )
             return
-        if reason is None and rs.error_code is not None and rs.first_token_at is None:
-            await self._error(send, req.request_id, rs.error_code)
+        code = rs.error_code
+        if code is not None and (
+            code == "policy_refused" or (reason is None and rs.first_token_at is None)
+        ):
+            bundler.discard()
+            await self._error(send, req.request_id, code)
             return
+        for event in rs.held:
+            await bundler.add(event)
         await bundler.close()
         if reason is None and rs.error_code is not None:
             reason = "engine_error"
@@ -391,7 +418,8 @@ class RequestServer:
                     self._note(obj, rs)
                     if "\n" in data:  # an event is one `data:` line on the wire
                         data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
-                    await bundler.add(f"data: {data}\n\n")
+                    if not await self._forward(f"data: {data}\n\n", obj, rs, bundler):
+                        return
         except LineDownError:
             rs.line_down = True
         except httpx.HTTPError:
@@ -401,6 +429,28 @@ class RequestServer:
                 rs.stream_broken = True
         except (ValueError, KeyError, TypeError):
             rs.stream_broken = True
+
+    async def _forward(
+        self, event: str, obj: dict[str, Any], rs: _Req, bundler: ChunkBundler
+    ) -> bool:
+        """Hand the event to the bundler once the text is safe; False if the marker appeared."""
+        rs.text += _content_text(obj)
+        if POLICY_REFUSED_MARKER in rs.text:
+            rs.held.clear()
+            rs.error_code = "policy_refused"
+            return False
+        if rs.released:
+            rs.text = rs.text[-len(POLICY_REFUSED_MARKER) :]
+            await bundler.add(event)
+            return True
+        rs.held.append(event)
+        if len(rs.text) > len(POLICY_REFUSED_MARKER):
+            rs.released = True
+            rs.text = rs.text[-len(POLICY_REFUSED_MARKER) :]
+            held, rs.held = rs.held, []
+            for held_event in held:
+                await bundler.add(held_event)
+        return True
 
     def _note(self, obj: dict[str, Any], rs: _Req) -> None:
         usage = obj.get("usage")

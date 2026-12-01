@@ -12,25 +12,27 @@ from trishool_miner.agent.engine import controlfile as cf
 SETTINGS = {"served_model_name": "m", "max_model_len": 4096}
 
 
-def engine_http(healthy: bool = True) -> httpx.AsyncClient:
+def engine_http(healthy: bool = True, model_id: str = "m") -> httpx.AsyncClient:
     def handler(req: httpx.Request) -> httpx.Response:
         if not healthy:
             raise httpx.ConnectError("down")
         if req.url.path == "/health":
             return httpx.Response(200)
         if req.url.path == "/v1/models":
-            return httpx.Response(200, json={"data": [{"id": "m"}]})
+            return httpx.Response(200, json={"data": [{"id": model_id}]})
         return httpx.Response(404)
 
     return httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://engine:8000")
 
 
-def make(tmp_path: Path, healthy: bool = True, **kw: float) -> EngineController:
+def make(
+    tmp_path: Path, healthy: bool = True, model_id: str = "m", **kw: float
+) -> EngineController:
     return EngineController(
         tmp_path / "data" / "engine" / "control",
         "http://engine:8000",
         tmp_path / "data",
-        http=engine_http(healthy),
+        http=engine_http(healthy, model_id),
         poll_interval_s=0.01,
         **kw,
     )
@@ -43,8 +45,7 @@ async def test_start_writes_start_file(tmp_path: Path) -> None:
     start = cf.read_start(c.control_dir)
     assert start is not None
     assert start["generation"] == 1 and start["model_release_id"] == "rel"
-    assert start["argv"][:3] == ["vllm", "serve", str(md)]
-    assert "--trust-remote-code" not in start["argv"]
+    assert start["settings"] == SETTINGS and "argv" not in start
     assert c.model_release_id == "rel" and c.engine_settings == SETTINGS
     assert cf.validate_start(start, tmp_path / "data") is None
 
@@ -111,7 +112,7 @@ async def test_crash_and_unhealthy(tmp_path: Path) -> None:
     cf.write_state(c.control_dir, 1, cf.EXITED, exit_code=1)
     with pytest.raises(EngineError) as ei:
         await c.wait_ready(1)
-    assert ei.value.code == "engine_crashed"
+    assert ei.value.code == "engine_crash"
     cf.write_state(c.control_dir, 1, cf.READY)
     sick = make(tmp_path, healthy=False)
     sick._generation = 1
@@ -126,3 +127,14 @@ async def test_unacknowledged_start_is_reissued_once(tmp_path: Path) -> None:
         await c.wait_ready(0.3)  # supervisor never answers
     start = cf.read_start(c.control_dir)
     assert start is not None and start["generation"] == 2
+
+
+async def test_models_id_mismatch_is_not_ready(tmp_path: Path) -> None:
+    c = make(tmp_path, model_id="other")
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY)
+    assert await c.served_model() is None
+    assert not await c.is_ready()
+    with pytest.raises(EngineError) as ei:
+        await c.wait_ready(0.1)
+    assert ei.value.code == "engine_start_timeout"
