@@ -21,7 +21,7 @@ from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.interfaces import LineDownError
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.backoff import Backoff
-from trishool_miner.agent.line.heartbeat import HeartbeatSender
+from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader
 from trishool_miner.agent.line.watchdog import Watchdog
 from trishool_miner.agent.logs import log_event
 from trishool_miner.protocol import messages, signing
@@ -242,6 +242,7 @@ class LineClient:
             self.config.gpu_every,
             self._gpu_health_fn,
             self._handler.report_status,
+            MetricReader(self.config.engine_url),
         )
         hb_task = asyncio.create_task(hb.run())
         try:

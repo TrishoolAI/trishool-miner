@@ -73,8 +73,12 @@ async def test_hardware_inventory() -> None:
 
 async def test_expired_and_bad() -> None:
     col, _, _ = setup()
+    await col.collect(nonce(), expires(-29_000), None)
     with pytest.raises(AttestError) as e:
-        await col.collect(nonce(), expires(-1000), None)
+        await col.collect(nonce(), expires(-31_000), None)
+    assert e.value.code == "challenge_expired"
+    with pytest.raises(AttestError) as e:
+        await col.collect(nonce(), expires(60_000 + 30_000 + 1), None)
     assert e.value.code == "challenge_expired"
     for bad in ("", "x" * (binding.MAX_NONCE_BYTES + 1)):
         with pytest.raises(AttestError) as e:

@@ -6,6 +6,7 @@ could sign differently in two languages. Customer request bodies travel as a JSO
 """
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -18,13 +19,17 @@ MAX_FRAME_BYTES = 1024 * 1024
 Sender = Literal["box", "platform"]
 SpecSender = Literal["box", "platform", "both"]
 KeyRole = Literal["session", "control", "line"]
-FieldType = Literal["int", "str", "bool", "object"]
+FieldType = Literal["int", "str", "bool", "object", "str_list"]
+FINGERPRINT = r"^[0-9a-f]{32}$"
+MAX_FINGERPRINTS = 2000
+ENGINE_NAMES = frozenset({"vllm", "sglang"})
 
 
 @dataclass(frozen=True)
 class MessageSpec:
     sender: SpecSender
     fields: dict[str, FieldType]
+    optional: frozenset[str] = frozenset()
 
 
 MESSAGES: dict[str, MessageSpec] = {
@@ -34,7 +39,17 @@ MESSAGES: dict[str, MessageSpec] = {
         {"miner_key": "str", "release": "str", "session_key": "str", "declared": "object"},
     ),
     "evidence": MessageSpec("box", {"nonce": "str", "evidence": "object"}),
-    "heartbeat": MessageSpec("box", {"in_flight": "int"}),
+    "heartbeat": MessageSpec(
+        "box",
+        {
+            "in_flight": "int",
+            "kv_cache_pct": "int",
+            "queued": "int",
+            "gpu_errors": "int",
+            "gpu_slowdown_ms": "int",
+        },
+        optional=frozenset({"kv_cache_pct", "queued", "gpu_errors", "gpu_slowdown_ms"}),
+    ),
     "chunk": MessageSpec("box", {"request_id": "str", "index": "int", "data": "str"}),
     "done": MessageSpec("box", {"request_id": "str", "receipt": "object"}),
     "failed": MessageSpec("box", {"request_id": "str", "code": "str"}),
@@ -65,6 +80,7 @@ MESSAGES: dict[str, MessageSpec] = {
     "ssh_recording": MessageSpec(
         "box", {"session_id": "str", "part": "int", "final": "bool", "data": "str"}
     ),
+    "cache_report": MessageSpec("box", {"held": "str_list", "dropped": "str_list"}),
 }
 
 # Platform messages signed by the control key; every other platform message by the line key.
@@ -134,12 +150,21 @@ def parse(raw: bytes | str, *, sender: Sender) -> Envelope:
 
 
 def check_body(message_type: str, body: Any) -> None:
-    fields = MESSAGES[message_type].fields
-    if not isinstance(body, dict) or set(body) != set(fields):
+    spec = MESSAGES[message_type]
+    required = set(spec.fields) - set(spec.optional)
+    if not isinstance(body, dict) or not required <= set(body) <= set(spec.fields):
         raise ProtocolError("bad_field", "body keys")
-    for name, field_type in fields.items():
-        if not _has_type(body[name], field_type):
+    for name in body:
+        if not _has_type(body[name], spec.fields[name]):
             raise ProtocolError("bad_field", name)
+    if message_type == "heartbeat" and "kv_cache_pct" in body and body["kv_cache_pct"] > 100:
+        raise ProtocolError("bad_field", "kv_cache_pct")
+    if message_type == "cache_report":
+        _check_fingerprints(body)
+    if message_type == "status":
+        engine = body["detail"].get("engine")
+        if "engine" in body["detail"]:
+            _check_engine(engine)
 
 
 def without_floats(value: Any) -> Any:
@@ -164,6 +189,8 @@ def _has_type(value: Any, field_type: FieldType) -> bool:
             return isinstance(value, bool)
         case "object":
             return isinstance(value, dict)
+        case "str_list":
+            return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
 def _is_int(value: Any) -> bool:
@@ -172,3 +199,25 @@ def _is_int(value: Any) -> bool:
 
 def _refuse_float(_text: str) -> None:
     raise ProtocolError("bad_field", "floats are not allowed")
+
+
+def _check_fingerprints(body: dict[str, Any]) -> None:
+    pattern = re.compile(FINGERPRINT)
+    for name in ("held", "dropped"):
+        items = body[name]
+        if len(items) > MAX_FINGERPRINTS or any(pattern.fullmatch(item) is None for item in items):
+            raise ProtocolError("bad_field", name)
+
+
+def _check_engine(engine: Any) -> None:
+    names = ("name", "version", "block_tokens", "capacity_tokens", "cache_events")
+    if not isinstance(engine, dict) or set(engine) != set(names):
+        raise ProtocolError("bad_field", "engine")
+    if engine["name"] not in ENGINE_NAMES or not isinstance(engine["version"], str):
+        raise ProtocolError("bad_field", "engine")
+    if engine["version"] == "" or not _is_int(engine["block_tokens"]) or engine["block_tokens"] < 1:
+        raise ProtocolError("bad_field", "engine")
+    if not _is_int(engine["capacity_tokens"]) or engine["capacity_tokens"] < 1:
+        raise ProtocolError("bad_field", "engine")
+    if not isinstance(engine["cache_events"], bool):
+        raise ProtocolError("bad_field", "engine")

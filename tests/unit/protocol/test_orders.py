@@ -31,11 +31,19 @@ def test_accepts_a_fresh_order_for_this_box() -> None:
     assert accepted["body"]["action"] == "drain"
 
 
-def test_refuses_an_order_older_than_60_seconds() -> None:
+def test_accepts_an_order_29_seconds_late() -> None:
+    guard = orders.OrderGuard(CONTROL_PUBLIC, BOX_SESSION)
+
+    accepted = guard.check(order(), now_ms=NOW_MS + orders.ORDER_TTL_MS + 29_000)
+
+    assert accepted["body"]["action"] == "drain"
+
+
+def test_refuses_an_order_31_seconds_late() -> None:
     guard = orders.OrderGuard(CONTROL_PUBLIC, BOX_SESSION)
 
     with pytest.raises(ProtocolError) as refused:
-        guard.check(order(), now_ms=NOW_MS + orders.ORDER_TTL_MS + 1)
+        guard.check(order(), now_ms=NOW_MS + orders.ORDER_TTL_MS + orders.CLOCK_SKEW_MS + 1)
 
     assert refused.value.code == "stale_order"
 
@@ -87,7 +95,7 @@ def test_accepts_every_action(action: str) -> None:
 
 def test_refuses_an_order_that_lives_longer_than_60_seconds() -> None:
     guard = orders.OrderGuard(CONTROL_PUBLIC, BOX_SESSION)
-    body = order()["body"] | {"expires_at": NOW_MS + orders.ORDER_TTL_MS + 1}
+    body = order()["body"] | {"expires_at": NOW_MS + orders.ORDER_TTL_MS + orders.CLOCK_SKEW_MS + 1}
     long_lived = signing.sign(CONTROL, {"v": 1, "type": "order", "seq": 1, "body": body})
 
     with pytest.raises(ProtocolError) as refused:

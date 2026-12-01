@@ -49,7 +49,8 @@ async def test_handshake_declared_and_heartbeats(plat: FakePlatform, make_box: M
     assert plat.refusals == [] and conn.rejected == []
 
     await plat.wait_for(lambda: len(conn.of("heartbeat")) >= 3, timeout=10)
-    assert conn.of("heartbeat")[0] == {"in_flight": 0}
+    beat = conn.of("heartbeat")[0]
+    assert beat["in_flight"] == 0 and beat["kv_cache_pct"] == 100
     health = [s["detail"] for s in conn.of("status") if "gpu_health" in s["detail"]]
     assert health and health[0]["gpu_health"] == [{"index": 0, "ecc_errors": 0}]
     first = conn.of("status")[0]
@@ -141,7 +142,7 @@ async def test_orders_that_fail_a_check_are_refused_and_do_nothing(
     ok = plat.order_body(conn, "drain", {"reason": "x", "deadline_s": 5})
     cases = {
         "wrong_recipient": plat.order_body(conn, "drain", {}, to=signing.to_text(bytes(32))),
-        "expired": plat.order_body(conn, "drain", {}, expires_at=now_ms() - 1),
+        "expired": plat.order_body(conn, "drain", {}, expires_at=now_ms() - 31_000),
         "too_far_ahead": plat.order_body(conn, "drain", {}, expires_at=now_ms() + 120_000),
         "bad_args": plat.order_body(conn, "drain", {"deadline_s": "soon"}),
         "unknown_action": plat.order_body(conn, "reboot", {}),
@@ -175,7 +176,7 @@ async def test_order_signed_by_line_key_is_dropped(
 
 
 async def test_expired_challenge_box_side_redials(plat: FakePlatform, make_box: MakeBox) -> None:
-    plat.challenges.ttl_ms = -5_000  # every challenge is already over
+    plat.challenges.ttl_ms = -31_000  # past the 30 s clock allowance
     make_box(plat)
     await plat.wait_for(lambda: len(plat.conns) >= 2)
     assert not any(c.admitted for c in plat.conns)

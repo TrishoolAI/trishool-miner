@@ -123,6 +123,64 @@ def test_each_message_is_signed_by_its_key(
     assert messages.signing_role(message_type, sender) == role
 
 
+def test_routing_fields_are_optional_and_checked_when_present() -> None:
+    assert messages.parse(messages.encode(envelope()), sender="box").body == {"in_flight": 0}
+    full = envelope(
+        body={
+            "in_flight": 1,
+            "kv_cache_pct": 100,
+            "queued": 2,
+            "gpu_errors": 0,
+            "gpu_slowdown_ms": 15,
+        }
+    )
+    assert messages.parse(messages.encode(full), sender="box").body["queued"] == 2
+    report = envelope(
+        type="cache_report",
+        body={"held": ["ab" * 16], "dropped": []},
+    )
+    assert messages.parse(messages.encode(report), sender="box").type == "cache_report"
+    engine = {
+        "name": "vllm",
+        "version": "0.34.0",
+        "block_tokens": 16,
+        "capacity_tokens": 1600,
+        "cache_events": True,
+    }
+    status = envelope(
+        type="status",
+        body={
+            "state": "active",
+            "step": "engine_ready",
+            "error_code": "",
+            "detail": {"engine": engine},
+        },
+    )
+    assert (
+        messages.parse(messages.encode(status), sender="box").body["detail"]["engine"]["name"]
+        == "vllm"
+    )
+    bad = [
+        envelope(body={"in_flight": 1, "kv_cache_pct": 101}),
+        envelope(body={"in_flight": 1, "kv_cache_pct": "100"}),
+        envelope(type="cache_report", body={"held": ["ZZ"], "dropped": []}),
+        envelope(type="cache_report", body={"held": ["ab" * 16] * 2001, "dropped": []}),
+        envelope(
+            type="status",
+            body={
+                "state": "active",
+                "step": "",
+                "error_code": "",
+                "detail": {"engine": {**engine, "name": "other"}},
+            },
+        ),
+    ]
+    for frame in bad:
+        with pytest.raises(ProtocolError) as refused:
+            messages.parse(messages.encode(frame), sender="box")
+        assert refused.value.code == "bad_field"
+
+
 def test_without_floats_keeps_whole_numbers_and_spells_out_the_rest() -> None:
     value = {"a": [1.0, 2.5, {"b": 3}], "c": True, "d": None}
 

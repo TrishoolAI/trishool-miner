@@ -127,6 +127,14 @@ ARGS: dict[str, type[Shape]] = {
 # ---- request.payload extension ---------------------------------------------------------------
 
 
+class PrefixEntry(Shape):
+    """One cache-map fingerprint. `fp` is a keyed hash, never text."""
+
+    fp: str = Field(pattern=r"^[0-9a-f]{32}$")
+    msg: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+
 class Extension(Shape):
     """The `trishool` key of a request payload: set by the platform, removed by the box
     before the payload reaches the engine."""
@@ -134,3 +142,4 @@ class Extension(Shape):
     tier: Literal["blue", "red"]
     client_nonce: str | None = None
     cache_salt: str = Field(min_length=1)
+    prefix: list[PrefixEntry] | None = Field(default=None, max_length=16)

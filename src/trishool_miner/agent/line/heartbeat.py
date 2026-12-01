@@ -1,14 +1,22 @@
-"""Heartbeat task: one `heartbeat {in_flight}` every `heartbeat_s` (set by `admitted`); every
-Nth beat also a `status` whose detail carries the GPU health."""
+"""Heartbeat task. One heartbeat every `heartbeat_s`, and sooner when cache use moves 10 points.
+
+An early heartbeat is still at most one a second. `kv_cache_pct` is 100 when the engine's
+metrics cannot be read. The other fields are sent only when a reading exists.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import urlparse
+
+import httpx
 
 from trishool_miner.agent.attest.gpu import gpu_health
+from trishool_miner.agent.engine.metrics import parse_metrics
 from trishool_miner.agent.interfaces import LineDownError, SendFn
 from trishool_miner.agent.logs import log_event
 
@@ -16,6 +24,25 @@ log = logging.getLogger("trishool_miner.agent.heartbeat")
 
 GpuHealthFn = Callable[[], Awaitable[list[dict[str, Any]]]]
 ReportFn = Callable[[dict[str, Any]], Awaitable[None]]
+MetricsFn = Callable[[], Awaitable[str | None]]
+POWER_OR_HEAT = frozenset(
+    {
+        "sw_power_cap",
+        "hw_slowdown",
+        "sw_thermal_slowdown",
+        "hw_thermal_slowdown",
+        "hw_power_brake_slowdown",
+    }
+)
+
+
+def due(elapsed_s: float, interval_s: float, previous: int | None, current: int | None) -> bool:
+    """True on the regular beat, or at least 1 s later when cache use has moved 10 points."""
+    if elapsed_s >= interval_s:
+        return True
+    if previous is None or current is None or elapsed_s < 1:
+        return False
+    return abs(current - previous) >= 10
 
 
 class HeartbeatSender:
@@ -27,6 +54,10 @@ class HeartbeatSender:
         gpu_every: int = 4,
         gpu_health_fn: GpuHealthFn | None = None,
         report: ReportFn | None = None,
+        metrics_fn: MetricsFn | None = None,
+        *,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
         self._send = send
         self._in_flight = in_flight
@@ -34,22 +65,118 @@ class HeartbeatSender:
         self.gpu_every = gpu_every
         self._gpu_health = gpu_health_fn or gpu_health
         self._report = report
+        self._metrics = metrics_fn
+        self._clock = clock or time.monotonic
+        self._sleep = sleep or asyncio.sleep
         self.beat = 0
-
-    async def beat_once(self) -> None:
-        self.beat += 1
-        await self._send("heartbeat", {"in_flight": self._in_flight()})
-        if self._report is not None and self.gpu_every > 0 and self.beat % self.gpu_every == 0:
-            try:
-                health = await self._gpu_health()
-            except Exception:
-                health = []
-            await self._report({"gpu_health": health})
+        self._last_total: int | None = None
+        self._last_gpu_at: float | None = None
+        self._pending_errors = 0
+        self._pending_slowdown: dict[int, int] = {}
+        self._saw_gpu = False
 
     async def run(self) -> None:
+        last_sent: float | None = None
+        last_pct: int | None = None
         try:
             while True:
-                await self.beat_once()
-                await asyncio.sleep(self.interval_s)
+                fields = await self._sample()
+                now = self._clock()
+                elapsed = self.interval_s if last_sent is None else now - last_sent
+                pct = fields.get("kv_cache_pct")
+                current = pct if isinstance(pct, int) else None
+                if due(elapsed, self.interval_s, last_pct, current):
+                    if self._saw_gpu:
+                        fields["gpu_errors"] = self._pending_errors
+                        fields["gpu_slowdown_ms"] = max(self._pending_slowdown.values(), default=0)
+                        self._pending_errors = 0
+                        self._pending_slowdown = {}
+                    await self._send("heartbeat", {"in_flight": self._in_flight(), **fields})
+                    last_sent = now
+                    last_pct = current
+                    self.beat += 1
+                    await self._gpu_status()
+                remaining = (
+                    1.0 if last_sent is None else self.interval_s - (self._clock() - last_sent)
+                )
+                await self._sleep(min(1.0, max(remaining, 0.0)) or 1.0)
         except LineDownError:
             log_event(log, "heartbeat_stopped")
+
+    async def _sample(self) -> dict[str, Any]:
+        text = None
+        if self._metrics is not None:
+            try:
+                text = await self._metrics()
+            except Exception:
+                text = None
+        parsed = parse_metrics(text) if text else None
+        fields: dict[str, Any] = {
+            "kv_cache_pct": 100 if parsed is None or parsed.cache_pct is None else parsed.cache_pct
+        }
+        if parsed is not None and parsed.queued is not None:
+            fields["queued"] = parsed.queued
+        await self._note_gpu()
+        return fields
+
+    async def _note_gpu(self) -> None:
+        try:
+            health = await self._gpu_health()
+        except Exception:
+            health = []
+        if not health:
+            return
+        now = self._clock()
+        self._saw_gpu = True
+        total = sum(
+            int(item.get("ecc_errors") or 0) + int(item.get("xid_errors") or 0) for item in health
+        )
+        if self._last_total is not None:
+            delta = total - self._last_total
+            self._pending_errors += total if delta < 0 else delta
+        self._last_total = total
+        if self._last_gpu_at is not None:
+            elapsed_ms = max(int((now - self._last_gpu_at) * 1000), 0)
+            for item in health:
+                if not POWER_OR_HEAT.intersection(item.get("throttle_reasons") or []):
+                    continue
+                index = item.get("index")
+                if isinstance(index, int) and not isinstance(index, bool):
+                    self._pending_slowdown[index] = (
+                        self._pending_slowdown.get(index, 0) + elapsed_ms
+                    )
+        self._last_gpu_at = now
+
+    async def _gpu_status(self) -> None:
+        if self._report is None or self.gpu_every <= 0 or self.beat % self.gpu_every != 0:
+            return
+        try:
+            health = await self._gpu_health()
+        except Exception:
+            health = []
+        await self._report({"gpu_health": health})
+
+
+class MetricReader:
+    """GET `/metrics`. A miss is remembered so a down engine is not polled every second."""
+
+    def __init__(self, base_url: str) -> None:
+        self._url = base_url.rstrip("/") + "/metrics"
+        self._host = urlparse(base_url).hostname or ""
+        self._down_until = 0.0
+
+    async def __call__(self) -> str | None:
+        now = time.monotonic()
+        if not self._host or now < self._down_until:
+            return None
+        try:
+            await asyncio.wait_for(asyncio.getaddrinfo(self._host, None), 0.2)
+            async with httpx.AsyncClient(timeout=0.2) as client:
+                response = await client.get(self._url)
+        except (TimeoutError, OSError, httpx.HTTPError):
+            self._down_until = time.monotonic() + 30
+            return None
+        if response.status_code != 200:
+            self._down_until = time.monotonic() + 30
+            return None
+        return response.text

@@ -16,7 +16,7 @@ from .errors import EngineError
 NOT_ALLOWED = "engine_setting_not_allowed"
 
 TIERS = ("blue", "red")
-AGENT_KEYS = frozenset({"ready_timeout_s", "allowed_tiers", "system_policy"})
+AGENT_KEYS = frozenset({"ready_timeout_s", "allowed_tiers", "system_policy", "cache_events"})
 ALLOWED_KEYS = engine_cmd.VLLM_KEYS | AGENT_KEYS
 
 
@@ -37,6 +37,7 @@ class EngineSettings:
     ready_timeout_s: int | None = None
     allowed_tiers: list[str] = field(default_factory=lambda: list(TIERS))
     system_policy: dict[str, str] = field(default_factory=dict)
+    cache_events: bool = False
 
 
 def parse_settings(
@@ -67,6 +68,12 @@ def parse_settings(
             raise _bad()
         tiers = list(dict.fromkeys(t))
 
+    cache_events = False
+    if "cache_events" in settings:
+        if not isinstance(settings["cache_events"], bool):
+            raise _bad()
+        cache_events = settings["cache_events"]
+
     policy: dict[str, str] = {}
     if "system_policy" in settings:
         p = settings["system_policy"]
@@ -78,12 +85,19 @@ def parse_settings(
         policy = dict(p)
 
     return EngineSettings(
-        engine_settings, engine_settings["served_model_name"], ready, tiers, policy
+        engine_settings,
+        engine_settings["served_model_name"],
+        ready,
+        tiers,
+        policy,
+        cache_events,
     )
 
 
 def build_argv(model_dir: Path, parsed: EngineSettings) -> list[str]:
     try:
-        return engine_cmd.build_argv(model_dir, parsed.engine_settings)
+        return engine_cmd.build_argv(
+            model_dir, parsed.engine_settings, cache_events=parsed.cache_events
+        )
     except engine_cmd.SettingsError:
         raise _bad() from None

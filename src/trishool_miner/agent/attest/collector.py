@@ -15,7 +15,7 @@ from trishool_miner.agent.attest import versioned
 from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.attest.gpu import Runner, gpu_inventory
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.protocol import binding
+from trishool_miner.protocol import binding, orders
 from trishool_miner.protocol.messages import without_floats
 from trishool_miner.protocol.objects import (
     CpuEvidence,
@@ -162,7 +162,7 @@ class EvidenceCollector:
 
     def check_nonce(self, nonce: str, expires_at: int) -> None:
         """Refuse a challenge that is expired, malformed or already answered; remember it."""
-        if expires_at < self._clock_ms():
+        if not orders.within_clock(expires_at, self._clock_ms()):
             raise AttestError("challenge_expired")
         if not nonce or len(nonce.encode()) > binding.MAX_NONCE_BYTES:
             raise AttestError("bad_challenge")
