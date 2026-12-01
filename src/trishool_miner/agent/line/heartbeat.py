@@ -170,7 +170,8 @@ class MetricReader:
         if not self._host or now < self._down_until:
             return None
         try:
-            await asyncio.wait_for(asyncio.getaddrinfo(self._host, None), 0.2)
+            loop = asyncio.get_running_loop()
+            await asyncio.wait_for(loop.getaddrinfo(self._host, None), 0.2)
             async with httpx.AsyncClient(timeout=0.2) as client:
                 response = await client.get(self._url)
         except (TimeoutError, OSError, httpx.HTTPError):
