@@ -100,10 +100,10 @@ class Recorder:
             await asyncio.sleep(self._interval)
             await self.flush()
 
-    async def _emit(self, final: bool) -> None:
-        data = bytes(self._buf)
+    async def _emit_n(self, n: int, final: bool) -> bool:
+        data = bytes(self._buf[:n])
+        del self._buf[:n]
         part = self._part
-        self._buf.clear()
         try:
             await self._send(
                 "ssh_recording",
@@ -117,13 +117,23 @@ class Recorder:
         except Exception:
             log.warning("recording upload failed session=%s part=%d", self.session_id, part)
             self._buf[:0] = data
-            return
+            return False
         self._part += 1
+        return True
+
+    async def _drain(self, final: bool) -> None:
+        """Send full chunks. A single large write must not go out as one part."""
+        limit = self._flush_bytes
+        while limit > 0 and len(self._buf) >= limit and not self._finished:
+            if not await self._emit_n(limit, False):
+                return
+        if final:
+            await self._emit_n(len(self._buf), True)
 
     async def flush(self) -> None:
         async with self._lock:
-            if self._buf and not self._finished:
-                await self._emit(False)
+            if not self._finished:
+                await self._drain(False)
 
     async def finish(self) -> None:
         """Send the final part (always, even if empty). Idempotent."""
@@ -140,5 +150,5 @@ class Recorder:
                 if tail:
                     self._event(kind, tail)
             self._write_header()
-            await self._emit(True)
+            await self._drain(True)
             self._finished = True
