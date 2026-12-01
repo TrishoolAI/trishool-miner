@@ -1,0 +1,57 @@
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+SendFn = Callable[
+    [str, dict[str, Any]], Awaitable[None]
+]  # (type, body) -> signed + sent on the line; raises LineDownError if not connected
+
+
+class LineDownError(Exception): ...
+
+
+@dataclass
+class ChatRequest:
+    """A customer request as the box runs it, taken from a `request` payload."""
+
+    request_id: str
+    params: dict[str, Any]
+    messages: list[dict[str, Any]]
+    tier: str
+    client_nonce: str | None = None
+
+
+@dataclass
+class ReceiptContext:
+    server_id: str
+    worker_id: str
+    attestation_id: str
+    box_release_id: str
+    patch_id: str | None
+    model_release_id: str
+    weights_manifest_hash: str
+
+
+class Engine(Protocol):
+    model_release_id: str | None
+
+    async def start(
+        self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
+    ) -> None: ...
+    async def restart(self, reason: str) -> None: ...
+    async def wait_ready(self, timeout_s: float) -> None: ...  # raises EngineError on timeout/crash
+    async def is_ready(self) -> bool: ...
+    async def served_model(self) -> str | None: ...
+
+
+class Server(Protocol):  # request serving + receipts
+    in_flight: int
+    accepting: bool
+
+    async def handle(self, req: ChatRequest, send: SendFn) -> None: ...  # chunk, then done/failed
+    def cancel(self, request_id: str) -> None: ...  # stop one answer; nothing more is sent for it
+    async def drain(self, deadline_s: float) -> None: ...  # stop accepting, wait, then interrupt
+    def resume(self) -> None: ...  # accept again (after drain is lifted)

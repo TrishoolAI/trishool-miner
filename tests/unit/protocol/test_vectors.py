@@ -6,8 +6,11 @@ import json
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from trishool_miner.protocol import messages, signing
+from trishool_miner.agent.weights import keywrap, manifest
+from trishool_miner.protocol import binding, messages, objects, receipt, signing
 from trishool_miner.protocol.errors import ProtocolError
 
 VECTORS = json.loads((Path(__file__).parents[2] / "vectors" / "box_protocol_v1.json").read_text())
@@ -53,3 +56,141 @@ def test_every_invalid_frame_is_refused_with_its_code(vector: dict) -> None:
         signing.verify(VECTORS["public_keys"][vector["signed_by"]], parsed.raw)
 
     assert refused.value.code == vector["code"]
+
+
+# SHA-256 of the canonical JSON of the cases the backend tested the draft against.
+DRAFT_DIGESTS = {
+    "valid": (13, "573567ea89ac5d1c6231d2c9ed65d7adcbf54929da961c2fd9d0581d54b38c37"),
+    "invalid": (9, "2da257f2499560d973c70d469bce1aa50057113a4c0cf04f6b401f4dfd48d56c"),
+}
+DRAFT_PUBLIC_KEYS_DIGEST = "4c5480bec0e0c76c4646a20c66b29f9cc3e1e7427abd6300f98976bd08835912"
+
+
+@pytest.mark.parametrize("kind", ["valid", "invalid"])
+def test_the_original_draft_cases_are_still_first_in_the_file_and_unchanged(kind: str) -> None:
+    count, digest = DRAFT_DIGESTS[kind]
+
+    original = VECTORS[kind][:count]
+
+    assert hashlib.sha256(messages.canonical_json(original)).hexdigest() == digest
+
+
+def test_the_draft_test_keys_are_unchanged() -> None:
+    digest = hashlib.sha256(messages.canonical_json(VECTORS["public_keys"])).hexdigest()
+
+    assert digest == DRAFT_PUBLIC_KEYS_DIGEST
+
+
+@pytest.mark.parametrize("case", VECTORS["report_data"], ids=lambda case: case["name"])
+def test_report_data_binding_matches_the_vector(case: dict) -> None:
+    digest = binding.report_data(
+        case["nonce"], signing.from_text(case["session_key"]), case["model_release_id"]
+    )
+
+    assert digest.hex() == case["report_data"]
+    assert binding.tdx_report_data(digest).hex() == case["tdx_report_data"]
+    assert binding.gpu_nonce_hex(digest) == case["gpu_nonce"]
+
+
+def test_receipt_vector_is_signed_and_verifies() -> None:
+    case = VECTORS["receipt"]
+    unsigned = {key: value for key, value in case["receipt"].items() if key != "sig"}
+    session_key = signing.from_text(VECTORS["public_keys"][case["signed_by"]])
+
+    assert messages.canonical_json(unsigned).decode() == case["canonical"]
+    assert (receipt.SIG_PREFIX + messages.canonical_json(unsigned)).hex() == case[
+        "signing_input_hex"
+    ]
+    assert receipt.verify_receipt(case["receipt"], session_key).ok
+
+
+def test_the_box_builds_the_receipt_vector_byte_for_byte() -> None:
+    case = VECTORS["receipt"]["receipt"]
+
+    built = receipt.build_receipt(
+        request_id=case["request_id"],
+        client_nonce=case["client_nonce"],
+        server_id=case["server_id"],
+        worker_id=case["worker_id"],
+        attestation_id=case["attestation_id"],
+        box_release_id=case["box_release_id"],
+        patch_id=case["patch_id"],
+        model_release_id=case["model_release_id"],
+        weights_manifest_hash=case["weights_manifest_hash"],
+        tokens=case["tokens"],
+        times=case["times"],
+        outcome=case["outcome"],
+        finish_reason=case["finish_reason"],
+        toploc_commitment=case["toploc_commitment"],
+        private_key=vector_key(VECTORS["receipt"]["signed_by"]),
+        receipt_id=case["receipt_id"],
+    )
+
+    assert built == case
+
+
+def test_manifest_vector_signature_verifies_over_its_signing_input() -> None:
+    case = VECTORS["manifest"]
+    control = signing.load_public_key(VECTORS["public_keys"][case["signed_by"]])
+
+    manifest.verify_manifest(case["manifest"], case["manifest_sig"], control)
+
+    signing_input = manifest.SIG_PREFIX + messages.canonical_json(case["manifest"])
+    assert signing_input.hex() == case["signing_input_hex"]
+
+
+def test_weights_key_vector_unwraps_to_the_data_key() -> None:
+    case = VECTORS["weights_key"]
+    kex = X25519PrivateKey.from_private_bytes(
+        hashlib.sha256(case["kex_private_key_seed_text"].encode()).digest()
+    )
+    kex_public = kex.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    wrapped = case["body"]
+
+    data_key = keywrap.unwrap_key(
+        wrapped,
+        lambda peer: kex.exchange(X25519PublicKey.from_public_bytes(peer)),
+        kex_public,
+        case["model_release_id"],
+    )
+
+    assert signing.to_text(kex_public) == case["kex_public_key"]
+    assert data_key.hex() == case["data_key_hex"]
+
+
+ORDER_VECTORS = [
+    vector for vector in VECTORS["valid"] if json.loads(vector["frame"])["type"] == "order"
+]
+
+
+@pytest.mark.parametrize("vector", ORDER_VECTORS, ids=lambda vector: vector["name"])
+def test_order_vectors_carry_args_of_their_action(vector: dict) -> None:
+    body = json.loads(vector["frame"])["body"]
+
+    args = objects.ARGS[body["action"]].model_validate(body["args"])
+
+    assert args.model_dump(mode="json", exclude_unset=True) == body["args"]
+
+
+def test_every_order_action_has_a_vector() -> None:
+    actions = {json.loads(vector["frame"])["body"]["action"] for vector in ORDER_VECTORS}
+
+    assert actions == set(objects.ARGS)
+
+
+@pytest.mark.parametrize(
+    "vector",
+    [vector for vector in VECTORS["valid"] if vector["name"] in {"hello_with_declared"}],
+    ids=lambda vector: vector["name"],
+)
+def test_declared_vector_has_the_documented_shape(vector: dict) -> None:
+    declared = json.loads(vector["frame"])["body"]["declared"]
+
+    assert objects.Declared.model_validate(declared).model_dump(mode="json") == declared
+
+
+@pytest.mark.parametrize("name", ["evidence_bound", "evidence_load_model"])
+def test_evidence_vectors_have_the_documented_shape(name: str) -> None:
+    evidence = json.loads(VALID[name]["frame"])["body"]["evidence"]
+
+    assert objects.EvidenceObject.model_validate(evidence).model_dump(mode="json") == evidence

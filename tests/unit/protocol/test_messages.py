@@ -30,12 +30,14 @@ def test_parses_a_known_message() -> None:
         (messages.encode(envelope(v=2)), "bad_version"),
         (messages.encode(envelope(type="shell")), "unknown_type"),
         (messages.encode(envelope(type="challenge")), "wrong_direction"),
+        (messages.encode(envelope(type="weights_key")), "wrong_direction"),
         (messages.encode(envelope(seq=0)), "bad_field"),
         (messages.encode(envelope(seq="3")), "bad_field"),
         (messages.encode(envelope(body={})), "bad_field"),
         (messages.encode(envelope(body={"in_flight": 0, "extra": 1})), "bad_field"),
         (messages.encode(envelope(body={"in_flight": True})), "bad_field"),
         (messages.encode(envelope(body={"in_flight": 0.5})), "bad_field"),
+        (messages.encode(envelope(body={"in_flight": -1})), "bad_field"),
         (messages.encode(envelope(sig=None)), "bad_field"),
         (messages.encode(envelope(extra=1)), "bad_field"),
     ],
@@ -45,6 +47,15 @@ def test_refuses_malformed_messages(raw: bytes, code: str) -> None:
         messages.parse(raw, sender="box")
 
     assert refused.value.code == code
+
+
+def test_refuses_a_float_hidden_inside_an_object() -> None:
+    frame = envelope(type="evidence", body={"nonce": "n", "evidence": {"gpus": [{"temp": 0.5}]}})
+
+    with pytest.raises(ProtocolError) as refused:
+        messages.parse(messages.encode(frame), sender="box")
+
+    assert refused.value.code == "bad_field"
 
 
 def test_refuses_a_frame_over_the_size_limit() -> None:
@@ -63,5 +74,56 @@ def test_canonical_bytes_ignore_key_order_and_the_signature() -> None:
     assert messages.canonical(first) == messages.canonical(second) == b'{"a":{"x":1,"y":2},"b":1}'
 
 
+def test_canonical_json_keeps_text_unescaped_and_refuses_nan() -> None:
+    assert messages.canonical_json({"k": "héllo ✓"}) == '{"k":"héllo ✓"}'.encode()
+    with pytest.raises(ValueError):
+        messages.canonical_json({"k": float("nan")})
+
+
 def test_every_message_has_a_direction() -> None:
-    assert {spec.sender for spec in messages.MESSAGES.values()} == {"box", "platform"}
+    assert {spec.sender for spec in messages.MESSAGES.values()} == {"box", "platform", "both"}
+
+
+@pytest.mark.parametrize("sender", ["box", "platform"])
+@pytest.mark.parametrize(
+    ("message_type", "body"),
+    [
+        ("ssh_data", {"session_id": "s", "data": "AA"}),
+        ("ssh_close", {"session_id": "s", "reason": "done"}),
+    ],
+)
+def test_ssh_data_and_close_travel_both_ways(
+    message_type: str, body: dict, sender: messages.Sender
+) -> None:
+    frame = envelope(type=message_type, body=body)
+
+    assert messages.parse(messages.encode(frame), sender=sender).type == message_type
+
+
+@pytest.mark.parametrize(
+    ("message_type", "sender", "role"),
+    [
+        ("hello", "box", "session"),
+        ("ssh_data", "box", "session"),
+        ("challenge", "platform", "control"),
+        ("admitted", "platform", "control"),
+        ("refused", "platform", "control"),
+        ("order", "platform", "control"),
+        ("weights_key", "platform", "control"),
+        ("request", "platform", "line"),
+        ("cancel", "platform", "line"),
+        ("ssh_open", "platform", "line"),
+        ("ssh_data", "platform", "line"),
+        ("ssh_close", "platform", "line"),
+    ],
+)
+def test_each_message_is_signed_by_its_key(
+    message_type: str, sender: messages.Sender, role: str
+) -> None:
+    assert messages.signing_role(message_type, sender) == role
+
+
+def test_without_floats_keeps_whole_numbers_and_spells_out_the_rest() -> None:
+    value = {"a": [1.0, 2.5, {"b": 3}], "c": True, "d": None}
+
+    assert messages.without_floats(value) == {"a": [1, "2.5", {"b": 3}], "c": True, "d": None}

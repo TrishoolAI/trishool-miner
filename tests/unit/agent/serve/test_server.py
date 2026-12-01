@@ -1,0 +1,330 @@
+from __future__ import annotations
+
+import asyncio
+import copy
+import logging
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+
+from trishool_miner.protocol.receipt import verify_receipt
+
+from .conftest import ROLE, Engine, Rig, Sink, delta, finish, make_req, sse, usage
+
+RigFactory = Callable[..., Rig]
+
+GOOD = [*sse(ROLE, delta("Hel"), delta("lo"), finish("stop"), usage())]
+
+
+async def test_completed_receipt_verifies(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD))
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    assert sink.types[-1] == "done" and set(sink.types[:-1]) == {"chunk"}
+    assert [c["index"] for c in sink.of("chunk")] == list(range(len(sink.of("chunk"))))
+    assert [e["choices"][0]["delta"].get("content") for e in sink.events[1:3]] == ["Hel", "lo"]
+    assert len(sink.events) == 5
+    done = sink.of("done")[0]
+    rc = done["receipt"]
+    assert verify_receipt(rc, r.keys.session_pubkey).ok
+    assert rc["outcome"] == "completed" and rc["finish_reason"] == "stop"
+    assert rc["tokens"] == {"input": 7, "cached_input": 3, "output": 2}
+    assert rc["request_id"] == "r1" and rc["client_nonce"] == "nonce-1"
+    assert rc["server_id"] == "srv-1" and rc["model_release_id"] == "rel-1"
+    t = rc["times"]
+    assert t["received_at"] < t["first_token_at"] < t["finished_at"]
+    assert set(done) == {"request_id", "receipt"}
+    assert r.server.in_flight == 0
+    body = r.engine.seen[0]
+    assert body["stream"] is True and body["stream_options"] == {"include_usage": True}
+    assert body["model"] == "served-m" and body["n"] == 1
+
+
+async def test_tool_calls_finish(rig: RigFactory) -> None:
+    tool = {
+        "choices": [
+            {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c"}]}, "finish_reason": None}
+        ]
+    }
+    r = rig(Engine(parts=sse(ROLE, tool, finish("tool_calls"), usage(5, 4, 0))))
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    rc = sink.of("done")[0]["receipt"]
+    assert verify_receipt(rc, r.keys.session_pubkey).ok
+    assert rc["finish_reason"] == "tool_calls" and rc["times"]["first_token_at"] is not None
+
+
+async def test_param_filtering_and_model_lookup(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD), settings={})
+    req = make_req(
+        params={
+            "temperature": 0.5,
+            "max_tokens": 9,
+            "user": "bob",
+            "n": 4,
+            "model": "evil",
+            "stream": False,
+            "guided_json": {},
+            "logit_bias": {"1": 5},
+        }
+    )
+    await r.server.handle(req, Sink())
+    body = r.engine.seen[0]
+    assert body["model"] == "served-m"  # from /v1/models
+    assert body["temperature"] == 0.5 and body["max_tokens"] == 9 and body["n"] == 1
+    for k in ("user", "guided_json", "logit_bias"):
+        assert k not in body
+    assert body["stream"] is True
+
+
+async def test_policy_refused_no_engine_call(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD), settings={"allowed_tiers": ["blue"], "served_model_name": "m"})
+    sink = Sink()
+    await r.server.handle(make_req(tier="red"), sink)
+    assert sink.msgs == [("failed", {"request_id": "r1", "code": "policy_refused"})]
+    assert r.engine.seen == [] and r.engine.models_calls == 0
+
+
+async def test_system_policy_prepended(rig: RigFactory) -> None:
+    r = rig(
+        Engine(parts=GOOD),
+        settings={"served_model_name": "m", "system_policy": {"blue": "POLICY-BLUE"}},
+    )
+    msgs = [{"role": "system", "content": "caller sys"}, {"role": "user", "content": "q"}]
+    await r.server.handle(make_req(messages=msgs), Sink())
+    sent = r.engine.seen[0]["messages"]
+    assert sent[0] == {"role": "system", "content": "POLICY-BLUE"}
+    assert sent[1:] == msgs
+    await r.server.handle(make_req("r2", tier="red", messages=msgs), Sink())
+    assert r.engine.seen[1]["messages"] == msgs  # no policy for red
+
+
+async def test_stream_broken_mid_answer_is_interrupted(rig: RigFactory) -> None:
+    parts = [*sse(ROLE, delta("a"), delta("b"), done=False), httpx.ReadError("boom")]
+    r = rig(Engine(parts=parts))
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    rc = sink.of("done")[0]["receipt"]
+    assert verify_receipt(rc, r.keys.session_pubkey).ok
+    assert rc["outcome"] == "interrupted" and rc["finish_reason"] is None
+    assert rc["tokens"]["output"] == 2  # delta count approximation
+    assert rc["times"]["first_token_at"] is not None
+    assert sink.of("failed") == []
+
+
+async def test_stream_ends_without_finish_is_interrupted(rig: RigFactory) -> None:
+    r = rig(Engine(parts=sse(ROLE, delta("a"), done=False)))
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    assert sink.of("done")[0]["receipt"]["outcome"] == "interrupted"
+
+
+async def test_abort_finish_reason_is_interrupted(rig: RigFactory) -> None:
+    r = rig(Engine(parts=sse(ROLE, delta("a"), finish("abort"), usage(3, 1, 0))))
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    rc = sink.of("done")[0]["receipt"]
+    assert rc["outcome"] == "interrupted" and rc["tokens"]["output"] == 1
+
+
+async def test_first_token_timeout(rig: RigFactory) -> None:
+    eng = Engine(parts=[*sse(ROLE, done=False), 10.0])
+    r = rig(eng, first_token_timeout_s=0.2)
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    rc = sink.of("done")[0]["receipt"]
+    assert verify_receipt(rc, r.keys.session_pubkey).ok
+    assert rc["outcome"] == "interrupted" and rc["tokens"]["output"] == 0
+    assert rc["times"]["first_token_at"] is None
+    assert eng.closed == 1
+
+
+async def test_request_timeout(rig: RigFactory) -> None:
+    eng = Engine(parts=[*sse(ROLE, delta("a"), done=False), 10.0])
+    r = rig(eng, request_timeout_s=0.3)
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    rc = sink.of("done")[0]["receipt"]
+    assert rc["outcome"] == "interrupted" and rc["times"]["first_token_at"] is not None
+    assert eng.closed == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ('{"message": "This model\'s maximum context length is 10 tokens"}', "context_too_long"),
+        ('{"message": "bad param"}', "engine_error"),
+    ],
+)
+async def test_4xx_error_no_receipt(rig: RigFactory, body: str, code: str) -> None:
+    r = rig(Engine(status=400, error_body=body))
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    assert sink.msgs == [("failed", {"request_id": "r1", "code": code})]
+
+
+async def test_engine_unavailable_no_receipt(rig: RigFactory) -> None:
+    for eng in (Engine(connect_error=True), Engine(status=503)):
+        r = rig(eng)
+        sink = Sink()
+        await r.server.handle(make_req(), sink)
+        assert sink.msgs == [("failed", {"request_id": "r1", "code": "engine_error"})]
+
+
+async def test_not_admitted(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD), ctx=None)
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    assert sink.of("failed")[0]["code"] == "overloaded" and r.engine.seen == []
+
+
+async def test_line_down_mid_stream_stops_and_sends_no_receipt(rig: RigFactory) -> None:
+    eng = Engine(parts=[*sse(ROLE, delta("a"), done=False), 5.0, *sse(delta("b"))])
+    r = rig(eng)
+    sink = Sink(fail_on_chunk=1)
+    await asyncio.wait_for(r.server.handle(make_req(), sink), 3)
+    assert "done" not in sink.types and "failed" not in sink.types
+    assert eng.closed == 1  # engine stream closed -> GPU freed
+    assert r.server.in_flight == 0
+
+
+async def test_drain_lets_in_flight_finish(rig: RigFactory) -> None:
+    eng = Engine(
+        parts=[*sse(ROLE, delta("a"), done=False), 0.3, *sse(delta("b"), finish(), usage())]
+    )
+    r = rig(eng)
+    sink = Sink()
+    task = asyncio.create_task(r.server.handle(make_req(), sink))
+    await asyncio.sleep(0.1)
+    assert r.server.in_flight == 1
+    await r.server.drain(5)
+    await task
+    assert not r.server.accepting
+    assert sink.of("done")[0]["receipt"]["outcome"] == "completed"
+    # new requests are refused while draining, then accepted after resume
+    s2 = Sink()
+    await r.server.handle(make_req("r2"), s2)
+    assert s2.msgs == [("failed", {"request_id": "r2", "code": "overloaded"})]
+    r.server.resume()
+    assert r.server.accepting
+
+
+async def test_drain_past_deadline_interrupts(rig: RigFactory) -> None:
+    eng = Engine(parts=[*sse(ROLE, delta("a"), done=False), 30.0])
+    r = rig(eng)
+    sink = Sink()
+    task = asyncio.create_task(r.server.handle(make_req(), sink))
+    await asyncio.sleep(0.1)
+    await r.server.drain(0.2)
+    await asyncio.wait_for(task, 3)
+    rc = sink.of("done")[0]["receipt"]
+    assert verify_receipt(rc, r.keys.session_pubkey).ok
+    assert rc["outcome"] == "interrupted" and rc["tokens"]["output"] == 1
+    assert eng.closed == 1 and r.server.in_flight == 0
+
+
+async def test_altered_receipt_fails_signature(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD))
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    rc: dict[str, Any] = copy.deepcopy(sink.of("done")[0]["receipt"])
+    rc["tokens"]["output"] += 100
+    res = verify_receipt(rc, r.keys.session_pubkey)
+    assert not res.ok and res.failed_step == "signature"
+
+
+async def test_privacy_markers_never_logged(
+    rig: RigFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    logging.getLogger().setLevel(logging.DEBUG)
+    answer = [*sse(ROLE, delta("MARKER-ANSWER-Z9"), finish(), usage())]
+    ok = rig(Engine(parts=answer))
+    broken = rig(Engine(parts=[*sse(delta("MARKER-ANSWER-Z9"), done=False), httpx.ReadError("x")]))
+    bad = rig(Engine(status=400, error_body='{"message": "MARKER-PROMPT-Q7 too long"}'))
+    sinks: list[Sink] = []
+    for i, rr in enumerate((ok, broken, bad)):
+        sink = Sink()
+        sinks.append(sink)
+        req = make_req(f"p{i}", messages=[{"role": "user", "content": "MARKER-PROMPT-Q7"}])
+        await rr.server.handle(req, sink)
+        assert "MARKER-PROMPT-Q7" not in repr(sink.of("failed")) + repr(sink.of("done"))
+    text = "\n".join(
+        rec.getMessage() + repr(getattr(rec, "trishool_fields", "")) for rec in caplog.records
+    )
+    assert "MARKER-PROMPT-Q7" not in text and "MARKER-ANSWER-Z9" not in text
+    assert "request_done" in text
+    assert "MARKER-ANSWER-Z9" in repr(sinks[0].of("chunk"))  # only inside chunk messages
+
+
+async def test_forwards_whole_events_and_never_the_engine_done_marker(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD))
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    data = "".join(chunk["data"] for chunk in sink.of("chunk"))
+    assert data.startswith("data: {") and data.endswith("}\n\n")
+    assert "[DONE]" not in data
+    assert data.count("\n\n") == 5
+    assert all(
+        chunk["data"].startswith("data: ") and chunk["data"].endswith("\n\n")
+        for chunk in sink.of("chunk")
+    )
+
+
+async def test_first_event_goes_at_once_and_the_rest_bundles(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD), chunk_interval_s=60.0)
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    assert sink.types == ["chunk", "chunk", "done"]
+    assert sink.of("chunk")[0]["data"].count("\n\n") == 1
+    assert sink.of("chunk")[1]["data"].count("\n\n") == 4  # the rest, in one last chunk
+    assert [c["index"] for c in sink.of("chunk")] == [0, 1]
+
+
+async def test_first_event_is_not_held_back_by_a_slow_engine(rig: RigFactory) -> None:
+    eng = Engine(parts=[*sse(ROLE, done=False), 30.0])
+    r = rig(eng, chunk_interval_s=60.0)
+    sink = Sink()
+    task = asyncio.create_task(r.server.handle(make_req(), sink))
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if sink.types:
+            break
+    assert sink.types == ["chunk"]
+    task.cancel()
+
+
+async def test_cancel_stops_the_answer_and_sends_nothing_more(rig: RigFactory) -> None:
+    eng = Engine(parts=[*sse(ROLE, delta("a"), done=False), 30.0])
+    r = rig(eng, chunk_interval_s=60.0)
+    sink = Sink()
+    task = asyncio.create_task(r.server.handle(make_req(), sink))
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if sink.types:
+            break
+    r.server.cancel("r1")
+    await asyncio.wait_for(task, 3)
+    assert sink.types == ["chunk"]  # what was already sent; no done, no failed
+    assert eng.closed == 1 and r.server.in_flight == 0
+
+
+async def test_cancel_of_an_unknown_request_is_ignored(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD))
+    r.server.cancel("nobody")
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    assert sink.types[-1] == "done"
+
+
+async def test_refuses_beyond_the_declared_in_flight_limit(rig: RigFactory) -> None:
+    eng = Engine(parts=[*sse(ROLE, done=False), 30.0])
+    r = rig(eng, max_in_flight=1)
+    first = asyncio.create_task(r.server.handle(make_req("r1"), Sink()))
+    await asyncio.sleep(0.05)
+    sink = Sink()
+    await r.server.handle(make_req("r2"), sink)
+    assert sink.msgs == [("failed", {"request_id": "r2", "code": "overloaded"})]
+    first.cancel()

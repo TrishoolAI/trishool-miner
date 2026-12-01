@@ -76,3 +76,21 @@ def test_refuses_an_unknown_action() -> None:
         guard.check(order("shell"), now_ms=NOW_MS)
 
     assert refused.value.code == "bad_field"
+
+
+@pytest.mark.parametrize("action", ["drain", "restart_engine", "recheck", "load_model"])
+def test_accepts_every_action(action: str) -> None:
+    guard = orders.OrderGuard(CONTROL_PUBLIC, BOX_SESSION)
+
+    assert guard.check(order(action), now_ms=NOW_MS)["body"]["action"] == action
+
+
+def test_refuses_an_order_that_lives_longer_than_60_seconds() -> None:
+    guard = orders.OrderGuard(CONTROL_PUBLIC, BOX_SESSION)
+    body = order()["body"] | {"expires_at": NOW_MS + orders.ORDER_TTL_MS + 1}
+    long_lived = signing.sign(CONTROL, {"v": 1, "type": "order", "seq": 1, "body": body})
+
+    with pytest.raises(ProtocolError) as refused:
+        guard.check(long_lived, now_ms=NOW_MS)
+
+    assert refused.value.code == "stale_order"

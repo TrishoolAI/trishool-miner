@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+# mypy: ignore-errors
+"""Fake `vllm serve <model_dir> --port N ...` for supervisor and end-to-end tests. STDLIB ONLY.
+
+Env knobs: FAKE_VLLM_PORT (overrides --port), FAKE_VLLM_PRINT_SECRET=1 (print marker lines to
+stdout/stderr, for console-leak tests), FAKE_VLLM_ANSWER (text, default 'hello from fake vllm'),
+FAKE_VLLM_DELAY_FILE (file holding seconds to sleep before every streamed token; re-read each
+token, so a test can switch to slow mode mid-run). `<model_dir>/mode`: ok | crash | crash_once.
+It never prints prompts or answers.
+"""
+
+import json
+import os
+import pathlib
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+args = sys.argv[1:]
+model_dir = args[1]
+port = int(os.environ.get("FAKE_VLLM_PORT") or args[args.index("--port") + 1])
+served = args[args.index("--served-model-name") + 1] if "--served-model-name" in args else "m"
+runs = os.path.join(os.path.dirname(model_dir), "runs.txt")
+n = len(pathlib.Path(runs).read_text().split()) if os.path.exists(runs) else 0
+with pathlib.Path(runs).open("a") as f:
+    f.write(str(os.getpid()) + "\n")
+mode_file = pathlib.Path(model_dir, "mode")
+mode = mode_file.read_text().strip() if mode_file.exists() else "ok"
+if os.environ.get("FAKE_VLLM_PRINT_SECRET"):
+    print("SECRET-PROMPT", flush=True)
+    print("SECRET-PROMPT-ERR", file=sys.stderr, flush=True)
+if mode == "crash" or (mode == "crash_once" and n == 0):
+    sys.exit(3)
+
+ANSWER = os.environ.get("FAKE_VLLM_ANSWER", "hello from fake vllm")
+DELAY_FILE = os.environ.get("FAKE_VLLM_DELAY_FILE", "")
+
+
+def delay() -> float:
+    try:
+        return float(pathlib.Path(DELAY_FILE).read_text().strip()) if DELAY_FILE else 0.0
+    except (OSError, ValueError):
+        return 0.0
+
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"data": [{"id": served}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        prompt_tokens = sum(len(str(m.get("content", "")).split()) for m in req.get("messages", []))
+        words = ANSWER.split()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def chunk(delta, finish=None, usage=None):
+            obj = {
+                "id": "cmpl-fake",
+                "object": "chat.completion.chunk",
+                "model": served,
+                "choices": [] if usage else [{"index": 0, "delta": delta, "finish_reason": finish}],
+            }
+            if usage:
+                obj["usage"] = usage
+            self.wfile.write(b"data: " + json.dumps(obj).encode() + b"\n\n")
+            self.wfile.flush()
+
+        try:
+            chunk({"role": "assistant"})
+            for i, w in enumerate(words):
+                time.sleep(delay())
+                chunk({"content": w + (" " if i < len(words) - 1 else "")})
+            chunk({}, "stop")
+            chunk(
+                None,
+                usage={
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": len(words),
+                    "total_tokens": prompt_tokens + len(words),
+                    "prompt_tokens_details": {"cached_tokens": 0},
+                },
+            )
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def log_message(self, *a):
+        pass
+
+
+ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()

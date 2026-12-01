@@ -1,0 +1,318 @@
+"""In-process fake platform for line tests: the platform half of docs/box_protocol_v1.md,
+small enough to read, with hooks to send forged or out-of-order frames."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from http import HTTPStatus
+from typing import Any
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from websockets.asyncio.server import Server, ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
+
+from devplatform.admission import (
+    ChallengeStore,
+    IssuedChallenge,
+    Verdict,
+    check_challenge,
+    verify_evidence,
+)
+from trishool_miner.agent.weights import wrap_key
+from trishool_miner.protocol import messages, orders, signing
+from trishool_miner.protocol.errors import ProtocolError
+from trishool_miner.protocol.objects import EvidenceObject
+
+
+def now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+@dataclass
+class PlatConn:
+    ws: ServerConnection
+    hello: dict[str, Any]
+    session_pubkey: bytes
+    line_key: Ed25519PrivateKey = field(  # gitleaks:allow
+        default_factory=Ed25519PrivateKey.generate
+    )
+    out_seq: int = 0
+    in_seq: int = 0
+    received: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    seqs: list[int] = field(default_factory=list)  # `seq` of every frame accepted from the box
+    rejected: list[str] = field(default_factory=list)
+    admitted: bool = False
+
+    @property
+    def session_key(self) -> str:
+        return signing.to_text(self.session_pubkey)
+
+    @property
+    def declared(self) -> dict[str, Any]:
+        return self.hello["declared"]
+
+    def of(self, mtype: str) -> list[dict[str, Any]]:
+        return [b for t, b in self.received if t == mtype]
+
+
+class FakePlatform:
+    def __init__(
+        self,
+        control_key: Ed25519PrivateKey | None = None,  # gitleaks:allow
+        *,
+        server_id: str = "srv-1",
+        heartbeat_s: int = 1,
+        challenge_ttl_ms: int = 60_000,
+    ) -> None:
+        self.control_key = control_key or Ed25519PrivateKey.generate()
+        self.server_id = server_id
+        self.heartbeat_s = heartbeat_s
+        self.challenges = ChallengeStore(challenge_ttl_ms)
+        self.conns: list[PlatConn] = []
+        self.refusals: list[str] = []
+        self.hello_rejects: list[str] = []
+        self.sessions: set[bytes] = set()  # sessions that proved themselves once
+        self.weights_keys: dict[str, bytes] = {}  # release id -> data key
+        self.verdicts: list[Verdict] = []
+        self.auto_admit = True
+        self.refuse_with: str | None = None  # refuse every admission with this code
+        self.close_code: int | None = None  # close every line with this code after `hello`
+        self.throttle_s: int | None = None  # answer every dial with 429 and this Retry-After
+        self.attempts: list[float] = []  # monotonic time of every dial
+        self._server: Server | None = None
+        self.port = 0
+
+    # ---- lifecycle --------------------------------------------------------------------------
+
+    @property
+    def control_pubkey(self) -> str:
+        return signing.public_key_text(self.control_key)
+
+    @property
+    def url(self) -> str:
+        return f"ws://127.0.0.1:{self.port}/v1/box/connect"
+
+    async def start(self) -> FakePlatform:
+        self._server = await serve(
+            self._handle, "127.0.0.1", self.port, process_request=self._process_request
+        )
+        self.port = self._server.sockets[0].getsockname()[1]
+        return self
+
+    async def _process_request(self, conn: ServerConnection, request: Any) -> Any:
+        self.attempts.append(time.monotonic())
+        if self.throttle_s is None:
+            return None
+        response = conn.respond(HTTPStatus.TOO_MANY_REQUESTS, "slow down\n")
+        response.headers["Retry-After"] = str(self.throttle_s)
+        return response
+
+    async def stop(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            for c in list(self.conns):
+                with contextlib.suppress(Exception):
+                    await c.ws.close()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._server.wait_closed(), 5)
+            self._server = None
+
+    async def __aenter__(self) -> FakePlatform:
+        return await self.start()
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.stop()
+
+    async def drop_connections(self) -> None:
+        for c in list(self.conns):
+            with contextlib.suppress(Exception):
+                await c.ws.close()
+
+    # ---- queries ----------------------------------------------------------------------------
+
+    @property
+    def current(self) -> PlatConn:
+        return self.conns[-1]
+
+    async def wait_for(self, pred: Callable[[], bool], timeout: float = 10.0) -> None:  # noqa: ASYNC109
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if pred():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("timeout waiting for condition")
+
+    async def wait_admitted(self, n: int = 1, timeout: float = 10.0) -> PlatConn:  # noqa: ASYNC109
+        await self.wait_for(lambda: sum(c.admitted for c in self.conns) >= n, timeout)
+        return [c for c in self.conns if c.admitted][n - 1]
+
+    # ---- sending ----------------------------------------------------------------------------
+
+    def make_env(
+        self,
+        conn: PlatConn,
+        mtype: str,
+        body: dict[str, Any],
+        *,
+        seq: int | None = None,
+        key: Ed25519PrivateKey | None = None,  # gitleaks:allow
+        sign: bool = True,
+    ) -> dict[str, Any]:
+        """A frame signed as the spec says (control key, else the line key) unless overridden."""
+        if seq is None:
+            conn.out_seq += 1
+            seq = conn.out_seq
+        if key is None:
+            control = messages.signing_role(mtype, "platform") == "control"
+            key = self.control_key if control else conn.line_key
+        env = {"v": messages.VERSION, "type": mtype, "seq": seq, "body": body}
+        return signing.sign(key, env) if sign else env | {"sig": ""}
+
+    async def send(self, conn: PlatConn, mtype: str, body: dict[str, Any], **kw: Any) -> None:
+        await conn.ws.send(json.dumps(self.make_env(conn, mtype, body, **kw)))
+
+    async def send_env(self, conn: PlatConn, env: dict[str, Any]) -> None:
+        await conn.ws.send(json.dumps(env))
+
+    def order_body(
+        self, conn: PlatConn, action: str, args: dict[str, Any], **over: Any
+    ) -> dict[str, Any]:
+        return {
+            "order_id": "ord-" + uuid.uuid4().hex[:12],
+            "action": action,
+            "args": args,
+            "to": conn.session_key,
+            "expires_at": now_ms() + orders.ORDER_TTL_MS - 5_000,
+        } | over
+
+    async def order(
+        self, conn: PlatConn, action: str, args: dict[str, Any], **over: Any
+    ) -> dict[str, Any]:
+        body = self.order_body(conn, action, args, **over)
+        await self.send(conn, "order", body)
+        return body
+
+    def issue(
+        self, conn: PlatConn, purpose: str = "recheck", *, model_release_id: str | None = None
+    ) -> IssuedChallenge:
+        return self.challenges.issue(
+            purpose, conn.session_pubkey, model_release_id=model_release_id
+        )
+
+    async def recheck(self, conn: PlatConn, **over: Any) -> tuple[IssuedChallenge, dict[str, Any]]:
+        ch = self.issue(conn)
+        return ch, await self.order(conn, "recheck", {"nonce": ch.nonce}, **over)
+
+    def result_of(self, conn: PlatConn, order_id: str) -> dict[str, Any] | None:
+        return next((b for b in conn.of("order_result") if b["order_id"] == order_id), None)
+
+    # ---- connection handling ----------------------------------------------------------------
+
+    async def _handle(self, ws: ServerConnection) -> None:
+        try:
+            raw = await asyncio.wait_for(ws.recv(), 10)
+            env = messages.parse(raw, sender="box")
+            if env.type != "hello":
+                raise ProtocolError("unexpected_type")
+            signing.verify(env.body["session_key"], env.raw)
+            pub = signing.from_text(env.body["session_key"])
+        except (ProtocolError, TimeoutError, ConnectionClosed) as exc:
+            self.hello_rejects.append(getattr(exc, "code", type(exc).__name__))
+            return
+        conn = PlatConn(ws, env.body, pub, in_seq=env.seq)
+        conn.received.append(("hello", env.body))
+        conn.seqs.append(env.seq)
+        self.conns.append(conn)
+        if self.close_code is not None:
+            await ws.close(self.close_code, "bad_key")
+            return
+        if self.auto_admit:
+            ch = self.challenges.issue("admission", pub)
+            await self.send(conn, "challenge", ch.body())
+        try:
+            async for raw in ws:
+                try:
+                    env = messages.parse(raw, sender="box")
+                    signing.verify(conn.hello["session_key"], env.raw)
+                    if env.seq <= conn.in_seq:
+                        raise ProtocolError("out_of_order")
+                except ProtocolError as exc:
+                    conn.rejected.append(exc.code)
+                    continue
+                conn.in_seq = env.seq
+                conn.seqs.append(env.seq)
+                conn.received.append((env.type, env.body))
+                if env.type == "evidence":
+                    await self._on_evidence(conn, env.body)
+        except ConnectionClosed:
+            pass
+
+    async def _refuse(self, conn: PlatConn, code: str) -> None:
+        self.refusals.append(code)
+        await self.send(conn, "refused", {"code": code})
+        await conn.ws.close(4403, code)
+
+    async def _on_evidence(self, conn: PlatConn, body: dict[str, Any]) -> None:
+        nonce, raw = body["nonce"], body["evidence"]
+        ch = self.challenges.get(nonce)
+        if not conn.admitted:
+            await self._admit(conn, nonce, raw, ch)
+            return
+        if ch is None or not raw:
+            return
+        ev = EvidenceObject.model_validate(raw)
+        verdict = verify_evidence(ev, ch, session_pubkey=conn.session_pubkey, require_gpus=False)
+        self.verdicts.append(verdict)
+        ch.used = True
+        if verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.weights_keys:
+            rid = ev.model_release_id
+            assert rid is not None
+            kex = signing.from_text(conn.declared["kex_key"])
+            await self.send(
+                conn,
+                "weights_key",
+                {"model_release_id": rid, **wrap_key(self.weights_keys[rid], kex, rid)},
+            )
+        elif not verdict.ok:
+            self.refusals.append(verdict.failed_check or "")
+
+    async def _admit(
+        self, conn: PlatConn, nonce: str, raw: dict[str, Any], ch: IssuedChallenge | None
+    ) -> None:
+        if self.refuse_with is not None:
+            await self._refuse(conn, self.refuse_with)
+            return
+        if raw:
+            verdict = verify_evidence(
+                EvidenceObject.model_validate(raw),
+                ch,
+                session_pubkey=conn.session_pubkey,
+                require_gpus=False,
+            )
+        elif conn.session_pubkey in self.sessions:  # same session: nonce and signature only
+            verdict = check_challenge(ch, conn.session_pubkey) or Verdict(None)
+        else:
+            verdict = Verdict("evidence_required")
+        if ch is not None:
+            ch.used = True
+        self.verdicts.append(verdict)
+        if not verdict.ok:
+            await self._refuse(conn, verdict.failed_check or "refused")
+            return
+        self.sessions.add(conn.session_pubkey)
+        conn.admitted = True
+        await self.send(
+            conn,
+            "admitted",
+            {
+                "server_id": self.server_id,
+                "line_key": signing.public_key_text(conn.line_key),
+                "heartbeat_s": self.heartbeat_s,
+            },
+        )

@@ -1,0 +1,466 @@
+"""AgentRuntime: wires keys, evidence, weights, SSH, engine, server and the line together."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from typing import Any
+
+import httpx
+
+from trishool_miner.agent import ssh
+from trishool_miner.agent.attest import AttestError, EvidenceCollector
+from trishool_miner.agent.attest.dstack import DstackClient
+from trishool_miner.agent.attest.fake import FakeDstack
+from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
+from trishool_miner.agent.keys import BoxKeys
+from trishool_miner.agent.line.client import LineClient
+from trishool_miner.agent.line.watchdog import Watchdog, make_reboot_fn, read_boot_id
+from trishool_miner.agent.logs import log_event, register_secret
+from trishool_miner.agent.serve.policy import BadRequestError, parse_request
+from trishool_miner.agent.weights import (
+    ProgressEvent,
+    WeightsError,
+    WeightsLoader,
+    unwrap_key,
+    verify_manifest,
+)
+from trishool_miner.protocol import signing
+from trishool_miner.protocol.objects import (
+    DrainArgs,
+    LoadModelArgs,
+    RecheckArgs,
+    RestartEngineArgs,
+    Shape,
+)
+
+log = logging.getLogger("trishool_miner.agent.runtime")
+
+BOOTED, HARDWARE_VERIFIED, STARTING, ACTIVE, DRAINING, FAILED = (
+    "booted",
+    "hardware_verified",
+    "starting",
+    "active",
+    "draining",
+    "failed",
+)
+OK = "ok"
+MAX_DRAIN_S = 900.0
+DEFAULT_ENGINE_READY_S = 3600.0
+PROGRESS_MIN_INTERVAL_S = 2.0
+
+
+def _order_code(weights_code: str) -> str:
+    """The `order_result.code` for a weights failure (the status keeps the detailed code)."""
+    if weights_code == "weights_hash_mismatch":
+        return weights_code
+    if weights_code in ("bad_manifest", "bad_manifest_sig", "key_unwrap_failed"):
+        return "refused"
+    return "engine_error"
+
+
+class AgentRuntime:
+    def __init__(
+        self,
+        config: AgentConfig,
+        engine: Engine,
+        server: Server,
+        *,
+        keys: BoxKeys | None = None,
+        dstack: Any = None,
+        ssh_gateway: Any = None,
+        watchdog: Watchdog | None = None,
+        http: httpx.AsyncClient | None = None,
+        gpu_health_fn: Any = None,
+        gpu_runner: Any = None,
+    ) -> None:
+        self.config = config
+        self.engine = engine
+        self.server = server
+        self.keys = keys or BoxKeys.generate()
+        register_secret(config.miner_key)
+        self.state = BOOTED
+        self.loaded_release: str | None = None
+        self._weight_report: dict[str, Any] = {}
+        self._key_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._lifecycle = asyncio.Lock()
+        self._stop = asyncio.Event()
+        self._last_progress = 0.0
+        self._last_step: str | None = None
+
+        if dstack is None:
+            dstack = (
+                FakeDstack() if config.tee_mode == "fake" else DstackClient(config.dstack_socket)
+            )
+        self.dstack = dstack
+        self.collector = EvidenceCollector(
+            self.keys,
+            dstack,
+            gpu_runner=gpu_runner,
+            weight_report=self._report,
+            served_model=self.engine.served_model,
+            expect_gpus=config.expect_gpus,
+        )
+        self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)
+        self.watchdog = watchdog or Watchdog(
+            config.state_file,
+            config.restart_after_s,
+            config.reboot_after_s,
+            reboot_fn=make_reboot_fn(config.reboot_command, config.data_dir),
+            boot_id=read_boot_id(config.boot_id_file) if config.boot_id_file else None,
+        )
+        self.gateway = ssh_gateway or ssh.SshGateway(
+            ssh.SshConfig(
+                ca_public_keys=config.ssh_ca_pubkeys,
+                principal=config.ssh_principal,
+                home=str(config.data_dir),
+            ),
+            self._send,
+        )
+        self.client = LineClient(
+            config,
+            self.keys,
+            self.collector,
+            self,
+            self.watchdog,
+            host_key=getattr(self.gateway, "host_public_key", None),
+            gpu_health_fn=gpu_health_fn,
+        )
+
+    # ---- helpers ----------------------------------------------------------------------------
+
+    async def _send(self, type: str, body: dict[str, Any]) -> None:
+        await self.client.send(type, body)
+
+    async def _report(self) -> dict[str, Any]:
+        return self._weight_report
+
+    def current_model_release_id(self) -> str | None:
+        return self.loaded_release
+
+    async def _status(
+        self,
+        state: str | None = None,
+        step: str = "",
+        error_code: str = "",
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        body = {
+            "state": state or self.state,
+            "step": step,
+            "error_code": error_code,
+            "detail": detail or {},
+        }
+        log_event(log, "status", state=body["state"], step=step, code=error_code)
+        with contextlib.suppress(LineDownError):
+            await self._send("status", body)
+
+    async def _failed(self, request_id: str, code: str) -> None:
+        with contextlib.suppress(LineDownError):
+            await self._send("failed", {"request_id": request_id, "code": code})
+
+    async def report_status(self, detail: dict[str, Any]) -> None:
+        """Periodic status (GPU health) from the heartbeat task."""
+        await self._status(detail=detail)
+
+    def in_flight(self) -> int:
+        return self.server.in_flight
+
+    def receipt_context(self) -> ReceiptContext | None:
+        """Receipt fields for the current admission; None until admitted with a loaded model.
+
+        worker_id is the server_id (one box = one worker) -- to confirm with the platform team.
+        """
+        c = self.client
+        manifest_hash = self._weight_report.get("manifest_hash")
+        if (
+            c.server_id is None
+            or c.attestation_id is None
+            or self.loaded_release is None
+            or not manifest_hash
+        ):
+            return None
+        return ReceiptContext(
+            server_id=c.server_id,
+            worker_id=c.server_id,
+            attestation_id=c.attestation_id,
+            box_release_id=self.config.box_release_id,
+            patch_id=self.config.patch_id,
+            model_release_id=self.loaded_release,
+            weights_manifest_hash=str(manifest_hash),
+        )
+
+    # ---- line callbacks ---------------------------------------------------------------------
+
+    async def on_admitted(self) -> None:
+        ready = False
+        with contextlib.suppress(Exception):
+            ready = await self.engine.is_ready()
+        if self.loaded_release is not None and ready:
+            if self.state == DRAINING:
+                return  # a drain stays in force until the platform says otherwise
+            self.state = ACTIVE
+            self.server.resume()
+        elif self.state == BOOTED:
+            self.state = HARDWARE_VERIFIED
+        await self._status()
+
+    async def on_line_down(self) -> None:
+        close_all = getattr(self.gateway, "close_all", None)
+        if close_all is not None:
+            await close_all("line_down")
+
+    async def handle(self, type: str, body: dict[str, Any]) -> None:
+        if type == "request":
+            await self._request(body)
+        elif type == "cancel":
+            self.server.cancel(body["request_id"])
+        elif type == "weights_key":
+            fut = self._key_waiters.get(body["model_release_id"])
+            if fut is not None and not fut.done():
+                fut.set_result(body)
+            else:
+                log_event(log, "weights_key_unexpected", release_id=body["model_release_id"])
+        elif type == "ssh_open":
+            await self.gateway.on_open(body["session_id"])
+        elif type == "ssh_data":
+            await self.gateway.on_data(body["session_id"], signing.from_text(body["data"]))
+        elif type == "ssh_close":
+            await self.gateway.on_close(body["session_id"], body["reason"])
+
+    # ---- orders -----------------------------------------------------------------------------
+
+    async def run_order(self, action: str, args: Shape, expires_at: int) -> str:
+        """Do what a verified order says; the return value is `order_result.code`."""
+        try:
+            if isinstance(args, DrainArgs):
+                return await self._drain(args)
+            if isinstance(args, RestartEngineArgs):
+                return await self._restart_engine(args.reason)
+            if isinstance(args, RecheckArgs):
+                return await self._recheck(args.nonce, expires_at)
+            if isinstance(args, LoadModelArgs):
+                return await self._load_model(args, expires_at)
+        except asyncio.CancelledError:
+            raise
+        except LineDownError:
+            return "engine_error"
+        except Exception as exc:
+            log_event(
+                log,
+                "order_error",
+                level=logging.ERROR,
+                action=action,
+                error_type=type(exc).__name__,
+            )
+            self.state = FAILED
+            await self._status(FAILED, error_code="internal_error")
+            return "engine_error"
+        return "refused"
+
+    async def _request(self, body: dict[str, Any]) -> None:
+        rid = body["request_id"]
+        try:
+            req = parse_request(rid, body["payload"])
+        except BadRequestError:
+            await self._failed(rid, "engine_error")
+            return
+        if self.state != ACTIVE or not self.server.accepting:
+            await self._failed(rid, "overloaded")
+            return
+        try:
+            await self.server.handle(req, self._send)
+        except LineDownError:
+            log_event(log, "request_aborted", request_id=rid, reason="line_down")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log_event(
+                log,
+                "request_failed",
+                level=logging.ERROR,
+                request_id=rid,
+                error_type=type(exc).__name__,
+            )
+            await self._failed(rid, "engine_error")
+
+    async def _drain(self, args: DrainArgs) -> str:
+        self.state = DRAINING
+        log_event(log, "drain")
+        await self._status(DRAINING)
+        await self.server.drain(min(float(args.deadline_s), MAX_DRAIN_S))
+        return OK
+
+    async def _recheck(self, nonce: str, expires_at: int) -> str:
+        try:
+            ev = await self.collector.collect(nonce, expires_at, self.loaded_release)
+        except AttestError as exc:
+            log_event(log, "recheck_failed", code=exc.code)
+            return "refused"
+        await self._send("evidence", {"nonce": nonce, "evidence": ev})
+        return OK
+
+    async def _restart_engine(self, reason: str) -> str:
+        if self._lifecycle.locked():
+            return "busy"
+        async with self._lifecycle:
+            prev = self.state
+            self.state = STARTING
+            await self._status(STARTING, step="engine_restart")
+            try:
+                await self.engine.restart(reason)
+                await self.engine.wait_ready(DEFAULT_ENGINE_READY_S)
+            except Exception as exc:
+                self.state = FAILED
+                await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
+                return "engine_error"
+            self.state = ACTIVE if prev in (ACTIVE, STARTING) else prev
+            await self._status(self.state, step="engine_ready")
+            return OK
+
+    # ---- load_model -------------------------------------------------------------------------
+
+    async def _on_progress(self, ev: ProgressEvent) -> None:
+        now = time.monotonic()
+        if ev.step == self._last_step and now - self._last_progress < PROGRESS_MIN_INTERVAL_S:
+            return
+        self._last_step, self._last_progress = ev.step, now
+        await self._status(
+            STARTING,
+            step=ev.step,
+            detail={"bytes_done": ev.bytes_done, "bytes_total": ev.bytes_total},
+        )
+
+    async def _load_model(self, args: LoadModelArgs, expires_at: int) -> str:
+        release = args.model_release_id
+        if self._lifecycle.locked():
+            return "busy"
+        async with self._lifecycle:
+            manifest = args.manifest.model_dump(mode="json")
+            if args.manifest.model_release_id != release:
+                await self._status(error_code="bad_load_model")
+                return "refused"
+            try:
+                verify_manifest(manifest, args.manifest_sig, self.config.control_key)
+            except WeightsError as exc:
+                await self._status(error_code=exc.code)
+                return _order_code(exc.code)
+
+            same = self.loaded_release == release and await self._engine_ready()
+            if self.loaded_release is not None and self.loaded_release != release:
+                self.state = DRAINING
+                await self._status(DRAINING, step="switching_model")
+                await self.server.drain(MAX_DRAIN_S)
+            self.state = STARTING
+            await self._status(STARTING, step="proof")
+
+            loop = asyncio.get_running_loop()
+            waiter: asyncio.Future[dict[str, Any]] = loop.create_future()
+            self._key_waiters[release] = waiter
+            try:
+                try:
+                    ev = await self.collector.collect(args.nonce, expires_at, release)
+                    await self._send("evidence", {"nonce": args.nonce, "evidence": ev})
+                except AttestError as exc:
+                    self.state = HARDWARE_VERIFIED if self.loaded_release is None else FAILED
+                    await self._status(error_code=exc.code)
+                    return "refused"
+                except LineDownError:
+                    self.state = FAILED
+                    return "engine_error"
+
+                if same:
+                    self.state = ACTIVE
+                    self.server.resume()
+                    await self._status(ACTIVE, step="engine_ready")
+                    return OK
+
+                try:
+                    wk = await asyncio.wait_for(waiter, self.config.weights_key_timeout_s)
+                except TimeoutError:
+                    self.state = FAILED
+                    await self._status(FAILED, error_code="weights_key_timeout")
+                    return "unknown_model"
+            finally:
+                self._key_waiters.pop(release, None)
+
+            return await self._load_weights_and_start(args, manifest, wk)
+
+    async def _engine_ready(self) -> bool:
+        try:
+            return await self.engine.is_ready()
+        except Exception:
+            return False
+
+    async def _load_weights_and_start(
+        self, args: LoadModelArgs, manifest: dict[str, Any], wk: dict[str, Any]
+    ) -> str:
+        release = args.model_release_id
+        key: bytes | None = None
+        try:
+            wrapped = {name: wk[name] for name in ("epk", "nonce", "ct")}
+            key = unwrap_key(wrapped, self.keys.exchange, self.keys.kex_pubkey, release)
+            self._last_step = None
+            report = await self.loader.load(manifest, key)
+        except WeightsError as exc:
+            self.state = FAILED
+            await self._status(FAILED, error_code=exc.code)
+            return _order_code(exc.code)
+        finally:
+            key = None  # drop the data key reference as soon as the load is over
+
+        self._weight_report = report.to_message().model_dump(mode="json")
+        settings = dict(args.manifest.engine_settings)
+        timeout = float(settings.get("ready_timeout_s", DEFAULT_ENGINE_READY_S))
+        await self._status(STARTING, step="engine_starting")
+        try:
+            await self.engine.start(self.loader.model_dir(release), release, settings)
+            await self.engine.wait_ready(timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.state = FAILED
+            await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
+            return "engine_error"
+        self.loaded_release = release
+        self.state = ACTIVE
+        self.server.resume()
+        await self._status(ACTIVE, step="engine_ready")
+        return OK
+
+    # ---- lifecycle --------------------------------------------------------------------------
+
+    def request_stop(self) -> None:
+        self._stop.set()
+
+    async def run(self) -> None:
+        tasks = [
+            asyncio.create_task(self.client.run()),
+            asyncio.create_task(self.watchdog.run(self.config.watchdog_interval_s)),
+        ]
+        stop = asyncio.create_task(self._stop.wait())
+        try:
+            done, _ = await asyncio.wait([*tasks, stop], return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                if t is not stop:
+                    t.result()
+        finally:
+            await self.shutdown([*tasks, stop])
+
+    async def shutdown(
+        self, tasks: list[asyncio.Task[Any]] | None = None, drain_s: float = 30.0
+    ) -> None:
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(self.server.drain(drain_s), drain_s + 5)
+        for t in list(self._lifecycle_tasks):
+            t.cancel()
+        for t in tasks or []:
+            t.cancel()
+        for t in tasks or []:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
+        with contextlib.suppress(Exception):
+            await self.on_line_down()

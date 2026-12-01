@@ -16,12 +16,14 @@ VERSION = 1
 MAX_FRAME_BYTES = 1024 * 1024
 
 Sender = Literal["box", "platform"]
+SpecSender = Literal["box", "platform", "both"]
+KeyRole = Literal["session", "control", "line"]
 FieldType = Literal["int", "str", "bool", "object"]
 
 
 @dataclass(frozen=True)
 class MessageSpec:
-    sender: Sender
+    sender: SpecSender
     fields: dict[str, FieldType]
 
 
@@ -50,7 +52,23 @@ MESSAGES: dict[str, MessageSpec] = {
         "platform",
         {"order_id": "str", "action": "str", "args": "object", "to": "str", "expires_at": "int"},
     ),
+    # Additions to the tested draft (see "Changes from the tested draft" in the spec).
+    "status": MessageSpec(
+        "box", {"state": "str", "step": "str", "error_code": "str", "detail": "object"}
+    ),
+    "weights_key": MessageSpec(
+        "platform", {"model_release_id": "str", "epk": "str", "nonce": "str", "ct": "str"}
+    ),
+    "ssh_open": MessageSpec("platform", {"session_id": "str"}),
+    "ssh_data": MessageSpec("both", {"session_id": "str", "data": "str"}),
+    "ssh_close": MessageSpec("both", {"session_id": "str", "reason": "str"}),
+    "ssh_recording": MessageSpec(
+        "box", {"session_id": "str", "part": "int", "final": "bool", "data": "str"}
+    ),
 }
+
+# Platform messages signed by the control key; every other platform message by the line key.
+CONTROL_SIGNED = frozenset({"challenge", "admitted", "refused", "order", "weights_key"})
 
 ENVELOPE_KEYS = frozenset({"v", "type", "seq", "body", "sig"})
 
@@ -63,11 +81,22 @@ class Envelope:
     raw: dict[str, Any]
 
 
+def signing_role(message_type: str, sender: Sender) -> KeyRole:
+    """Which key signs this message when `sender` sends it."""
+    if sender == "box":
+        return "session"
+    return "control" if message_type in CONTROL_SIGNED else "line"
+
+
 def canonical(message: dict[str, Any]) -> bytes:
     """The bytes that are signed: the message without `sig`, keys sorted, no spaces."""
-    unsigned = {key: value for key, value in message.items() if key != "sig"}
+    return canonical_json({key: value for key, value in message.items() if key != "sig"})
+
+
+def canonical_json(value: Any) -> bytes:
+    """Any JSON value as canonical bytes: keys sorted, no spaces, UTF-8, no NaN."""
     return json.dumps(
-        unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     ).encode()
 
 
@@ -94,7 +123,7 @@ def parse(raw: bytes | str, *, sender: Sender) -> Envelope:
     spec = MESSAGES.get(message["type"]) if isinstance(message["type"], str) else None
     if spec is None:
         raise ProtocolError("unknown_type")
-    if spec.sender != sender:
+    if spec.sender not in (sender, "both"):
         raise ProtocolError("wrong_direction")
     if not _is_int(message["seq"]) or message["seq"] < 1:
         raise ProtocolError("bad_field", "seq")
@@ -111,6 +140,18 @@ def check_body(message_type: str, body: Any) -> None:
     for name, field_type in fields.items():
         if not _has_type(body[name], field_type):
             raise ProtocolError("bad_field", name)
+
+
+def without_floats(value: Any) -> Any:
+    """A copy of a JSON value that is safe to send: whole floats become integers, any other
+    float becomes its text. Only used on outside data (attestation blobs) the box relays."""
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else repr(value)
+    if isinstance(value, dict):
+        return {key: without_floats(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [without_floats(item) for item in value]
+    return value
 
 
 def _has_type(value: Any, field_type: FieldType) -> bool:

@@ -58,3 +58,29 @@ def test_private_key_round_trips_through_raw_bytes() -> None:
     restored = signing.private_key_from_bytes(signing.private_key_bytes(KEY))
 
     assert signing.public_key_text(restored) == signing.public_key_text(KEY)
+
+
+@pytest.mark.parametrize("text", ["a=", "!!!!", "a+b/", "AAA A", "A", "AAAA="])
+def test_refuses_padded_or_foreign_alphabet_text(text: str) -> None:
+    with pytest.raises(ProtocolError) as refused:
+        signing.from_text(text)
+
+    assert refused.value.code == "bad_encoding"
+
+
+def test_text_round_trip_has_no_padding() -> None:
+    for length in range(10):
+        raw = bytes(range(250, 250 - length, -1))
+
+        text = signing.to_text(raw)
+
+        assert "=" not in text
+        assert signing.from_text(text) == raw
+
+
+def test_key_id_is_a_prefixed_fingerprint_of_the_public_key() -> None:
+    raw = signing.public_key_bytes(KEY)
+
+    assert signing.key_id(raw) == signing.key_id(signing.public_key_bytes(KEY.public_key()))
+    assert signing.key_id(raw).startswith("ed25519:")
+    assert len(signing.key_id(raw)) == len("ed25519:") + 32

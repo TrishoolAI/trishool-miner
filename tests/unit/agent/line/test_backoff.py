@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+from trishool_miner.agent.line.backoff import Backoff
+
+
+def test_longest_wait_doubles_then_stops_at_ten_seconds() -> None:
+    b = Backoff(rng=lambda: 1.0)
+
+    assert [b.failure() for _ in range(7)] == [1, 2, 4, 8, 10, 10, 10]
+
+
+def test_shortest_wait_is_always_one_second() -> None:
+    b = Backoff(rng=lambda: 0.0)
+
+    assert [b.failure() for _ in range(6)] == [1, 1, 1, 1, 1, 1]
+
+
+def test_wait_is_random_between_one_second_and_the_ceiling() -> None:
+    b = Backoff(rng=lambda: 0.5)
+
+    assert [b.failure() for _ in range(5)] == [1, 1.5, 2.5, 4.5, 5.5]
+
+
+def test_retry_after_from_the_platform_is_a_floor() -> None:
+    b = Backoff(rng=lambda: 0.0)
+
+    assert b.failure(retry_after_s=30) == 30
+    assert b.failure(retry_after_s=0) == 1
+
+
+def test_backup_switching() -> None:
+    b = Backoff(main_url="wss://main", backup_url="wss://backup", rng=lambda: 0.5)
+    urls = []
+    for _ in range(7):
+        urls.append(b.next_url())
+        b.failure()
+    # 3 on main, 3 on backup, back to main
+    assert urls == ["wss://main"] * 3 + ["wss://backup"] * 3 + ["wss://main"]
+
+
+def test_reset_on_success() -> None:
+    b = Backoff(main_url="m", backup_url="b", rng=lambda: 1.0)
+    for _ in range(4):
+        b.failure()
+    assert b.next_url() == "b"
+    b.reset()
+    assert b.failure() == 1.0
+    b.reset()
+    b.failure()
+    b.failure()
+    assert b.next_url() == "b"  # stays on the URL that worked; counters restarted
+    b.failure()
+    b.failure()
+    b.failure()
+    assert b.next_url() == "m"
+
+
+def test_no_backup_url_stays_on_main() -> None:
+    b = Backoff(main_url="m")
+    for _ in range(10):
+        b.failure()
+    assert b.next_url() == "m"
+
+
+def test_dropped_resets_and_returns_base() -> None:
+    b = Backoff(main_url="m", rng=lambda: 1.0)
+    for _ in range(5):
+        b.failure()
+    assert b.dropped() == 1.0
+    assert b.failures == 0

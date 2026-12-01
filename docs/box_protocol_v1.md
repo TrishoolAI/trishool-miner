@@ -8,6 +8,10 @@ repositories in the same week; a breaking change is a new version.
 
 This file is public: it holds no platform internals.
 
+Things marked † are additions to the draft the platform tested first; they are all collected
+in [Changes from the tested draft](#changes-from-the-tested-draft). Everything unmarked is the
+draft, unchanged.
+
 ## Transport
 
 - The box dials out: `wss://<platform box host>/v1/box/connect`. Boxes never open a port.
@@ -40,8 +44,8 @@ This file is public: it holds no platform internals.
 | Key | Held by | Signs |
 |---|---|---|
 | Session key | the box, made at boot, in memory only | every box message, starting with `hello`, which carries its public key |
-| Control key | the platform | `challenge`, `admitted`, `refused`, `order` |
-| Line key | the platform, one per line | `request`, `cancel`; its public key arrives in `admitted` (signed by the control key) |
+| Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`† |
+| Line key | the platform, one per line | `request`, `cancel`, `ssh_open`†, `ssh_data`†, `ssh_close`†; its public key arrives in `admitted` (signed by the control key) |
 
 The box knows the control key's public key from its release. It obeys nothing signed by any
 other key.
@@ -63,6 +67,61 @@ other key.
 | `cancel` | platform | `request_id: str` |
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
 | `order_result` | box | `order_id: str`, `ok: bool`, `code: str` |
+| `status`† | box | `state: str`, `step: str`, `error_code: str`, `detail: object` |
+| `weights_key`† | platform | `model_release_id: str`, `epk: str`, `nonce: str`, `ct: str` |
+| `ssh_open`† | platform | `session_id: str` |
+| `ssh_data`† | both ways | `session_id: str`, `data: str` (unpadded URL-safe base64 of the bytes) |
+| `ssh_close`† | both ways | `session_id: str`, `reason: str` (`""` for none) |
+| `ssh_recording`† | box | `session_id: str`, `part: int` (0, 1, 2…), `final: bool`, `data: str` (unpadded URL-safe base64) |
+
+`ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
+by the line key. Everything else follows the key table above.
+
+## Objects inside bodies†
+
+The envelope only says `object`. These are the shapes the free-form objects carry. Every shape
+is strict: exactly these fields, no others, and no floats. A field marked `?` may be `null`;
+all listed fields are always present unless a default is given.
+
+**`hello.declared`**
+
+| Field | Type |
+|---|---|
+| `max_in_flight` | int, 1 to 256 (the box declares 64 unless configured otherwise) |
+| `profile?` | str, the hardware profile the miner declared |
+| `kex_key` | str, unpadded base64url X25519 public key; the platform wraps weight keys to it |
+| `host_key?` | str, the box's SSH host public key in OpenSSH text form |
+| `hardware` | list of `{index: int, name: str, uuid: str, memory_mib: int, cc_mode?: str}` |
+| `patch_id?` | str |
+| `agent_version` | str |
+
+**`evidence.evidence`** (`{}` only for a same-session reconnect, see Joining)
+
+| Field | Type |
+|---|---|
+| `report_data` | str, hex of the 32-byte [binding](#evidence-binding) |
+| `model_release_id?` | str, the release the binding names; `null` when nothing is loaded |
+| `cpu` | `{quote: str (hex), event_log: str or list, vm_config?: object, tpm?: object, raw?: object}` |
+| `gpus` | list of `{index: int, evidence: object}` (the raw per-GPU attestation) |
+| `gpu_raw?` | object, the raw GPU attestation response |
+| `gpu_inventory` | list, same shape as `declared.hardware` |
+| `weight_hashes` | `{manifest_hash?: str, files: {path: sha256 hex}}`; `files` is empty until weights are on disk |
+| `served_model?` | str, what the engine says it serves |
+| `break_glass` | bool |
+
+Numbers from tools that print decimals are rounded to integers by the box, so no float ever
+reaches the line.
+
+**`status.detail`**: an object, `{}` when there is nothing to add. Keys the box uses:
+`gpu_health` (list of `{index, xid_errors, ecc_errors, throttle_reasons: [str], temp_c?,
+power_w?, mem_used_mib?}`, integers only) and, while weights load, `bytes_done`,
+`bytes_total`. It never holds prompts, keys or other content.
+
+**`done.receipt`**: the signed receipt, see [Receipts](#receipts).
+
+**`order.args`**: per action, see [Order actions](#order-actions).
+
+**`request.payload`** gains one key, `trishool`, see [Request payload](#request-payload).
 
 ## Joining
 
@@ -75,14 +134,20 @@ box                                   platform
  │                               ◀──  admitted  or  refused + close
 ```
 
-- `hello` must arrive within 5 s of connecting.
+- `hello` must arrive within 5 s of connecting. The box collects its hardware inventory
+  before it first dials, so this never waits on a tool.
 - `evidence` must answer this challenge's `nonce` before `expires_at`.
 - A box that reconnects with the same session key (no reboot) still gets a `challenge` and
   answers it with an `evidence` frame for that nonce, signed by its session key. The
   platform then checks only the nonce and the signature, not the hardware, so the box may
   send `evidence: {}`. This stops a captured `hello` being replayed. After a reboot the box
   has a new session key and gets the full check.
-- Then the box sends a `heartbeat` every `heartbeat_s` seconds (15).
+- Then the box sends a `heartbeat` every `heartbeat_s` seconds (15), the first one at once.
+  A `heartbeat_s` below 1 counts as 1.
+- On a same-session reconnect the box still refuses a `challenge` that is expired, malformed
+  or whose nonce it already answered, even though it sends no hardware proof.
+- After `admitted` the box sends one `status` with its state, so the platform need not guess
+  what a reconnected box is doing.
 
 ## Keepalive
 
@@ -97,7 +162,11 @@ A line can drop at any time: network trouble, a platform restart (close `1012`),
 handshake. The box dials again without being told, waiting a random 1 s up to 1, 2, 4, 8,
 then at most 10 s between tries, so that many boxes don't all redial at once. It uses the same
 session key until it reboots, so it comes back as the same server after answering a fresh
-`challenge`. A refusal (`4401`, `4403`) is not retried in a loop: the reason has to change first.
+`challenge`. A refusal (`4401`, `4403`, or a `refused` frame) is not retried in a loop: the reason has to
+change first. The box stops dialling and leaves it to the line-down watchdog: it restarts
+the agent process after 5 minutes without a line and reboots the box after 15 (the watchdog is
+the box's own, the platform never sees it). A `429` with `Retry-After` is a floor on the wait,
+as above; any other close code (including `4409` and `4408`) is redialled with the normal wait.
 
 ## Answers: always streamed
 
@@ -117,6 +186,11 @@ stream into one whole answer for a customer who did not ask for `stream: true`.
   answering many requests at once sends about 20 frames a second per answer, not one per
   token. Whatever is left is sent in a last `chunk` before `done`.
 - **Usage is on the last event** (the one with `usage` and no `choices`), as engines send it.
+- `request` is served only while the box is `active` and not draining; otherwise the box
+  answers `failed` with `overloaded`. A payload that is not a chat request with a `trishool`
+  tier gets `failed` with `engine_error`. A tier the release does not allow gets `failed`
+  with `policy_refused`.
+- `done` carries `receipt` and nothing else: the usage is on the last event of the stream.
 - `cancel` stops the answer: the box stops generating for that request and sends nothing
   more for it (a `failed` with `cancelled` is allowed).
 
@@ -150,6 +224,136 @@ order only if all of these hold, and otherwise refuses it and does nothing:
 
 A `recheck` carries `args.nonce`; the box answers with a fresh `evidence` for it.
 
+An order that fails any check is answered with `order_result` `ok: false`, `code: refused`,
+and the box does nothing. A frame that is not a well-formed, correctly signed `order` is
+dropped without an answer, like any other bad frame.
+
+### Order actions†
+
+Each action has its own `args`, strict like every shape here. The box answers every accepted
+order with `order_result` when the action is over, which for `load_model` can be minutes.
+The box runs one `load_model` or `restart_engine` at a time; another one that arrives meanwhile
+is answered `busy`.
+
+| Action | `args` | What the box does | `order_result.code` |
+|---|---|---|---|
+| `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
+| `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
+| `recheck` | `nonce: str` | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result | `ok`, or `refused` if the nonce is expired, malformed or already answered |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str` | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+
+`load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
+`manifest_sig` is the control key's signature over the [manifest](#manifest) (else `refused`);
+send `evidence` for `nonce` bound to that release; unless the same release is already serving,
+wait up to 120 s for the `weights_key` for it (else `unknown_model`); download the ciphertext,
+check and decrypt it (`weights_hash_mismatch` if a hash differs); start the engine and wait for
+it to be ready (`engine_error` if it fails); then `status` `active` and the result `ok`. The
+`order.expires_at` is also the last moment the box accepts `nonce`. Anything that fails leaves
+the box not serving (fail closed), with a `status` whose `error_code` says why.
+
+A `weights_key` nobody is waiting for is ignored.
+
+### Manifest†
+
+`{model_release_id: str, files: [{path, size, sha256, chunks}], chunk_size: int,
+ciphertext_base_url: str, engine_settings: object}`. `manifest_sig` is the unpadded base64url
+Ed25519 signature, by the control key, over the bytes `trishool-manifest-v1\n` followed by the
+canonical JSON of the manifest (keys sorted, no spaces, UTF-8). `engine_settings` obeys
+the no-float rule: a fractional value travels as a string (`"gpu_memory_utilization": "0.5"`),
+which the box parses. A JSON float makes the box drop the whole `order`.
+
+### `weights_key`†
+
+The platform sends it after it accepted the `evidence` for a `load_model` order. It wraps the
+release's data key to the `kex_key` the box declared: `epk` is an ephemeral X25519 public key
+(unpadded base64url); the key-encryption key is `HKDF-SHA256(X25519(epk, box_kex), salt =
+epk || box_kex_public, info = "trishool-weights-key-v1|" || model_release_id)`; `ct` is the
+AES-256-GCM encryption of the data key under that key with the 12-byte `nonce` and
+`model_release_id` as associated data. `nonce`, `epk` and `ct` are unpadded base64url.
+
+### Evidence binding†
+
+The hardware proofs must contain a value that depends on the challenge, the session key and
+the release, so a captured proof cannot be replayed on another session:
+
+```
+field(x)      = 4-byte big-endian length of x, then x
+report_data   = SHA-256( field("trishool-report-data-v1") || field(nonce, UTF-8 text)
+                || field(session key, 32 raw bytes) || field(model_release_id or "none") )
+TDX report_data (64 bytes) = report_data || 32 zero bytes
+GPU nonce (32 bytes)       = SHA-256( "trishool-gpu-nonce-v1" || report_data )
+```
+
+`nonce` is 1 to 256 bytes. For a `challenge` the release is `none`; for a `load_model` order it
+is that order's `model_release_id`; for a `recheck` it is the release the box has loaded, or
+`none`. The platform recomputes `report_data` and compares it with `evidence.report_data`, with
+the report data inside the TDX quote and with the GPU nonce.
+
+### Status†
+
+`status.state` is one of `booted`, `hardware_verified`, `starting`, `active`, `draining`,
+`failed`: only the box's own lifecycle, never the platform's states. `step` is a short machine
+word (`proof`, `engine_starting`, `engine_ready`, …) and `error_code` a short machine word
+(`""` when none); both are `""` when empty. The box sends `status` when its state changes, when
+loading weights makes progress, once after `admitted`, and on every 4th heartbeat with
+`detail.gpu_health`.
+
+### Request payload†
+
+`request.payload` is the customer's chat request as JSON text, plus one key set by the
+platform: `"trishool": {"tier": "blue" or "red", "client_nonce": str or null}`. The box removes
+`trishool` before the payload reaches the engine. A payload without it, or with other keys in
+it, is not a request the box can serve (`failed` `engine_error`). The box forwards only a fixed
+set of parameters (`temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`,
+`seed`, `tools`, `tool_choice`, `response_format`, `presence_penalty`, `frequency_penalty`,
+`logprobs`, `top_logprobs`), forces `n` to 1, and may prepend a system message that the release
+defines per tier.
+
+### Receipts†
+
+`done.receipt` is a JSON object signed by the session key. All fields are present:
+
+| Field | Type |
+|---|---|
+| `v` | `trishool-receipt-v1` |
+| `receipt_id`, `request_id`, `server_id`, `worker_id`, `attestation_id`, `box_release_id`, `model_release_id`, `weights_manifest_hash` | string |
+| `session_key_id` | `ed25519:` and the first 32 hex characters of the SHA-256 of the session public key |
+| `client_nonce`, `patch_id`, `toploc_commitment` | string or `null` (`client_nonce` at most 64 bytes UTF-8) |
+| `tokens` | `{input, cached_input, output}` integers ≥ 0 |
+| `times` | `{received_at, first_token_at (or null), finished_at}` ms |
+| `outcome` | `completed` or `interrupted` |
+| `finish_reason` | `stop`, `length`, `tool_calls`, or `null` (required for `completed`) |
+| `sig` | signature over `trishool-receipt-v1\n` plus the canonical JSON of the receipt without `sig` |
+
+`attestation_id` is the `report_data` (hex) of the evidence the box was admitted with; the
+platform keeps `{attestation_id, session key, nonce, model_release_id, report_data, verdict,
+admitted_at, revoked_at}` for it. A reconnect with the same session key keeps that id.
+
+A verifier checks, in order, and reports the first failure: **format** (exact field set and
+types; a `completed` receipt has a `finish_reason` and a first token), **signature** (the key id
+matches the session key admitted for `attestation_id`, and the signature verifies),
+**attestation** (a record exists for `attestation_id` with that session key and verdict `pass`,
+admitted before `received_at`, not revoked before `finished_at`, and its stored `report_data`
+equals the recomputed [binding](#evidence-binding)), **release** (the box and model releases are
+on the approved list), **sanity** (`received_at ≤ first_token_at ≤ finished_at`, no negative
+counts).
+
+### SSH over the line†
+
+Engineers reach a box through the line; the box has no listening port.
+
+- `ssh_open {session_id}`: the box starts an SSH session on its own SSH server (private
+  socket; the host key was sent as `declared.host_key`). At most a fixed number of sessions run
+  at once; beyond that the box answers `ssh_close` with reason `too_many_sessions`. A repeated
+  `session_id` is ignored.
+- `ssh_data` flows both ways. The box handles the messages of one session in order.
+- `ssh_close` ends a session from either side; unknown sessions are ignored. When the line
+  drops, every session closes.
+- Access needs a certificate from the platform's SSH CA. Everything a session shows is
+  recorded and uploaded as `ssh_recording` parts (`part` counts up from 0 per session, `final`
+  marks the last; the last part is always sent, even if empty).
+
+
 ## Closing
 
 Too many new connections from one address are turned away before any WebSocket handshake:
@@ -171,6 +375,64 @@ The platform closes a line with a WebSocket close code and a reason naming why:
 | 4409 | `second_line`, `replaced` |
 | 4429 | `too_many_hellos`, `too_many_failed_keys`, `busy`, `too_many_frames` |
 
+## Changes from the tested draft
+
+The vectors of the tested draft are unchanged and every one of them still passes. What the
+platform has to implement on top of the draft:
+
+**New message types** (strict bodies as in the table above)
+
+1. `status` (box, session key): `state`, `step`, `error_code` strings and a `detail` object.
+2. `weights_key` (platform, control key): `model_release_id`, `epk`, `nonce`, `ct`. Sent after
+   accepting the evidence of a `load_model` order.
+3. `ssh_open` (platform, line key): `session_id`.
+4. `ssh_data` (both ways; session key from the box, line key from the platform): `session_id`,
+   `data`.
+5. `ssh_close` (both ways, same keys): `session_id`, `reason`.
+6. `ssh_recording` (box, session key): `session_id`, `part`, `final`, `data`.
+
+**Shapes of the draft's free-form objects**: `hello.declared`, `evidence.evidence`,
+`done.receipt`, `order.args` (per action), and the `trishool` key in `request.payload`, all
+above. `status.detail` is new with `status`.
+
+**New order actions' arguments**: the draft names the four actions; `args` is now defined for
+each (`drain`, `restart_engine`, `recheck`, `load_model`). `load_model` carries the manifest,
+its signature and the nonce for its proof; the platform sends the data key afterwards in
+`weights_key`. `order_result` for `load_model` comes when loading is over, not when the order
+is accepted, and the box answers `busy` to a second `load_model` or `restart_engine` while one
+runs.
+
+**Evidence binding**: the draft says "a proof binding nonce and session key". It is now
+defined: `report_data` = SHA-256 over the nonce, the 32-byte session key and the release id (or
+`none`), copied into the TDX report data and the GPU nonce. `evidence.model_release_id` says
+which release it names. The platform must recompute it.
+
+**Changed or added rules**
+
+- `attestation_id` is the admission `report_data` (hex). The platform stores the nonce and
+  release with it; receipts name it. A same-session reconnect keeps it.
+- A refusal (`refused`, close `4401` or `4403`) makes the box stop redialling; the box's
+  watchdog restarts it after 5 minutes down and reboots it after 15. Draft: "not retried in a
+  loop".
+- `failed` replaces any "box error" message for a request: `overloaded` when the box is not
+  serving or is draining, `engine_error` for a payload that is not a chat request,
+  `policy_refused` for a tier the release forbids, `context_too_long` as in the draft. An answer
+  that is cut off by `drain` ends with `done` and a receipt whose outcome is `interrupted`,
+  not with `failed`.
+- `status` is sent once after `admitted`. Heartbeats carry only `in_flight`; GPU health arrives
+  in `status.detail.gpu_health` on every 4th heartbeat. The box never sends the platform's own
+  state names.
+- The platform sends no `recheck_after_s`; rechecks are `order`s.
+- `declared.max_in_flight` is always sent (64 unless configured), so the "missing counts as 8"
+  rule is not needed by this box.
+- The box checks a same-session `{}` evidence against the nonce's expiry and reuse itself.
+- `heartbeat_s` below 1 counts as 1.
+- A receipt `outcome` is `completed` or `interrupted` only.
+- `engine_settings` contains no JSON floats. A fractional setting is a string (`"0.5"`), which
+  the box parses. A float in the manifest makes the box drop the `load_model` order.
+- Platform-side objects the box does not see (for example the platform's per-server records)
+  are free to differ; the receipt check above is the contract.
+
 ## Test vectors
 
 `tests/vectors/box_protocol_v1.json` holds:
@@ -182,3 +444,12 @@ The platform closes a line with a WebSocket close code and a reason naming why:
   signed it. Ed25519 is deterministic, so each side can reproduce the exact `sig` of the
   messages it sends.
 - `invalid`: frames each side must refuse, with the refusal code.
+- `valid` and `invalid` also hold one frame for each added message type and shape (`status`,
+  `weights_key`, `ssh_*`, `ssh_recording`, `hello` with `declared`, `evidence` bound to a
+  nonce, for `load_model`, and `{}`, `done` with a receipt, an order for each action, an
+  `order_result` refusing), and frames signed by the wrong key for their type. The cases of the
+  tested draft come first and are unchanged.
+- `report_data`: inputs and the expected digest, TDX report data and GPU nonce.
+- `receipt`: a signed receipt, its canonical bytes and signing input.
+- `manifest`: a manifest, its signature and signing input.
+- `weights_key`: a wrapped key with the box's X25519 test key, to unwrap.

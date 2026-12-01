@@ -1,0 +1,95 @@
+"""Privacy-preserving logging: JSON lines on stderr, whitelisted metadata only.
+
+Never log message bodies, prompts, answers, keys or the Miner Key.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+import time
+from typing import Any
+
+ALLOWED_FIELDS = frozenset(
+    {
+        "request_id",
+        "server_id",
+        "code",
+        "step",
+        "seq",
+        "type",
+        "bytes",
+        "reason",
+        "session_id",
+        "state",
+        "beat",
+        "delay_s",
+        "attempt",
+        "failed_check",
+        "elapsed_s",
+        "count",
+        "release_id",
+        "host",
+        "conn",
+        "error_type",
+        "outcome",
+        "finish_reason",
+        "tokens_in",
+        "tokens_cached",
+        "tokens_out",
+        "duration_ms",
+        "ttft_ms",
+    }
+)
+
+_secrets: set[str] = set()
+_MAX_FALLBACK = 200
+
+
+def register_secret(value: str) -> None:
+    """Make the formatter redact `value` wherever it shows up (defence in depth)."""
+    if value and len(value) >= 6:
+        _secrets.add(value)
+
+
+def _scrub(text: str) -> str:
+    for s in _secrets:
+        text = text.replace(s, "***")
+    return text
+
+
+def log_event(logger: logging.Logger, event: str, level: int = logging.INFO, **fields: Any) -> None:
+    """Log `event` with only whitelisted fields; everything else is dropped."""
+    kept = {k: v for k, v in fields.items() if k in ALLOWED_FIELDS}
+    logger.log(level, event, extra={"trishool_event": event, "trishool_fields": kept})
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        event = getattr(record, "trishool_event", None)
+        fields = getattr(record, "trishool_fields", None) or {}
+        if event is None:
+            event = record.getMessage()[:_MAX_FALLBACK]
+            fields = {}
+        out: dict[str, Any] = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created))
+            + f".{int(record.msecs):03d}Z",
+            "level": record.levelname,
+            "logger": record.name,
+            "event": event,
+        }
+        out.update({k: v for k, v in fields.items() if k in ALLOWED_FIELDS})
+        if record.exc_info and record.exc_info[0] is not None:
+            out["error_type"] = record.exc_info[0].__name__  # never the message or traceback
+        return _scrub(json.dumps(out, default=str))
+
+
+def configure_logging(level: int = logging.INFO, stream: Any = None) -> None:
+    handler = logging.StreamHandler(stream or sys.stderr)
+    handler.setFormatter(JsonFormatter())
+    root = logging.getLogger()
+    root.handlers[:] = [handler]
+    root.setLevel(level)
+    for name in ("websockets", "asyncssh", "httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)

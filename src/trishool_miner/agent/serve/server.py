@@ -1,0 +1,428 @@
+"""RequestServer: stream requests to vLLM, forward chunks on the line, sign receipts.
+
+Token accounting (OpenAI usage semantics): input = prompt_tokens (cached tokens included),
+cached_input = prompt_tokens_details.cached_tokens, output = completion_tokens, all as counted by
+the engine. If the engine's usage chunk is missing (interrupted requests): input = 0,
+cached_input = 0, output = number of content/tool-call/reasoning deltas received (approximation,
+one delta is normally one token).
+
+Streaming: every engine event is forwarded whole as `data: <json>\\n\\n`, bundled by ChunkBundler
+(first event at once, then at most one chunk per 50 ms); the engine's `[DONE]` is not sent.
+
+Privacy: prompt and answer text only ever appear inside `chunk` messages. Logs carry request ids,
+codes, counts and durations only.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext, SendFn
+from trishool_miner.agent.keys import BoxKeys
+from trishool_miner.agent.logs import log_event
+
+from .bundle import CHUNK_INTERVAL_S, ChunkBundler
+from .policy import safe_params, tier_allowed, with_system_policy
+from .receipts import ReceiptBuilder
+from .sse import DONE, iter_sse
+
+log = logging.getLogger("trishool_miner.agent.serve")
+
+MAX_DRAIN_S = 900.0
+FINISH_OK = ("stop", "length", "tool_calls")
+MODEL_CACHE_S = 30.0
+_CONTEXT_MARKERS = ("context length", "context_length", "maximum context", "too many tokens")
+# What the box tells the platform for each reason it cannot answer (`failed.code`).
+FAILED_CODES = {
+    "not_serving": "overloaded",
+    "draining": "overloaded",
+    "not_admitted": "overloaded",
+    "overloaded": "overloaded",
+    "engine_unavailable": "engine_error",
+    "bad_request": "engine_error",
+    "context_length_exceeded": "context_too_long",
+    "policy_refused": "policy_refused",
+}
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+@dataclass
+class _Req:
+    request_id: str
+    interrupt: asyncio.Event = field(default_factory=asyncio.Event)
+    interrupt_reason: str | None = None
+    cancelled: bool = False
+    # progress
+    deltas: int = 0
+    first_token_at: int | None = None
+    finish_reason: str | None = None
+    usage: dict[str, Any] | None = None
+    saw_done: bool = False
+    # outcome of the engine call
+    http_status: int | None = None
+    error_code: str | None = None  # error to report (no receipt)
+    stream_broken: bool = False
+    line_down: bool = False
+    first_token_mono: float | None = None
+
+
+def _delta_has_token(choice: dict[str, Any]) -> bool:
+    delta = choice.get("delta") or {}
+    return bool(
+        delta.get("content")
+        or delta.get("tool_calls")
+        or delta.get("reasoning_content")
+        or delta.get("reasoning")
+    )
+
+
+class RequestServer:
+    def __init__(
+        self,
+        engine_base_url: str,
+        keys: BoxKeys,
+        receipt_context: Callable[[], ReceiptContext | None],
+        engine_settings: Callable[[], dict[str, Any]],
+        http: httpx.AsyncClient | None = None,
+        first_token_timeout_s: float = 60.0,
+        request_timeout_s: float = 600.0,
+        clock_ms: Callable[[], int] = _now_ms,
+        max_in_flight: int = 64,
+        chunk_interval_s: float = CHUNK_INTERVAL_S,
+    ) -> None:
+        self.base = engine_base_url.rstrip("/")
+        self._receipts = ReceiptBuilder(keys)
+        self._ctx = receipt_context
+        self._settings = engine_settings
+        self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=None))
+        self.first_token_timeout_s = first_token_timeout_s
+        self.request_timeout_s = request_timeout_s
+        self._clock = clock_ms
+        self.max_in_flight = max_in_flight
+        self._chunk_interval_s = chunk_interval_s
+        self.in_flight = 0
+        self.accepting = True
+        self._active: dict[int, _Req] = {}
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._model: tuple[str, float] | None = None
+        self._seq = 0
+
+    @classmethod
+    def from_config(
+        cls,
+        config: AgentConfig,
+        keys: BoxKeys,
+        receipt_context: Callable[[], ReceiptContext | None],
+        engine_settings: Callable[[], dict[str, Any]],
+        **kw: Any,
+    ) -> RequestServer:
+        return cls(
+            config.engine_url,
+            keys,
+            receipt_context,
+            engine_settings,
+            max_in_flight=config.max_in_flight,
+            **kw,
+        )
+
+    # ---- Server protocol --------------------------------------------------------------------
+
+    def resume(self) -> None:
+        self.accepting = True
+
+    async def drain(self, deadline_s: float) -> None:
+        self.accepting = False
+        deadline_s = max(0.0, min(float(deadline_s), MAX_DRAIN_S))
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._idle.wait(), deadline_s)
+        for rs in list(self._active.values()):
+            rs.interrupt_reason = "drain_deadline"
+            rs.interrupt.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._idle.wait(), 10.0)
+
+    def cancel(self, request_id: str) -> None:
+        for rs in self._active.values():
+            if rs.request_id == request_id:
+                rs.cancelled = True
+                rs.interrupt.set()
+
+    async def handle(self, req: ChatRequest, send: SendFn) -> None:
+        rid = req.request_id
+        if not self.accepting:
+            await self._error(send, rid, "draining")
+            return
+        if self.in_flight >= self.max_in_flight:
+            await self._error(send, rid, "overloaded")
+            return
+        ctx = self._ctx()
+        if ctx is None:
+            await self._error(send, rid, "not_admitted")
+            return
+        received_at = self._clock()
+        t0 = time.monotonic()
+        rs = _Req(rid)
+        self._seq += 1
+        key = self._seq
+        self._active[key] = rs
+        self.in_flight += 1
+        self._idle.clear()
+        try:
+            await self._handle(req, send, ctx, rs, received_at, t0)
+        except LineDownError:
+            log_event(log, "request_aborted", request_id=rid, reason="line_down")
+        finally:
+            self._active.pop(key, None)
+            self.in_flight -= 1
+            if self.in_flight == 0:
+                self._idle.set()
+
+    # ---- internals --------------------------------------------------------------------------
+
+    async def _error(self, send: SendFn, rid: str, code: str) -> None:
+        log_event(log, "request_error", request_id=rid, code=code)
+        with contextlib.suppress(LineDownError):
+            await send("failed", {"request_id": rid, "code": FAILED_CODES.get(code, "box_error")})
+
+    async def _handle(
+        self,
+        req: ChatRequest,
+        send: SendFn,
+        ctx: ReceiptContext,
+        rs: _Req,
+        received_at: int,
+        t0: float,
+    ) -> None:
+        settings = self._settings() or {}
+        if not tier_allowed(settings, req.tier):
+            await self._error(send, req.request_id, "policy_refused")
+            return
+
+        model = await self._model_name(settings)
+        if model is None:
+            await self._error(send, req.request_id, "engine_unavailable")
+            return
+        payload = {
+            **safe_params(req.params),
+            "model": model,
+            "messages": with_system_policy(settings, req.tier, req.messages),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+
+        async def send_chunk(index: int, data: str) -> None:
+            await send("chunk", {"request_id": req.request_id, "index": index, "data": data})
+
+        def on_line_down() -> None:
+            rs.line_down = True
+            rs.interrupt.set()
+
+        bundler = ChunkBundler(send_chunk, on_line_down, self._chunk_interval_s)
+        pump = asyncio.create_task(self._pump(payload, rs, bundler))
+        intr = asyncio.create_task(rs.interrupt.wait())
+        reason: str | None = None
+        try:
+            while True:
+                now = time.monotonic()
+                total_left = t0 + self.request_timeout_s - now
+                wait = total_left
+                if rs.first_token_mono is None:
+                    wait = min(wait, t0 + self.first_token_timeout_s - now)
+                done, _ = await asyncio.wait(
+                    {pump, intr}, timeout=max(wait, 0), return_when=asyncio.FIRST_COMPLETED
+                )
+                if done:
+                    break
+                now = time.monotonic()
+                if now >= t0 + self.request_timeout_s:
+                    reason = "request_timeout"
+                    break
+                if rs.first_token_mono is None and now >= t0 + self.first_token_timeout_s:
+                    reason = "first_token_timeout"
+                    break
+            if reason is None and intr.done() and not pump.done():
+                reason = rs.interrupt_reason or "interrupted"
+        finally:
+            for t in (pump, intr):
+                if not t.done():
+                    t.cancel()  # cancelling the pump closes the engine stream (frees the GPU)
+            for t in (pump, intr):
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await t
+
+        if rs.line_down or rs.cancelled:
+            bundler.discard()
+            log_event(
+                log,
+                "request_aborted",
+                request_id=req.request_id,
+                reason="cancelled" if rs.cancelled else "line_down",
+            )
+            return
+        if reason is None and rs.error_code is not None and rs.first_token_at is None:
+            await self._error(send, req.request_id, rs.error_code)
+            return
+        await bundler.close()
+        if reason is None and rs.error_code is not None:
+            reason = "engine_error"
+
+        usage = rs.usage or {}
+        details = usage.get("prompt_tokens_details") or {}
+        have_usage = isinstance(usage.get("completion_tokens"), int)
+        tokens = (
+            (
+                int(usage.get("prompt_tokens") or 0),
+                int(details.get("cached_tokens") or 0),
+                int(usage["completion_tokens"]),
+            )
+            if have_usage
+            else (0, 0, rs.deltas)
+        )
+        if reason is None and rs.finish_reason in FINISH_OK:
+            outcome, finish = "completed", rs.finish_reason
+        else:
+            outcome, finish = "interrupted", None
+            reason = reason or ("stream_broken" if rs.stream_broken else "engine_finish")
+        await self._finish(send, req, ctx, rs, received_at, outcome, finish, tokens, reason)
+        t_end = time.monotonic()
+        log_event(
+            log,
+            "request_done",
+            request_id=req.request_id,
+            outcome=outcome,
+            finish_reason=finish,
+            reason=reason,
+            tokens_in=tokens[0],
+            tokens_cached=tokens[1],
+            tokens_out=tokens[2],
+            duration_ms=int((t_end - t0) * 1000),
+            ttft_ms=None if rs.first_token_mono is None else int((rs.first_token_mono - t0) * 1000),
+        )
+
+    async def _finish(
+        self,
+        send: SendFn,
+        req: ChatRequest,
+        ctx: ReceiptContext,
+        rs: _Req,
+        received_at: int,
+        outcome: str,
+        finish_reason: str | None,
+        tokens: tuple[int, int, int],
+        reason: str | None,
+    ) -> None:
+        finished_at = max(self._clock(), received_at)
+        first = rs.first_token_at
+        if first is not None:
+            first = min(max(first, received_at), finished_at)
+        receipt = self._receipts.build(
+            ctx,
+            request_id=req.request_id,
+            client_nonce=req.client_nonce,
+            outcome=outcome,
+            finish_reason=finish_reason,
+            input_tokens=tokens[0],
+            cached_input_tokens=tokens[1],
+            output_tokens=tokens[2],
+            received_at=received_at,
+            first_token_at=first,
+            finished_at=finished_at,
+        )
+        await send("done", {"request_id": req.request_id, "receipt": receipt})
+
+    async def _model_name(self, settings: dict[str, Any]) -> str | None:
+        named = settings.get("served_model_name")
+        if isinstance(named, str) and named:
+            return named
+        if self._model is not None and time.monotonic() - self._model[1] < MODEL_CACHE_S:
+            return self._model[0]
+        try:
+            r = await self._http.get(f"{self.base}/v1/models", timeout=5.0)
+            r.raise_for_status()
+            name = str(r.json()["data"][0]["id"])
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+            self._model = None
+            return None
+        self._model = (name, time.monotonic())
+        return name
+
+    async def _pump(self, payload: dict[str, Any], rs: _Req, bundler: ChunkBundler) -> None:
+        """Stream from the engine, forwarding chunks. Records the outcome on `rs`."""
+        try:
+            async with self._http.stream(
+                "POST",
+                f"{self.base}/v1/chat/completions",
+                json=payload,
+                timeout=httpx.Timeout(10.0, read=self.request_timeout_s),
+            ) as resp:
+                rs.http_status = resp.status_code
+                if resp.status_code >= 400:
+                    body = (await resp.aread()).decode("utf-8", "replace").lower()
+                    rs.error_code = self._classify(resp.status_code, body)
+                    if resp.status_code == 404:
+                        self._model = None
+                    return
+                async for data in iter_sse(resp.aiter_lines()):
+                    if data == DONE:
+                        rs.saw_done = True
+                        break
+                    try:
+                        obj = json.loads(data)
+                    except ValueError:
+                        rs.stream_broken = True
+                        return
+                    if not isinstance(obj, dict):
+                        rs.stream_broken = True
+                        return
+                    self._note(obj, rs)
+                    if "\n" in data:  # an event is one `data:` line on the wire
+                        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+                    await bundler.add(f"data: {data}\n\n")
+        except LineDownError:
+            rs.line_down = True
+        except httpx.HTTPError:
+            if rs.http_status is None:
+                rs.error_code = "engine_unavailable"
+            else:
+                rs.stream_broken = True
+        except (ValueError, KeyError, TypeError):
+            rs.stream_broken = True
+
+    def _note(self, obj: dict[str, Any], rs: _Req) -> None:
+        usage = obj.get("usage")
+        if isinstance(usage, dict):
+            rs.usage = usage
+        choices = obj.get("choices")
+        for choice in choices if isinstance(choices, list) else []:
+            if not isinstance(choice, dict):
+                continue
+            if _delta_has_token(choice):
+                rs.deltas += 1
+                if rs.first_token_at is None:
+                    rs.first_token_at = self._clock()
+                    rs.first_token_mono = time.monotonic()
+            fr = choice.get("finish_reason")
+            if isinstance(fr, str):
+                rs.finish_reason = fr
+
+    @staticmethod
+    def _classify(status: int, body: str) -> str:
+        if 400 <= status < 500 and status not in (404, 408, 429):
+            if any(m in body for m in _CONTEXT_MARKERS):
+                return "context_length_exceeded"
+            return "bad_request"
+        return "engine_unavailable"

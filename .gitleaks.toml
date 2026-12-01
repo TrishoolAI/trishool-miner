@@ -19,3 +19,7 @@ id = "bittensor-keyfile-secret"
 description = "Secret field from a Bittensor wallet keyfile"
 regex = '''"(secretPhrase|secretSeed|privateKey)"\s*:\s*"[^"]{16,}"'''
 keywords = ["secretphrase", "secretseed", "privatekey"]
+
+[[allowlists]]
+description = "Wire-protocol test vectors: keys derived from public seed texts, never used in a release"
+paths = ['''tests/vectors/box_protocol_v1\.json''']

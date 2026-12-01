@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+import io
+import json
+import logging
+from typing import Any
+
+import pytest
+
+from trishool_miner.agent.config import AgentConfig, ConfigError, split_keys
+from trishool_miner.agent.logs import JsonFormatter, log_event, register_secret
+from trishool_miner.protocol.signing import to_text
+
+PUB = to_text(b"\x01" * 32)
+ENV = {
+    "TRISHOOL_LINE_URL": "wss://platform.example/v1/box/connect",
+    "TRISHOOL_CONTROL_PUBKEY": PUB,
+    "TRISHOOL_MINER_KEY": "trmk_supersecret",
+}
+
+
+def test_from_env_defaults_and_mask() -> None:
+    cfg = AgentConfig.from_env(ENV)
+    assert cfg.gpu_every == 4 and cfg.backup_after == 3 and cfg.max_in_flight == 64
+    assert (cfg.backoff_base_s, cfg.backoff_cap_s) == (1, 10)
+    assert (cfg.ping_interval_s, cfg.ping_timeout_s) == (20, 30)
+    assert cfg.max_message_bytes == 1024 * 1024
+    assert (cfg.restart_after_s, cfg.reboot_after_s) == (300, 900)
+    assert cfg.expect_gpus and cfg.tee_mode == "dstack"
+    assert str(cfg.state_file) == "/data/.trishool/line-state.json"
+    assert "trmk_supersecret" not in repr(cfg) and "trmk_supersecret" not in str(cfg)
+    assert cfg.miner_key == "trmk_supersecret"
+
+
+def test_state_file_defaults_under_data_dir_and_env_wins(tmp_path: Any) -> None:
+    cfg = AgentConfig.from_env({**ENV, "TRISHOOL_DATA_DIR": str(tmp_path)})
+    assert cfg.state_file == tmp_path / ".trishool" / "line-state.json"
+    direct = AgentConfig(line_url=ENV["TRISHOOL_LINE_URL"], control_pubkey=PUB, data_dir=tmp_path)
+    assert direct.state_file == cfg.state_file
+    explicit = AgentConfig.from_env(
+        {**ENV, "TRISHOOL_DATA_DIR": str(tmp_path), "TRISHOOL_STATE_FILE": "/x/state.json"}
+    )
+    assert str(explicit.state_file) == "/x/state.json"
+
+
+def test_env_overrides_and_ssh_keys() -> None:
+    cfg = AgentConfig.from_env(
+        {
+            **ENV,
+            "TRISHOOL_SSH_CA_PUBKEYS": "ssh-ed25519 AAA ca1;ssh-ed25519 BBB ca2\n\nssh-ed25519 CCC",
+            "TRISHOOL_EXPECT_GPUS": "false",
+            "TRISHOOL_MAX_IN_FLIGHT": "7",
+            "TRISHOOL_TEE_MODE": "fake",
+        }
+    )
+    assert len(cfg.ssh_ca_pubkeys) == 3 and not cfg.expect_gpus
+    assert cfg.max_in_flight == 7 and cfg.tee_mode == "fake"
+    assert split_keys(None) == []
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"TRISHOOL_LINE_URL": "ws://insecure/x"},
+        {"TRISHOOL_LINE_URL": "https://nope"},
+        {"TRISHOOL_LINE_BACKUP_URL": "ws://insecure/x"},
+        {"TRISHOOL_CONTROL_PUBKEY": "short"},
+        {"TRISHOOL_MINER_KEY": ""},
+        {"TRISHOOL_TEE_MODE": "bogus"},
+        {"TRISHOOL_MAX_IN_FLIGHT": "0"},
+        {"TRISHOOL_MAX_IN_FLIGHT": "257"},
+    ],
+)
+def test_validation(patch: dict[str, str]) -> None:
+    with pytest.raises(ConfigError):
+        AgentConfig.from_env({**ENV, **patch})
+
+
+def test_insecure_allowed_only_with_flag() -> None:
+    env = {**ENV, "TRISHOOL_LINE_URL": "ws://127.0.0.1:1/x", "TRISHOOL_ALLOW_INSECURE_LINE": "1"}
+    assert AgentConfig.from_env(env).allow_insecure
+
+
+def test_log_event_whitelist_and_secret_scrub() -> None:
+    buf = io.StringIO()
+    h = logging.StreamHandler(buf)
+    h.setFormatter(JsonFormatter())
+    lg = logging.getLogger("trishool_test_logs")
+    lg.addHandler(h)
+    lg.setLevel(logging.INFO)
+    lg.propagate = False
+    register_secret("sekrit-value-123")
+    fields: dict[str, Any] = {
+        "request_id": "r1",
+        "code": "x",
+        "prompt": "hello",
+        "messages": ["a"],
+        "key": "k",
+    }
+    log_event(lg, "evt", **fields)
+    lg.info("free text sekrit-value-123 here")
+    first, second = (json.loads(x) for x in buf.getvalue().splitlines())
+    assert first["event"] == "evt" and first["request_id"] == "r1" and first["code"] == "x"
+    assert not {"prompt", "messages", "key"} & set(first)
+    assert "sekrit-value-123" not in buf.getvalue()
+    assert set(second) == {"ts", "level", "logger", "event"}
+
+
+def test_boot_id_file_overrides_kernel_boot_id(tmp_path: Any) -> None:
+    from trishool_miner.agent.line.watchdog import read_boot_id
+
+    f = tmp_path / "boot"
+    f.write_text("boot-A\n")
+    cfg = AgentConfig.from_env({**ENV, "TRISHOOL_BOOT_ID_FILE": str(f)})
+    assert cfg.boot_id_file == f and read_boot_id(cfg.boot_id_file) == "boot-A"
+    assert AgentConfig.from_env(ENV).boot_id_file is None
+    assert read_boot_id(tmp_path / "missing")  # falls back to a per-process id

@@ -1,0 +1,274 @@
+"""The line client against the fake platform: joining, signed ordered frames, orders,
+reconnects and the cases where the box must not redial."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from trishool_miner.protocol import signing
+
+from ..conftest import MINER_KEY, Box
+from .fakeplat import FakePlatform, now_ms
+
+MakeBox = Callable[..., Box]
+
+
+def dropped_reasons(caplog: pytest.LogCaptureFixture) -> list[str]:
+    out = []
+    for r in caplog.records:
+        if getattr(r, "trishool_event", None) == "frame_dropped":
+            out.append(r.trishool_fields.get("reason"))  # type: ignore[attr-defined]
+    return out
+
+
+async def admitted(plat: FakePlatform, make_box: MakeBox, **kw: Any) -> tuple[Box, Any]:
+    box = make_box(plat, **kw)
+    conn = await plat.wait_admitted()
+    return box, conn
+
+
+async def test_handshake_declared_and_heartbeats(plat: FakePlatform, make_box: MakeBox) -> None:
+    async def gpu() -> list[dict[str, Any]]:
+        return [{"index": 0, "ecc_errors": 0}]
+
+    box = make_box(plat, gpu_health_fn=gpu, gpu_every=2)
+    conn = await plat.wait_admitted()
+    hello = conn.hello
+    assert hello["miner_key"] == MINER_KEY and hello["release"] == "box-1"
+    assert signing.from_text(hello["session_key"]) == box.runtime.keys.session_pubkey
+    declared = hello["declared"]
+    assert declared["profile"] == "dev-h100x1" and declared["host_key"] == "ssh-ed25519 AAAAFAKE"
+    assert declared["max_in_flight"] == 64
+    assert signing.from_text(declared["kex_key"]) == box.runtime.keys.kex_pubkey
+    assert plat.refusals == [] and conn.rejected == []
+
+    await plat.wait_for(lambda: len(conn.of("heartbeat")) >= 3, timeout=10)
+    assert conn.of("heartbeat")[0] == {"in_flight": 0}
+    health = [s["detail"] for s in conn.of("status") if "gpu_health" in s["detail"]]
+    assert health and health[0]["gpu_health"] == [{"index": 0, "ecc_errors": 0}]
+    first = conn.of("status")[0]
+    assert first["state"] == "hardware_verified" and first["error_code"] == ""
+    assert box.runtime.client.server_id == "srv-1"
+    assert box.runtime.client.attestation_id == conn.of("evidence")[0]["evidence"]["report_data"]
+    assert not box.runtime.watchdog.is_down
+    assert conn.seqs == list(range(1, len(conn.seqs) + 1))
+
+
+async def test_forged_and_replayed_frames_are_dropped(
+    plat: FakePlatform, make_box: MakeBox, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    box, conn = await admitted(plat, make_box)
+    close = {"session_id": "s0", "reason": ""}
+
+    good = plat.make_env(conn, "ssh_close", close)
+    await plat.send_env(conn, good)
+    await plat.wait_for(lambda: len(box.gateway.calls) >= 1)
+    n_ok = len(box.gateway.calls)
+
+    tampered = plat.make_env(conn, "ssh_close", close)
+    tampered["sig"] = tampered["sig"][:-2] + ("AA" if not tampered["sig"].endswith("AA") else "BB")
+    forged = [
+        tampered,  # bad signature
+        plat.make_env(conn, "ssh_close", close, sign=False),  # unsigned
+        good,  # replayed seq
+        plat.make_env(conn, "ssh_close", close, seq=1),  # lower seq
+        plat.make_env(conn, "ssh_close", close, key=Ed25519PrivateKey.generate()),  # wrong key
+        plat.make_env(conn, "ssh_close", close, key=plat.control_key),  # control key, line message
+        plat.make_env(conn, "heartbeat", {"in_flight": 1}),  # box-only type
+        plat.make_env(conn, "bogus", {}),  # unknown type
+        plat.make_env(conn, "ssh_close", {"session_id": "s0"}),  # missing field
+    ]
+    for env in forged:
+        await plat.send_env(conn, env)
+    await conn.ws.send("not json")
+    # a valid frame after the junk proves the loop is alive and ordering has been processed
+    await plat.send(conn, "ssh_close", {"session_id": "s1", "reason": ""})
+    await plat.wait_for(lambda: len(box.gateway.calls) > n_ok)
+    await asyncio.sleep(0.1)
+
+    assert len(box.gateway.calls) == n_ok + 1
+    reasons = dropped_reasons(caplog)
+    for r in ("bad_signature", "out_of_order", "wrong_direction", "unknown_type", "bad_frame"):
+        assert r in reasons, (r, reasons)
+    assert reasons.count("bad_signature") >= 3  # tampered, unsigned, wrong key, control key
+    assert "bad_field" in reasons
+
+
+async def test_challenge_after_admission_is_ignored(plat: FakePlatform, make_box: MakeBox) -> None:
+    box, conn = await admitted(plat, make_box)
+    await plat.send(
+        conn, "challenge", plat.challenges.issue("admission", conn.session_pubkey).body()
+    )
+    await plat.send(conn, "ssh_close", {"session_id": "s1", "reason": ""})
+    await plat.wait_for(lambda: len(box.gateway.calls) >= 1)
+    assert len(conn.of("evidence")) == 1  # no second proof for the stray challenge
+
+
+async def test_recheck_order_answers_with_evidence(plat: FakePlatform, make_box: MakeBox) -> None:
+    _box, conn = await admitted(plat, make_box)
+    ch, order = await plat.recheck(conn)
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    assert plat.result_of(conn, order["order_id"]) == {
+        "order_id": order["order_id"],
+        "ok": True,
+        "code": "ok",
+    }
+    assert conn.of("evidence")[-1]["nonce"] == ch.nonce
+    assert plat.verdicts[-1].ok and plat.refusals == [] and ch.used
+
+
+async def test_reused_recheck_nonce_is_refused(plat: FakePlatform, make_box: MakeBox) -> None:
+    _box, conn = await admitted(plat, make_box)
+    ch, first = await plat.recheck(conn)
+    await plat.wait_for(lambda: plat.result_of(conn, first["order_id"]) is not None)
+    again = await plat.order(conn, "recheck", {"nonce": ch.nonce})  # same nonce, new order
+    await plat.wait_for(lambda: plat.result_of(conn, again["order_id"]) is not None)
+    assert plat.result_of(conn, again["order_id"])["code"] == "refused"  # type: ignore[index]
+    assert len(conn.of("evidence")) == 2  # admission and the first recheck only
+
+
+async def test_orders_that_fail_a_check_are_refused_and_do_nothing(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    box, conn = await admitted(plat, make_box)
+    ok = plat.order_body(conn, "drain", {"reason": "x", "deadline_s": 5})
+    cases = {
+        "wrong_recipient": plat.order_body(conn, "drain", {}, to=signing.to_text(bytes(32))),
+        "expired": plat.order_body(conn, "drain", {}, expires_at=now_ms() - 1),
+        "too_far_ahead": plat.order_body(conn, "drain", {}, expires_at=now_ms() + 120_000),
+        "bad_args": plat.order_body(conn, "drain", {"deadline_s": "soon"}),
+        "unknown_action": plat.order_body(conn, "reboot", {}),
+        "extra_arg": plat.order_body(conn, "restart_engine", {"reason": "x", "more": 1}),
+    }
+    for body in cases.values():
+        await plat.send(conn, "order", body)
+    await plat.wait_for(lambda: len(conn.of("order_result")) == len(cases))
+    assert all(r["code"] == "refused" and not r["ok"] for r in conn.of("order_result"))
+    assert box.server.drains == [] and box.engine.restarts == []
+
+    await plat.send(conn, "order", ok)
+    await plat.wait_for(lambda: plat.result_of(conn, ok["order_id"]) is not None)
+    assert box.server.drains == [5.0]
+    await plat.send(conn, "order", ok)  # replayed order_id
+    await plat.wait_for(lambda: len(conn.of("order_result")) == len(cases) + 2)
+    assert conn.of("order_result")[-1]["code"] == "refused" and box.server.drains == [5.0]
+
+
+async def test_order_signed_by_line_key_is_dropped(
+    plat: FakePlatform, make_box: MakeBox, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    box, conn = await admitted(plat, make_box)
+    body = plat.order_body(conn, "drain", {})
+    await plat.send(conn, "order", body, key=conn.line_key)
+    await plat.send(conn, "ssh_close", {"session_id": "s1", "reason": ""})
+    await plat.wait_for(lambda: len(box.gateway.calls) >= 1)
+    assert conn.of("order_result") == [] and box.server.drains == []
+    assert "bad_signature" in dropped_reasons(caplog)
+
+
+async def test_expired_challenge_box_side_redials(plat: FakePlatform, make_box: MakeBox) -> None:
+    plat.challenges.ttl_ms = -5_000  # every challenge is already over
+    make_box(plat)
+    await plat.wait_for(lambda: len(plat.conns) >= 2)
+    assert not any(c.admitted for c in plat.conns)
+    assert all(c.of("evidence") == [] for c in plat.conns)
+
+
+async def test_refused_box_stands_down(plat: FakePlatform, make_box: MakeBox) -> None:
+    plat.refuse_with = "gpu_nonce"
+    box = make_box(plat)
+    await plat.wait_for(lambda: box.runtime.client.stood_down == "gpu_nonce")
+    await asyncio.sleep(0.4)  # backoff is 0.02 s: a redial would have happened by now
+    assert len(plat.conns) == 1
+    assert box.runtime.watchdog.is_down
+
+
+@pytest.mark.parametrize("code", [4401, 4403])
+async def test_close_4401_4403_stands_down(
+    plat: FakePlatform, make_box: MakeBox, code: int
+) -> None:
+    plat.close_code = code
+    box = make_box(plat)
+    await plat.wait_for(lambda: box.runtime.client.stood_down is not None)
+    await asyncio.sleep(0.3)
+    assert len(plat.conns) == 1
+
+
+async def test_other_close_codes_redial(plat: FakePlatform, make_box: MakeBox) -> None:
+    plat.close_code = 4409
+    make_box(plat)
+    await plat.wait_for(lambda: len(plat.conns) >= 3)
+
+
+async def test_handshake_timeout_redials(plat: FakePlatform, make_box: MakeBox) -> None:
+    plat.auto_admit = False  # platform never sends a challenge
+    make_box(plat, handshake_timeout_s=0.2)
+    await plat.wait_for(lambda: len(plat.conns) >= 2)
+    assert not any(c.admitted for c in plat.conns)
+
+
+async def test_retry_after_is_the_backoff_floor(plat: FakePlatform, make_box: MakeBox) -> None:
+    plat.throttle_s = 1
+    make_box(plat)
+    await plat.wait_for(lambda: len(plat.attempts) >= 2)
+    assert plat.attempts[1] - plat.attempts[0] >= 1.0
+
+
+async def test_network_cut_redial_same_session_sends_empty_evidence(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    box, conn1 = await admitted(plat, make_box)
+    await plat.wait_for(lambda: len(conn1.of("heartbeat")) >= 1)
+    attestation_id = box.runtime.client.attestation_id
+
+    await plat.stop()
+    await plat.wait_for(lambda: ("close_all", ("line_down",)) in box.gateway.calls)
+    assert box.runtime.watchdog.is_down
+    await asyncio.sleep(0.3)  # failed dials with backoff
+    await plat.start()
+
+    conn2 = await plat.wait_admitted(2)
+    assert conn2 is not conn1
+    assert conn2.hello["session_key"] == conn1.hello["session_key"]
+    assert conn2.of("evidence")[0]["evidence"] == {}  # same session: nonce and signature only
+    assert conn2.seqs[:2] == [1, 2]  # a new line counts from 1
+    await plat.wait_for(lambda: len(conn2.of("heartbeat")) >= 1)
+    assert not box.runtime.watchdog.is_down
+    assert box.runtime.client.attestation_id == attestation_id
+    assert box.engine.started == []  # engine untouched by the blip
+
+
+async def test_each_connection_gets_its_own_challenge(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    box, conn1 = await admitted(plat, make_box)
+    first_nonce = conn1.of("evidence")[0]["nonce"]
+    await plat.drop_connections()
+    conn2 = await plat.wait_admitted(2)
+    assert conn2.of("evidence")[0]["nonce"] != first_nonce
+    assert box.runtime.client.connections >= 2
+
+
+async def test_backup_url_after_three_failures(make_box: MakeBox) -> None:
+    main = FakePlatform()
+    await main.start()
+    main_url = main.url
+    await main.stop()  # nothing listens on the main URL any more
+    backup = FakePlatform(control_key=main.control_key)
+    await backup.start()
+    try:
+        cfg = {"line_backup_url": backup.url, "line_url": main_url}
+        box = make_box(main, **cfg)
+        await backup.wait_admitted(timeout=10)
+        assert box.runtime.client.backoff.on_backup
+        assert main.conns == []
+    finally:
+        await backup.stop()
