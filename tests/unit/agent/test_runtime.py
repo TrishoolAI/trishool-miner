@@ -61,7 +61,7 @@ def request_body(request_id: str, content: str = "hi", tier: str = "blue") -> di
     payload = {
         "model": RID,
         "messages": [{"role": "user", "content": content}],
-        "trishool": {"tier": tier},
+        "trishool": {"tier": tier, "cache_salt": "salt-1"},
     }
     return {"request_id": request_id, "payload": json.dumps(payload)}
 

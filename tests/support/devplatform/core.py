@@ -870,6 +870,7 @@ class Platform:
         *,
         tier: str = "blue",
         client_nonce: str | None = None,
+        cache_salt: str = "dev-cache",
         server_id: str | None = None,
     ) -> AsyncGenerator[dict[str, Any]]:
         """Relay one request. Yields {'kind': chunk|done|error|interrupted, ...} events."""
@@ -878,6 +879,7 @@ class Platform:
             yield {"kind": "error", "code": "no_active_box"}
             return
         params = dict(params or {})
+        params.pop("cache_salt", None)
         rid = "req-" + uuid.uuid4().hex[:16]
         pending = Pending()
         rec.pending[rid] = pending
@@ -888,7 +890,11 @@ class Platform:
                 **params,
                 "model": str(params.pop("model", None) or rec.release_id or "default"),
                 "messages": messages,
-                "trishool": {"tier": tier, "client_nonce": client_nonce},
+                "trishool": {
+                    "tier": tier,
+                    "client_nonce": client_nonce,
+                    "cache_salt": cache_salt,
+                },
             }
             await self.send(conn, "request", {"request_id": rid, "payload": json.dumps(payload)})
             while True:
@@ -1180,14 +1186,17 @@ class Platform:
         params = {
             k: v
             for k, v in body.items()
-            if k
-            not in ("messages", "stream", "tier", "client_nonce", "server_id", "stream_options")
+            if k not in ("messages", "stream", "tier", "client_nonce", "server_id", "cache_salt")
         }
+        salt = body.get("cache_salt", "dev-cache")
+        if not isinstance(salt, str) or not salt:
+            raise ValueError("cache_salt required")
         events = self.chat(
             messages,
             params,
             tier=tier,
             client_nonce=body.get("client_nonce"),
+            cache_salt=salt,
             server_id=body.get("server_id"),
         )
         if stream:

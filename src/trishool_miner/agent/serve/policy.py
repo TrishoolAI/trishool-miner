@@ -54,6 +54,21 @@ def safe_params(params: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def engine_stream_options(params: dict[str, Any]) -> dict[str, Any]:
+    """The engine's `stream_options`: the customer's, with `include_usage` added when missing.
+
+    A top-level `cache_salt` is not part of this. The platform's salt is `trishool.cache_salt`.
+    """
+    raw = params.get("stream_options")
+    if raw is None:
+        return {"include_usage": True}
+    if not isinstance(raw, dict):
+        raise BadRequestError("bad_payload")
+    options = dict(raw)
+    options.setdefault("include_usage", True)
+    return options
+
+
 class BadRequestError(ValueError):
     """The platform's payload is not a usable chat request."""
 
@@ -69,10 +84,15 @@ def parse_request(request_id: str, payload: str) -> ChatRequest:
     messages = body.get("messages")
     if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
         raise BadRequestError("bad_payload")
+    params = {key: value for key, value in body.items() if key != "messages"}
+    # Checked here so a bad stream_options never reaches the engine. The customer's own
+    # cache_salt, if any, stays in params and is dropped by safe_params.
+    engine_stream_options(params)
     return ChatRequest(
         request_id=request_id,
-        params={key: value for key, value in body.items() if key != "messages"},
+        params=params,
         messages=messages,
         tier=extension.tier,
+        cache_salt=extension.cache_salt,
         client_nonce=extension.client_nonce,
     )

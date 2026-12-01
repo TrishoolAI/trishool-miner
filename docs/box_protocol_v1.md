@@ -174,8 +174,10 @@ Every answer travels as a stream, whatever the customer asked for. The platform 
 stream into one whole answer for a customer who did not ask for `stream: true`.
 
 - `request.payload` is the customer's OpenAI chat request as JSON text. The box always runs
-  it as a stream and asks its engine for usage on the last event: it sets `"stream": true`
-  and `"stream_options": {"include_usage": true}` whatever the payload says.
+  it as a stream (`"stream": true`). It passes `stream_options` through as received and adds
+  `"include_usage": true` when that key is missing, so a request that asks for
+  `continuous_usage_stats` still gets a usage object on each event. The box forwards those
+  usage objects unchanged.
 - `chunk.data` is one or more whole events of the engine's OpenAI-compatible stream, each
   exactly `data: <chat.completion.chunk JSON>\n\n`, in order. An event is never split across
   two chunks. The engine's closing `data: [DONE]` is not sent: `done` ends the answer.
@@ -188,8 +190,8 @@ stream into one whole answer for a customer who did not ask for `stream: true`.
 - **Usage is on the last event** (the one with `usage` and no `choices`), as engines send it.
 - `request` is served only while the box is `active` and not draining; otherwise the box
   answers `failed` with `overloaded`. A payload that is not a chat request with a `trishool`
-  tier gets `failed` with `engine_error`. A tier the release does not allow gets `failed`
-  with `policy_refused`.
+  tier and a `cache_salt` gets `failed` with `engine_error`. A tier the release does not allow
+  gets `failed` with `policy_refused`.
 - `done` carries `receipt` and nothing else: the usage is on the last event of the stream.
 - `cancel` stops the answer: the box stops generating for that request and sends nothing
   more for it (a `failed` with `cancelled` is allowed).
@@ -301,13 +303,16 @@ loading weights makes progress, once after `admitted`, and on every 4th heartbea
 ### Request payload†
 
 `request.payload` is the customer's chat request as JSON text, plus one key set by the
-platform: `"trishool": {"tier": "blue" or "red", "client_nonce": str or null}`. The box removes
-`trishool` before the payload reaches the engine. A payload without it, or with other keys in
-it, is not a request the box can serve (`failed` `engine_error`). The box forwards only a fixed
-set of parameters (`temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`,
-`seed`, `tools`, `tool_choice`, `response_format`, `presence_penalty`, `frequency_penalty`,
-`logprobs`, `top_logprobs`), forces `n` to 1, and may prepend a system message that the release
-defines per tier.
+platform: `"trishool": {"tier": "blue" or "red", "client_nonce": str or null, "cache_salt": str}`.
+`cache_salt` is required and non-empty: one value per customer, set by the platform. The box
+copies it onto the engine request as `cache_salt` and ignores any `cache_salt` the customer put
+at the top of the payload. A payload without `trishool`, without `cache_salt`, or with other
+keys inside `trishool`, is not a request the box can serve (`failed` `engine_error`). The box
+removes `trishool` before the payload reaches the engine. It forwards only a fixed set of
+parameters (`temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `seed`,
+`tools`, `tool_choice`, `response_format`, `presence_penalty`, `frequency_penalty`, `logprobs`,
+`top_logprobs`), plus `stream_options` as described above, forces `n` to 1, and may prepend a
+system message that the release defines per tier.
 
 ### Receipts†
 
@@ -430,6 +435,10 @@ which release it names. The platform must recompute it.
 - A receipt `outcome` is `completed` or `interrupted` only.
 - `engine_settings` contains no JSON floats. A fractional setting is a string (`"0.5"`), which
   the box parses. A float in the manifest makes the box drop the `load_model` order.
+- `trishool.cache_salt` is required. The box sets the engine request's `cache_salt` from it and
+  ignores a customer `cache_salt`. `stream_options` is passed through, with `include_usage: true`
+  added when missing. The engine is started with `--enable-prompt-tokens-details`, so usage can
+  carry `prompt_tokens_details.cached_tokens`.
 - Platform-side objects the box does not see (for example the platform's per-server records)
   are free to differ; the receipt check above is the contract.
 

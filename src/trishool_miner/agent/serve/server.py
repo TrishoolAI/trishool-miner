@@ -36,7 +36,7 @@ from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
-from .policy import safe_params, tier_allowed, with_system_policy
+from .policy import engine_stream_options, safe_params, tier_allowed, with_system_policy
 from .receipts import ReceiptBuilder
 from .sse import DONE, iter_sse
 
@@ -242,7 +242,8 @@ class RequestServer:
             "model": model,
             "messages": with_system_policy(settings, req.tier, req.messages),
             "stream": True,
-            "stream_options": {"include_usage": True},
+            "stream_options": engine_stream_options(req.params),
+            "cache_salt": req.cache_salt,
         }
 
         async def send_chunk(index: int, data: str) -> None:

@@ -40,6 +40,7 @@ async def test_completed_receipt_verifies(rig: RigFactory) -> None:
     assert r.server.in_flight == 0
     body = r.engine.seen[0]
     assert body["stream"] is True and body["stream_options"] == {"include_usage": True}
+    assert body["cache_salt"] == "salt-1"
     assert body["model"] == "served-m" and body["n"] == 1
 
 
@@ -78,6 +79,38 @@ async def test_param_filtering_and_model_lookup(rig: RigFactory) -> None:
     for k in ("user", "guided_json", "logit_bias"):
         assert k not in body
     assert body["stream"] is True
+    assert body["cache_salt"] == "salt-1"
+
+
+async def test_platform_salt_reaches_the_engine_and_usage_is_unchanged(rig: RigFactory) -> None:
+    running = {
+        "choices": [{"index": 0, "delta": {"content": "a" * 30}, "finish_reason": None}],
+        "usage": {
+            "prompt_tokens": 20,
+            "completion_tokens": 1,
+            "prompt_tokens_details": {"cached_tokens": 16},
+        },
+    }
+    final = usage(20, 2, 16)
+    r = rig(Engine(parts=sse(running, finish("stop"), final)))
+    sink = Sink()
+    await r.server.handle(
+        make_req(
+            cache_salt="platform-salt",
+            params={
+                "temperature": 0.2,
+                "cache_salt": "customer-salt",
+                "stream_options": {"continuous_usage_stats": True},
+            },
+        ),
+        sink,
+    )
+    body = r.engine.seen[0]
+    assert body["cache_salt"] == "platform-salt"
+    assert "customer-salt" not in json.dumps(body)
+    assert body["stream_options"] == {"continuous_usage_stats": True, "include_usage": True}
+    assert [e["usage"] for e in sink.events if "usage" in e] == [running["usage"], final["usage"]]
+    assert sink.of("done")[0]["receipt"]["tokens"]["cached_input"] == 16
 
 
 async def test_policy_refused_no_engine_call(rig: RigFactory) -> None:
