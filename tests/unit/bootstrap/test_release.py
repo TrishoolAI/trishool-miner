@@ -1,0 +1,323 @@
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def _load() -> ModuleType:
+    path = ROOT / "src" / "trishool_miner" / "bootstrap" / "release.py"
+    spec = importlib.util.spec_from_file_location("trishool_miner.bootstrap_release", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+rel: Any = _load()
+
+D_AGENT = "registry.example/trishool-agent@sha256:" + "a" * 64
+D_ENGINE = "registry.example/trishool-engine@sha256:" + "b" * 64
+
+
+def values(**over: Any) -> dict[str, Any]:
+    v: dict[str, Any] = {
+        "AGENT_IMAGE": D_AGENT,
+        "ENGINE_IMAGE": D_ENGINE,
+        "LINE_URL": "wss://line.example/v1/box/connect",
+        "LINE_BACKUP_URL": "wss://backup.example/v1/box/connect",
+        "CONTROL_PUBKEY": "ctrlkey",
+        "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAA ca1", "ssh-ed25519 BBBB ca2"],
+        "BOX_RELEASE_ID": "box-1",
+        "HARDWARE_PROFILE": "dev-h100x1",
+    }
+    v.update(over)
+    return v
+
+
+def good_compose() -> dict[str, Any]:
+    return rel.build_compose(values())  # type: ignore[no-any-return]
+
+
+def test_render_fills_placeholders() -> None:
+    text = rel.render(values())
+    assert "{{" not in text
+    assert D_AGENT in text
+    assert "ssh-ed25519 AAAA ca1\\nssh-ed25519 BBBB ca2" in text
+    assert "${TRISHOOL_MINER_KEY}" in text
+    assert '"ports"' not in text
+
+
+def test_unreplaced_placeholder_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(rel.ReleaseError, match="missing required"):
+        rel.render(values(LINE_URL=""))
+    orig = rel.compose_dict
+
+    def with_extra(gpu: bool = True) -> dict[str, Any]:
+        c: dict[str, Any] = orig(gpu)
+        c["services"]["engine"]["environment"]["X"] = "{{NOPE}}"
+        return c
+
+    monkeypatch.setattr(rel, "compose_dict", with_extra)
+    with pytest.raises(rel.ReleaseError, match="unreplaced placeholders"):
+        rel.render(values())
+
+
+def test_tag_refused_without_allow_tags() -> None:
+    with pytest.raises(rel.ReleaseError, match="digest"):
+        rel.render(values(AGENT_IMAGE="trishool-agent:dev"))
+    rel.render(
+        values(AGENT_IMAGE="trishool-agent:dev", ENGINE_IMAGE="e:dev", EXPECT_GPUS="true"),
+        allow_tags=True,
+    )
+    with pytest.raises(rel.ReleaseError):
+        rel.render(values(AGENT_IMAGE="x@sha256:abc"), allow_tags=True)
+
+
+def test_dollar_in_value_is_escaped() -> None:
+    assert "a$$b" in rel.render(values(BOX_RELEASE_ID="a$b"))
+
+
+def test_good_compose_lints() -> None:
+    rel.lint_compose(good_compose())
+
+
+def _mutations() -> list[tuple[str, Any]]:
+    def svc(c: dict[str, Any], n: str = "trishool-agent") -> dict[str, Any]:
+        s: dict[str, Any] = c["services"][n]
+        return s
+
+    return [
+        ("ports", lambda c: svc(c).__setitem__("ports", ["22:22"])),
+        ("privileged", lambda c: svc(c).__setitem__("privileged", True)),
+        ("cap_add", lambda c: svc(c, "engine").__setitem__("cap_add", ["SYS_ADMIN"])),
+        ("network_mode", lambda c: svc(c).__setitem__("network_mode", "host")),
+        ("pid", lambda c: svc(c).__setitem__("pid", "host")),
+        ("ipc", lambda c: svc(c, "engine").__setitem__("ipc", "host")),
+        ("devices", lambda c: svc(c).__setitem__("devices", ["/dev/kvm"])),
+        ("exactly", lambda c: c["services"].__setitem__("sshd", copy.deepcopy(svc(c)))),
+        ("exactly", lambda c: c["services"].pop("engine")),
+        ("digest", lambda c: svc(c).__setitem__("image", "agent:latest")),
+        ("volumes other", lambda c: svc(c)["volumes"].append("/home:/host")),
+        ("volumes other", lambda c: svc(c)["volumes"].append("/var/run/docker.sock:/d.sock")),
+        ("'ssh'", lambda c: svc(c).__setitem__("image", "x/openssh@sha256:" + "c" * 64)),
+        ("'ssh'", lambda c: svc(c).__setitem__("command", ["sshd", "-D"])),
+        ("allow-list", lambda c: svc(c).__setitem__("sysctl_x", 1)),
+        ("must be internal", lambda c: c["networks"]["box"].__setitem__("internal", False)),
+        ("engine must be on network", lambda c: svc(c, "engine")["networks"].append("egress")),
+        (
+            "device reservation",
+            lambda c: svc(c)["deploy"]["resources"]["reservations"]["devices"].append(
+                {"driver": "other", "capabilities": ["gpu"]}
+            ),
+        ),
+        ("MINER_KEY", lambda c: svc(c)["environment"].__setitem__("TRISHOOL_MINER_KEY", "plain")),
+        ("TEE_MODE", lambda c: svc(c)["environment"].__setitem__("TRISHOOL_TEE_MODE", "fake")),
+        (
+            "INSECURE",
+            lambda c: svc(c)["environment"].__setitem__("TRISHOOL_ALLOW_INSECURE_LINE", "true"),
+        ),
+    ]
+
+
+@pytest.mark.parametrize(("needle", "mutate"), _mutations())
+def test_sealed_box_violation_caught(needle: str, mutate: Any) -> None:
+    c = good_compose()
+    mutate(c)
+    with pytest.raises(rel.ReleaseError, match=needle):
+        rel.lint_compose(c)
+
+
+def test_dstack_socket_not_on_engine_and_required_on_agent() -> None:
+    c = good_compose()
+    c["services"]["engine"]["volumes"].append("/var/run/dstack.sock:/var/run/dstack.sock")
+    with pytest.raises(rel.ReleaseError, match="trishool-agent only"):
+        rel.lint_compose(c)
+    c = good_compose()
+    c["services"]["trishool-agent"]["volumes"].pop()
+    with pytest.raises(rel.ReleaseError, match="dstack socket"):
+        rel.lint_compose(c)
+
+
+def test_cpu_variant_has_no_gpu_reservation_and_is_dev_only() -> None:
+    v = values(GPU=False, EXPECT_GPUS="false")
+    c = rel.build_compose(v)
+    assert not rel._devices(c["services"]["trishool-agent"])
+    with pytest.raises(rel.ReleaseError, match="GPUs"):
+        rel.render(v)
+    rel.render(
+        values(AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev", GPU=False, EXPECT_GPUS="false"),
+        allow_tags=True,
+    )
+
+
+def test_compose_hash_deterministic_and_sensitive() -> None:
+    a = rel.build_release(values())
+    b = rel.build_release(values())
+    assert a["compose_hash"] == b["compose_hash"]
+    assert a["app_compose"] == b["app_compose"]
+    for key, new in [
+        ("LINE_URL", "wss://other.example/x"),
+        ("CONTROL_PUBKEY", "otherkey"),
+        ("BOX_RELEASE_ID", "box-2"),
+        ("AGENT_IMAGE", "r/a@sha256:" + "d" * 64),
+        ("SSH_CA_PUBKEYS", ["ssh-ed25519 CCCC ca3"]),
+        ("LINE_BACKUP_URL", ""),
+    ]:
+        assert rel.build_release(values(**{key: new}))["compose_hash"] != a["compose_hash"], key
+
+
+def test_compose_hash_independent_of_miner_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    base = rel.build_release(values())["compose_hash"]
+    monkeypatch.setenv("TRISHOOL_MINER_KEY", "secret-one")
+    one = rel.build_release(values())["compose_hash"]
+    monkeypatch.setenv("TRISHOOL_MINER_KEY", "secret-two")
+    two = rel.build_release(values(TRISHOOL_MINER_KEY="secret-three"))["compose_hash"]
+    assert base == one == two
+    assert "secret" not in rel.build_release(values())["docker_compose"]
+
+
+def test_app_compose_fields_and_hash_is_sha256_of_bytes() -> None:
+    import hashlib
+
+    r = rel.build_release(values())
+    app = json.loads(r["app_compose"])
+    assert app["runner"] == "docker-compose"
+    assert app["allowed_envs"] == ["TRISHOOL_MINER_KEY"]
+    assert app["gateway_enabled"] is False
+    assert app["public_logs"] is False
+    assert app["public_sysinfo"] is False
+    assert app["docker_compose_file"] == r["docker_compose"]
+    assert r["compose_hash"] == hashlib.sha256(r["app_compose"]).hexdigest()
+    assert (
+        r["app_compose"]
+        == json.dumps(app, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "kms", "local"),
+    [("kms", True, False), ("local", False, True), ("tpm", False, False)],
+)
+def test_key_provider_written_explicitly(provider: str, kms: bool, local: bool) -> None:
+    app = json.loads(rel.build_release(values(KEY_PROVIDER=provider))["app_compose"])
+    assert app["key_provider"] == provider
+    assert app["kms_enabled"] is kms
+    assert app["local_key_provider_enabled"] is local
+
+
+def test_unknown_key_provider_refused() -> None:
+    with pytest.raises(rel.ReleaseError, match="KEY_PROVIDER"):
+        rel.build_release(values(KEY_PROVIDER="none"))
+
+
+def test_dev_miner_key_is_dev_only() -> None:
+    with pytest.raises(rel.ReleaseError, match="dev only"):
+        rel.build_release(values(DEV_MINER_KEY="dev-key"))
+    dev = values(
+        AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev", KEY_PROVIDER="tpm", DEV_MINER_KEY="dev$key"
+    )
+    r = rel.build_release(dev, allow_tags=True)
+    agent_env = rel.build_compose(dev, allow_tags=True)["services"]["trishool-agent"]["environment"]
+    assert agent_env["TRISHOOL_MINER_KEY"] == "dev$$key"
+    app = json.loads(r["app_compose"])
+    assert app["allowed_envs"] == []
+    assert r["record"]["dev_miner_key"] is True
+    compose = rel.build_compose(values())
+    with pytest.raises(rel.ReleaseError, match="literal"):
+        compose["services"]["trishool-agent"]["environment"]["TRISHOOL_MINER_KEY"] = "x"
+        rel.lint_compose(compose, allow_tags=True)
+
+
+PRELOAD = [{"image": "a:dev", "url": "http://10.0.0.1:8446/a.tar", "sha256": "c" * 64}]
+
+
+def test_preload_images_dev_only_and_measured() -> None:
+    with pytest.raises(rel.ReleaseError, match="dev only"):
+        rel.build_release(values(PRELOAD_IMAGES=PRELOAD))
+    dev = values(AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev")
+    plain = rel.build_release(dev, allow_tags=True)
+    assert "preload" not in json.loads(plain["app_compose"])["pre_launch_script"]
+    r = rel.build_release({**dev, "PRELOAD_IMAGES": PRELOAD}, allow_tags=True)
+    script = json.loads(r["app_compose"])["pre_launch_script"]
+    assert "preload 'a:dev' 'http://10.0.0.1:8446/a.tar' '" + "c" * 64 + "'" in script
+    assert "sha256sum -c" in script and "docker load" in script
+    assert r["compose_hash"] != plain["compose_hash"]
+
+
+def test_pre_launch_script_always_has_reboot_helper() -> None:
+    plain = rel.build_release(values())
+    for r in (plain, rel.build_release(values(PRELOAD_IMAGES=PRELOAD), True)):
+        script = json.loads(r["app_compose"])["pre_launch_script"]
+        assert "systemd-run --unit=trishool-reboot-helper --collect" in script
+        assert "dstack_trishool-data" in script
+        assert ".trishool/reboot-request" in script
+        assert "systemctl reboot --force || reboot -f" in script
+    assert "preload" not in json.loads(plain["app_compose"])["pre_launch_script"]
+    assert rel.pre_launch_script([]) == rel.pre_launch_script([])
+
+
+def test_reboot_after_s_is_dev_only_and_reaches_agent_env() -> None:
+    with pytest.raises(rel.ReleaseError, match="dev only"):
+        rel.build_release(values(REBOOT_AFTER_S="180"))
+    dev = values(
+        AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev", RESTART_AFTER_S="60", REBOOT_AFTER_S="180"
+    )
+    env = rel.build_compose(dev, allow_tags=True)["services"]["trishool-agent"]["environment"]
+    assert (env["TRISHOOL_RESTART_AFTER_S"], env["TRISHOOL_REBOOT_AFTER_S"]) == ("60", "180")
+    record = rel.build_release(dev, allow_tags=True)["record"]
+    assert (record["restart_after_s"], record["reboot_after_s"]) == ("60", "180")
+    with pytest.raises(rel.ReleaseError, match="number"):
+        rel.build_release({**dev, "REBOOT_AFTER_S": "soon"}, allow_tags=True)
+    compose = rel.build_compose(values())
+    compose["services"]["trishool-agent"]["environment"]["TRISHOOL_REBOOT_AFTER_S"] = "1"
+    with pytest.raises(rel.ReleaseError, match="dev only"):
+        rel.lint_compose(compose)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"image": "a:dev", "url": "http://x/a.tar'; rm -rf /", "sha256": "c" * 64},
+        {"image": "a:dev", "url": "http://x/a.tar", "sha256": "C" * 64},
+        {"image": "A B", "url": "http://x/a.tar", "sha256": "c" * 64},
+        {"image": "a:dev", "url": "http://x/a.tar"},
+    ],
+)
+def test_preload_images_rejects_bad_entries(entry: dict[str, str]) -> None:
+    dev = values(AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev", PRELOAD_IMAGES=[entry])
+    with pytest.raises(rel.ReleaseError, match="PRELOAD_IMAGES"):
+        rel.build_release(dev, allow_tags=True)
+
+
+def test_cli_writes_outputs(tmp_path: Path) -> None:
+    vf = tmp_path / "v.json"
+    vf.write_text(json.dumps(values()))
+    out = tmp_path / "out"
+    assert rel.main(["render", "--values", str(vf), "--out", str(out)]) == 0
+    chash = (out / "compose-hash.txt").read_text().strip()
+    assert json.loads((out / "release.json").read_text())["compose_hash"] == chash
+    assert (out / "docker-compose.yml").exists() and (out / "app-compose.json").exists()
+    vf.write_text(json.dumps(values(AGENT_IMAGE="a:dev")))
+    assert rel.main(["render", "--values", str(vf), "--out", str(out)]) == 1
+
+
+def test_committed_templates_in_sync() -> None:
+    d = ROOT / "image" / "compose"
+    assert (d / "docker-compose.template.yml").read_text() == rel.render_template(True)
+    assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
+
+
+def test_dev_values_render_with_tags() -> None:
+    for name in ("values.dev.json", "values.dev-cpu.json"):
+        v = json.loads((ROOT / "image" / name).read_text())
+        rel.render(v, allow_tags=True)

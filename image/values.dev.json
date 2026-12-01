@@ -1,0 +1,17 @@
+{
+  "AGENT_IMAGE": "trishool-agent:dev",
+  "ENGINE_IMAGE": "trishool-engine:dev",
+  "LINE_URL": "wss://line.dev.example.invalid/v1/box/connect",
+  "LINE_BACKUP_URL": "",
+  "CONTROL_PUBKEY": "REPLACE_WITH_B64URL_ED25519_CONTROL_PUBKEY",
+  "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAAREPLACE_WITH_SSH_CA_PUBKEY trishool-ssh-ca-dev"],
+  "BOX_RELEASE_ID": "box-dev-0",
+  "HARDWARE_PROFILE": "dev-h100x1",
+  "EXPECT_GPUS": "true",
+  "ALLOW_INSECURE_LINE": "false",
+  "TEE_MODE": "dstack",
+  "GPU": true,
+  "NAME": "trishool-box-dev",
+  "KEY_PROVIDER": "kms",
+  "DSTACK_OS_IMAGE": "dstack-nvidia-dev-0.6.x"
+}

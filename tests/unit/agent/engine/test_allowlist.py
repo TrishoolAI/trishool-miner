@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from trishool_miner.agent.engine import EngineError, build_argv, parse_settings
+
+REL = "rel-1"
+
+
+def argv_for(tmp_path: Path, settings: dict[str, Any]) -> list[str]:
+    model_dir = tmp_path / "models" / REL
+    return build_argv(model_dir, parse_settings(settings, model_dir, REL))
+
+
+def test_valid_settings_build_argv(tmp_path: Path) -> None:
+    argv = argv_for(
+        tmp_path,
+        {
+            "served_model_name": "m1",
+            "tensor_parallel_size": 2,
+            "max_model_len": 8192,
+            "gpu_memory_utilization": 0.9,
+            "dtype": "bfloat16",
+            "quantization": None,
+            "kv_cache_dtype": "fp8",
+            "enable_prefix_caching": True,
+            "enable_chunked_prefill": False,
+            "max_num_seqs": 64,
+            "tool_call_parser": "hermes",
+            "enable_auto_tool_choice": True,
+            "chat_template": "chat.jinja",
+            "ready_timeout_s": 900,
+            "allowed_tiers": ["blue"],
+            "system_policy": {"blue": "be nice"},
+        },
+    )
+    assert argv[:3] == ["vllm", "serve", str(tmp_path / "models" / REL)]
+    assert argv[3:7] == ["--host", "0.0.0.0", "--port", "8000"]  # noqa: S104
+    for pair in (
+        ["--served-model-name", "m1"],
+        ["--tensor-parallel-size", "2"],
+        ["--max-model-len", "8192"],
+        ["--gpu-memory-utilization", "0.9"],
+        ["--dtype", "bfloat16"],
+        ["--kv-cache-dtype", "fp8"],
+        ["--max-num-seqs", "64"],
+        ["--tool-call-parser", "hermes"],
+        ["--chat-template", str(tmp_path / "models" / REL / "chat.jinja")],
+    ):
+        i = argv.index(pair[0])
+        assert argv[i + 1] == pair[1]
+    assert "--enable-prefix-caching" in argv
+    assert "--no-enable-chunked-prefill" in argv
+    assert "--enable-auto-tool-choice" in argv
+    assert "--quantization" not in argv
+    # agent-side keys never reach vLLM
+    assert not any(a in argv for a in ("--allowed-tiers", "--system-policy", "--ready-timeout-s"))
+    assert not any(a.startswith("--trust-remote-code") for a in argv)
+
+
+def test_defaults_served_name_to_release(tmp_path: Path) -> None:
+    argv = argv_for(tmp_path, {})
+    assert argv[argv.index("--served-model-name") + 1] == REL
+
+
+@pytest.mark.parametrize("value", [True, False, None, 0, "false"])
+def test_trust_remote_code_always_rejected(tmp_path: Path, value: Any) -> None:
+    with pytest.raises(EngineError) as ei:
+        argv_for(tmp_path, {"trust_remote_code": value})
+    assert ei.value.code == "engine_setting_not_allowed"
+
+
+@pytest.mark.parametrize(
+    "key", ["trust-remote-code", "api_key", "host", "port", "ssl_keyfile", "foo", "extra_args"]
+)
+def test_unknown_key_rejected(tmp_path: Path, key: str) -> None:
+    with pytest.raises(EngineError) as ei:
+        argv_for(tmp_path, {key: "x"})
+    assert ei.value.code == "engine_setting_not_allowed"
+
+
+@pytest.mark.parametrize(
+    "name", ["../x", "a/b", "/etc/passwd", "..", ".hidden/../x", "x y", "", "a\\b"]
+)
+def test_chat_template_traversal_rejected(tmp_path: Path, name: str) -> None:
+    with pytest.raises(EngineError):
+        argv_for(tmp_path, {"chat_template": name})
+
+
+def test_chat_template_symlink_escape_rejected(tmp_path: Path) -> None:
+    d = tmp_path / "models" / REL
+    d.mkdir(parents=True)
+    (d / "evil.jinja").symlink_to(tmp_path)
+    with pytest.raises(EngineError):
+        parse_settings({"chat_template": "evil.jinja"}, d, REL)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"tensor_parallel_size": 0},
+        {"tensor_parallel_size": 9},
+        {"tensor_parallel_size": True},
+        {"gpu_memory_utilization": 0.1},
+        {"gpu_memory_utilization": 0.99},
+        {"dtype": "float64"},
+        {"quantization": "evil"},
+        {"enable_prefix_caching": "yes"},
+        {"tool_call_parser": "../x"},
+        {"allowed_tiers": ["green"]},
+        {"system_policy": {"green": "x"}},
+        {"system_policy": {"blue": 3}},
+        {"served_model_name": "bad name; rm"},
+        {"ready_timeout_s": "10"},
+    ],
+)
+def test_invalid_values_rejected(tmp_path: Path, settings: dict[str, Any]) -> None:
+    with pytest.raises(EngineError) as ei:
+        argv_for(tmp_path, settings)
+    assert ei.value.code == "engine_setting_not_allowed"
+
+
+def test_agent_side_settings_parsed(tmp_path: Path) -> None:
+    p = parse_settings(
+        {"allowed_tiers": ["red"], "system_policy": {"red": "x"}, "ready_timeout_s": 5},
+        tmp_path,
+        REL,
+    )
+    assert (p.allowed_tiers, p.system_policy, p.ready_timeout_s) == (["red"], {"red": "x"}, 5)

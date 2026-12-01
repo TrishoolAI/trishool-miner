@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.line.watchdog import Watchdog
+from trishool_miner.agent.runtime import AgentRuntime
+
+from .line.fakeplat import FakePlatform
+from .stubs import StubEngine, StubGateway, StubServer
+
+MINER_KEY = "trmk_FAKE_TEST_KEY_0123456789"
+
+
+@dataclass
+class Box:
+    runtime: AgentRuntime
+    engine: StubEngine
+    server: StubServer
+    gateway: StubGateway
+    task: asyncio.Task[None]
+    exits: list[int] = field(default_factory=list)
+
+
+def make_config(plat: FakePlatform, tmp_path: Path, **kw: Any) -> AgentConfig:
+    params: dict[str, Any] = {
+        "line_url": plat.url,
+        "control_pubkey": plat.control_pubkey,
+        "miner_key": MINER_KEY,
+        "box_release_id": "box-1",
+        "declared_profile": "dev-h100x1",
+        "data_dir": tmp_path / "data",
+        "state_file": tmp_path / "state.json",
+        "tee_mode": "fake",
+        "allow_insecure": True,
+        "heartbeat_s": 0.05,
+        "backoff_base_s": 0.02,
+        "backoff_cap_s": 0.1,
+        "backoff_jitter": 0.0,
+        "weights_key_timeout_s": 5.0,
+        "open_timeout_s": 2.0,
+    }
+    params.update(kw)
+    return AgentConfig(**params)
+
+
+@pytest.fixture
+async def plat() -> AsyncIterator[FakePlatform]:
+    p = FakePlatform()
+    await p.start()
+    try:
+        yield p
+    finally:
+        await p.stop()
+
+
+@pytest.fixture
+async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
+    boxes: list[Box] = []
+
+    def factory(plat: FakePlatform, **kw: Any) -> Box:
+        http = kw.pop("http", None)
+        gpu_health_fn = kw.pop("gpu_health_fn", None)
+        cfg = make_config(plat, tmp_path, **kw)
+        engine, server, gw = StubEngine(), StubServer(), StubGateway()
+        exits: list[int] = []
+        wd = Watchdog(cfg.state_file, cfg.restart_after_s, cfg.reboot_after_s, exit_fn=exits.append)
+        rt = AgentRuntime(
+            cfg,
+            engine,
+            server,
+            ssh_gateway=gw,
+            watchdog=wd,
+            http=http,
+            gpu_health_fn=gpu_health_fn,
+        )
+        task = asyncio.create_task(rt.run())
+        box = Box(rt, engine, server, gw, task, exits)
+        boxes.append(box)
+        return box
+
+    yield factory
+    for b in boxes:
+        b.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await b.task

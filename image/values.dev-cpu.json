@@ -1,0 +1,21 @@
+{
+  "AGENT_IMAGE": "trishool-agent:dev",
+  "ENGINE_IMAGE": "trishool-engine:dev",
+  "LINE_URL": "ws://DEVPLATFORM_HOST:8080/v1/box/connect",
+  "LINE_BACKUP_URL": "",
+  "CONTROL_PUBKEY": "REPLACE_WITH_B64URL_ED25519_CONTROL_PUBKEY",
+  "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAAREPLACE_WITH_SSH_CA_PUBKEY trishool-ssh-ca-dev"],
+  "BOX_RELEASE_ID": "box-dev-cpu-0",
+  "HARDWARE_PROFILE": "dev-cpu",
+  "EXPECT_GPUS": "false",
+  "ALLOW_INSECURE_LINE": "true",
+  "TEE_MODE": "dstack",
+  "GPU": false,
+  "NAME": "trishool-box-dev-cpu",
+  "KEY_PROVIDER": "tpm",
+  "DEV_MINER_KEY": "",
+  "PRELOAD_IMAGES": [],
+  "RESTART_AFTER_S": "",
+  "REBOOT_AFTER_S": "",
+  "DSTACK_OS_IMAGE": "dstack-0.6.6"
+}

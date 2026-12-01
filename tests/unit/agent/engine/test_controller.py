@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import httpx
+import pytest
+
+from trishool_miner.agent.engine import EngineController, EngineError
+from trishool_miner.agent.engine import controlfile as cf
+
+SETTINGS = {"served_model_name": "m", "max_model_len": 4096}
+
+
+def engine_http(healthy: bool = True) -> httpx.AsyncClient:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if not healthy:
+            raise httpx.ConnectError("down")
+        if req.url.path == "/health":
+            return httpx.Response(200)
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        return httpx.Response(404)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://engine:8000")
+
+
+def make(tmp_path: Path, healthy: bool = True, **kw: float) -> EngineController:
+    return EngineController(
+        tmp_path / "data" / "engine" / "control",
+        "http://engine:8000",
+        tmp_path / "data",
+        http=engine_http(healthy),
+        poll_interval_s=0.01,
+        **kw,
+    )
+
+
+async def test_start_writes_start_file(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    md = tmp_path / "data" / "models" / "rel"
+    await c.start(md, "rel", SETTINGS)
+    start = cf.read_start(c.control_dir)
+    assert start is not None
+    assert start["generation"] == 1 and start["model_release_id"] == "rel"
+    assert start["argv"][:3] == ["vllm", "serve", str(md)]
+    assert "--trust-remote-code" not in start["argv"]
+    assert c.model_release_id == "rel" and c.engine_settings == SETTINGS
+    assert cf.validate_start(start, tmp_path / "data") is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+async def test_start_unwritable_control_dir(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    c.control_dir.mkdir(parents=True)
+    c.control_dir.chmod(0o500)
+    try:
+        with pytest.raises(EngineError) as ei:
+            await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    finally:
+        c.control_dir.chmod(0o700)
+    assert ei.value.code == "engine_control_unwritable"
+    assert isinstance(ei.value.__cause__, OSError)
+
+
+async def test_start_rejects_bad_settings_and_foreign_dir(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    md = tmp_path / "data" / "models" / "rel"
+    with pytest.raises(EngineError) as ei:
+        await c.start(md, "rel", {"trust_remote_code": False})
+    assert ei.value.code == "engine_setting_not_allowed"
+    with pytest.raises(EngineError):
+        await c.start(tmp_path / "elsewhere", "rel", SETTINGS)
+    assert cf.read_start(c.control_dir) is None
+
+
+async def test_wait_ready_flow(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    assert not await c.is_ready()
+    cf.write_state(c.control_dir, 1, cf.STARTING)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+    await c.wait_ready(1)
+    assert await c.is_ready()
+    assert await c.served_model() == "m"
+
+
+async def test_restart_bumps_generation_and_old_ready_does_not_count(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY)
+    await c.restart("ops")
+    start = cf.read_start(c.control_dir)
+    assert start is not None and start["generation"] == 2
+    assert not await c.is_ready()
+    with pytest.raises(EngineError) as ei:
+        await c.wait_ready(0.1)
+    assert ei.value.code == "engine_start_timeout"
+    cf.write_state(c.control_dir, 2, cf.READY)
+    await c.wait_ready(1)
+
+
+async def test_restart_before_start_fails(tmp_path: Path) -> None:
+    with pytest.raises(EngineError):
+        await make(tmp_path).restart("x")
+
+
+async def test_crash_and_unhealthy(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.EXITED, exit_code=1)
+    with pytest.raises(EngineError) as ei:
+        await c.wait_ready(1)
+    assert ei.value.code == "engine_crashed"
+    cf.write_state(c.control_dir, 1, cf.READY)
+    sick = make(tmp_path, healthy=False)
+    sick._generation = 1
+    assert not await sick.is_ready()
+    assert await sick.served_model() is None
+
+
+async def test_unacknowledged_start_is_reissued_once(tmp_path: Path) -> None:
+    c = make(tmp_path, ack_timeout_s=0.05)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    with pytest.raises(EngineError):
+        await c.wait_ready(0.3)  # supervisor never answers
+    start = cf.read_start(c.control_dir)
+    assert start is not None and start["generation"] == 2

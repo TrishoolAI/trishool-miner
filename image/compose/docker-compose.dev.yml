@@ -1,0 +1,31 @@
+# LOCAL docker testing only (NOT a release; not linted, not measured). From trishool-miner/:
+#   TRISHOOL_MINER_KEY=... TRISHOOL_CONTROL_PUBKEY=... docker compose -f image/compose/docker-compose.dev.yml up --build
+# Uses TRISHOOL_TEE_MODE=fake and no GPU; point ENGINE build arg VLLM_IMAGE at a stub image to avoid
+# pulling vLLM, e.g. `--build-arg`-equivalent: VLLM_IMAGE=python:3.12-slim (the supervisor is stdlib-only).
+services:
+  trishool-agent:
+    build: {context: ../.., dockerfile: image/agent.Dockerfile}
+    restart: "no"
+    environment:
+      TRISHOOL_LINE_URL: ${TRISHOOL_LINE_URL:-ws://host.docker.internal:8080/v1/box/connect}
+      TRISHOOL_ALLOW_INSECURE_LINE: "true"
+      TRISHOOL_CONTROL_PUBKEY: ${TRISHOOL_CONTROL_PUBKEY:?set me}
+      TRISHOOL_MINER_KEY: ${TRISHOOL_MINER_KEY:?set me}
+      TRISHOOL_TEE_MODE: fake
+      TRISHOOL_EXPECT_GPUS: "false"
+      TRISHOOL_ENGINE_URL: http://engine:8000
+    volumes: ["data:/data"]
+    networks: [egress, box]
+  engine:
+    build:
+      context: ../..
+      dockerfile: image/engine.Dockerfile
+      args: {VLLM_IMAGE: "${VLLM_IMAGE:-vllm/vllm-openai:v0.34.0}"}
+    restart: "no"
+    volumes: ["data:/data"]
+    networks: [box]
+networks:
+  egress: {}
+  box: {internal: true}
+volumes:
+  data: {}

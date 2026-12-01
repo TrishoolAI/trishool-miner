@@ -1,0 +1,166 @@
+"""Agent configuration, loaded from the environment (measured compose file + Miner Key)."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlparse
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from trishool_miner.protocol.keys import load_public_key_b64
+
+DEFAULT_STATE_RELPATH = Path(".trishool") / "line-state.json"
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _truthy(value: str | None, default: bool) -> bool:
+    if value is None or value.strip() == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def split_keys(value: str | None) -> list[str]:
+    """Split a newline/semicolon separated list of OpenSSH public keys."""
+    if not value:
+        return []
+    out: list[str] = []
+    for part in value.replace(";", "\n").splitlines():
+        part = part.strip()
+        if part:
+            out.append(part)
+    return out
+
+
+def _check_url(name: str, url: str, allow_insecure: bool) -> None:
+    scheme = urlparse(url).scheme
+    if scheme == "wss":
+        return
+    if scheme == "ws" and allow_insecure:
+        return
+    raise ConfigError(f"{name} must be a wss:// URL")
+
+
+@dataclass
+class AgentConfig:
+    line_url: str
+    control_pubkey: str  # b64url Ed25519
+    miner_key: str = field(repr=False, default="")
+    line_backup_url: str | None = None
+    ssh_ca_pubkeys: list[str] = field(default_factory=list)
+    ssh_principal: str = "trishool-ops"
+    box_release_id: str = "dev"
+    patch_id: str | None = None
+    declared_profile: str | None = None
+    data_dir: Path = Path("/data")
+    dstack_socket: str = "/var/run/dstack.sock"
+    engine_url: str = "http://engine:8000"
+    expect_gpus: bool = True
+    state_file: Path = None  # type: ignore[assignment]  # resolved from data_dir
+    reboot_command: str = ""
+    boot_id_file: Path | None = None  # tests: stand-in for /proc/sys/kernel/random/boot_id
+    tee_mode: str = "dstack"  # 'dstack' | 'fake'
+    allow_insecure: bool = False
+    # timing knobs
+    heartbeat_s: float = 15.0
+    gpu_every: int = 4
+    backoff_base_s: float = 1.0
+    backoff_cap_s: float = 60.0
+    backoff_jitter: float = 0.2
+    backup_after: int = 3
+    restart_after_s: float = 300.0
+    reboot_after_s: float = 900.0
+    watchdog_interval_s: float = 5.0
+    handshake_timeout_s: float = 30.0
+    admit_timeout_s: float = 120.0
+    weights_key_timeout_s: float = 120.0
+    recheck_window_s: float = 60.0
+    ping_interval_s: float = 20.0
+    open_timeout_s: float = 15.0
+    max_message_bytes: int = 16 * 1024 * 1024
+
+    def __post_init__(self) -> None:
+        self.data_dir = Path(self.data_dir)
+        self.state_file = (
+            self.data_dir / DEFAULT_STATE_RELPATH
+            if self.state_file is None
+            else Path(self.state_file)
+        )
+        if not self.line_url:
+            raise ConfigError("TRISHOOL_LINE_URL is required")
+        _check_url("TRISHOOL_LINE_URL", self.line_url, self.allow_insecure)
+        if self.line_backup_url:
+            _check_url("TRISHOOL_LINE_BACKUP_URL", self.line_backup_url, self.allow_insecure)
+        else:
+            self.line_backup_url = None
+        if self.tee_mode not in {"dstack", "fake"}:
+            raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack' or 'fake'")
+        try:
+            load_public_key_b64(self.control_pubkey)
+        except ValueError as exc:
+            raise ConfigError("TRISHOOL_CONTROL_PUBKEY is not a valid Ed25519 key") from exc
+
+    @property
+    def control_key(self) -> Ed25519PublicKey:
+        return load_public_key_b64(self.control_pubkey)
+
+    def __repr__(self) -> str:
+        masked = "***" if self.miner_key else "<unset>"
+        return (
+            f"AgentConfig(line_url={self.line_url!r}, backup={self.line_backup_url!r}, "
+            f"box_release_id={self.box_release_id!r}, tee_mode={self.tee_mode!r}, "
+            f"miner_key={masked})"
+        )
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> AgentConfig:
+        e = os.environ if env is None else env
+
+        def get(name: str, default: str = "") -> str:
+            v = e.get(name)
+            return default if v is None or v == "" else v
+
+        def num(name: str, default: float) -> float:
+            try:
+                return float(get(name, str(default)))
+            except ValueError as exc:
+                raise ConfigError(f"{name} must be a number") from exc
+
+        miner_key = get("TRISHOOL_MINER_KEY")
+        if not miner_key:
+            raise ConfigError("TRISHOOL_MINER_KEY is required")
+        data_dir = Path(get("TRISHOOL_DATA_DIR", "/data"))
+        return cls(
+            line_url=get("TRISHOOL_LINE_URL"),
+            line_backup_url=get("TRISHOOL_LINE_BACKUP_URL") or None,
+            control_pubkey=get("TRISHOOL_CONTROL_PUBKEY"),
+            ssh_ca_pubkeys=split_keys(e.get("TRISHOOL_SSH_CA_PUBKEYS")),
+            ssh_principal=get("TRISHOOL_SSH_PRINCIPAL", "trishool-ops"),
+            miner_key=miner_key,
+            box_release_id=get("TRISHOOL_BOX_RELEASE_ID", "dev"),
+            patch_id=get("TRISHOOL_PATCH_ID") or None,
+            declared_profile=get("TRISHOOL_DECLARED_PROFILE") or None,
+            data_dir=data_dir,
+            dstack_socket=get("TRISHOOL_DSTACK_SOCKET", "/var/run/dstack.sock"),
+            engine_url=get("TRISHOOL_ENGINE_URL", "http://engine:8000"),
+            expect_gpus=_truthy(e.get("TRISHOOL_EXPECT_GPUS"), True),
+            state_file=Path(get("TRISHOOL_STATE_FILE", str(data_dir / DEFAULT_STATE_RELPATH))),
+            reboot_command=get("TRISHOOL_REBOOT_COMMAND"),
+            boot_id_file=Path(get("TRISHOOL_BOOT_ID_FILE"))
+            if get("TRISHOOL_BOOT_ID_FILE")
+            else None,
+            tee_mode=get("TRISHOOL_TEE_MODE", "dstack"),
+            allow_insecure=_truthy(e.get("TRISHOOL_ALLOW_INSECURE_LINE"), False),
+            heartbeat_s=num("TRISHOOL_HEARTBEAT_S", 15.0),
+            gpu_every=int(num("TRISHOOL_GPU_EVERY", 4)),
+            backoff_base_s=num("TRISHOOL_BACKOFF_BASE_S", 1.0),
+            backoff_cap_s=num("TRISHOOL_BACKOFF_CAP_S", 60.0),
+            backup_after=int(num("TRISHOOL_BACKUP_AFTER", 3)),
+            restart_after_s=num("TRISHOOL_RESTART_AFTER_S", 300.0),
+            reboot_after_s=num("TRISHOOL_REBOOT_AFTER_S", 900.0),
+        )

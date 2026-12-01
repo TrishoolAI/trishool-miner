@@ -1,0 +1,138 @@
+# image — the Trishool box release
+
+A **box release** = a pinned dstack production guest OS (v0.6.x, NVIDIA variant) + **our compose
+file**. dstack measures the compose file (via `app-compose.json`) into RTMR3 as the *compose hash*;
+any change (a port, an extra container, an env value) changes the hash and the box gets no keys.
+
+Layout
+- `agent.Dockerfile`, `engine.Dockerfile` — the two images (build context = repo root).
+- `src/trishool_miner/bootstrap/release.py` (`python -m trishool_miner.bootstrap.release`) — canonical compose dict, YAML emitter, sealed-box
+  lint, `app-compose.json` builder, compose hash, CLI. Tested by `tests/unit/bootstrap/`.
+- `compose/docker-compose.template.yml` (GPU, release), `compose/docker-compose.cpu.template.yml`
+  (dev CPU-only VM) — **generated** from the dict (`make compose-template`; a test keeps them in sync).
+- `compose/docker-compose.dev.yml` — local `docker compose` testing (fake TEE, not a release).
+- `values.dev.json`, `values.dev-cpu.json` — example values (placeholders for keys/URLs).
+- Non-TEE mode is out of scope: no compose variant. (`TRISHOOL_TEE_MODE=fake` is dev only; the
+  release lint rejects it.)
+
+## Rules enforced
+Exactly two services `trishool-agent` + `engine`; images by digest only; no `ports`/`expose`,
+`privileged`, `cap_add`, `devices`, `network_mode`/`pid`/`ipc` (host), `command`/`entrypoint`,
+`env_file`; any key outside an allow-list is rejected; no `ssh` in image/command; volumes only the
+named data volume at `/data` (+ `/var/run/dstack.sock` on **trishool-agent only**), never docker.sock;
+GPU only via `deploy.resources.reservations.devices` (nvidia; `gpu`/`utility`); networks exactly
+`egress` (agent only, outbound) and `box` (`internal: true`, agent + engine; engine only on `box`);
+`TRISHOOL_MINER_KEY` must be the literal `${TRISHOOL_MINER_KEY}`; release mode also requires
+`TEE_MODE=dstack`, `ALLOW_INSECURE_LINE=false`, `EXPECT_GPUS=true` + GPU reservation.
+Agent: `read_only` rootfs + tmpfs `/tmp`, `cap_drop: ALL`, `no-new-privileges`, non-root user.
+Engine: `shm_size: 16gb` (no `ipc: host`).
+
+## Miner Key (secret, per miner, not in the compose hash)
+The compose only contains `TRISHOOL_MINER_KEY: ${TRISHOOL_MINER_KEY}`. `app-compose.json` has
+`"allowed_envs": ["TRISHOOL_MINER_KEY"]`; the miner supplies the value as dstack **encrypted env**
+(`vmm-cli ... --env-file`/ dstack-cloud env, encrypted to the app's env key and decrypted in the CVM
+into the compose environment). dstack rejects any env not in `allowed_envs`; the value is not part of
+`app-compose.json`, so the hash never depends on it (test: `test_compose_hash_independent_of_miner_key`).
+dstack 0.6 stops boot if an encrypted env cannot be decrypted (needs a KMS: `KEY_PROVIDER=kms`;
+see checklist for the `local` key provider).
+
+## Reboot helper
+The agent container is unprivileged and cannot reboot the VM. `app-compose.json` always carries a
+measured `pre_launch_script` that starts a root helper (`trishool-reboot-helper`, transient systemd
+unit). Every 5 s it looks for `.trishool/reboot-request` in the host path of the data volume
+(`dstack_trishool-data`); on the line-down watchdog's request it removes the file and force-reboots.
+Dev only: `RESTART_AFTER_S` / `REBOOT_AFTER_S` shorten the watchdog timers (need `--allow-tags`).
+
+## Compose hash
+`compose_hash = SHA-256(bytes of app-compose.json)` — dstack-util hashes the file as deployed
+(`sha256_file(app-compose.json)`, event `compose-hash` in RTMR3). Bytes are produced the way the dstack
+SDKs do (docs/normalized-app-compose.md): keys sorted recursively, compact separators, UTF-8 without
+ASCII escaping. `release.py` writes exactly those bytes; **deploy that file unmodified**.
+`app-compose.json` fields: `manifest_version "3"`, `name`, `runner "docker-compose"`,
+`docker_compose_file`, `kms_enabled`/`local_key_provider_enabled`, `gateway_enabled false`,
+`public_logs false`, `public_sysinfo false`, `public_tcbinfo false`, `allowed_envs`,
+`no_instance_id false`, `secure_time true`. Note: with GPUs attached dstack 0.6 attests them by
+default (`requirements.gpu_policy`, also measured as `gpu-policy-hash`); we leave it at the default.
+
+## Build images
+From the repo root (linux/amd64):
+
+    make images        # trishool-agent:dev, trishool-engine:dev (local tags)
+    docker buildx build --platform linux/amd64 -f image/agent.Dockerfile \
+        --build-arg PYTHON_BASE=python:3.12-slim@sha256:<digest> --build-arg SOURCE_DATE_EPOCH=0 \
+        -t REGISTRY/trishool-agent:<ver> --push .
+    docker buildx build --platform linux/amd64 -f image/engine.Dockerfile \
+        --build-arg VLLM_IMAGE=vllm/vllm-openai@sha256:<digest-of-v0.34.0> \
+        -t REGISTRY/trishool-engine:<ver> --push .
+
+Then use `REGISTRY/trishool-agent@sha256:<pushed digest>` in the values. The agent image has no
+`nvidia-smi`; the GPU reservation with capabilities `gpu, utility` makes the NVIDIA container toolkit
+inject it. The agent has `/bin/sh` (python:3.12-slim) for the ops shell. Pinned uv, no apt upgrade,
+`SOURCE_DATE_EPOCH` set (bit-for-bit reproducibility is not yet verified).
+The data volume is a named docker volume (on dstack's encrypted disk); `/data` is pre-owned by uid
+10001 in the agent image, the engine runs as root, so both can write.
+
+## Render + hash
+
+    cp image/values.dev.json my.json   # fill CONTROL_PUBKEY, SSH_CA_PUBKEYS, LINE_URL, ...
+    make compose-hash VALUES=my.json OUT=image/out ALLOW_TAGS=--allow-tags   # dev; releases: no flag
+    # -> out/docker-compose.yml, app-compose.json, compose-hash.txt, release.json
+
+Gate: `make check`.
+
+## Dev box on a confidential cloud VM
+Uses dstack-cloud v0.6.6. The dev platform is `tests/support/devplatform` (a fake platform for dev
+and tests only; never part of an image). Generic commands, run with `PYTHONPATH=tests/support`:
+`python -m devplatform keygen | ca-keygen | serve | declare | ssh | issue-cert`.
+
+### (a) Cheap CPU-only TDX smoke test (small confidential VM with TDX)
+1. On a reachable host run the dev platform (`keygen`, `ca-keygen`, `serve`); note the control public
+   key, the SSH CA public key and the public URL (`ws://<host>:<port>/v1/box/connect`; use TLS if possible).
+2. Build + push both images; take digests (or push to a registry and use tags with `--allow-tags`).
+3. Copy `values.dev-cpu.json` (GPU=false, EXPECT_GPUS=false, ALLOW_INSECURE_LINE only for ws://),
+   fill keys/URL, `make compose-hash VALUES=... ALLOW_TAGS=--allow-tags`.
+4. Deploy with dstack-cloud (the `dstack/scripts/bin/dstack-cloud` script at dstack tag `v0.6.6`):
+   - Run it from Linux with the cloud CLI (authenticated), `mtools` and `gdisk` installed.
+   - Global config `~/.config/dstack-cloud/config.json` (or `$DSTACK_CLOUD_CONFIG`): cloud project,
+     zone and bucket (create the bucket first; the CLI does not create it), `image_search_paths`,
+     `services.kms_urls`.
+   - Guest OS: `dstack-cloud pull <URL of the dstack-0.6.6-uki.tar.gz release asset>`.
+     `dstack-cloud pull dstack-0.6.6` builds a `guest-os-v0.6.6` URL that 404s; the 0.6 image is
+     unified (GPU support included).
+   - Project: `dstack-cloud new <name> --os-image dstack-0.6.6 --project <project> --zone <zone>
+     --machine-type <TDX machine type> --key-provider <kms|tpm> --no-gw`. This writes `app.json`;
+     the machine type and provisioning model (spot for the GPU box) live there.
+   - Set `app.json` `app_compose_file` to our generated `app-compose.json` so dstack ships it verbatim
+     and the compose hash equals `compose-hash.txt`.
+   - Encrypted `.env` (for `TRISHOOL_MINER_KEY`) only works with `key_provider: kms` (the CLI fetches
+     the env key from `kms_urls[0]`). With `tpm`, there is no encrypted env, so the dev smoke test uses
+     a throwaway Miner Key in the compose instead.
+   - `dstack-cloud deploy`, then `dstack-cloud status` / `dstack-cloud logs -f`. No `fw allow` is
+     needed: the box only dials out.
+5. Watch the agent connect to the dev platform, `declare` the compose hash/MRs there, check that the
+   box is admitted (hardware checks degrade on CPU-only), then `issue-cert` + `ssh` through the line.
+6. Drain / restart_engine from the platform; confirm no prompt text in `docker logs` / console.
+
+### (b) Full single-GPU run
+Same, with `values.dev.json` (GPU=true, EXPECT_GPUS=true), NVIDIA-variant dstack guest, TLS line URL,
+digest-pinned images (drop `--allow-tags` to dry-run the release lint), then `load_model` from the
+platform. Verify GPU attestation passes in the guest before the app starts.
+
+## Open verification checklist (not verifiable offline)
+- [x] dstack guest endpoint names (verified, dstack v0.6.6): `/v1/Attest` returns a MessagePack
+  VersionedAttestation (`{"attestation": hex}`; platform `tdx`/`gcp-tdx`), `/v1/AttestGpu` returns
+  `{"bundles": [...]}` (501 without GPU attestation). The unversioned `/Attest` is the frozen v0 API
+  (no `quote`). `trishool_miner.agent` calls `/v1/*` and falls back to `/GetQuote` / `/AttestGpu` on 404 (<0.6).
+- [ ] Reboot from a non-privileged container: dstack guest has a poweroff path in guest-agent, but no
+  documented reboot RPC for apps; `TRISHOOL_REBOOT_COMMAND` is empty in the compose until verified.
+- [x] dstack socket permissions for the non-root agent user (uid 10001): verified on a real GCP TDX box
+  (guest-agent access log `dstack.sock pid=..,uid=10001 "POST /Attest" 200`).
+- [ ] Encrypted env with `KEY_PROVIDER=local` (docs say undecryptable env stops boot without a KMS).
+- [ ] `docker compose` GPU reservation `count: all` + `utility` works under dstack's runtime; nvidia-smi
+  injected into the agent.
+- [ ] vLLM v0.34.0 request logging default (we rely on `VLLM_LOGGING_LEVEL=WARNING`, supervisor does
+  not pass `--enable-log-requests`); marker-prompt test over all logs.
+- [ ] TDX quote `report_data` offset (bytes 568..632 of the v4 quote body) used by the verifier.
+- [ ] Compose hash: confirm `compose-hash` from a real quote's event log == `compose-hash.txt`.
+- [ ] `read_only` agent rootfs + `cap_drop: ALL` don't break the SSH server / ops shell.
+- [ ] Image reproducibility (rebuild twice, compare digests).

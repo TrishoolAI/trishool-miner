@@ -1,168 +1,469 @@
 {
-  "version": 1,
-  "about": "Shared test vectors for the Trishool box wire protocol v1. Test keys only: each private key is sha256 of 'trishool box protocol v1 test <name>'. Ed25519 is deterministic, so each valid frame's sig is exactly reproducible.",
-  "test_key_seed_text": "trishool box protocol v1 test {name}",
-  "public_keys": {
-    "box_session": "CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY",
-    "control": "7KjHQNNrEN68bWxveQZ1ZWuHE9f9fTXxZqJY7hm9f2M",
-    "line": "XySl2BIRaojO8eO4b7KzTmD7-oAwOwhTbCDe232qYAc"
+  "description": "Test vectors for the Trishool line protocol v1. Test keys only.",
+  "keys": {
+    "control": {
+      "private_seed": "sha256('trishool line protocol v1 test control')",
+      "public_key": "GBi3Q7HTVWNT7tJqrWC8OQVqs8ax1QDGXdxCUAgdX-4",
+      "key_id": "ed25519:4b4cc0b3c3d79f41692bf95c9d425118"
+    },
+    "session": {
+      "private_seed": "sha256('trishool line protocol v1 test session')",
+      "public_key": "OQPsaR5AKdT7pw3mGquZ4zC_wzWoncMuVILiFneoXqM",
+      "key_id": "ed25519:0f71129090b72c85672b0a55294daab3"
+    }
   },
-  "valid": [
+  "conn": "AAECAwQFBgcICQoLDA0ODw",
+  "canonical_json": [
+    {
+      "name": "sorted_keys_and_whitespace",
+      "input": {
+        "b": 1,
+        "a": [
+          true,
+          null,
+          "x"
+        ]
+      },
+      "canonical": "{\"a\":[true,null,\"x\"],\"b\":1}"
+    },
+    {
+      "name": "utf16_key_order",
+      "input": {
+        "": 1,
+        "𐀀": 2,
+        "z": 3
+      },
+      "canonical": "{\"z\":3,\"𐀀\":2,\"\":1}"
+    },
+    {
+      "name": "string_escapes",
+      "input": {
+        "s": "a\"b\\c\n\t\u0001é☃"
+      },
+      "canonical": "{\"s\":\"a\\\"b\\\\c\\n\\t\\u0001é☃\"}"
+    },
+    {
+      "name": "numbers",
+      "input": [
+        0,
+        -1,
+        1.5,
+        1e+21,
+        1e-07,
+        100.0,
+        1.2345678901234568e+20
+      ],
+      "canonical": "[0,-1,1.5,1e+21,1e-7,100,123456789012345680000]"
+    }
+  ],
+  "valid_envelopes": [
     {
       "name": "hello",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"gpus\":8,\"gpu_model\":\"H200\"}},\"sig\":\"ORd1zZ3_EQcG2Of9xr0GhQAlqfxQIbBomWi6BoMRjuG7esg73dOjgO_mK4MhsuC8X7mnbsQQtUeJqx9ndHwmDA\"}",
-      "canonical": "{\"body\":{\"declared\":{\"gpu_model\":\"H200\",\"gpus\":8},\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":1,\"type\":\"hello\",\"v\":1}"
+      "signer": "session",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "hello",
+        "seq": 1,
+        "ts": 1780000000001,
+        "body": {
+          "miner_key": "trmk_FAKE_TEST_KEY_0123456789",
+          "box_release_id": "box-1",
+          "patch_id": null,
+          "declared_profile": "profile-a",
+          "session_pubkey": "OQPsaR5AKdT7pw3mGquZ4zC_wzWoncMuVILiFneoXqM",
+          "kex_pubkey": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+          "agent_version": "0.2.0",
+          "server_id_hint": null,
+          "conn_id": "AAECAwQFBgcICQoLDA0ODw",
+          "host_key": null
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "yHeqR52OeSOKmsb69pXKGK4-WwTMJcwFyDK8a6Yfg89OOOTIKX-EulzTw-yzxNKSMEIBalDsxEGT7sr3yJ0JAA"
+      },
+      "canonical": "{\"body\":{\"agent_version\":\"0.2.0\",\"box_release_id\":\"box-1\",\"conn_id\":\"AAECAwQFBgcICQoLDA0ODw\",\"declared_profile\":\"profile-a\",\"host_key\":null,\"kex_pubkey\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8\",\"miner_key\":\"trmk_FAKE_TEST_KEY_0123456789\",\"patch_id\":null,\"server_id_hint\":null,\"session_pubkey\":\"OQPsaR5AKdT7pw3mGquZ4zC_wzWoncMuVILiFneoXqM\"},\"conn\":\"AAECAwQFBgcICQoLDA0ODw\",\"seq\":1,\"ts\":1780000000001,\"type\":\"hello\",\"v\":\"trishool-line-v1\"}",
+      "signing_input_hex": "74726973686f6f6c2d6c696e652d76310a7b22626f6479223a7b226167656e745f76657273696f6e223a22302e322e30222c22626f785f72656c656173655f6964223a22626f782d31222c22636f6e6e5f6964223a2241414543417751464267634943516f4c4441304f4477222c226465636c617265645f70726f66696c65223a2270726f66696c652d61222c22686f73745f6b6579223a6e756c6c2c226b65785f7075626b6579223a225145464351305246526b64495355704c5445314f54314252556c4e5556565a5857466c6157317864586c38222c226d696e65725f6b6579223a2274726d6b5f46414b455f544553545f4b45595f30313233343536373839222c2270617463685f6964223a6e756c6c2c227365727665725f69645f68696e74223a6e756c6c2c2273657373696f6e5f7075626b6579223a224f515073615235414b6454377077336d4771755a347a435f777a576f6e634d7556494c69466e656f58714d227d2c22636f6e6e223a2241414543417751464267634943516f4c4441304f4477222c22736571223a312c227473223a313738303030303030303030312c2274797065223a2268656c6c6f222c2276223a2274726973686f6f6c2d6c696e652d7631227d"
     },
     {
       "name": "challenge",
-      "sender": "platform",
-      "signed_by": "control",
-      "frame": "{\"v\":1,\"type\":\"challenge\",\"seq\":1,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"expires_at\":1800000060000},\"sig\":\"1N7n5UoPLLVqj0hjA-oK4LOyMeFezn4RyyT2PNU3il-DVwh3-sJH82sN9xjMUU8cmkjKO_LNWGWt9jFzS-nPCA\"}",
-      "canonical": "{\"body\":{\"expires_at\":1800000060000,\"nonce\":\"bm9uY2Utb25l\"},\"seq\":1,\"type\":\"challenge\",\"v\":1}"
-    },
-    {
-      "name": "evidence",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"evidence\",\"seq\":2,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"evidence\":{\"report_data\":\"example\",\"gpus\":{\"model\":\"H200\",\"count\":8}}},\"sig\":\"ITZlzkJj1LJjIV_1OPDd9ju0uqmrEupJN_n3CE-l5HPFrhr6WzFD_E4chHbWTtorLuwb4AUjHwWauVpy_u3nBQ\"}",
-      "canonical": "{\"body\":{\"evidence\":{\"gpus\":{\"count\":8,\"model\":\"H200\"},\"report_data\":\"example\"},\"nonce\":\"bm9uY2Utb25l\"},\"seq\":2,\"type\":\"evidence\",\"v\":1}"
-    },
-    {
-      "name": "admitted",
-      "sender": "platform",
-      "signed_by": "control",
-      "frame": "{\"v\":1,\"type\":\"admitted\",\"seq\":2,\"body\":{\"server_id\":\"01960000-0000-7000-8000-000000000001\",\"line_key\":\"XySl2BIRaojO8eO4b7KzTmD7-oAwOwhTbCDe232qYAc\",\"heartbeat_s\":15},\"sig\":\"go7NQGtZ9rUnno7WilGdGGAfB9DWvcySjT1f_B42LYj7M0s6XbreVYoaWxmUBlhDRxZf9pRQiWvn5KpcrkQsDA\"}",
-      "canonical": "{\"body\":{\"heartbeat_s\":15,\"line_key\":\"XySl2BIRaojO8eO4b7KzTmD7-oAwOwhTbCDe232qYAc\",\"server_id\":\"01960000-0000-7000-8000-000000000001\"},\"seq\":2,\"type\":\"admitted\",\"v\":1}"
-    },
-    {
-      "name": "refused",
-      "sender": "platform",
-      "signed_by": "control",
-      "frame": "{\"v\":1,\"type\":\"refused\",\"seq\":2,\"body\":{\"code\":\"report_data_mismatch\"},\"sig\":\"y0YuYUqU1VwdWpMXVdRuEo-Z93dDvMKVC8zlZtSwESRxs-OJQ9noTTB5mO0qQreiNPggcBAZgEiCP4HQbmg2BA\"}",
-      "canonical": "{\"body\":{\"code\":\"report_data_mismatch\"},\"seq\":2,\"type\":\"refused\",\"v\":1}"
+      "signer": "control",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "challenge",
+        "seq": 1,
+        "ts": 1780000000001,
+        "body": {
+          "challenge_id": "ch-1",
+          "challenge": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+          "expires_at": 1780000060000,
+          "purpose": "admission",
+          "server_id": null,
+          "model_release_id": null,
+          "miner_key_id": "mk-1",
+          "hotkey": "5FakeHotkey"
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "-223E-Kq-mHGI79mZkg5Hrh_X0FOPSDQ8_g2EmWZNW76X113wnFs6v43d5ybyVXUWCVoV01AZqW_MDCazNJHDg"
+      },
+      "canonical": "{\"body\":{\"challenge\":\"ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8\",\"challenge_id\":\"ch-1\",\"expires_at\":1780000060000,\"hotkey\":\"5FakeHotkey\",\"miner_key_id\":\"mk-1\",\"model_release_id\":null,\"purpose\":\"admission\",\"server_id\":null},\"conn\":\"AAECAwQFBgcICQoLDA0ODw\",\"seq\":1,\"ts\":1780000000001,\"type\":\"challenge\",\"v\":\"trishool-line-v1\"}",
+      "signing_input_hex": "74726973686f6f6c2d6c696e652d76310a7b22626f6479223a7b226368616c6c656e6765223a22494345694979516c4a69636f4b536f724c4330754c7a41784d6a4d304e5459334f446b364f7a7739506a38222c226368616c6c656e67655f6964223a2263682d31222c22657870697265735f6174223a313738303030303036303030302c22686f746b6579223a223546616b65486f746b6579222c226d696e65725f6b65795f6964223a226d6b2d31222c226d6f64656c5f72656c656173655f6964223a6e756c6c2c22707572706f7365223a2261646d697373696f6e222c227365727665725f6964223a6e756c6c7d2c22636f6e6e223a2241414543417751464267634943516f4c4441304f4477222c22736571223a312c227473223a313738303030303030303030312c2274797065223a226368616c6c656e6765222c2276223a2274726973686f6f6c2d6c696e652d7631227d"
     },
     {
       "name": "heartbeat",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":2},\"sig\":\"XSS3kkPz69T_qNf3S4wpeeGlqWaJfMpQM8LRLV5yUKo1VWQOUIYQE0NNoJSmUbsgVzYFO7FrYF567NqCYaHACA\"}",
-      "canonical": "{\"body\":{\"in_flight\":2},\"seq\":3,\"type\":\"heartbeat\",\"v\":1}"
+      "signer": "session",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "heartbeat",
+        "seq": 3,
+        "ts": 1780000000003,
+        "body": {
+          "state": "active",
+          "load": {
+            "in_flight": 2,
+            "queue": 0
+          },
+          "engine": {
+            "ready": true,
+            "model_release_id": "rel-1"
+          },
+          "gpu_health": null,
+          "beat": 4
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "736iZFracUcGd0K-c69OUsVwdgCCaZB9574WaxsyxPrsZjq1YUZ-q1tnvCA0yS9O-M8RHBDtO2jJ_WZl4rssAQ"
+      },
+      "canonical": "{\"body\":{\"beat\":4,\"engine\":{\"model_release_id\":\"rel-1\",\"ready\":true},\"gpu_health\":null,\"load\":{\"in_flight\":2,\"queue\":0},\"state\":\"active\"},\"conn\":\"AAECAwQFBgcICQoLDA0ODw\",\"seq\":3,\"ts\":1780000000003,\"type\":\"heartbeat\",\"v\":\"trishool-line-v1\"}",
+      "signing_input_hex": "74726973686f6f6c2d6c696e652d76310a7b22626f6479223a7b2262656174223a342c22656e67696e65223a7b226d6f64656c5f72656c656173655f6964223a2272656c2d31222c227265616479223a747275657d2c226770755f6865616c7468223a6e756c6c2c226c6f6164223a7b22696e5f666c69676874223a322c227175657565223a307d2c227374617465223a22616374697665227d2c22636f6e6e223a2241414543417751464267634943516f4c4441304f4477222c22736571223a332c227473223a313738303030303030303030332c2274797065223a22686561727462656174222c2276223a2274726973686f6f6c2d6c696e652d7631227d"
     },
     {
       "name": "request",
-      "sender": "platform",
-      "signed_by": "line",
-      "frame": "{\"v\":1,\"type\":\"request\",\"seq\":3,\"body\":{\"request_id\":\"r-1\",\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"héllo ✓\\\"}],\\\"temperature\\\":0.7}\"},\"sig\":\"Vlby_Ke-bkElX_4jt3wg_82REsMR7h3q6BFhsG9jRoJfHHCkMLYfn7_iMTC0VQi7dSQORtNg2A-pK4mOHLJ0DA\"}",
-      "canonical": "{\"body\":{\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"héllo ✓\\\"}],\\\"temperature\\\":0.7}\",\"request_id\":\"r-1\"},\"seq\":3,\"type\":\"request\",\"v\":1}"
+      "signer": "control",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "request",
+        "seq": 2,
+        "ts": 1780000000002,
+        "body": {
+          "request_id": "r-1",
+          "model": "m",
+          "params": {
+            "max_tokens": 16
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "héllo ☃"
+            }
+          ],
+          "tier": "blue",
+          "client_nonce": "n-1",
+          "received_at": 1780000000000
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "L9Epm-NQsy93kAfCU6kYNAfWWc5-as-Ro4InuJYLYtcgjlvUTyiHQiJHg4-EgOIngU09NMKWLC6zQ-AepjuaAg"
+      },
+      "canonical": "{\"body\":{\"client_nonce\":\"n-1\",\"messages\":[{\"content\":\"héllo ☃\",\"role\":\"user\"}],\"model\":\"m\",\"params\":{\"max_tokens\":16},\"received_at\":1780000000000,\"request_id\":\"r-1\",\"tier\":\"blue\"},\"conn\":\"AAECAwQFBgcICQoLDA0ODw\",\"seq\":2,\"ts\":1780000000002,\"type\":\"request\",\"v\":\"trishool-line-v1\"}",
+      "signing_input_hex": "74726973686f6f6c2d6c696e652d76310a7b22626f6479223a7b22636c69656e745f6e6f6e6365223a226e2d31222c226d65737361676573223a5b7b22636f6e74656e74223a2268c3a96c6c6f20e29883222c22726f6c65223a2275736572227d5d2c226d6f64656c223a226d222c22706172616d73223a7b226d61785f746f6b656e73223a31367d2c2272656365697665645f6174223a313738303030303030303030302c22726571756573745f6964223a22722d31222c2274696572223a22626c7565227d2c22636f6e6e223a2241414543417751464267634943516f4c4441304f4477222c22736571223a322c227473223a313738303030303030303030322c2274797065223a2272657175657374222c2276223a2274726973686f6f6c2d6c696e652d7631227d"
     },
     {
-      "name": "chunk",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"chunk\",\"seq\":4,\"body\":{\"request_id\":\"r-1\",\"index\":0,\"data\":\"data: {\\\"x\\\":1}\"},\"sig\":\"TAemt_Y_vNan2YGZdq9uaMy0txGYpgYplrX0Je4x7Z6DFk_Gq71wY_1JdXqEwNUM9vre6nP8VzT8x1jykmsmAA\"}",
-      "canonical": "{\"body\":{\"data\":\"data: {\\\"x\\\":1}\",\"index\":0,\"request_id\":\"r-1\"},\"seq\":4,\"type\":\"chunk\",\"v\":1}"
-    },
-    {
-      "name": "done",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"done\",\"seq\":5,\"body\":{\"request_id\":\"r-1\",\"receipt\":{}},\"sig\":\"1flT03xsbcsSQL_dLw22Xo2k3lVtfeIyPR5fIuPqyJQKU28owwkYriAYFMCmJ4SzXdlDpwT7Hk2N6ge5GaCGAg\"}",
-      "canonical": "{\"body\":{\"receipt\":{},\"request_id\":\"r-1\"},\"seq\":5,\"type\":\"done\",\"v\":1}"
-    },
-    {
-      "name": "failed",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":6,\"body\":{\"request_id\":\"r-2\",\"code\":\"engine_error\"},\"sig\":\"N_o8Mop6XXjUluRrPculGbyEVi0pNIyeGYnSSMQRDn5e7cWQPTbdGvBNU2gYadr1gjzdYd3xT49RzXA1K-DFBg\"}",
-      "canonical": "{\"body\":{\"code\":\"engine_error\",\"request_id\":\"r-2\"},\"seq\":6,\"type\":\"failed\",\"v\":1}"
-    },
-    {
-      "name": "cancel",
-      "sender": "platform",
-      "signed_by": "line",
-      "frame": "{\"v\":1,\"type\":\"cancel\",\"seq\":4,\"body\":{\"request_id\":\"r-2\"},\"sig\":\"C_OIPi5WJe7tMBdl5TKlzYdgb7kpm7a-oF0BRARa3bAxHAGTNshT7BSjuq5ailMle6g7amXEOrjBFUV2P6w0Dg\"}",
-      "canonical": "{\"body\":{\"request_id\":\"r-2\"},\"seq\":4,\"type\":\"cancel\",\"v\":1}"
-    },
-    {
-      "name": "order",
-      "sender": "platform",
-      "signed_by": "control",
-      "frame": "{\"v\":1,\"type\":\"order\",\"seq\":5,\"body\":{\"order_id\":\"o-1\",\"action\":\"drain\",\"args\":{},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"e4TKvFUAz6efh1P9dUuq6K7Z_Mo8KoTkNW4WiVHnmynfUmUcWyb0T03MtEvNK9y3HkU8NVeVcpuHre6qlfEBAQ\"}",
-      "canonical": "{\"body\":{\"action\":\"drain\",\"args\":{},\"expires_at\":1800000060000,\"order_id\":\"o-1\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":5,\"type\":\"order\",\"v\":1}"
-    },
-    {
-      "name": "order_result",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"order_result\",\"seq\":7,\"body\":{\"order_id\":\"o-1\",\"ok\":true,\"code\":\"ok\"},\"sig\":\"Pv3cEQvoJ3H622LaAWRworPgSkyj0uzWsW8R-yHXnMSsfO92aB2RHau5GV8BT6dPFl8qt1vH8knwG9YYWCpXDQ\"}",
-      "canonical": "{\"body\":{\"code\":\"ok\",\"ok\":true,\"order_id\":\"o-1\"},\"seq\":7,\"type\":\"order_result\",\"v\":1}"
+      "name": "done_with_receipt",
+      "signer": "session",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "done",
+        "seq": 4,
+        "ts": 1780000000004,
+        "body": {
+          "request_id": "r-1",
+          "receipt": {
+            "v": "trishool-receipt-v1",
+            "receipt_id": "rc-1",
+            "request_id": "r-1",
+            "client_nonce": "n-1",
+            "server_id": "srv-1",
+            "worker_id": "w-1",
+            "attestation_id": "att-1",
+            "session_key_id": "ed25519:0f71129090b72c85672b0a55294daab3",
+            "box_release_id": "box-1",
+            "patch_id": null,
+            "model_release_id": "rel-1",
+            "weights_manifest_hash": "abababababababababababababababababababababababababababababababab",
+            "tokens": {
+              "input": 10,
+              "cached_input": 0,
+              "output": 5
+            },
+            "times": {
+              "received_at": 1780000000000,
+              "first_token_at": 1780000000100,
+              "finished_at": 1780000000400
+            },
+            "outcome": "completed",
+            "finish_reason": "stop",
+            "toploc_commitment": null,
+            "sig": "dn6hl-hAii8zYhQSxqfOFB6DaiwA42CESxtrsIpNf_-SDeNiBwZgOzieU7WXx2AENLxlCDgmn8ZZcDeDqIngCA"
+          },
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "total_tokens": 15,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          }
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "kGZBh89kgChiX6u2C6SelSTtQez0uO_7Tm8rOx8GgYyxXRdyF0wbWMpyR2W-YH35gT-s3iVFU3pFp2JuzkaEBg"
+      },
+      "canonical": "{\"body\":{\"receipt\":{\"attestation_id\":\"att-1\",\"box_release_id\":\"box-1\",\"client_nonce\":\"n-1\",\"finish_reason\":\"stop\",\"model_release_id\":\"rel-1\",\"outcome\":\"completed\",\"patch_id\":null,\"receipt_id\":\"rc-1\",\"request_id\":\"r-1\",\"server_id\":\"srv-1\",\"session_key_id\":\"ed25519:0f71129090b72c85672b0a55294daab3\",\"sig\":\"dn6hl-hAii8zYhQSxqfOFB6DaiwA42CESxtrsIpNf_-SDeNiBwZgOzieU7WXx2AENLxlCDgmn8ZZcDeDqIngCA\",\"times\":{\"finished_at\":1780000000400,\"first_token_at\":1780000000100,\"received_at\":1780000000000},\"tokens\":{\"cached_input\":0,\"input\":10,\"output\":5},\"toploc_commitment\":null,\"v\":\"trishool-receipt-v1\",\"weights_manifest_hash\":\"abababababababababababababababababababababababababababababababab\",\"worker_id\":\"w-1\"},\"request_id\":\"r-1\",\"usage\":{\"completion_tokens\":5,\"prompt_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":0},\"total_tokens\":15}},\"conn\":\"AAECAwQFBgcICQoLDA0ODw\",\"seq\":4,\"ts\":1780000000004,\"type\":\"done\",\"v\":\"trishool-line-v1\"}",
+      "signing_input_hex": "74726973686f6f6c2d6c696e652d76310a7b22626f6479223a7b2272656365697074223a7b226174746573746174696f6e5f6964223a226174742d31222c22626f785f72656c656173655f6964223a22626f782d31222c22636c69656e745f6e6f6e6365223a226e2d31222c2266696e6973685f726561736f6e223a2273746f70222c226d6f64656c5f72656c656173655f6964223a2272656c2d31222c226f7574636f6d65223a22636f6d706c65746564222c2270617463685f6964223a6e756c6c2c22726563656970745f6964223a2272632d31222c22726571756573745f6964223a22722d31222c227365727665725f6964223a227372762d31222c2273657373696f6e5f6b65795f6964223a22656432353531393a3066373131323930393062373263383536373262306135353239346461616233222c22736967223a22646e36686c2d68416969387a596851537871664f464236446169774134324345537874727349704e665f2d5344654e6942775a674f7a696555375758783241454e4c786c4344676d6e385a5a6344654471496e674341222c2274696d6573223a7b2266696e69736865645f6174223a313738303030303030303430302c2266697273745f746f6b656e5f6174223a313738303030303030303130302c2272656365697665645f6174223a313738303030303030303030307d2c22746f6b656e73223a7b226361636865645f696e707574223a302c22696e707574223a31302c226f7574707574223a357d2c22746f706c6f635f636f6d6d69746d656e74223a6e756c6c2c2276223a2274726973686f6f6c2d726563656970742d7631222c22776569676874735f6d616e69666573745f68617368223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22776f726b65725f6964223a22772d31227d2c22726571756573745f6964223a22722d31222c227573616765223a7b22636f6d706c6574696f6e5f746f6b656e73223a352c2270726f6d70745f746f6b656e73223a31302c2270726f6d70745f746f6b656e735f64657461696c73223a7b226361636865645f746f6b656e73223a307d2c22746f74616c5f746f6b656e73223a31357d7d2c22636f6e6e223a2241414543417751464267634943516f4c4441304f4477222c22736571223a342c227473223a313738303030303030303030342c2274797065223a22646f6e65222c2276223a2274726973686f6f6c2d6c696e652d7631227d"
     }
   ],
-  "invalid": [
-    {
-      "name": "tampered_body",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":3},\"sig\":\"XSS3kkPz69T_qNf3S4wpeeGlqWaJfMpQM8LRLV5yUKo1VWQOUIYQE0NNoJSmUbsgVzYFO7FrYF567NqCYaHACA\"}",
-      "code": "bad_signature"
-    },
-    {
-      "name": "signed_by_other_key",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":2},\"sig\":\"EN9qD5g4Sp89bYntkTIifk3lxlPF6BtHvxOUVXuPgIqScG37rFfykxiDubekDHk9cY6cSFfESm1NeoNxMTcTBQ\"}",
-      "code": "bad_signature"
-    },
-    {
-      "name": "not_json",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{nope",
-      "code": "bad_frame"
-    },
-    {
-      "name": "float_field",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":0.5},\"sig\":\"AA\"}",
-      "code": "bad_field"
-    },
-    {
-      "name": "unknown_type",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"shell\",\"seq\":3,\"body\":{},\"sig\":\"AA\"}",
-      "code": "unknown_type"
-    },
-    {
-      "name": "wrong_direction",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"challenge\",\"seq\":3,\"body\":{\"nonce\":\"n\",\"expires_at\":1},\"sig\":\"AA\"}",
-      "code": "wrong_direction"
-    },
-    {
-      "name": "extra_field",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":0,\"extra\":1},\"sig\":\"AA\"}",
-      "code": "bad_field"
-    },
+  "invalid_envelopes": [
     {
       "name": "bad_version",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":2,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":0},\"sig\":\"AA\"}",
-      "code": "bad_version"
+      "signer": "session",
+      "envelope": {
+        "v": "trishool-line-v2",
+        "type": "heartbeat",
+        "seq": 3,
+        "ts": 1780000000003,
+        "body": {
+          "state": "active",
+          "load": {
+            "in_flight": 2,
+            "queue": 0
+          },
+          "engine": {
+            "ready": true,
+            "model_release_id": "rel-1"
+          },
+          "gpu_health": null,
+          "beat": 4
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "736iZFracUcGd0K-c69OUsVwdgCCaZB9574WaxsyxPrsZjq1YUZ-q1tnvCA0yS9O-M8RHBDtO2jJ_WZl4rssAQ"
+      },
+      "reason": "bad_version"
     },
     {
-      "name": "zero_seq",
-      "sender": "box",
-      "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":0,\"body\":{\"in_flight\":0},\"sig\":\"AA\"}",
-      "code": "bad_field"
+      "name": "unsigned",
+      "signer": "session",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "heartbeat",
+        "seq": 3,
+        "ts": 1780000000003,
+        "body": {
+          "state": "active",
+          "load": {
+            "in_flight": 2,
+            "queue": 0
+          },
+          "engine": {
+            "ready": true,
+            "model_release_id": "rel-1"
+          },
+          "gpu_health": null,
+          "beat": 4
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw"
+      },
+      "reason": "unsigned"
+    },
+    {
+      "name": "tampered_body",
+      "signer": "session",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "heartbeat",
+        "seq": 3,
+        "ts": 1780000000003,
+        "body": {
+          "state": "active",
+          "load": {
+            "in_flight": 2,
+            "queue": 0
+          },
+          "engine": {
+            "ready": true,
+            "model_release_id": "rel-1"
+          },
+          "gpu_health": null,
+          "beat": 5
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "736iZFracUcGd0K-c69OUsVwdgCCaZB9574WaxsyxPrsZjq1YUZ-q1tnvCA0yS9O-M8RHBDtO2jJ_WZl4rssAQ"
+      },
+      "reason": "bad_signature"
+    },
+    {
+      "name": "wrong_signer",
+      "signer": "control",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "heartbeat",
+        "seq": 3,
+        "ts": 1780000000003,
+        "body": {
+          "state": "active",
+          "load": {
+            "in_flight": 2,
+            "queue": 0
+          },
+          "engine": {
+            "ready": true,
+            "model_release_id": "rel-1"
+          },
+          "gpu_health": null,
+          "beat": 4
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "736iZFracUcGd0K-c69OUsVwdgCCaZB9574WaxsyxPrsZjq1YUZ-q1tnvCA0yS9O-M8RHBDtO2jJ_WZl4rssAQ"
+      },
+      "reason": "bad_signature"
+    },
+    {
+      "name": "wrong_conn",
+      "signer": "session",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "heartbeat",
+        "seq": 3,
+        "ts": 1780000000003,
+        "body": {
+          "state": "active",
+          "load": {
+            "in_flight": 2,
+            "queue": 0
+          },
+          "engine": {
+            "ready": true,
+            "model_release_id": "rel-1"
+          },
+          "gpu_health": null,
+          "beat": 4
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "736iZFracUcGd0K-c69OUsVwdgCCaZB9574WaxsyxPrsZjq1YUZ-q1tnvCA0yS9O-M8RHBDtO2jJ_WZl4rssAQ"
+      },
+      "expected_conn": "AAAA",
+      "reason": "wrong_conn"
+    },
+    {
+      "name": "type_not_allowed",
+      "signer": "session",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "request",
+        "seq": 3,
+        "ts": 1780000000003,
+        "body": {
+          "request_id": "r-1",
+          "model": "m",
+          "params": {
+            "max_tokens": 16
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "héllo ☃"
+            }
+          ],
+          "tier": "blue",
+          "client_nonce": "n-1",
+          "received_at": 1780000000000
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "XeiLhpzmnaiRcR2Gfqpn13JPVw30jMw3P7HEyFH2kliXr_1-DduBJHUDzRz__3-u5XRnTWhwV4qoDNtQMjwVDA"
+      },
+      "reason": "type_not_allowed"
+    },
+    {
+      "name": "seq_replay",
+      "signer": "session",
+      "envelope": {
+        "v": "trishool-line-v1",
+        "type": "heartbeat",
+        "seq": 3,
+        "ts": 1780000000003,
+        "body": {
+          "state": "active",
+          "load": {
+            "in_flight": 2,
+            "queue": 0
+          },
+          "engine": {
+            "ready": true,
+            "model_release_id": "rel-1"
+          },
+          "gpu_health": null,
+          "beat": 4
+        },
+        "conn": "AAECAwQFBgcICQoLDA0ODw",
+        "sig": "736iZFracUcGd0K-c69OUsVwdgCCaZB9574WaxsyxPrsZjq1YUZ-q1tnvCA0yS9O-M8RHBDtO2jJ_WZl4rssAQ"
+      },
+      "last_seq": 3,
+      "reason": "stale_seq"
     }
-  ]
+  ],
+  "report_data": [
+    {
+      "name": "admission_unknown_server",
+      "challenge_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "session_pubkey_hex": "3903ec691e4029d4fba70de61aab99e330bfc335a89dc32e5482e21677a85ea3",
+      "miner_key_id": "mk-1",
+      "hotkey": "5FakeHotkey",
+      "server_id": null,
+      "model_release_id": null,
+      "report_data_hex": "62728e2eca405a169eae784a686df2c65170695d3afd308e76325ec9f40f7e67",
+      "tdx_report_data_hex": "62728e2eca405a169eae784a686df2c65170695d3afd308e76325ec9f40f7e670000000000000000000000000000000000000000000000000000000000000000",
+      "gpu_nonce_hex": "356b4d722457659d2a57bdb63483649827a2e704516b7346d6f431ab96132e5b"
+    },
+    {
+      "name": "recheck_known",
+      "challenge_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "session_pubkey_hex": "3903ec691e4029d4fba70de61aab99e330bfc335a89dc32e5482e21677a85ea3",
+      "miner_key_id": "mk-1",
+      "hotkey": "5FakeHotkey",
+      "server_id": "srv-1",
+      "model_release_id": "rel-1",
+      "report_data_hex": "40e5aa17dd5b84bf1d73d920888cf252d93ae6e9327d11b4791dd61015614a78",
+      "tdx_report_data_hex": "40e5aa17dd5b84bf1d73d920888cf252d93ae6e9327d11b4791dd61015614a780000000000000000000000000000000000000000000000000000000000000000",
+      "gpu_nonce_hex": "14d2ecfde3b943e697dcab476fd7633a323ab73c582874c7f54279eba6141700"
+    }
+  ],
+  "receipt": {
+    "signer": "session",
+    "receipt": {
+      "v": "trishool-receipt-v1",
+      "receipt_id": "rc-1",
+      "request_id": "r-1",
+      "client_nonce": "n-1",
+      "server_id": "srv-1",
+      "worker_id": "w-1",
+      "attestation_id": "att-1",
+      "session_key_id": "ed25519:0f71129090b72c85672b0a55294daab3",
+      "box_release_id": "box-1",
+      "patch_id": null,
+      "model_release_id": "rel-1",
+      "weights_manifest_hash": "abababababababababababababababababababababababababababababababab",
+      "tokens": {
+        "input": 10,
+        "cached_input": 0,
+        "output": 5
+      },
+      "times": {
+        "received_at": 1780000000000,
+        "first_token_at": 1780000000100,
+        "finished_at": 1780000000400
+      },
+      "outcome": "completed",
+      "finish_reason": "stop",
+      "toploc_commitment": null,
+      "sig": "dn6hl-hAii8zYhQSxqfOFB6DaiwA42CESxtrsIpNf_-SDeNiBwZgOzieU7WXx2AENLxlCDgmn8ZZcDeDqIngCA"
+    },
+    "session_key_id": "ed25519:0f71129090b72c85672b0a55294daab3",
+    "canonical_without_sig": "{\"attestation_id\":\"att-1\",\"box_release_id\":\"box-1\",\"client_nonce\":\"n-1\",\"finish_reason\":\"stop\",\"model_release_id\":\"rel-1\",\"outcome\":\"completed\",\"patch_id\":null,\"receipt_id\":\"rc-1\",\"request_id\":\"r-1\",\"server_id\":\"srv-1\",\"session_key_id\":\"ed25519:0f71129090b72c85672b0a55294daab3\",\"times\":{\"finished_at\":1780000000400,\"first_token_at\":1780000000100,\"received_at\":1780000000000},\"tokens\":{\"cached_input\":0,\"input\":10,\"output\":5},\"toploc_commitment\":null,\"v\":\"trishool-receipt-v1\",\"weights_manifest_hash\":\"abababababababababababababababababababababababababababababababab\",\"worker_id\":\"w-1\"}",
+    "signing_input_hex": "74726973686f6f6c2d726563656970742d76310a7b226174746573746174696f6e5f6964223a226174742d31222c22626f785f72656c656173655f6964223a22626f782d31222c22636c69656e745f6e6f6e6365223a226e2d31222c2266696e6973685f726561736f6e223a2273746f70222c226d6f64656c5f72656c656173655f6964223a2272656c2d31222c226f7574636f6d65223a22636f6d706c65746564222c2270617463685f6964223a6e756c6c2c22726563656970745f6964223a2272632d31222c22726571756573745f6964223a22722d31222c227365727665725f6964223a227372762d31222c2273657373696f6e5f6b65795f6964223a22656432353531393a3066373131323930393062373263383536373262306135353239346461616233222c2274696d6573223a7b2266696e69736865645f6174223a313738303030303030303430302c2266697273745f746f6b656e5f6174223a313738303030303030303130302c2272656365697665645f6174223a313738303030303030303030307d2c22746f6b656e73223a7b226361636865645f696e707574223a302c22696e707574223a31302c226f7574707574223a357d2c22746f706c6f635f636f6d6d69746d656e74223a6e756c6c2c2276223a2274726973686f6f6c2d726563656970742d7631222c22776569676874735f6d616e69666573745f68617368223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22776f726b65725f6964223a22772d31227d"
+  }
 }
