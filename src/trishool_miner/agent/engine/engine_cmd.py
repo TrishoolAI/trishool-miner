@@ -19,6 +19,12 @@ VLLM_PORT = 8000
 # releases). We emit nothing; if v0.34 turns out to log requests by default, put the right
 # flag(s) here (e.g. ("--disable-log-requests",)) -- this is the only place to change.
 REQUEST_LOG_FLAGS: tuple[str, ...] = ()
+# Published only inside the engine container. Compose puts that container on the internal
+# `box` network and rejects a published port, so nothing outside the box can connect.
+KV_EVENTS_CONFIG = (
+    '{"enable_kv_cache_events":true,"endpoint":"tcp://*:5557",'
+    '"publisher":"zmq","topic":"kv-events"}'
+)
 
 DTYPES = ("auto", "bfloat16", "float16")
 QUANTIZATIONS = ("awq", "gptq", "fp8", "compressed-tensors", "bitsandbytes", "modelopt")
@@ -106,7 +112,9 @@ def served_model_name(settings: dict[str, Any]) -> str:
     return name
 
 
-def build_argv(model_dir: str | Path, settings: dict[str, Any]) -> list[str]:
+def build_argv(
+    model_dir: str | Path, settings: dict[str, Any], *, cache_events: bool = False
+) -> list[str]:
     """`vllm serve <model_dir> --host .. --port .. <allowed flags>`; raises SettingsError."""
     if not isinstance(settings, dict) or any(key not in VLLM_KEYS for key in settings):
         raise SettingsError("setting_not_allowed")
@@ -143,7 +151,7 @@ def build_argv(model_dir: str | Path, settings: dict[str, Any]) -> list[str]:
     if "chat_template" in settings:
         put("--chat-template", _chat_template(settings["chat_template"], directory))
 
-    return [
+    argv = [
         "vllm",
         "serve",
         str(directory),
@@ -158,10 +166,23 @@ def build_argv(model_dir: str | Path, settings: dict[str, Any]) -> list[str]:
         *args,
         *REQUEST_LOG_FLAGS,
     ]
+    if cache_events:
+        argv.extend(["--kv-events-config", KV_EVENTS_CONFIG])
+    return argv
 
 
 def load_engine_file(path: Path) -> tuple[str, dict[str, Any]]:
     """Read `engine.json`; raises SettingsError if it is missing, malformed or not allowed."""
+    model_dir, settings, _cache_events = _read_engine_file(path)
+    return model_dir, settings
+
+
+def argv_from_file(path: Path) -> list[str]:
+    model_dir, settings, cache_events = _read_engine_file(path)
+    return build_argv(model_dir, settings, cache_events=cache_events)
+
+
+def _read_engine_file(path: Path) -> tuple[str, dict[str, Any], bool]:
     try:
         with open(path, encoding="utf-8") as handle:
             body = json.load(handle)
@@ -172,10 +193,8 @@ def load_engine_file(path: Path) -> tuple[str, dict[str, Any]]:
     settings = body.get("settings")
     if not isinstance(settings, dict):
         raise SettingsError("engine_file_malformed")
+    cache_events = body.get("cache_events", False)
+    if not isinstance(cache_events, bool):
+        raise SettingsError("bad_setting")
     build_argv(body["model_dir"], settings)
-    return body["model_dir"], settings
-
-
-def argv_from_file(path: Path) -> list[str]:
-    model_dir, settings = load_engine_file(path)
-    return build_argv(model_dir, settings)
+    return body["model_dir"], settings, cache_events

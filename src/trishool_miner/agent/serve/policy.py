@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from trishool_miner.agent.interfaces import ChatRequest
+from trishool_miner.agent.interfaces import ChatRequest, PrefixCut
 from trishool_miner.protocol.objects import Extension
 
 DEFAULT_TIERS = ("blue", "red")
@@ -88,6 +88,7 @@ def parse_request(request_id: str, payload: str) -> ChatRequest:
     # Checked here so a bad stream_options never reaches the engine. The customer's own
     # cache_salt, if any, stays in params and is dropped by safe_params.
     engine_stream_options(params)
+    prefix = tuple(PrefixCut(entry.fp, entry.msg, entry.end) for entry in (extension.prefix or []))
     return ChatRequest(
         request_id=request_id,
         params=params,
@@ -95,4 +96,5 @@ def parse_request(request_id: str, payload: str) -> ChatRequest:
         tier=extension.tier,
         cache_salt=extension.cache_salt,
         client_nonce=extension.client_nonce,
+        prefix=prefix,
     )

@@ -38,6 +38,12 @@ lives in the engine image, and the measured compose pins that image by digest, s
 turn the cached-token count off. vLLM 0.34.0 accepts a request field `cache_salt` of 1 to 1024
 characters; the agent sets it from `trishool.cache_salt`.
 
+When a release sets `engine_settings.cache_events` to true, the command also passes
+`--kv-events-config` with the publisher bound at `tcp://*:5557` inside the engine container.
+The engine is only on the internal `box` network and the compose lint rejects a published port,
+so that port cannot be reached from outside the box. The agent reads `/metrics` for cache use
+and the waiting-request count. vLLM serves that page by default; the command does not disable it.
+
 ## Miner Key (secret, per miner, not in the compose hash)
 The compose only contains `TRISHOOL_MINER_KEY: ${TRISHOOL_MINER_KEY}`. `app-compose.json` has
 `"allowed_envs": ["TRISHOOL_MINER_KEY"]`; the miner supplies the value as dstack **encrypted env**

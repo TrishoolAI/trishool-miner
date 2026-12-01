@@ -12,6 +12,7 @@ dependencies = [
     "asyncssh>=2.22,<3",
     "pydantic>=2.13,<3",
     "msgpack>=1.2.4,<2",
+    "pyzmq>=26,<28",
 ]
 
 [project.scripts]

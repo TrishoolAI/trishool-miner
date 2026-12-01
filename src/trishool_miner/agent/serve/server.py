@@ -36,6 +36,7 @@ from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
+from .cachemap import CacheReporter
 from .policy import engine_stream_options, safe_params, tier_allowed, with_system_policy
 from .receipts import ReceiptBuilder
 from .sse import DONE, iter_sse
@@ -86,6 +87,7 @@ class _Req:
     held: list[str] = field(default_factory=list)
     text: str = ""
     released: bool = False
+    cache_armed: bool = False
 
 
 def _delta_has_token(choice: dict[str, Any]) -> bool:
@@ -123,6 +125,8 @@ class RequestServer:
         clock_ms: Callable[[], int] = _now_ms,
         max_in_flight: int = 64,
         chunk_interval_s: float = CHUNK_INTERVAL_S,
+        cache: CacheReporter | None = None,
+        kv_events_url: str = "tcp://engine:5557",
     ) -> None:
         self.base = engine_base_url.rstrip("/")
         self._receipts = ReceiptBuilder(keys)
@@ -141,6 +145,7 @@ class RequestServer:
         self._idle.set()
         self._model: tuple[str, float] | None = None
         self._seq = 0
+        self.cache = cache or CacheReporter(self.base, self._http, events_url=kv_events_url)
 
     @classmethod
     def from_config(
@@ -157,6 +162,7 @@ class RequestServer:
             receipt_context,
             engine_settings,
             max_in_flight=config.max_in_flight,
+            kv_events_url=config.kv_events_url,
             **kw,
         )
 
@@ -194,6 +200,7 @@ class RequestServer:
         if ctx is None:
             await self._error(send, rid, "not_admitted")
             return
+        self.cache.bind(send)
         received_at = self._clock()
         t0 = time.monotonic()
         rs = _Req(rid)
@@ -254,7 +261,7 @@ class RequestServer:
             rs.interrupt.set()
 
         bundler = ChunkBundler(send_chunk, on_line_down, self._chunk_interval_s)
-        pump = asyncio.create_task(self._pump(payload, rs, bundler))
+        pump = asyncio.create_task(self._pump(req, payload, rs, bundler))
         intr = asyncio.create_task(rs.interrupt.wait())
         reason: str | None = None
         try:
@@ -388,7 +395,25 @@ class RequestServer:
         self._model = (name, time.monotonic())
         return name
 
-    async def _pump(self, payload: dict[str, Any], rs: _Req, bundler: ChunkBundler) -> None:
+    def bind_line(self, send: SendFn) -> None:
+        self.cache.bind(send)
+
+    def note_engine(self, info: dict[str, Any]) -> None:
+        block = info.get("block_tokens")
+        self.cache.configure(
+            block_tokens=block if isinstance(block, int) else 0,
+            enabled=bool(info.get("cache_events")),
+        )
+
+    def cache_joined(self) -> None:
+        self.cache.joined()
+
+    def cache_reset(self) -> None:
+        self.cache.reset()
+
+    async def _pump(
+        self, req: ChatRequest, payload: dict[str, Any], rs: _Req, bundler: ChunkBundler
+    ) -> None:
         """Stream from the engine, forwarding chunks. Records the outcome on `rs`."""
         try:
             async with self._http.stream(
@@ -417,6 +442,9 @@ class RequestServer:
                         rs.stream_broken = True
                         return
                     self._note(obj, rs)
+                    if not rs.cache_armed:
+                        rs.cache_armed = True
+                        self.cache.spawn(req, payload["messages"], str(payload["model"]))
                     if "\n" in data:  # an event is one `data:` line on the wire
                         data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
                     if not await self._forward(f"data: {data}\n\n", obj, rs, bundler):

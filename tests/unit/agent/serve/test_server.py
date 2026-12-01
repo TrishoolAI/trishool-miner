@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
+from trishool_miner.agent.interfaces import PrefixCut
 from trishool_miner.protocol.receipt import verify_receipt
 
 from .conftest import ROLE, Engine, Rig, Sink, delta, finish, make_req, sse, usage
@@ -398,3 +399,22 @@ async def test_refuses_beyond_the_declared_in_flight_limit(rig: RigFactory) -> N
     await r.server.handle(make_req("r2"), sink)
     assert sink.msgs == [("failed", {"request_id": "r2", "code": "overloaded"})]
     first.cancel()
+
+
+async def test_the_first_chunk_is_when_a_fingerprint_is_checked(rig: RigFactory) -> None:
+    class Recorder:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def bind(self, _send: object) -> None:
+            return None
+
+        def spawn(self, req: object, _messages: object, model: str) -> None:
+            self.calls.append(f"{req.request_id}:{model}")  # type: ignore[attr-defined]
+
+    recorder = Recorder()
+    r = rig(Engine(parts=GOOD), cache=recorder)
+    req = make_req()
+    req.prefix = (PrefixCut("ab" * 16, 0, 1),)
+    await r.server.handle(req, Sink())
+    assert recorder.calls == ["r1:served-m"]

@@ -166,6 +166,21 @@ class AgentRuntime:
         """Periodic status (GPU health) from the heartbeat task."""
         await self._status(detail=detail)
 
+    async def _engine_detail(self) -> dict[str, Any]:
+        describe = getattr(self.engine, "describe", None)
+        if describe is None:
+            return {}
+        try:
+            info = await describe()
+        except Exception:
+            return {}
+        if not isinstance(info, dict):
+            return {}
+        note = getattr(self.server, "note_engine", None)
+        if note is not None:
+            note(info)
+        return {"engine": info}
+
     def in_flight(self) -> int:
         return self.server.in_flight
 
@@ -199,6 +214,9 @@ class AgentRuntime:
         ready = False
         with contextlib.suppress(Exception):
             ready = await self.engine.is_ready()
+        bind = getattr(self.server, "bind_line", None)
+        if bind is not None:
+            bind(self._send)
         if self.loaded_release is not None and ready:
             if self.state == DRAINING:
                 return  # a drain stays in force until the platform says otherwise
@@ -206,7 +224,11 @@ class AgentRuntime:
             self.server.resume()
         elif self.state == BOOTED:
             self.state = HARDWARE_VERIFIED
-        await self._status()
+        detail = await self._engine_detail() if self.state == ACTIVE else None
+        joined = getattr(self.server, "cache_joined", None)
+        if joined is not None:
+            joined()
+        await self._status(detail=detail)
 
     async def on_line_down(self) -> None:
         close_all = getattr(self.gateway, "close_all", None)
@@ -309,6 +331,9 @@ class AgentRuntime:
         async with self._lifecycle:
             prev = self.state
             self.state = STARTING
+            reset = getattr(self.server, "cache_reset", None)
+            if reset is not None:
+                reset()
             await self._status(STARTING, step="engine_restart")
             try:
                 await self.engine.restart(reason)
@@ -318,7 +343,8 @@ class AgentRuntime:
                 await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
                 return "engine_error"
             self.state = ACTIVE if prev in (ACTIVE, STARTING) else prev
-            await self._status(self.state, step="engine_ready")
+            detail = await self._engine_detail() if self.state == ACTIVE else None
+            await self._status(self.state, step="engine_ready", detail=detail)
             return OK
 
     # ---- load_model -------------------------------------------------------------------------
@@ -375,7 +401,9 @@ class AgentRuntime:
                 if same:
                     self.state = ACTIVE
                     self.server.resume()
-                    await self._status(ACTIVE, step="engine_ready")
+                    await self._status(
+                        ACTIVE, step="engine_ready", detail=await self._engine_detail()
+                    )
                     return OK
 
                 try:
@@ -415,6 +443,9 @@ class AgentRuntime:
         self._weight_report = report.to_message().model_dump(mode="json")
         settings = dict(args.manifest.engine_settings)
         timeout = float(settings.get("ready_timeout_s", DEFAULT_ENGINE_READY_S))
+        reset = getattr(self.server, "cache_reset", None)
+        if reset is not None:
+            reset()
         await self._status(STARTING, step="engine_starting")
         try:
             await self.engine.start(self.loader.model_dir(release), release, settings)
@@ -428,7 +459,7 @@ class AgentRuntime:
         self.loaded_release = release
         self.state = ACTIVE
         self.server.resume()
-        await self._status(ACTIVE, step="engine_ready")
+        await self._status(ACTIVE, step="engine_ready", detail=await self._engine_detail())
         return OK
 
     # ---- lifecycle --------------------------------------------------------------------------

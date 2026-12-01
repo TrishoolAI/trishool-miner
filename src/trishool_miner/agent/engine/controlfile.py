@@ -66,12 +66,15 @@ def write_start(
     model_dir: str,
     model_release_id: str,
     settings: dict[str, Any],
+    *,
+    cache_events: bool = False,
 ) -> dict[str, Any]:
     start = {
         "generation": generation,
         "model_dir": model_dir,
         "model_release_id": model_release_id,
         "settings": settings,
+        "cache_events": cache_events,
         "ts": time.time(),
     }
     write_json_atomic(control_dir / START_FILE, start)

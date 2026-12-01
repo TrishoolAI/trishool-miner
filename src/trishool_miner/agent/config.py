@@ -63,6 +63,7 @@ class AgentConfig:
     data_dir: Path = Path("/data")
     dstack_socket: str = "/var/run/dstack.sock"
     engine_url: str = "http://engine:8000"
+    kv_events_url: str = "tcp://engine:5557"
     expect_gpus: bool = True
     state_file: Path = None  # type: ignore[assignment]  # resolved from data_dir
     reboot_command: str = ""
@@ -152,6 +153,7 @@ class AgentConfig:
             data_dir=data_dir,
             dstack_socket=get("TRISHOOL_DSTACK_SOCKET", "/var/run/dstack.sock"),
             engine_url=get("TRISHOOL_ENGINE_URL", "http://engine:8000"),
+            kv_events_url=get("TRISHOOL_KV_EVENTS_URL", "tcp://engine:5557"),
             expect_gpus=_truthy(e.get("TRISHOOL_EXPECT_GPUS"), True),
             state_file=Path(get("TRISHOOL_STATE_FILE", str(data_dir / DEFAULT_STATE_RELPATH))),
             reboot_command=get("TRISHOOL_REBOOT_COMMAND"),

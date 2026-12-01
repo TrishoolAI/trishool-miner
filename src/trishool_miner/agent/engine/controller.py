@@ -64,7 +64,12 @@ class EngineController:
         gen = (int(prev["generation"]) if prev else 0) + 1
         try:
             cf.write_start(
-                self.control_dir, gen, str(model_dir), model_release_id, parsed.engine_settings
+                self.control_dir,
+                gen,
+                str(model_dir),
+                model_release_id,
+                parsed.engine_settings,
+                cache_events=parsed.cache_events,
             )
         except OSError as e:
             raise EngineError("engine_control_unwritable") from e
@@ -131,7 +136,47 @@ class EngineController:
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             return None
 
+    async def describe(self) -> dict[str, Any] | None:
+        """Engine name, block size and cache capacity, once the engine is answering."""
+        from trishool_miner.agent.engine.metrics import parse_metrics
+
+        try:
+            metrics, version = await asyncio.gather(self._text("/metrics"), self._version())
+        except Exception:
+            return None
+        sample = parse_metrics(metrics or "")
+        if (
+            sample is None
+            or not version
+            or sample.block_tokens is None
+            or sample.capacity_tokens is None
+        ):
+            return None
+        return {
+            "name": sample.name,
+            "version": version,
+            "block_tokens": sample.block_tokens,
+            "capacity_tokens": sample.capacity_tokens,
+            "cache_events": bool(self.parsed and self.parsed.cache_events),
+        }
+
     # ---- helpers ----------------------------------------------------------------------------
+
+    async def _text(self, path: str) -> str | None:
+        try:
+            response = await self._http.get(f"{self.base_url}{path}")
+        except httpx.HTTPError:
+            return None
+        return response.text if response.status_code == 200 else None
+
+    async def _version(self) -> str:
+        try:
+            response = await self._http.get(f"{self.base_url}/version")
+            response.raise_for_status()
+            version = response.json().get("version")
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            return ""
+        return version if isinstance(version, str) else ""
 
     async def _probe(self) -> bool:
         try:

@@ -66,6 +66,17 @@ def test_validate_start_rejects_bad_generation_dir_and_settings(tmp_path: Path) 
     assert cf.validate_start({**good, "settings": None}, tmp_path) == "bad_settings"
 
 
+def test_cache_events_are_off_unless_the_release_asks_and_stay_inside_the_box() -> None:
+    off = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m"})
+    assert "--kv-events-config" not in off
+    on = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m"}, cache_events=True)
+    raw = on[on.index("--kv-events-config") + 1]
+    config = json.loads(raw)
+    assert config["enable_kv_cache_events"] is True
+    assert config["endpoint"] == "tcp://*:5557"
+    assert config["topic"] == "kv-events"
+
+
 def test_engine_cmd_imports_stdlib_only() -> None:
     tree = ast.parse(Path(engine_cmd.__file__).read_text())
     modules = {

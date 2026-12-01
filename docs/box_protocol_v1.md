@@ -29,7 +29,7 @@ draft, unchanged.
 | `v` | `1` |
 | `type` | one of the messages below, sent only in its listed direction |
 | `seq` | integer ≥ 1, strictly increasing per sender on one line |
-| `body` | exactly the listed fields, each of the listed type; no extra fields |
+| `body` | the listed fields, each of the listed type; no extra fields. A field marked `?` on a message may be absent; when present it must have the listed type |
 | `sig` | Ed25519 signature over the canonical bytes |
 
 - **Canonical bytes**: the envelope without `sig`, serialised as JSON with keys sorted,
@@ -59,7 +59,7 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `line_key: str`, `heartbeat_s: int` |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int` |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int` |
 | `request` | platform | `request_id: str`, `payload: str` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
 | `done` | box | `request_id: str`, `receipt: object` |
@@ -73,6 +73,7 @@ other key.
 | `ssh_data`† | both ways | `session_id: str`, `data: str` (unpadded URL-safe base64 of the bytes) |
 | `ssh_close`† | both ways | `session_id: str`, `reason: str` (`""` for none) |
 | `ssh_recording`† | box | `session_id: str`, `part: int` (0, 1, 2…), `final: bool`, `data: str` (unpadded URL-safe base64) |
+| `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
 by the line key. Everything else follows the key table above.
@@ -221,7 +222,7 @@ order only if all of these hold, and otherwise refuses it and does nothing:
 
 1. signed by the control key;
 2. `to` equals the box's own session public key;
-3. not expired: `now ≤ expires_at`, and `expires_at − now ≤ 60 000` ms;
+3. within the clock allowance: `expires_at` is at most 30 000 ms in the past, or at most 90 000 ms in the future (the 60 s lifetime plus 30 s of drift either way). The platform still sets `expires_at` to now + 60 000. The same window applies to a challenge and to a `load_model` nonce;
 4. its `order_id` has not been seen before.
 
 A `recheck` carries `args.nonce`; the box answers with a fresh `evidence` for it.
@@ -298,21 +299,72 @@ the report data inside the TDX quote and with the GPU nonce.
 word (`proof`, `engine_starting`, `engine_ready`, …) and `error_code` a short machine word
 (`""` when none); both are `""` when empty. The box sends `status` when its state changes, when
 loading weights makes progress, once after `admitted`, and on every 4th heartbeat with
-`detail.gpu_health`.
+`detail.gpu_health`. When the state becomes `active`, and after every engine restart, `detail`
+also carries `engine` when the box can read it: `{name: "vllm" or "sglang", version: str,
+block_tokens: int, capacity_tokens: int, cache_events: bool}`. A missing `engine` is not an error.
 
 ### Request payload†
 
 `request.payload` is the customer's chat request as JSON text, plus one key set by the
-platform: `"trishool": {"tier": "blue" or "red", "client_nonce": str or null, "cache_salt": str}`.
-`cache_salt` is required and non-empty: one value per customer, set by the platform. The box
-copies it onto the engine request as `cache_salt` and ignores any `cache_salt` the customer put
-at the top of the payload. A payload without `trishool`, without `cache_salt`, or with other
-keys inside `trishool`, is not a request the box can serve (`failed` `engine_error`). The box
-removes `trishool` before the payload reaches the engine. It forwards only a fixed set of
+platform: `"trishool": {"tier": "blue" or "red", "client_nonce": str or null, "cache_salt": str,
+"prefix"?: list}`. `cache_salt` is required and non-empty: one value per customer, set by the
+platform. The box copies it onto the engine request as `cache_salt` and ignores any `cache_salt`
+the customer put at the top of the payload. `prefix`, when present, is at most 16 entries
+`{fp: 32 lowercase hex, msg: int, end: int}`. Each entry covers every tool definition, every
+message before index `msg`, and the first `end` characters of message `msg`. Text parts are
+joined; an image or file part is included only when it sits before that cut. A payload without
+`trishool`, without `cache_salt`, or with other keys inside `trishool`, is not a request the box
+can serve (`failed` `engine_error`). The box removes `trishool` before the payload reaches the
+engine. It forwards only a fixed set of
 parameters (`temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `seed`,
 `tools`, `tool_choice`, `response_format`, `presence_penalty`, `frequency_penalty`, `logprobs`,
 `top_logprobs`), plus `stream_options` as described above, forces `n` to 1, and may prepend a
 system message that the release defines per tier.
+
+### Heartbeat and cache reports†
+
+A heartbeat is sent every `heartbeat_s` (15 unless `admitted` says otherwise) and may arrive early,
+at most once a second, when `kv_cache_pct` has moved 10 points. `kv_cache_pct` is the engine's
+cache use rounded up, or 100 when the engine cannot be read. `queued` is requests waiting in the
+engine. `gpu_errors` is the count of new uncorrectable ECC errors plus new Xid errors since the
+previous heartbeat, summed across GPUs (Xid stays 0 while the box cannot read the kernel log).
+`gpu_slowdown_ms` is how many milliseconds any GPU spent slowed for power or heat since the
+previous heartbeat, the largest of the GPUs.
+
+`cache_report` lists fingerprints the box now fully holds and fingerprints it dropped. At most
+one a second, changes only, at most 2 000 per list. The first after `admitted` is a snapshot of
+everything held. Only fingerprints from the last 24 hours are kept. The lists are fingerprints,
+never tokens or text. The release's `engine_settings.cache_events` turns the engine's cache
+events on or off. When it is off, the box sends no `cache_report` and still serves. When it is
+on, the events are published on the engine container's internal network (`tcp://*:5557`, topic
+`kv-events`) and that port is not published.
+
+The box decides held and dropped as follows. It keeps an index of cached blocks from the engine's
+events (hash, parent hash, token ids), deletes a block when the engine removes it, and clears the
+index when the engine clears its cache or restarts. For each fingerprint it rebuilds the covered
+part and tokenizes it with the engine's chat template, leaving the last message open (`/tokenize`
+with `add_generation_prompt: false` and `continue_final_message: true`). With length L,
+`n = floor((L − 4) / block_tokens)`; an entry with `n` of 0 is skipped. After the request's first
+chunk it tokenizes the full prompt once and walks the index from the first block. If the walk
+reaches block `n`, the fingerprint is held and block `n`'s hash is remembered. Two matching
+chains are both remembered. It is dropped when any remembered block `n` is removed, the cache is
+cleared, the engine restarts, or 24 hours pass since the fingerprint was last seen. If events are
+off, nothing matches, or the tokenizer is unavailable, the box reports nothing.
+
+Both engines are read into those same fields:
+
+| | vLLM | SGLang |
+|---|---|---|
+| cache salt | request field `cache_salt` | request field `cache_salt`, separate from `extra_key` |
+| cache use | `vllm:kv_cache_usage_perc` (0–1) | `sglang:token_usage` (0–1) |
+| waiting | `vllm:num_requests_waiting` | `sglang:num_queue_reqs` |
+| cached tokens on an answer | `usage.prompt_tokens_details.cached_tokens` | `cached_tokens` on the usage object, and `sglang:cached_tokens_total` |
+| block size | `block_size` on `vllm:cache_config_info` | `sglang:page_size` |
+| capacity | `block_size` × `num_gpu_blocks` | `sglang:max_total_num_tokens` |
+| cache events | `--kv-events-config` with `enable_kv_cache_events` | `--enable-kv-cache-events` and `--kv-events-config` when the build has it |
+
+vLLM frees a chain's blocks from the end. SGLang's radix cache evicts leaves, so a chain loses
+its tail before the blocks it opens with. Watching block `n` means the same thing on both.
 
 ### Receipts†
 
@@ -395,6 +447,8 @@ platform has to implement on top of the draft:
    `data`.
 5. `ssh_close` (both ways, same keys): `session_id`, `reason`.
 6. `ssh_recording` (box, session key): `session_id`, `part`, `final`, `data`.
+7. `cache_report` (box, session key): `held` and `dropped`, lists of fingerprints. Absent when
+   the release has cache events off.
 
 **Shapes of the draft's free-form objects**: `hello.declared`, `evidence.evidence`,
 `done.receipt`, `order.args` (per action), and the `trishool` key in `request.payload`, all
@@ -439,6 +493,11 @@ which release it names. The platform must recompute it.
   ignores a customer `cache_salt`. `stream_options` is passed through, with `include_usage: true`
   added when missing. The engine is started with `--enable-prompt-tokens-details`, so usage can
   carry `prompt_tokens_details.cached_tokens`.
+- `trishool.prefix` is optional. Heartbeat may add `kv_cache_pct`, `queued`, `gpu_errors` and
+  `gpu_slowdown_ms`. `status.detail.engine` is optional. `cache_report` is a new message. A
+  missing optional field is not an error.
+- An `expires_at` at most 30 s in the past, or at most 90 s in the future, is accepted on
+  orders, challenges and `load_model` nonces.
 - Platform-side objects the box does not see (for example the platform's per-server records)
   are free to differ; the receipt check above is the contract.
 

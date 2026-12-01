@@ -106,9 +106,10 @@ class Supervisor:
         weights = self._weights_path(start["model_dir"])
         if weights is None:
             return None
-        cf.write_json_atomic(
-            self.engine_file, {"model_dir": str(weights), "settings": start["settings"]}, 0o644
-        )
+        body: dict[str, Any] = {"model_dir": str(weights), "settings": start["settings"]}
+        if start.get("cache_events") is True:
+            body["cache_events"] = True
+        cf.write_json_atomic(self.engine_file, body, 0o644)
         _, settings = engine_cmd.load_engine_file(self.engine_file)
         self._served_name = engine_cmd.served_model_name(settings)
         return engine_cmd.argv_from_file(self.engine_file)

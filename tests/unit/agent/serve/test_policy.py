@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from trishool_miner.agent.interfaces import PrefixCut
 from trishool_miner.agent.serve.policy import BadRequestError, engine_stream_options, parse_request
 
 
@@ -73,6 +74,20 @@ def test_an_explicit_include_usage_is_kept() -> None:
         payload(trishool={"tier": "blue", "extra": 1, "cache_salt": "salt-1"}),
         payload(trishool={"tier": "blue"}),
         payload(trishool={"tier": "blue", "cache_salt": ""}),
+        payload(
+            trishool={
+                "tier": "blue",
+                "cache_salt": "salt-1",
+                "prefix": [{"fp": "ZZ", "msg": 0, "end": 1}],
+            }
+        ),
+        payload(
+            trishool={
+                "tier": "blue",
+                "cache_salt": "salt-1",
+                "prefix": [{"fp": "ab" * 16, "msg": 0, "end": 1}] * 17,
+            }
+        ),
         payload(stream_options="yes"),
         payload(messages="hi"),
         payload(messages=["hi"]),
@@ -81,3 +96,20 @@ def test_an_explicit_include_usage_is_kept() -> None:
 def test_refuses_a_payload_that_is_not_a_chat_request_with_a_tier(bad: str) -> None:
     with pytest.raises(BadRequestError):
         parse_request("r-1", bad)
+
+
+def test_prefix_is_kept_for_the_cache_map() -> None:
+    fp = "ab" * 16
+    request = parse_request(
+        "r-1",
+        payload(
+            trishool={
+                "tier": "blue",
+                "cache_salt": "salt-1",
+                "prefix": [{"fp": fp, "msg": 0, "end": 2}],
+            }
+        ),
+    )
+
+    assert request.prefix == (PrefixCut(fp, 0, 2),)
+    assert "prefix" not in request.params

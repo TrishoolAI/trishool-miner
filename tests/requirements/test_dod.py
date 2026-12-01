@@ -140,7 +140,8 @@ async def test_2b_box_side_reused_and_expired_nonce(world: World) -> None:
     assert len(rec.rechecks) == 1  # still only one answer to that nonce
 
     fresh = plat.issue_challenge(conn, "recheck", model_release_id="tiny-1")
-    await plat.order(conn, "recheck", {"nonce": fresh.nonce}, expires_in_ms=-1000)  # expired order
+    # 31 s late: past the 30 s clock allowance, so the box refuses and sends no evidence
+    await plat.order(conn, "recheck", {"nonce": fresh.nonce}, expires_in_ms=-31_000)
     await plat.wait_for(lambda: rec.errors.count("refused") == 2)
     assert not fresh.used  # no evidence came back for it
 

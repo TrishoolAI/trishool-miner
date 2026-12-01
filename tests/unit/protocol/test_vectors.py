@@ -9,8 +9,10 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+from trishool_miner.agent.serve.covered import locate_cut, rebuild
+from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.weights import keywrap, manifest
-from trishool_miner.protocol import binding, messages, objects, receipt, signing
+from trishool_miner.protocol import binding, messages, objects, orders, receipt, signing
 from trishool_miner.protocol.errors import ProtocolError
 
 VECTORS = json.loads((Path(__file__).parents[2] / "vectors" / "box_protocol_v1.json").read_text())
@@ -187,6 +189,50 @@ def test_declared_vector_has_the_documented_shape(vector: dict) -> None:
     declared = json.loads(vector["frame"])["body"]["declared"]
 
     assert objects.Declared.model_validate(declared).model_dump(mode="json") == declared
+
+
+@pytest.mark.parametrize("case", VECTORS["covered_parts"], ids=lambda case: case["name"])
+def test_covered_part_examples_rebuild_exactly(case: dict) -> None:
+    located = locate_cut(case["tools"] or None, case["messages"], case["chars"])
+
+    if case["entry"] is None:
+        assert located is None and case["covered"] is None
+        return
+    assert located == (case["entry"]["msg"], case["entry"]["end"])
+    assert rebuild(case["messages"], case["tools"] or None, *located) == case["covered"]
+
+
+def test_clock_allowance_in_the_test_file_matches_the_box() -> None:
+    clock = VECTORS["clock"]
+    guard = orders.OrderGuard(
+        VECTORS["public_keys"]["control"], VECTORS["public_keys"]["box_session"]
+    )
+    body = {
+        "order_id": "clock",
+        "action": "drain",
+        "args": {},
+        "to": VECTORS["public_keys"]["box_session"],
+        "expires_at": 0,
+    }
+    issued = 1_800_000_000_000
+    body["expires_at"] = issued + clock["ttl_ms"]
+    signed = signing.sign(vector_key("control"), {"v": 1, "type": "order", "seq": 1, "body": body})
+
+    assert clock["skew_ms"] == orders.CLOCK_SKEW_MS
+    guard.check(signed, now_ms=issued + clock["ttl_ms"] + clock["late_accepted_ms"])
+    with pytest.raises(ProtocolError):
+        guard.check(signed, now_ms=issued + clock["ttl_ms"] + clock["late_refused_ms"])
+
+
+def test_payload_examples_accept_prefix_and_refuse_a_missing_salt() -> None:
+    payloads = VECTORS["payloads"]
+    request = parse_request("r-1", json.dumps(payloads["with_prefix"]))
+
+    assert request.cache_salt == "salt-1"
+    assert request.prefix[0].fp == payloads["with_prefix"]["trishool"]["prefix"][0]["fp"]
+    for name in ("missing_cache_salt", "unknown_trishool_key"):
+        with pytest.raises(BadRequestError):
+            parse_request("r-1", json.dumps(payloads[name]))
 
 
 @pytest.mark.parametrize("name", ["evidence_bound", "evidence_load_model"])

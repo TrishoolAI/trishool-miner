@@ -13,6 +13,15 @@ SendFn = Callable[
 class LineDownError(Exception): ...
 
 
+@dataclass(frozen=True)
+class PrefixCut:
+    """One fingerprint and the part of the request it covers. `fp` is not reversible to text."""
+
+    fp: str
+    msg: int
+    end: int
+
+
 @dataclass
 class ChatRequest:
     """A customer request as the box runs it, taken from a `request` payload."""
@@ -23,6 +32,7 @@ class ChatRequest:
     tier: str
     cache_salt: str
     client_nonce: str | None = None
+    prefix: tuple[PrefixCut, ...] = ()
 
 
 @dataclass
