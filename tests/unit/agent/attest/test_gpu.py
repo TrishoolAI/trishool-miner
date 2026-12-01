@@ -37,12 +37,12 @@ async def test_health_na() -> None:
         "xid_errors": 0,
         "ecc_errors": 0,
         "throttle_reasons": [],
-        "temp_c": 45.0,
-        "power_w": 120.5,
+        "temp_c": 45,
+        "power_w": 120,
         "mem_used_mib": 1024,
     }
     assert h[1]["temp_c"] is None and h[1]["ecc_errors"] == 0
     assert h[1]["throttle_reasons"] == ["sw_power_cap", "hw_thermal_slowdown"]
-    from trishool_miner.protocol.messages import GpuHealth
+    from trishool_miner.protocol.objects import GpuHealth
 
     GpuHealth.model_validate(h[1])

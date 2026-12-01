@@ -9,7 +9,7 @@ from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from trishool_miner.protocol.keys import load_private_key, private_key_bytes
+from trishool_miner.protocol.signing import private_key_bytes, private_key_from_bytes
 
 
 class ConfigError(ValueError):
@@ -45,6 +45,7 @@ class DevConfig:
     engine_settings: dict[str, Any] = field(default_factory=dict)
     auto_declare_model: bool = False
     # liveness
+    heartbeat_s: int = 15  # `admitted.heartbeat_s`: how often the box must send `heartbeat`
     offline_after_s: float = 120.0
     offline_check_s: float = 1.0
     recheck_min_s: float | None = None  # random recheck interval, disabled when None
@@ -92,7 +93,7 @@ def load_key_file(path: Path) -> Ed25519PrivateKey:
             raw = bytes.fromhex(raw.decode().strip())
         except ValueError as exc:
             raise ConfigError(f"{path}: not a 32-byte key (raw or hex)") from exc
-    return load_private_key(raw)
+    return private_key_from_bytes(raw)
 
 
 def write_key_file(path: Path, key: Ed25519PrivateKey) -> None:

@@ -23,7 +23,7 @@ from typing import Any, Literal, TypeVar
 
 import httpx
 
-from trishool_miner.protocol.messages import ManifestFile, WeightHashes
+from trishool_miner.protocol.objects import ManifestFile, WeightHashes
 
 from .errors import WeightsError
 from .format import (

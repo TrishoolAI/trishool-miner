@@ -6,6 +6,9 @@ the engine. If the engine's usage chunk is missing (interrupted requests): input
 cached_input = 0, output = number of content/tool-call/reasoning deltas received (approximation,
 one delta is normally one token).
 
+Streaming: every engine event is forwarded whole as `data: <json>\\n\\n`, bundled by ChunkBundler
+(first event at once, then at most one chunk per 50 ms); the engine's `[DONE]` is not sent.
+
 Privacy: prompt and answer text only ever appear inside `chunk` messages. Logs carry request ids,
 codes, counts and durations only.
 """
@@ -24,11 +27,11 @@ from typing import Any
 import httpx
 
 from trishool_miner.agent.config import AgentConfig
-from trishool_miner.agent.interfaces import LineDownError, ReceiptContext, SendFn
+from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext, SendFn
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
-from trishool_miner.protocol.messages import Request
 
+from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .policy import safe_params, tier_allowed, with_system_policy
 from .receipts import ReceiptBuilder
 from .sse import DONE, iter_sse
@@ -39,6 +42,17 @@ MAX_DRAIN_S = 900.0
 FINISH_OK = ("stop", "length", "tool_calls")
 MODEL_CACHE_S = 30.0
 _CONTEXT_MARKERS = ("context length", "context_length", "maximum context", "too many tokens")
+# What the box tells the platform for each reason it cannot answer (`failed.code`).
+FAILED_CODES = {
+    "not_serving": "overloaded",
+    "draining": "overloaded",
+    "not_admitted": "overloaded",
+    "overloaded": "overloaded",
+    "engine_unavailable": "engine_error",
+    "bad_request": "engine_error",
+    "context_length_exceeded": "context_too_long",
+    "policy_refused": "policy_refused",
+}
 
 
 def _now_ms() -> int:
@@ -50,8 +64,8 @@ class _Req:
     request_id: str
     interrupt: asyncio.Event = field(default_factory=asyncio.Event)
     interrupt_reason: str | None = None
+    cancelled: bool = False
     # progress
-    index: int = 0
     deltas: int = 0
     first_token_at: int | None = None
     finish_reason: str | None = None
@@ -86,6 +100,8 @@ class RequestServer:
         first_token_timeout_s: float = 60.0,
         request_timeout_s: float = 600.0,
         clock_ms: Callable[[], int] = _now_ms,
+        max_in_flight: int = 64,
+        chunk_interval_s: float = CHUNK_INTERVAL_S,
     ) -> None:
         self.base = engine_base_url.rstrip("/")
         self._receipts = ReceiptBuilder(keys)
@@ -95,6 +111,8 @@ class RequestServer:
         self.first_token_timeout_s = first_token_timeout_s
         self.request_timeout_s = request_timeout_s
         self._clock = clock_ms
+        self.max_in_flight = max_in_flight
+        self._chunk_interval_s = chunk_interval_s
         self.in_flight = 0
         self.accepting = True
         self._active: dict[int, _Req] = {}
@@ -112,7 +130,14 @@ class RequestServer:
         engine_settings: Callable[[], dict[str, Any]],
         **kw: Any,
     ) -> RequestServer:
-        return cls(config.engine_url, keys, receipt_context, engine_settings, **kw)
+        return cls(
+            config.engine_url,
+            keys,
+            receipt_context,
+            engine_settings,
+            max_in_flight=config.max_in_flight,
+            **kw,
+        )
 
     # ---- Server protocol --------------------------------------------------------------------
 
@@ -130,10 +155,19 @@ class RequestServer:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._idle.wait(), 10.0)
 
-    async def handle(self, req: Request, send: SendFn) -> None:
+    def cancel(self, request_id: str) -> None:
+        for rs in self._active.values():
+            if rs.request_id == request_id:
+                rs.cancelled = True
+                rs.interrupt.set()
+
+    async def handle(self, req: ChatRequest, send: SendFn) -> None:
         rid = req.request_id
         if not self.accepting:
             await self._error(send, rid, "draining")
+            return
+        if self.in_flight >= self.max_in_flight:
+            await self._error(send, rid, "overloaded")
             return
         ctx = self._ctx()
         if ctx is None:
@@ -162,11 +196,11 @@ class RequestServer:
     async def _error(self, send: SendFn, rid: str, code: str) -> None:
         log_event(log, "request_error", request_id=rid, code=code)
         with contextlib.suppress(LineDownError):
-            await send("error", {"request_id": rid, "code": code, "message": code})
+            await send("failed", {"request_id": rid, "code": FAILED_CODES.get(code, "box_error")})
 
     async def _handle(
         self,
-        req: Request,
+        req: ChatRequest,
         send: SendFn,
         ctx: ReceiptContext,
         rs: _Req,
@@ -175,10 +209,7 @@ class RequestServer:
     ) -> None:
         settings = self._settings() or {}
         if not tier_allowed(settings, req.tier):
-            await self._finish(
-                send, req, ctx, rs, received_at, "policy_refused", None, (0, 0, 0), None
-            )
-            log_event(log, "request_done", request_id=req.request_id, outcome="policy_refused")
+            await self._error(send, req.request_id, "policy_refused")
             return
 
         model = await self._model_name(settings)
@@ -193,7 +224,15 @@ class RequestServer:
             "stream_options": {"include_usage": True},
         }
 
-        pump = asyncio.create_task(self._pump(payload, send, rs))
+        async def send_chunk(index: int, data: str) -> None:
+            await send("chunk", {"request_id": req.request_id, "index": index, "data": data})
+
+        def on_line_down() -> None:
+            rs.line_down = True
+            rs.interrupt.set()
+
+        bundler = ChunkBundler(send_chunk, on_line_down, self._chunk_interval_s)
+        pump = asyncio.create_task(self._pump(payload, rs, bundler))
         intr = asyncio.create_task(rs.interrupt.wait())
         reason: str | None = None
         try:
@@ -225,12 +264,19 @@ class RequestServer:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await t
 
-        if rs.line_down:
-            log_event(log, "request_aborted", request_id=req.request_id, reason="line_down")
+        if rs.line_down or rs.cancelled:
+            bundler.discard()
+            log_event(
+                log,
+                "request_aborted",
+                request_id=req.request_id,
+                reason="cancelled" if rs.cancelled else "line_down",
+            )
             return
         if reason is None and rs.error_code is not None and rs.first_token_at is None:
             await self._error(send, req.request_id, rs.error_code)
             return
+        await bundler.close()
         if reason is None and rs.error_code is not None:
             reason = "engine_error"
 
@@ -270,7 +316,7 @@ class RequestServer:
     async def _finish(
         self,
         send: SendFn,
-        req: Request,
+        req: ChatRequest,
         ctx: ReceiptContext,
         rs: _Req,
         received_at: int,
@@ -296,13 +342,7 @@ class RequestServer:
             first_token_at=first,
             finished_at=finished_at,
         )
-        usage = {
-            "prompt_tokens": tokens[0],
-            "completion_tokens": tokens[2],
-            "total_tokens": tokens[0] + tokens[2],
-            "prompt_tokens_details": {"cached_tokens": tokens[1]},
-        }
-        await send("done", {"request_id": req.request_id, "receipt": receipt, "usage": usage})
+        await send("done", {"request_id": req.request_id, "receipt": receipt})
 
     async def _model_name(self, settings: dict[str, Any]) -> str | None:
         named = settings.get("served_model_name")
@@ -320,7 +360,7 @@ class RequestServer:
         self._model = (name, time.monotonic())
         return name
 
-    async def _pump(self, payload: dict[str, Any], send: SendFn, rs: _Req) -> None:
+    async def _pump(self, payload: dict[str, Any], rs: _Req, bundler: ChunkBundler) -> None:
         """Stream from the engine, forwarding chunks. Records the outcome on `rs`."""
         try:
             async with self._http.stream(
@@ -349,9 +389,9 @@ class RequestServer:
                         rs.stream_broken = True
                         return
                     self._note(obj, rs)
-                    idx = rs.index
-                    rs.index += 1
-                    await send("chunk", {"request_id": rs.request_id, "index": idx, "data": obj})
+                    if "\n" in data:  # an event is one `data:` line on the wire
+                        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+                    await bundler.add(f"data: {data}\n\n")
         except LineDownError:
             rs.line_down = True
         except httpx.HTTPError:

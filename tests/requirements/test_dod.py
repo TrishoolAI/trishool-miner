@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import signal
+import time
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +71,7 @@ async def test_1_admission_to_active_and_receipt(world: World) -> None:
 
 
 async def test_2a_platform_side_replay_refused(world: World) -> None:
-    """A recorded evidence cannot be replayed: other connection, same connection, or reused."""
+    """A recorded evidence cannot be replayed: same connection, or a new one."""
     plat = world.plat
     box = ScriptedBox(world)
     ch1 = (await box.connect())["body"]
@@ -80,28 +81,22 @@ async def test_2a_platform_side_replay_refused(world: World) -> None:
 
     # (i) the same signed envelope replayed on the same connection is dropped (old seq)
     await box.ws.send(json.dumps(env1))
-    await plat.wait_for(lambda: plat.dropped["stale_seq"] >= 1)
+    await plat.wait_for(lambda: plat.dropped["out_of_order"] >= 1)
+    assert await box.closed_with() == 4400
     await box.close()
     await plat.wait_for(
         lambda: bool(plat.servers) and next(iter(plat.servers.values())).conn is None
     )
 
-    # (ii) the captured envelope sent on a NEW connection is dropped (conn binding)
+    # (ii) the captured envelope on a NEW connection: signed correctly, but its nonce is spent
     ch2 = (await box.connect())["body"]
-    assert ch2["challenge_id"] != ch1["challenge_id"]
+    assert ch2["nonce"] != ch1["nonce"]
     await box.ws.send(json.dumps(env1))
-    await plat.wait_for(lambda: plat.dropped["wrong_conn"] >= 1)
-    # (iii) the old evidence body, properly signed for the new connection: challenge refused
-    await box.ws.send(json.dumps(box.sign("evidence", await _old_body(env1))))
     reply = await box.recv()
-    assert reply["type"] == "refused" and reply["body"]["failed_check"] == "challenge"
+    assert reply["type"] == "refused" and reply["body"]["code"] == "challenge"
     assert plat.refusals[-1] == "challenge"
+    assert await box.closed_with() == 4403
     await box.close()
-
-
-async def _old_body(env: dict[str, Any]) -> dict[str, Any]:
-    body: dict[str, Any] = env["body"]
-    return body
 
 
 async def test_12_one_line_per_box(world: World) -> None:
@@ -110,21 +105,24 @@ async def test_12_one_line_per_box(world: World) -> None:
     box = ScriptedBox(world)  # a second boot of the same hardware while the first is connected
     ch = (await box.connect())["body"]
     await box.ws.send(json.dumps(box.sign("evidence", await box.evidence(ch))))
-    reply = await box.recv()
-    assert reply["type"] == "refused" and reply["body"]["failed_check"] == "one_line_per_box"
+    assert await box.closed_with() == 4409  # second_line
+    assert world.plat.refusals[-1] == "one_line_per_box"
     assert rec.connection == "connected" and rec.state == "active"
     await box.close()
-    # the same session key dialling twice is refused at hello
+    # the same session key dialling twice is closed at hello
     first, dup = ScriptedBox(world), ScriptedBox(world)
     dup.keys = first.keys
     assert (await first.connect())["type"] == "challenge"
-    refused = await dup.connect()
-    assert refused["type"] == "refused" and refused["body"]["failed_check"] == "one_line_per_box"
+    from websockets.exceptions import ConnectionClosed
+
+    with pytest.raises(ConnectionClosed) as ei:
+        await dup.connect()
+    assert ei.value.rcvd is not None and ei.value.rcvd.code == 4409
     await first.close()
     await dup.close()
 
 
-async def test_2b_box_side_reused_and_expired_challenge(world: World) -> None:
+async def test_2b_box_side_reused_and_expired_nonce(world: World) -> None:
     world.launch_agent()
     rec = await world.wait_active()
     conn = rec.conn
@@ -132,20 +130,19 @@ async def test_2b_box_side_reused_and_expired_challenge(world: World) -> None:
     plat = world.plat
 
     ch = plat.issue_challenge(conn, "recheck", model_release_id="tiny-1")
-    body = plat.challenge_body(conn, ch)
-    await plat.send(conn, "recheck", body)
+    await plat.order(conn, "recheck", {"nonce": ch.nonce})
     await plat.wait_for(lambda: len(rec.rechecks) == 1)  # box answered once; platform verified it
     assert ch.used and plat.refusals == [] and rec.rechecks[0]["passed"] is True
-    await plat.send(conn, "recheck", body)  # the very same challenge again
-    await plat.wait_for(lambda: "challenge_reused" in rec.errors)
-    assert rec.errors.count("challenge_reused") == 1
+    await plat.order(conn, "recheck", {"nonce": ch.nonce})  # the very same nonce again
+    await plat.wait_for(lambda: "refused" in rec.errors)  # the box says no: order_result refused
+    assert rec.errors.count("refused") == 1
     await asyncio.sleep(0.5)
-    assert len(rec.rechecks) == 1  # still only one answer to that challenge
+    assert len(rec.rechecks) == 1  # still only one answer to that nonce
 
-    expired = plat.issue_challenge(conn, "recheck", model_release_id="tiny-1", ttl_ms=-1000)
-    await plat.send(conn, "recheck", plat.challenge_body(conn, expired))
-    await plat.wait_for(lambda: "challenge_expired" in rec.errors)
-    assert not expired.used  # no evidence came back for it
+    fresh = plat.issue_challenge(conn, "recheck", model_release_id="tiny-1")
+    await plat.order(conn, "recheck", {"nonce": fresh.nonce}, expires_in_ms=-1000)  # expired order
+    await plat.wait_for(lambda: rec.errors.count("refused") == 2)
+    assert not fresh.used  # no evidence came back for it
 
 
 def _listening_sockets(pid: int) -> list[str] | None:
@@ -196,20 +193,29 @@ async def test_2c_no_listening_sockets_and_forged_recheck(world: World) -> None:
         pytest.skip("no way to list sockets here")
     assert listening == [], f"agent opens listening sockets: {listening}"
 
-    # a recheck that looks platform-made but is signed by someone else: no evidence, no answer
+    # an order that looks platform-made but is signed by someone else: no evidence, no answer
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    from trishool_miner.protocol.envelope import sign_envelope
+    from trishool_miner.protocol import signing
 
     plat, conn = world.plat, rec.conn
     assert conn is not None
     ch = plat.issue_challenge(conn, "recheck", model_release_id="tiny-1")
-    forged = sign_envelope(
-        "recheck",
-        conn.seq.next(),
-        plat.challenge_body(conn, ch),
+    conn.out_seq += 1
+    forged = signing.sign(
         Ed25519PrivateKey.generate(),
-        conn=conn.conn_id,
+        {
+            "v": 1,
+            "type": "order",
+            "seq": conn.out_seq,
+            "body": {
+                "order_id": "ord-forged",
+                "action": "recheck",
+                "args": {"nonce": ch.nonce},
+                "to": conn.session_key,
+                "expires_at": int(time.time() * 1000) + 30_000,
+            },
+        },
     )
     await plat.send_envelope(conn, forged)
     await asyncio.sleep(1.5)
@@ -302,7 +308,7 @@ async def test_4a_network_cut_redial_backup_same_session_no_engine_reload(world:
     assert rec.session_pubkey == session and runner.starts == 1
     assert world.engine.generation() == gen
     assert world.plat.weights_gets == gets
-    assert rec.attestation_id != att  # a fresh admission record (fresh challenge) for the redial
+    assert rec.attestation_id == att  # same session: the first admission's record still stands
     events = await world.chat("after the blip")
     assert _receipt(events)["verify"]["ok"] is True
 

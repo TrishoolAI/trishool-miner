@@ -17,7 +17,7 @@ from trishool_miner.agent.ssh.server import (
     generate_host_key,
     server_options,
 )
-from trishool_miner.protocol.keys import b64url_encode
+from trishool_miner.protocol.signing import to_text
 
 log = logging.getLogger("trishool_miner.agent.ssh.gateway")
 
@@ -94,9 +94,7 @@ class _Session:
                 if not data:
                     break
                 self.touch(len(data))
-                await self.gw._send(
-                    "ssh_data", {"session_id": self.id, "data": b64url_encode(data)}
-                )
+                await self.gw._send("ssh_data", {"session_id": self.id, "data": to_text(data)})
                 if self._over_limit():
                     await self.gw._finish(self, "max_bytes", notify=True)
                     return

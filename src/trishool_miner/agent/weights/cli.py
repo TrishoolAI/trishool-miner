@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from trishool_miner.protocol.keys import load_private_key
+from trishool_miner.protocol.signing import private_key_from_bytes
 
 from .format import DEFAULT_CHUNK_SIZE, encrypt_file
 from .manifest import sign_manifest
@@ -18,7 +18,7 @@ def _load_control_key(path: Path) -> object:
     raw = path.read_bytes()
     if len(raw) != 32:
         raw = bytes.fromhex(raw.decode().strip())
-    return load_private_key(raw)
+    return private_key_from_bytes(raw)
 
 
 def encrypt_dir(

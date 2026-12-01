@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 from trishool_miner.agent.ssh.config import SendFn
-from trishool_miner.protocol.keys import b64url_encode
+from trishool_miner.protocol.signing import to_text
 
 log = logging.getLogger("trishool_miner.agent.ssh.recording")
 
@@ -111,7 +111,7 @@ class Recorder:
                     "session_id": self.session_id,
                     "part": part,
                     "final": final,
-                    "data": b64url_encode(data),
+                    "data": to_text(data),
                 },
             )
         except Exception:

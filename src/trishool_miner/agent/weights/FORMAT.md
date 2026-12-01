@@ -17,16 +17,16 @@ Chunk i starts at `64 + i*(chunk_size+16)`, so HTTP `Range: bytes=start-end` fet
 Chunk count = `max(1, ceil(size/chunk_size))`; AAD binds release, path, position and the end of file.
 
 ## Manifest
-`Manifest` (messages.py): `model_release_id`, `files[{path,size,sha256(plaintext),chunks}]`,
+`Manifest` (protocol/objects.py): `model_release_id`, `files[{path,size,sha256(plaintext),chunks}]`,
 `chunk_size`, `ciphertext_base_url`, `engine_settings`.
-`manifest_hash = sha256_hex(RFC8785(manifest))`.
-`manifest_sig = b64url(Ed25519_control(b'trishool-manifest-v1\n' + RFC8785(manifest)))`, verified first.
+`manifest_hash = sha256_hex(canonical_json(manifest))`.
+`manifest_sig = b64url(Ed25519_control(b'trishool-manifest-v1\n' + canonical_json(manifest)))`, verified first.
 Paths: relative, `/`-separated, no empty/`.`/`..` segments, no leading `/`, no backslash; unique.
 
 ## Key wrap
 Ephemeral X25519 `eph`; `shared = X25519(eph, box_kex_pub)`;
 `kek = HKDF-SHA256(shared, salt=eph_pub||box_kex_pub, info=b'trishool-weights-key-v1|' + release_id)`;
-`ct = AES-256-GCM(kek, nonce=random 12, aad=release_id)(data_key)`. Wire: `WrappedKey{epk,nonce,ct}` b64url.
+`ct = AES-256-GCM(kek, nonce=random 12, aad=release_id)(data_key)`. Wire: `epk`, `nonce`, `ct` (b64url) in the `weights_key` message.
 
 ## Client resume
 Plaintext goes to `{path}.partial`; sidecar `{path}.partial.json` = `{chunks_done, file_salt(hex), plaintext_size, chunk_size}`

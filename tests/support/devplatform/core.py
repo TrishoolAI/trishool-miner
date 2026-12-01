@@ -26,32 +26,17 @@ from websockets.exceptions import ConnectionClosed
 
 from trishool_miner.agent.weights import wrap_key
 from trishool_miner.agent.weights.manifest import sign_manifest
-from trishool_miner.protocol.envelope import (
-    EnvelopeRejectedError,
-    EnvelopeVerifier,
-    SeqCounter,
-    sign_envelope,
-)
-from trishool_miner.protocol.keys import (
-    b64url_decode,
-    b64url_encode,
-    load_public_key,
-    public_key_b64,
-    public_key_bytes,
-)
-from trishool_miner.protocol.messages import (
-    BOX_TO_PLATFORM,
-    Evidence,
-    Hello,
-    parse_body,
-)
-from trishool_miner.protocol.receipt import AttestationRecord, session_key_id, verify_receipt
+from trishool_miner.protocol import messages, orders, signing
+from trishool_miner.protocol.errors import ProtocolError
+from trishool_miner.protocol.objects import Declared, EvidenceObject
+from trishool_miner.protocol.receipt import AttestationRecord, verify_receipt
 
 from . import logs
 from .admission import (
     ChallengeStore,
     IssuedChallenge,
     Verdict,
+    check_challenge,
     derive_server_id,
     now_ms,
     verify_evidence,
@@ -62,6 +47,7 @@ from .httpd import HttpRequest, HttpServer, respond, respond_json, send_head, se
 CONNECT_PATH = "/v1/box/connect"
 LOCAL_PEERS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+HELLO_TIMEOUT_S = 5.0
 _BOX_STATES = frozenset({"booted", "hardware_verified", "starting", "active", "draining", "failed"})
 
 
@@ -78,7 +64,7 @@ def _json_shape(obj: Any, nonces: list[str], depth: int = 0) -> Any:
     return type(obj).__name__
 
 
-def gpu_evidence_summary(ev: Evidence) -> dict[str, Any]:
+def gpu_evidence_summary(ev: EvidenceObject) -> dict[str, Any]:
     """Shape of the GPU evidence for /admin/status: field names and sizes, never the blobs."""
     gpus = []
     for g in ev.gpus:
@@ -146,19 +132,23 @@ class Pending:
 @dataclass
 class BoxConn:
     ws: ServerConnection
-    hello: Hello
+    hello: dict[str, Any]  # the `hello` body
+    declared: Declared
     miner: MinerEntry
     session_pubkey: bytes
     kex_pubkey: bytes
-    verifier: EnvelopeVerifier
-    seq: SeqCounter = field(default_factory=SeqCounter)
+    line_key: Ed25519PrivateKey = field(  # gitleaks:allow
+        default_factory=Ed25519PrivateKey.generate
+    )
+    out_seq: int = 0
+    in_seq: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     admitted: bool = False
     rec: ServerRec | None = None
 
     @property
-    def conn_id(self) -> str:
-        return self.hello.conn_id
+    def session_key(self) -> str:
+        return signing.to_text(self.session_pubkey)
 
 
 @dataclass
@@ -173,7 +163,7 @@ class ServerRec:
     last_heartbeat_ms: int | None = None
     beats: int = 0
     in_flight: int = 0
-    engine_ready: bool = False
+    gpu_health: list[Any] | None = None
     release_id: str | None = None
     host_key: str | None = None
     attestation_id: str | None = None
@@ -184,6 +174,10 @@ class ServerRec:
     admissions: int = 0
     measurements: dict[str, Any] | None = None
     gpu_evidence: dict[str, Any] | None = None
+
+    @property
+    def engine_ready(self) -> bool:
+        return self.state == "active"
 
     @property
     def usable(self) -> bool:
@@ -203,7 +197,7 @@ class SshTunnel:
             await self.plat.send(
                 self.conn,
                 "ssh_data",
-                {"session_id": self.session_id, "data": b64url_encode(data)},
+                {"session_id": self.session_id, "data": signing.to_text(data)},
             )
 
     async def close(self, reason: str = "client_closed") -> None:
@@ -253,6 +247,8 @@ class Platform:
         self.release: Release | None = None
         self._live: dict[bytes, BoxConn] = {}
         self._waiters: dict[str, asyncio.Future[Verdict]] = {}
+        self._orders: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self.order_log: list[dict[str, Any]] = []
         self._ws: Server | None = None
         self._http: dict[str, HttpServer] = {}
         self._tasks: list[asyncio.Task[None]] = []
@@ -264,7 +260,7 @@ class Platform:
 
     @property
     def control_pubkey(self) -> str:
-        return public_key_b64(self.control_key)
+        return signing.public_key_text(self.control_key)
 
     @property
     def tls(self) -> bool:
@@ -371,11 +367,17 @@ class Platform:
     # ---- sending ----------------------------------------------------------------------------
 
     def make_env(self, conn: BoxConn, mtype: str, body: dict[str, Any]) -> dict[str, Any]:
-        return sign_envelope(mtype, conn.seq.next(), body, self.control_key, conn=conn.conn_id)
+        """Sign with the key the spec names for this type: control, or the line key."""
+        conn.out_seq += 1
+        control = messages.signing_role(mtype, "platform") == "control"
+        return signing.sign(
+            self.control_key if control else conn.line_key,
+            {"v": messages.VERSION, "type": mtype, "seq": conn.out_seq, "body": body},
+        )
 
     async def send(self, conn: BoxConn, mtype: str, body: dict[str, Any]) -> None:
         async with conn.lock:
-            await conn.ws.send(json.dumps(self.make_env(conn, mtype, body)))
+            await conn.ws.send(messages.encode(self.make_env(conn, mtype, body)).decode())
 
     async def send_envelope(self, conn: BoxConn, env: dict[str, Any]) -> None:
         """Send an already-built (possibly forged) envelope; used by tests."""
@@ -389,18 +391,44 @@ class Platform:
         model_release_id: str | None = None,
         ttl_ms: int | None = None,
     ) -> IssuedChallenge:
-        rec = conn.rec
         return self.challenges.issue(
-            purpose,
-            conn.conn_id,
-            server_id=rec.server_id if rec and purpose != "admission" else None,
-            model_release_id=model_release_id,
-            ttl_ms=ttl_ms,
+            purpose, conn.session_pubkey, model_release_id=model_release_id, ttl_ms=ttl_ms
         )
 
-    @staticmethod
-    def challenge_body(conn: BoxConn, ch: IssuedChallenge) -> dict[str, Any]:
-        return ch.body(conn.miner.miner_key_id, conn.miner.hotkey)
+    async def order(
+        self,
+        conn: BoxConn,
+        action: str,
+        args: dict[str, Any],
+        *,
+        order_id: str | None = None,
+        expires_in_ms: int = orders.ORDER_TTL_MS - 5_000,
+    ) -> asyncio.Future[dict[str, Any]]:
+        """Send an order; the future resolves with the box's `order_result` body."""
+        oid = order_id or "ord-" + uuid.uuid4().hex[:16]
+        fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._orders[oid] = fut
+        await self.send(
+            conn,
+            "order",
+            {
+                "order_id": oid,
+                "action": action,
+                "args": args,
+                "to": conn.session_key,
+                "expires_at": now_ms() + expires_in_ms,
+            },
+        )
+        return fut
+
+    def _on_order_result(self, rec: ServerRec, body: dict[str, Any]) -> None:
+        self.order_log.append({"server_id": rec.server_id, **body})
+        del self.order_log[:-100]
+        fut = self._orders.pop(str(body["order_id"]), None)
+        if fut is not None and not fut.done():
+            fut.set_result(body)
+        if not body["ok"]:
+            self._note_error(rec, str(body["code"]))
 
     # ---- connection handling ----------------------------------------------------------------
 
@@ -411,7 +439,7 @@ class Platform:
         self._live[conn.session_pubkey] = conn
         try:
             ch = self.issue_challenge(conn, "admission")
-            await self.send(conn, "challenge", self.challenge_body(conn, ch))
+            await self.send(conn, "challenge", ch.body())
             async for raw in ws:
                 await self._on_frame(conn, raw)
         except ConnectionClosed:
@@ -423,90 +451,87 @@ class Platform:
                 del self._live[conn.session_pubkey]
             await self._disconnected(conn)
 
+    async def _close(self, ws: ServerConnection, code: int, reason: str) -> None:
+        with contextlib.suppress(ConnectionClosed):
+            await ws.close(code, reason)
+
     async def _hello(self, ws: ServerConnection) -> BoxConn | None:
         try:
-            raw = await asyncio.wait_for(ws.recv(), 10)
-            obj = json.loads(raw)
-            hello = Hello.model_validate(obj["body"])
-            pub = b64url_decode(hello.session_pubkey)
-            kex = b64url_decode(hello.kex_pubkey)
-            verifier = EnvelopeVerifier(
-                load_public_key(pub), BOX_TO_PLATFORM, expected_conn=hello.conn_id
-            )
-            env = verifier.verify(raw)
+            raw = await asyncio.wait_for(ws.recv(), HELLO_TIMEOUT_S)
+            env = messages.parse(raw, sender="box")
             if env.type != "hello":
-                raise EnvelopeRejectedError("type_not_allowed")
-        except (
-            EnvelopeRejectedError,
-            ValueError,
-            KeyError,
-            TypeError,
-            ValidationError,
-            TimeoutError,
-            ConnectionClosed,
-        ) as exc:
-            self.dropped["hello_" + getattr(exc, "reason", type(exc).__name__)] += 1
-            logs.event("hello_dropped", reason=getattr(exc, "reason", type(exc).__name__))
+                raise ProtocolError("unexpected_type")
+            signing.verify(env.body["session_key"], env.raw)  # signed by the key it carries
+            pub = signing.from_text(env.body["session_key"])
+            declared = Declared.model_validate(env.body["declared"])
+            kex = signing.from_text(declared.kex_key)
+        except (ProtocolError, ValidationError, TimeoutError, ConnectionClosed) as exc:
+            reason = exc.code if isinstance(exc, ProtocolError) else type(exc).__name__
+            self.dropped["hello_" + reason] += 1
+            logs.event("hello_dropped", reason=reason)
+            await self._close(ws, 4408 if isinstance(exc, TimeoutError) else 4401, reason)
             return None
-        miner = self.cfg.miner_by_key(hello.miner_key)
-        conn = BoxConn(ws, hello, miner or MinerEntry("", "", ""), pub, kex, verifier)
+        miner = self.cfg.miner_by_key(env.body["miner_key"])
+        conn = BoxConn(ws, env.body, declared, miner or MinerEntry("", "", ""), pub, kex)
+        conn.in_seq = env.seq
         if miner is None:
             await self._refuse(conn, "miner_key", "unknown_miner_key")
             return None
         if pub in self._live:
-            await self._refuse(conn, "one_line_per_box", "session_already_connected")
+            self.refusals.append("one_line_per_box")
+            await self._close(ws, 4409, "second_line")
             return None
         return conn
 
-    async def _refuse(self, conn: BoxConn, failed: str, reason: str) -> None:
-        self.refusals.append(failed)
-        logs.event("refused", failed_check=failed, reason=reason)
+    async def _refuse(self, conn: BoxConn, code: str, reason: str) -> None:
+        self.refusals.append(code)
+        logs.event("refused", failed_check=code, reason=reason)
         with contextlib.suppress(ConnectionClosed):
-            await self.send(conn, "refused", {"failed_check": failed, "reason": reason})
-            await conn.ws.close(4403, failed)
+            await self.send(conn, "refused", {"code": code})
+        await self._close(conn.ws, 4403, code)
 
     async def _on_frame(self, conn: BoxConn, raw: str | bytes) -> None:
         try:
-            env = conn.verifier.verify(raw)
-        except EnvelopeRejectedError as exc:
-            self.dropped[exc.reason] += 1
-            logs.event("frame_dropped", reason=exc.reason)
+            env = messages.parse(raw, sender="box")
+            signing.verify(conn.session_key, env.raw)
+            if env.seq <= conn.in_seq:
+                raise ProtocolError("out_of_order")
+        except ProtocolError as exc:
+            self.dropped[exc.code] += 1
+            logs.event("frame_dropped", reason=exc.code)
+            auth = exc.code in ("bad_signature", "bad_key", "unknown_key", "session_mismatch")
+            await self._close(conn.ws, 4401 if auth else 4400, exc.code)
             return
-        try:
-            body = parse_body(env.type, env.body)
-        except (KeyError, ValidationError):
-            self.dropped["bad_body"] += 1
-            return
-        if not conn.admitted and env.type != "evidence":
-            self.dropped["not_admitted"] += 1
+        conn.in_seq = env.seq
+        body = env.body
+        if env.type == "evidence":
+            await self._on_evidence(conn, body)
             return
         rec = conn.rec
-        if isinstance(body, Evidence):
-            await self._on_evidence(conn, body)
-        elif rec is None:
-            return
+        if not conn.admitted or rec is None:
+            self.dropped["not_admitted"] += 1
         elif env.type == "heartbeat":
-            self._on_heartbeat(rec, env.body)
+            self._on_heartbeat(rec, body)
         elif env.type == "status":
-            self._mirror_state(rec, str(env.body.get("state")), "box_status")
-            if env.body.get("error_code"):
-                self._note_error(rec, str(env.body["error_code"]))
-        elif env.type == "error":
-            self._on_box_error(rec, env.body)
+            self._on_status(rec, body)
+        elif env.type == "order_result":
+            self._on_order_result(rec, body)
         elif env.type == "chunk":
-            self._on_chunk(rec, env.body)
+            self._on_chunk(rec, body)
+        elif env.type == "failed":
+            self._on_failed(rec, body)
         elif env.type == "done":
-            self._on_done(conn, rec, env.body)
+            self._on_done(conn, rec, body)
         elif env.type == "ssh_data":
-            t = self.ssh_tunnels.get(str(env.body["session_id"]))
+            t = self.ssh_tunnels.get(body["session_id"])
             if t is not None:
-                t.inbox.put_nowait(b64url_decode(str(env.body["data"])))
+                t.inbox.put_nowait(signing.from_text(body["data"]))
         elif env.type == "ssh_close":
-            t = self.ssh_tunnels.get(str(env.body["session_id"]))
+            t = self.ssh_tunnels.get(body["session_id"])
             if t is not None:
                 t.box_closed()
         elif env.type == "ssh_recording":
-            self._on_recording(env.body)
+            self._on_recording(body)
 
     async def _disconnected(self, conn: BoxConn) -> None:
         rec = conn.rec
@@ -548,15 +573,21 @@ class Platform:
         del rec.errors[:-50]
         logs.event("box_error", server_id=rec.server_id, code=code)
 
+    def _on_status(self, rec: ServerRec, body: dict[str, Any]) -> None:
+        self._mirror_state(rec, body["state"], "box_status")
+        if body["error_code"]:
+            self._note_error(rec, body["error_code"])
+        health = body["detail"].get("gpu_health")
+        if isinstance(health, list):
+            rec.gpu_health = health
+
     def _on_heartbeat(self, rec: ServerRec, body: dict[str, Any]) -> None:
         rec.last_heartbeat = time.monotonic()
         rec.last_heartbeat_ms = now_ms()
         rec.beats += 1
-        rec.in_flight = int(body.get("load", {}).get("in_flight", 0))
-        rec.engine_ready = bool(body.get("engine", {}).get("ready", False))
+        rec.in_flight = body["in_flight"]
         if rec.connection == "offline" and rec.conn is not None:
             self._set_connection(rec, "connected", "heartbeat_resumed")
-        self._mirror_state(rec, str(body.get("state")), "heartbeat")
 
     async def _liveness_loop(self) -> None:
         while True:
@@ -571,19 +602,14 @@ class Platform:
 
     # ---- admission / load_model / recheck ---------------------------------------------------
 
-    async def _verify(
-        self, conn: BoxConn, ev: Evidence, server_id: str, manifest: dict[str, Any] | None = None
+    def _verify(
+        self, conn: BoxConn, ev: EvidenceObject, nonce: str, manifest: dict[str, Any] | None = None
     ) -> Verdict:
-        ch = self.challenges.get(ev.challenge_id)
+        ch = self.challenges.get(nonce)
         verdict = verify_evidence(
             ev,
             ch,
-            conn_id=conn.conn_id,
             session_pubkey=conn.session_pubkey,
-            kex_pubkey=conn.kex_pubkey,
-            miner_key_id=conn.miner.miner_key_id,
-            hotkey=conn.miner.hotkey,
-            server_id=server_id,
             allow_fake_quotes=self.cfg.allow_fake_quotes,
             require_gpus=self.cfg.require_gpus,
             manifest=manifest,
@@ -593,7 +619,7 @@ class Platform:
             ch.used = True  # single use, whatever the outcome
         return verdict
 
-    async def _dstack_verifier(self, ev: Evidence) -> dict[str, Any] | None:
+    async def _dstack_verifier(self, ev: EvidenceObject) -> dict[str, Any] | None:
         url = self.cfg.dstack_verifier_url
         if not url or ev.cpu.quote.startswith(b"FAKEQUOTE".hex()):
             return None
@@ -606,36 +632,73 @@ class Platform:
         except (httpx.HTTPError, ValueError) as exc:
             return {"error": type(exc).__name__}
 
-    async def _on_evidence(self, conn: BoxConn, ev: Evidence) -> None:
-        server_id = derive_server_id(conn.miner.hotkey, ev)
-        if ev.purpose == "admission":
-            await self._admit(conn, ev, server_id)
+    async def _on_evidence(self, conn: BoxConn, body: dict[str, Any]) -> None:
+        nonce, raw = body["nonce"], body["evidence"]
+        ch = self.challenges.get(nonce)
+        if not conn.admitted:
+            await self._admit(conn, nonce, raw)
             return
         rec = conn.rec
-        if rec is None:
+        if rec is None or ch is None or ch.purpose == "admission":
+            self.dropped["evidence_unexpected"] += 1
             return
-        manifest = self.release.manifest if self.release else None
-        verdict = await self._verify(conn, ev, rec.server_id, manifest)
-        waiter = self._waiters.pop(ev.challenge_id, None)
+        try:
+            ev = EvidenceObject.model_validate(raw)
+        except ValidationError:
+            verdict = Verdict("bad_evidence", "shape")
+            self.challenges.get(nonce).used = True  # type: ignore[union-attr]
+        else:
+            manifest = self.release.manifest if self.release else None
+            verdict = self._verify(conn, ev, nonce, manifest)
+        waiter = self._waiters.pop(nonce, None)
         if waiter is not None and not waiter.done():
             waiter.set_result(verdict)
-        if ev.purpose == "load_model":
-            await self._on_load_model_evidence(conn, rec, ev, verdict)
-        elif ev.purpose == "recheck" and waiter is None:
+        if ch.purpose == "load_model":
+            await self._on_load_model_evidence(conn, rec, raw, verdict)
+        elif ch.purpose == "recheck" and waiter is None:
             self._record_recheck(rec, verdict, "unsolicited")
 
-    async def _admit(self, conn: BoxConn, ev: Evidence, server_id: str) -> None:
-        verdict = await self._verify(conn, ev, server_id)
+    async def _admit(self, conn: BoxConn, nonce: str, raw: dict[str, Any]) -> None:
+        ev: EvidenceObject | None = None
+        if raw:
+            try:
+                ev = EvidenceObject.model_validate(raw)
+            except ValidationError:
+                await self._refuse(conn, "bad_evidence", "shape")
+                return
+            ch = self.challenges.get(nonce)
+            verdict = self._verify(conn, ev, nonce)
+            same_session = False
+        else:
+            # same-session reconnect: only the nonce and the signature are checked
+            ch = self.challenges.get(nonce)
+            verdict = check_challenge(ch, conn.session_pubkey) or Verdict(None)
+            if ch is not None:
+                ch.used = True
+            same_session = True
+        if ch is not None and ch.purpose != "admission":
+            verdict = Verdict("challenge", "wrong_purpose")
         if not verdict.ok:
             assert verdict.failed_check
-            logs.event("admission_refused", server_id=server_id, failed_check=verdict.failed_check)
+            logs.event("admission_refused", failed_check=verdict.failed_check)
             await self._refuse(conn, verdict.failed_check, verdict.reason)
             return
-        old = self.servers.get(server_id)
+        if ev is not None:
+            server_id = derive_server_id(conn.miner.hotkey, ev)
+            old = self.servers.get(server_id)
+        else:
+            old = next(
+                (r for r in self.servers.values() if r.session_pubkey == conn.session_pubkey), None
+            )
+            if old is None:
+                await self._refuse(conn, "evidence_required", "unknown_session")
+                return
+            server_id = old.server_id
         if old is not None and old.conn is not None and old.conn is not conn:
-            await self._refuse(conn, "one_line_per_box", "server_already_connected")
+            self.refusals.append("one_line_per_box")
+            await self._close(conn.ws, 4409, "second_line")
             return
-        verifier = await self._dstack_verifier(ev)
+        verifier = await self._dstack_verifier(ev) if ev is not None else None
         same_session = old is not None and old.session_pubkey == conn.session_pubkey
         rec = old or ServerRec(server_id, conn.miner, conn.session_pubkey)
         first = old is None
@@ -644,10 +707,11 @@ class Platform:
             self.timeline.add(server_id, "state", None, "hardware_verified", "admitted")
         rec.conn, conn.rec, conn.admitted = conn, rec, True
         rec.session_pubkey = conn.session_pubkey
-        rec.host_key = conn.hello.host_key
+        rec.host_key = conn.declared.host_key
         rec.admissions += 1
-        rec.measurements = verdict.measurements
-        rec.gpu_evidence = gpu_evidence_summary(ev)
+        if ev is not None:
+            rec.measurements = verdict.measurements
+            rec.gpu_evidence = gpu_evidence_summary(ev)
         if verdict.measurements is not None:
             logs.event("admission_measurements", server_id=server_id, **verdict.measurements)
         rec.last_heartbeat = time.monotonic()
@@ -655,33 +719,29 @@ class Platform:
             rec.release_id = None  # a fresh boot: nothing loaded yet
             self._set_state(rec, "hardware_verified", "new_session")
         self._set_connection(rec, "connected", "admitted")
-        att_id = "att-" + uuid.uuid4().hex[:12]
-        self.attestations[att_id] = AttestationRecord(
-            attestation_id=att_id,
-            session_pubkey=conn.session_pubkey,
-            challenge=self.challenges.get(ev.challenge_id).raw,  # type: ignore[union-attr]
-            miner_key_id=conn.miner.miner_key_id,
-            hotkey=conn.miner.hotkey,
-            server_id=ev.server_id,
-            model_release_id=ev.model_release_id,
-            report_data=bytes.fromhex(ev.report_data),
-            verdict="pass",
-            admitted_at=now_ms(),
-        )
-        if verifier is not None:
-            self.verifier_results[att_id] = verifier
-        rec.attestation_id = att_id
-        logs.event("admitted", server_id=server_id, attestation_id=att_id)
+        if ev is not None:
+            # the attestation id is the admission report_data (hex): receipts name it
+            att_id = ev.report_data
+            self.attestations[att_id] = AttestationRecord(
+                attestation_id=att_id,
+                session_pubkey=conn.session_pubkey,
+                nonce=nonce,
+                model_release_id=ev.model_release_id,
+                report_data=bytes.fromhex(ev.report_data),
+                verdict="pass",
+                admitted_at=now_ms(),
+            )
+            if verifier is not None:
+                self.verifier_results[att_id] = verifier
+            rec.attestation_id = att_id
+        logs.event("admitted", server_id=server_id, attestation_id=rec.attestation_id)
         await self.send(
             conn,
             "admitted",
             {
                 "server_id": server_id,
-                "state": rec.state,
-                "attestation_id": att_id,
-                "recheck_after_s": None,
-                "hotkey": conn.miner.hotkey,
-                "miner_key_id": conn.miner.miner_key_id,
+                "line_key": signing.public_key_text(conn.line_key),
+                "heartbeat_s": self.cfg.heartbeat_s,
             },
         )
         self._start_rechecks(rec)
@@ -706,23 +766,23 @@ class Platform:
         conn = rec.conn
         ch = self.issue_challenge(conn, "load_model", model_release_id=rel.release_id)
         self._set_state(rec, "declared", "declared")
-        await self.send(
+        await self.order(
             conn,
             "load_model",
             {
                 "model_release_id": rel.release_id,
                 "manifest": rel.manifest,
                 "manifest_sig": rel.manifest_sig,
-                "challenge": self.challenge_body(conn, ch),
+                "nonce": ch.nonce,
             },
         )
         return {"server_id": server_id, "release_id": rel.release_id}
 
     async def _on_load_model_evidence(
-        self, conn: BoxConn, rec: ServerRec, ev: Evidence, verdict: Verdict
+        self, conn: BoxConn, rec: ServerRec, raw: dict[str, Any], verdict: Verdict
     ) -> None:
         rel = self.release
-        if not verdict.ok or rel is None or ev.model_release_id != rel.release_id:
+        if not verdict.ok or rel is None or raw.get("model_release_id") != rel.release_id:
             code = verdict.failed_check or "release"
             logs.event("key_refused", server_id=rec.server_id, failed_check=code)
             self.refusals.append(code)
@@ -734,7 +794,7 @@ class Platform:
             "weights_key",
             {
                 "model_release_id": rel.release_id,
-                "wrapped_key": wrap_key(rel.data_key, conn.kex_pubkey, rel.release_id),
+                **wrap_key(rel.data_key, conn.kex_pubkey, rel.release_id),
             },
         )
         logs.event("key_released", server_id=rec.server_id, release_id=rel.release_id)
@@ -764,15 +824,17 @@ class Platform:
         release = rec.release_id if rec.state in ("active", "draining") else None
         ch = self.issue_challenge(conn, "recheck", model_release_id=release)
         fut: asyncio.Future[Verdict] = asyncio.get_running_loop().create_future()
-        self._waiters[ch.challenge_id] = fut
-        await self.send(conn, "recheck", self.challenge_body(conn, ch))
-        try:
-            verdict = await asyncio.wait_for(fut, self.cfg.recheck_window_s)
-        except TimeoutError:
-            self._waiters.pop(ch.challenge_id, None)
-            self._set_connection(rec, "offline", "recheck_timeout")
+        self._waiters[ch.nonce] = fut
+        result = await self.order(conn, "recheck", {"nonce": ch.nonce})
+        await asyncio.wait(
+            {fut, result}, timeout=self.cfg.recheck_window_s, return_when=asyncio.FIRST_COMPLETED
+        )
+        if not fut.done():
+            self._waiters.pop(ch.nonce, None)
+            if not result.done():
+                self._set_connection(rec, "offline", "recheck_timeout")
             return self._record_recheck(rec, None, "no_answer")
-        return self._record_recheck(rec, verdict, "answered")
+        return self._record_recheck(rec, fut.result(), "answered")
 
     def _record_recheck(self, rec: ServerRec, verdict: Verdict | None, how: str) -> dict[str, Any]:
         passed = verdict is not None and verdict.ok
@@ -820,20 +882,15 @@ class Platform:
         pending = Pending()
         rec.pending[rid] = pending
         conn = rec.conn
+        finished = False
         try:
-            await self.send(
-                conn,
-                "request",
-                {
-                    "request_id": rid,
-                    "model": str(params.pop("model", None) or rec.release_id or "default"),
-                    "params": params,
-                    "messages": messages,
-                    "tier": tier,
-                    "client_nonce": client_nonce,
-                    "received_at": now_ms(),
-                },
-            )
+            payload = {
+                **params,
+                "model": str(params.pop("model", None) or rec.release_id or "default"),
+                "messages": messages,
+                "trishool": {"tier": tier, "client_nonce": client_nonce},
+            }
+            await self.send(conn, "request", {"request_id": rid, "payload": json.dumps(payload)})
             while True:
                 try:
                     ev = await asyncio.wait_for(pending.queue.get(), self.cfg.request_timeout_s)
@@ -843,35 +900,39 @@ class Platform:
                     yield {"kind": "error", "code": "timeout", "request_id": rid}
                     return
                 ev["request_id"] = rid
+                finished = ev["kind"] != "chunk"
                 yield ev
-                if ev["kind"] != "chunk":
+                if finished:
                     return
         finally:
             rec.pending.pop(rid, None)
+            if not finished and rec.conn is conn:  # nobody is reading any more: stop the answer
+                with contextlib.suppress(Exception):
+                    await self.send(conn, "cancel", {"request_id": rid})
 
     def _on_chunk(self, rec: ServerRec, body: dict[str, Any]) -> None:
-        p = rec.pending.get(str(body.get("request_id")))
+        p = rec.pending.get(body["request_id"])
         if p is not None:
             p.chunks += 1
-            p.queue.put_nowait({"kind": "chunk", "data": body.get("data")})
+            p.queue.put_nowait({"kind": "chunk", "data": body["data"]})
 
-    def _on_box_error(self, rec: ServerRec, body: dict[str, Any]) -> None:
-        code = str(body.get("code"))
+    def _on_failed(self, rec: ServerRec, body: dict[str, Any]) -> None:
+        code = body["code"]
         self._note_error(rec, code)
-        rid = body.get("request_id")
-        p = rec.pending.pop(str(rid), None) if rid is not None else None
+        rid = body["request_id"]
+        p = rec.pending.pop(rid, None)
         if p is not None:
-            self._record_request(rec, str(rid), p, f"error:{code}", None, None)
+            self._record_request(rec, rid, p, f"failed:{code}", None, None)
             p.queue.put_nowait({"kind": "error", "code": code})
 
     def _on_done(self, conn: BoxConn, rec: ServerRec, body: dict[str, Any]) -> None:
-        rid = str(body.get("request_id"))
+        rid = body["request_id"]
         p = rec.pending.pop(rid, None)
         if p is None:
             return
-        receipt = body.get("receipt")
+        receipt = body["receipt"]
         res = verify_receipt(
-            receipt if isinstance(receipt, dict) else {},
+            receipt,
             conn.session_pubkey,
             attestation_lookup=self.attestations.get,
             release_check=lambda r: (
@@ -881,11 +942,8 @@ class Platform:
             ),
         )
         verify = {"ok": res.ok, "failed_step": res.failed_step}
-        outcome = receipt.get("outcome") if isinstance(receipt, dict) else None
-        self._record_request(rec, rid, p, str(outcome), verify, receipt)
-        p.queue.put_nowait(
-            {"kind": "done", "receipt": receipt, "usage": body.get("usage"), "verify": verify}
-        )
+        self._record_request(rec, rid, p, str(receipt.get("outcome")), verify, receipt)
+        p.queue.put_nowait({"kind": "done", "receipt": receipt, "verify": verify})
 
     def _record_request(
         self,
@@ -932,26 +990,26 @@ class Platform:
         tunnel = SshTunnel(self, rec, rec.conn, sid)
         self.ssh_tunnels[sid] = tunnel
         self.recordings[sid] = Recording(sid, self.recordings_dir / f"{sid}.cast")
-        await self.send(rec.conn, "ssh_open", {"session_id": sid, "cert_hint": None})
+        await self.send(rec.conn, "ssh_open", {"session_id": sid})
         logs.event("ssh_open", server_id=server_id, session_id=sid)
         return tunnel
 
     def _on_recording(self, body: dict[str, Any]) -> None:
-        sid = str(body.get("session_id"))
+        sid = body["session_id"]
         r = self.recordings.get(sid)
         if r is None or not _SAFE_ID.fullmatch(sid):
             self.dropped["recording_unknown_session"] += 1
             return
-        part = int(body.get("part", -1))
+        part = body["part"]
         if part != r.next_part:
             r.gaps += 1
             logs.event("recording_gap", session_id=sid, part=part)
             return
         self.recordings_dir.mkdir(parents=True, exist_ok=True)
         with r.path.open("ab") as fh:
-            fh.write(b64url_decode(str(body.get("data", ""))))
+            fh.write(signing.from_text(body["data"]))
         r.next_part += 1
-        r.final = r.final or bool(body.get("final"))
+        r.final = r.final or body["final"]
         logs.event("recording_part", session_id=sid, part=part, final=r.final)
 
     # ---- weights HTTP -----------------------------------------------------------------------
@@ -990,11 +1048,12 @@ class Platform:
                     "state": r.state,
                     "connection": r.connection,
                     "hotkey": r.miner.hotkey,
-                    "session_key_id": session_key_id(r.session_pubkey),
+                    "session_key_id": signing.key_id(r.session_pubkey),
                     "release_id": r.release_id,
                     "attestation_id": r.attestation_id,
                     "engine_ready": r.engine_ready,
                     "in_flight": r.in_flight,
+                    "gpu_health": r.gpu_health,
                     "beats": r.beats,
                     "last_heartbeat_age_s": round(now - r.last_heartbeat, 1),
                     "admissions": r.admissions,
@@ -1065,14 +1124,14 @@ class Platform:
                 if rec.conn is None:
                     raise LookupError("box not connected")
                 if path == "/admin/drain":
-                    msg = {
+                    args = {
                         "reason": body.get("reason", "admin"),
                         "deadline_s": int(body.get("deadline_s", 900)),
                     }
-                    await self.send(rec.conn, "drain", msg)
+                    await self.order(rec.conn, "drain", args)
                     self._set_state(rec, "draining", "drain")
                 else:
-                    await self.send(
+                    await self.order(
                         rec.conn, "restart_engine", {"reason": body.get("reason", "admin")}
                     )
                 out = {"server_id": sid}
@@ -1144,33 +1203,36 @@ class Platform:
             length=None,
         )
 
-        async def emit(obj: Any) -> None:
-            data = obj if isinstance(obj, str) else json.dumps(obj)
+        async def emit(data: str) -> None:
             req.writer.write(f"data: {data}\n\n".encode())
             await req.writer.drain()
 
-        held: dict[str, Any] | None = None
+        held: list[str] = []  # the events of the latest chunk, not sent yet
         async for ev in events:
             kind = ev["kind"]
             if kind == "chunk":
-                if held is not None:
-                    await emit(held)
-                held = ev["data"]
+                for event in held:
+                    await emit(event)
+                held = sse_events(ev["data"])
                 continue
             if kind == "done":
-                last: dict[str, Any] = held if held is not None else {"object": "trishool.receipt"}
+                last = json.loads(held.pop()) if held else {"object": "trishool.receipt"}
                 last["trishool_receipt"] = {"receipt": ev["receipt"], "verify": ev["verify"]}
-                await emit(last)
+                for event in held:
+                    await emit(event)
+                await emit(json.dumps(last))
             else:
-                if held is not None:
-                    await emit(held)
+                for event in held:
+                    await emit(event)
                 code = "stream_interrupted" if kind == "interrupted" else ev.get("code", "error")
-                await emit({"error": {"code": code, "request_id": ev.get("request_id")}})
-            held = None
+                await emit(
+                    json.dumps({"error": {"code": code, "request_id": ev.get("request_id")}})
+                )
+            held = []
             break
         else:
-            if held is not None:
-                await emit(held)
+            for event in held:
+                await emit(event)
         await emit("[DONE]")
 
     async def _aggregate(self, req: HttpRequest, events: AsyncIterator[dict[str, Any]]) -> None:
@@ -1178,10 +1240,11 @@ class Platform:
         usage: Any = None
         async for ev in events:
             if ev["kind"] == "chunk":
-                d = ev["data"] or {}
-                usage = d.get("usage", usage)
-                for c in d.get("choices", []):
-                    text.append((c.get("delta") or {}).get("content") or "")
+                for event in sse_events(ev["data"]):
+                    d = json.loads(event)
+                    usage = d.get("usage", usage)
+                    for c in d.get("choices", []):
+                        text.append((c.get("delta") or {}).get("content") or "")
             elif ev["kind"] == "done":
                 await respond_json(
                     req,
@@ -1189,7 +1252,7 @@ class Platform:
                     {
                         "object": "chat.completion",
                         "choices": [{"message": {"role": "assistant", "content": "".join(text)}}],
-                        "usage": ev["usage"] or usage,
+                        "usage": usage,
                         "trishool_receipt": {"receipt": ev["receipt"], "verify": ev["verify"]},
                     },
                 )
@@ -1200,4 +1263,9 @@ class Platform:
                 return
 
 
-__all__ = ["BoxConn", "Platform", "ServerRec", "Timeline", "public_key_bytes"]
+def sse_events(data: str) -> list[str]:
+    """The JSON of each whole `data: ...` event in a chunk."""
+    return [part.removeprefix("data: ") for part in data.split("\n\n") if part.startswith("data: ")]
+
+
+__all__ = ["BoxConn", "Platform", "ServerRec", "Timeline", "sse_events"]

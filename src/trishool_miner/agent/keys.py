@@ -6,7 +6,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 
-from trishool_miner.protocol.keys import key_id
+from trishool_miner.protocol.signing import key_id
 
 
 def _raw_public(key: Ed25519PrivateKey | X25519PrivateKey) -> bytes:  # gitleaks:allow

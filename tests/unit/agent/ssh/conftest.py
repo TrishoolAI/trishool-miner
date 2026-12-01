@@ -14,7 +14,8 @@ import asyncssh
 import pytest
 
 from trishool_miner.agent.ssh import SshConfig, SshGateway
-from trishool_miner.protocol.keys import b64url_decode, b64url_encode
+from trishool_miner.protocol.signing import from_text as b64url_decode
+from trishool_miner.protocol.signing import to_text as b64url_encode
 
 
 def _have_pty() -> bool:

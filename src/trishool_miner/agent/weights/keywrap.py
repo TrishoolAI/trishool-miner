@@ -8,7 +8,7 @@ aad=release_id) of the 32-byte data key.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -16,8 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from trishool_miner.protocol.keys import b64url_decode, b64url_encode
-from trishool_miner.protocol.messages import WrappedKey
+from trishool_miner.protocol import signing
 
 from .errors import WeightsError
 
@@ -32,7 +31,7 @@ def _kek(shared: bytes, epk: bytes, box_pub: bytes, release_id: str) -> bytes:
 
 
 def wrap_key(data_key: bytes, box_kex_pub: bytes, release_id: str) -> dict[str, Any]:
-    """Platform/test side. Returns WrappedKey fields (b64url)."""
+    """Platform/test side. Returns the `epk`, `nonce` and `ct` of a `weights_key` body."""
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 
     eph = X25519PrivateKey.generate()
@@ -42,19 +41,20 @@ def wrap_key(data_key: bytes, box_kex_pub: bytes, release_id: str) -> dict[str, 
     ct = AESGCM(_kek(shared, epk, box_kex_pub, release_id)).encrypt(
         nonce, data_key, release_id.encode()
     )
-    return {"epk": b64url_encode(epk), "nonce": b64url_encode(nonce), "ct": b64url_encode(ct)}
+    return {"epk": signing.to_text(epk), "nonce": signing.to_text(nonce), "ct": signing.to_text(ct)}
 
 
 def unwrap_key(
-    wrapped: dict[str, Any] | WrappedKey,
+    wrapped: Mapping[str, Any],
     exchange: Callable[[bytes], bytes],
     kex_pubkey: bytes,
     release_id: str,
 ) -> bytes:
     """Box side. `exchange(peer_pub) -> shared` does X25519 with the box's private key."""
     try:
-        w = wrapped if isinstance(wrapped, WrappedKey) else WrappedKey.model_validate(wrapped)
-        epk, nonce, ct = b64url_decode(w.epk), b64url_decode(w.nonce), b64url_decode(w.ct)
+        epk = signing.from_text(wrapped["epk"])
+        nonce = signing.from_text(wrapped["nonce"])
+        ct = signing.from_text(wrapped["ct"])
         key = AESGCM(_kek(exchange(epk), epk, kex_pubkey, release_id)).decrypt(
             nonce, ct, release_id.encode()
         )

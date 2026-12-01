@@ -2,9 +2,10 @@ import copy
 import pickle
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.protocol.keys import key_id
+from trishool_miner.protocol.signing import key_id
 
 
 def test_generations_differ() -> None:
@@ -32,9 +33,7 @@ def test_no_private_export_and_no_pickle() -> None:
 
 
 def test_sign_and_exchange() -> None:
-    from trishool_miner.protocol.keys import load_public_key
-
     a, b = BoxKeys.generate(), BoxKeys.generate()
     sig = a.sign(b"hi")
-    load_public_key(a.session_pubkey).verify(sig, b"hi")
+    Ed25519PublicKey.from_public_bytes(a.session_pubkey).verify(sig, b"hi")
     assert a.exchange(b.kex_pubkey) == b.exchange(a.kex_pubkey)

@@ -9,10 +9,9 @@ from typing import Any
 import httpx
 import pytest
 
-from trishool_miner.agent.interfaces import LineDownError, ReceiptContext
+from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.serve import RequestServer
-from trishool_miner.protocol.messages import Request
 
 CTX = ReceiptContext("srv-1", "wrk-1", "att-1", "box-1", None, "rel-1", "mh-1")
 
@@ -110,6 +109,16 @@ class Sink:
         return [b for t, b in self.msgs if t == type]
 
     @property
+    def events(self) -> list[dict[str, Any]]:
+        """Every engine event sent, in order, however the chunks bundled them."""
+        return [
+            json.loads(line.removeprefix("data: "))
+            for chunk in self.of("chunk")
+            for line in chunk["data"].split("\n\n")
+            if line
+        ]
+
+    @property
     def types(self) -> list[str]:
         return [t for t, _ in self.msgs]
 
@@ -128,16 +137,13 @@ def make_req(
     tier: str = "blue",
     messages: list[dict[str, Any]] | None = None,
     params: dict[str, Any] | None = None,
-) -> Request:
-    return Request.model_validate(
-        {
-            "request_id": request_id,
-            "model": "whatever",
-            "params": params if params is not None else {"temperature": 0.2},
-            "messages": messages or [{"role": "user", "content": "hi"}],
-            "tier": tier,
-            "client_nonce": "nonce-1",
-        }
+) -> ChatRequest:
+    return ChatRequest(
+        request_id=request_id,
+        params=params if params is not None else {"temperature": 0.2},
+        messages=messages or [{"role": "user", "content": "hi"}],
+        tier=tier,
+        client_nonce="nonce-1",
     )
 
 

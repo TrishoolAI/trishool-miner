@@ -10,8 +10,11 @@ from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from trishool_miner.protocol.keys import load_public_key_b64
+from trishool_miner.protocol import signing
+from trishool_miner.protocol.messages import MAX_FRAME_BYTES
 
+# The platform counts a declared value above this as this.
+MAX_IN_FLIGHT_LIMIT = 256
 DEFAULT_STATE_RELPATH = Path(".trishool") / "line-state.json"
 
 
@@ -67,11 +70,9 @@ class AgentConfig:
     tee_mode: str = "dstack"  # 'dstack' | 'fake'
     allow_insecure: bool = False
     # timing knobs
-    heartbeat_s: float = 15.0
     gpu_every: int = 4
     backoff_base_s: float = 1.0
-    backoff_cap_s: float = 60.0
-    backoff_jitter: float = 0.2
+    backoff_cap_s: float = 10.0
     backup_after: int = 3
     restart_after_s: float = 300.0
     reboot_after_s: float = 900.0
@@ -79,10 +80,11 @@ class AgentConfig:
     handshake_timeout_s: float = 30.0
     admit_timeout_s: float = 120.0
     weights_key_timeout_s: float = 120.0
-    recheck_window_s: float = 60.0
     ping_interval_s: float = 20.0
+    ping_timeout_s: float = 30.0
     open_timeout_s: float = 15.0
-    max_message_bytes: int = 16 * 1024 * 1024
+    max_message_bytes: int = MAX_FRAME_BYTES
+    max_in_flight: int = 64  # answers run at once; declared in `hello`, enforced by the server
 
     def __post_init__(self) -> None:
         self.data_dir = Path(self.data_dir)
@@ -100,14 +102,16 @@ class AgentConfig:
             self.line_backup_url = None
         if self.tee_mode not in {"dstack", "fake"}:
             raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack' or 'fake'")
+        if not 1 <= self.max_in_flight <= MAX_IN_FLIGHT_LIMIT:
+            raise ConfigError(f"TRISHOOL_MAX_IN_FLIGHT must be 1 to {MAX_IN_FLIGHT_LIMIT}")
         try:
-            load_public_key_b64(self.control_pubkey)
+            signing.load_public_key(self.control_pubkey)
         except ValueError as exc:
             raise ConfigError("TRISHOOL_CONTROL_PUBKEY is not a valid Ed25519 key") from exc
 
     @property
     def control_key(self) -> Ed25519PublicKey:
-        return load_public_key_b64(self.control_pubkey)
+        return signing.load_public_key(self.control_pubkey)
 
     def __repr__(self) -> str:
         masked = "***" if self.miner_key else "<unset>"
@@ -156,10 +160,10 @@ class AgentConfig:
             else None,
             tee_mode=get("TRISHOOL_TEE_MODE", "dstack"),
             allow_insecure=_truthy(e.get("TRISHOOL_ALLOW_INSECURE_LINE"), False),
-            heartbeat_s=num("TRISHOOL_HEARTBEAT_S", 15.0),
             gpu_every=int(num("TRISHOOL_GPU_EVERY", 4)),
             backoff_base_s=num("TRISHOOL_BACKOFF_BASE_S", 1.0),
-            backoff_cap_s=num("TRISHOOL_BACKOFF_CAP_S", 60.0),
+            backoff_cap_s=num("TRISHOOL_BACKOFF_CAP_S", 10.0),
+            max_in_flight=int(num("TRISHOOL_MAX_IN_FLIGHT", 64)),
             backup_after=int(num("TRISHOOL_BACKUP_AFTER", 3)),
             restart_after_s=num("TRISHOOL_RESTART_AFTER_S", 300.0),
             reboot_after_s=num("TRISHOOL_REBOOT_AFTER_S", 900.0),

@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from trishool_miner.agent.weights import ProgressEvent, WeightsError, WeightsLoader
-from trishool_miner.protocol.messages import WeightHashes
+from trishool_miner.protocol.objects import WeightHashes
 
 from .conftest import CHUNK, RID, Published
 

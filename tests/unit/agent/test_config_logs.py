@@ -9,9 +9,9 @@ import pytest
 
 from trishool_miner.agent.config import AgentConfig, ConfigError, split_keys
 from trishool_miner.agent.logs import JsonFormatter, log_event, register_secret
-from trishool_miner.protocol.keys import b64url_encode
+from trishool_miner.protocol.signing import to_text
 
-PUB = b64url_encode(b"\x01" * 32)
+PUB = to_text(b"\x01" * 32)
 ENV = {
     "TRISHOOL_LINE_URL": "wss://platform.example/v1/box/connect",
     "TRISHOOL_CONTROL_PUBKEY": PUB,
@@ -21,8 +21,10 @@ ENV = {
 
 def test_from_env_defaults_and_mask() -> None:
     cfg = AgentConfig.from_env(ENV)
-    assert cfg.heartbeat_s == 15 and cfg.gpu_every == 4 and cfg.backup_after == 3
-    assert (cfg.backoff_base_s, cfg.backoff_cap_s) == (1, 60)
+    assert cfg.gpu_every == 4 and cfg.backup_after == 3 and cfg.max_in_flight == 64
+    assert (cfg.backoff_base_s, cfg.backoff_cap_s) == (1, 10)
+    assert (cfg.ping_interval_s, cfg.ping_timeout_s) == (20, 30)
+    assert cfg.max_message_bytes == 1024 * 1024
     assert (cfg.restart_after_s, cfg.reboot_after_s) == (300, 900)
     assert cfg.expect_gpus and cfg.tee_mode == "dstack"
     assert str(cfg.state_file) == "/data/.trishool/line-state.json"
@@ -47,12 +49,12 @@ def test_env_overrides_and_ssh_keys() -> None:
             **ENV,
             "TRISHOOL_SSH_CA_PUBKEYS": "ssh-ed25519 AAA ca1;ssh-ed25519 BBB ca2\n\nssh-ed25519 CCC",
             "TRISHOOL_EXPECT_GPUS": "false",
-            "TRISHOOL_HEARTBEAT_S": "0.5",
+            "TRISHOOL_MAX_IN_FLIGHT": "7",
             "TRISHOOL_TEE_MODE": "fake",
         }
     )
     assert len(cfg.ssh_ca_pubkeys) == 3 and not cfg.expect_gpus
-    assert cfg.heartbeat_s == 0.5 and cfg.tee_mode == "fake"
+    assert cfg.max_in_flight == 7 and cfg.tee_mode == "fake"
     assert split_keys(None) == []
 
 
@@ -65,6 +67,8 @@ def test_env_overrides_and_ssh_keys() -> None:
         {"TRISHOOL_CONTROL_PUBKEY": "short"},
         {"TRISHOOL_MINER_KEY": ""},
         {"TRISHOOL_TEE_MODE": "bogus"},
+        {"TRISHOOL_MAX_IN_FLIGHT": "0"},
+        {"TRISHOOL_MAX_IN_FLIGHT": "257"},
     ],
 )
 def test_validation(patch: dict[str, str]) -> None:

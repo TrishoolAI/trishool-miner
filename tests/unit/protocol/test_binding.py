@@ -4,57 +4,70 @@ import pytest
 
 from trishool_miner.protocol import binding
 
-CH = bytes(range(32))
-PK = bytes(range(32, 64))
-VECTOR_ALL = "4847d14d63d021c80996977401ddd25a13bf6aff718c91ce98b75f6a22698eaa"
-VECTOR_NONE = "55150334e27f76f5a841d1e6625edc3994c72bd9437b3c4afef8e1508865dbd2"
+NONCE = "bm9uY2Utb25l"
+SESSION_KEY = bytes(range(32, 64))
 
 
-def test_vector_all_fields() -> None:
-    rd = binding.report_data(CH, PK, "ed25519:abc", "5Hotkey", "srv-1", "rel-1")
-    assert rd.hex() == VECTOR_ALL
+def field(data: bytes) -> bytes:
+    return len(data).to_bytes(4, "big") + data
 
 
-def test_vector_unknown_server_and_model() -> None:
-    rd = binding.report_data(CH, PK, "ed25519:abc", "5Hotkey", None, None)
-    assert rd.hex() == VECTOR_NONE
-    assert rd == binding.report_data(CH, PK, "ed25519:abc", "5Hotkey", "none", "none")
+def test_matches_the_written_encoding() -> None:
+    parts = [b"trishool-report-data-v1", NONCE.encode(), SESSION_KEY, b"rel-1"]
+
+    expected = hashlib.sha256(b"".join(field(part) for part in parts)).digest()
+
+    assert binding.report_data(NONCE, SESSION_KEY, "rel-1") == expected
 
 
-def test_manual_encoding_matches() -> None:
-    def f(b: bytes) -> bytes:
-        return len(b).to_bytes(4, "big") + b
+def test_no_model_is_encoded_as_none() -> None:
+    assert binding.report_data(NONCE, SESSION_KEY, None) == binding.report_data(
+        NONCE, SESSION_KEY, "none"
+    )
 
-    data = b"".join(f(x) for x in [b"trishool-report-data-v1", CH, PK, b"m", b"h", b"s", b"r"])
-    assert binding.report_data(CH, PK, "m", "h", "s", "r") == hashlib.sha256(data).digest()
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        (NONCE + "x", SESSION_KEY, "rel-1"),
+        (NONCE, bytes(32), "rel-1"),
+        (NONCE, SESSION_KEY, "rel-2"),
+    ],
+)
+def test_every_input_changes_the_digest(other: tuple[str, bytes, str]) -> None:
+    assert binding.report_data(NONCE, SESSION_KEY, "rel-1") != binding.report_data(*other)
 
 
 def test_fields_are_unambiguous() -> None:
-    a = binding.report_data(CH, PK, "ab", "c", "s", "r")
-    b = binding.report_data(CH, PK, "a", "bc", "s", "r")
-    assert a != b
+    assert binding.report_data("ab", SESSION_KEY, "c") != binding.report_data(
+        "a", SESSION_KEY, "bc"
+    )
 
 
-@pytest.mark.parametrize(("ch", "pk"), [(b"x" * 31, PK), (CH, b"x" * 33), (b"", PK)])
-def test_length_errors(ch: bytes, pk: bytes) -> None:
+@pytest.mark.parametrize(
+    ("nonce", "session_key"),
+    [("", SESSION_KEY), ("x" * 257, SESSION_KEY), (NONCE, b"x" * 31), (NONCE, b"x" * 33)],
+)
+def test_refuses_bad_inputs(nonce: str, session_key: bytes) -> None:
     with pytest.raises(ValueError):
-        binding.report_data(ch, pk, "m", "h", None, None)
+        binding.report_data(nonce, session_key, None)
 
 
-def test_tdx_report_data() -> None:
-    rd = binding.report_data(CH, PK, "m", "h", None, None)
-    out = binding.tdx_report_data(rd)
-    assert len(out) == 64
-    assert out[:32] == rd
-    assert out[32:] == bytes(32)
+def test_tdx_report_data_is_the_digest_zero_padded() -> None:
+    digest = binding.report_data(NONCE, SESSION_KEY, None)
+
+    padded = binding.tdx_report_data(digest)
+
+    assert padded == digest + bytes(32)
     with pytest.raises(ValueError):
         binding.tdx_report_data(b"short")
 
 
-def test_gpu_nonce() -> None:
-    rd = binding.report_data(CH, PK, "m", "h", None, None)
-    expected = hashlib.sha256(b"trishool-gpu-nonce-v1" + rd).digest()
-    assert binding.gpu_nonce(rd) == expected
-    assert binding.gpu_nonce_hex(rd) == expected.hex()
+def test_gpu_nonce_is_a_domain_separated_hash_of_the_digest() -> None:
+    digest = binding.report_data(NONCE, SESSION_KEY, None)
+    expected = hashlib.sha256(b"trishool-gpu-nonce-v1" + digest).digest()
+
+    assert binding.gpu_nonce(digest) == expected
+    assert binding.gpu_nonce_hex(digest) == expected.hex()
     with pytest.raises(ValueError):
         binding.gpu_nonce(b"short")

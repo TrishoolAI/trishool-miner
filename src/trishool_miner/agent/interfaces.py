@@ -5,14 +5,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from trishool_miner.protocol.messages import Request
-
 SendFn = Callable[
     [str, dict[str, Any]], Awaitable[None]
 ]  # (type, body) -> signed + sent on the line; raises LineDownError if not connected
 
 
 class LineDownError(Exception): ...
+
+
+@dataclass
+class ChatRequest:
+    """A customer request as the box runs it, taken from a `request` payload."""
+
+    request_id: str
+    params: dict[str, Any]
+    messages: list[dict[str, Any]]
+    tier: str
+    client_nonce: str | None = None
 
 
 @dataclass
@@ -42,6 +51,7 @@ class Server(Protocol):  # request serving + receipts
     in_flight: int
     accepting: bool
 
-    async def handle(self, req: Request, send: SendFn) -> None: ...  # streams chunk/done/error
+    async def handle(self, req: ChatRequest, send: SendFn) -> None: ...  # chunk, then done/failed
+    def cancel(self, request_id: str) -> None: ...  # stop one answer; nothing more is sent for it
     async def drain(self, deadline_s: float) -> None: ...  # stop accepting, wait, then interrupt
     def resume(self) -> None: ...  # accept again (after drain is lifted)

@@ -1,38 +1,35 @@
+"""EvidenceCollector: the evidence object, its binding to the nonce and session key, the
+checks on the nonce, and the rule that evidence carries no floats."""
+
 import os
 import time
 from typing import Any
 
 import pytest
 
-from trishool_miner.agent.attest import (
-    AttestError,
-    BindingContext,
-    EvidenceCollector,
-    evidence_digest,
-)
+from trishool_miner.agent.attest import AttestError, EvidenceCollector
 from trishool_miner.agent.attest.fake import FakeDstack, fake_quote_report_data
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.protocol import binding
-from trishool_miner.protocol.keys import b64url_decode, b64url_encode
-from trishool_miner.protocol.messages import Challenge
+from trishool_miner.protocol import binding, signing
+from trishool_miner.protocol.objects import EvidenceObject
 
 
-def make_challenge(
-    cid: str = "c1",
-    raw: bytes | None = None,
-    ttl_ms: int = 60_000,
-    **kw: Any,
-) -> Challenge:
-    return Challenge(
-        challenge_id=cid,
-        challenge=b64url_encode(raw if raw is not None else os.urandom(32)),
-        expires_at=time.time_ns() // 1_000_000 + ttl_ms,
-        purpose=kw.pop("purpose", "admission"),
-        **kw,
-    )
+def nonce() -> str:
+    return signing.to_text(os.urandom(32))
 
 
-CTX = BindingContext("ed25519:abc", "5Hot", "srv-ctx", "mr-ctx")
+def expires(ttl_ms: int = 60_000) -> int:
+    return time.time_ns() // 1_000_000 + ttl_ms
+
+
+def has_float(value: Any) -> bool:
+    if isinstance(value, float):
+        return True
+    if isinstance(value, dict):
+        return any(has_float(v) for v in value.values())
+    if isinstance(value, list):
+        return any(has_float(v) for v in value)
+    return False
 
 
 def setup(**kw: Any) -> tuple[EvidenceCollector, BoxKeys, FakeDstack]:
@@ -47,53 +44,53 @@ def setup(**kw: Any) -> tuple[EvidenceCollector, BoxKeys, FakeDstack]:
 
 async def test_binding_and_gpus() -> None:
     col, keys, _ = setup()
-    ch = make_challenge(purpose="recheck")
-    ev = await col.collect(ch, CTX)
-    rd = binding.report_data(
-        b64url_decode(ch.challenge), keys.session_pubkey, "ed25519:abc", "5Hot", "srv-ctx", "mr-ctx"
-    )
-    assert ev.report_data == rd.hex()
-    assert ev.purpose == "recheck"
-    assert fake_quote_report_data(ev.cpu.quote) == binding.tdx_report_data(rd)
-    assert len(ev.gpus) == 3
-    assert [g.index for g in ev.gpus] == [0, 1, 2]
-    assert all(g.evidence["nonce"] == binding.gpu_nonce(rd).hex() for g in ev.gpus)
-    assert ev.gpu_raw is not None and ev.cpu.raw is not None
-    assert ev.gpu_inventory[0].cc_mode == "on"
-    assert ev.session_pubkey == b64url_encode(keys.session_pubkey)
-    assert len(evidence_digest(ev)) == 64
+    n = nonce()
+    ev = await col.collect(n, expires(), "mr-1")
+    rd = binding.report_data(n, keys.session_pubkey, "mr-1")
+    assert ev["report_data"] == rd.hex() and ev["model_release_id"] == "mr-1"
+    obj = EvidenceObject.model_validate(ev)
+    assert fake_quote_report_data(obj.cpu.quote) == binding.tdx_report_data(rd)
+    assert [g.index for g in obj.gpus] == [0, 1, 2]
+    assert all(g.evidence["nonce"] == binding.gpu_nonce(rd).hex() for g in obj.gpus)
+    assert obj.gpu_raw is not None and obj.cpu.raw is not None
+    assert obj.gpu_inventory[0].cc_mode == "on"
+    assert not has_float(ev)
 
 
-async def test_challenge_values_preferred() -> None:
+async def test_no_model_loaded_is_bound_as_none() -> None:
     col, keys, _ = setup()
-    ch = make_challenge(server_id="srv-ch", model_release_id="mr-ch")
-    ev = await col.collect(ch, CTX)
-    rd = binding.report_data(
-        b64url_decode(ch.challenge), keys.session_pubkey, "ed25519:abc", "5Hot", "srv-ch", "mr-ch"
-    )
-    assert ev.report_data == rd.hex()
-    assert ev.server_id == "srv-ch" and ev.model_release_id == "mr-ch"
+    n = nonce()
+    ev = await col.collect(n, expires(), None)
+    assert ev["model_release_id"] is None
+    assert ev["report_data"] == binding.report_data(n, keys.session_pubkey, None).hex()
+
+
+async def test_hardware_inventory() -> None:
+    col, _, _ = setup()
+    hw = await col.hardware()
+    assert hw[0].uuid == "GPU-1" and hw[0].memory_mib == 81559 and hw[0].cc_mode == "on"
 
 
 async def test_expired_and_bad() -> None:
     col, _, _ = setup()
     with pytest.raises(AttestError) as e:
-        await col.collect(make_challenge(ttl_ms=-1000), CTX)
+        await col.collect(nonce(), expires(-1000), None)
     assert e.value.code == "challenge_expired"
-    with pytest.raises(AttestError) as e:
-        await col.collect(make_challenge(raw=b"short"), CTX)
-    assert e.value.code == "bad_challenge"
+    for bad in ("", "x" * (binding.MAX_NONCE_BYTES + 1)):
+        with pytest.raises(AttestError) as e:
+            await col.collect(bad, expires(), None)
+        assert e.value.code == "bad_challenge"
 
 
 async def test_reuse_refused() -> None:
     col, _, _ = setup()
-    raw = os.urandom(32)
-    await col.collect(make_challenge("a", raw), CTX)
+    n = nonce()
+    await col.collect(n, expires(), None)
     with pytest.raises(AttestError) as e:
-        await col.collect(make_challenge("a"), CTX)
+        await col.collect(n, expires(), None)
     assert e.value.code == "challenge_reused"
     with pytest.raises(AttestError) as e:
-        await col.collect(make_challenge("b", raw), CTX)
+        col.check_nonce(n, expires())  # the `{}` answer on a reconnect checks the same rules
     assert e.value.code == "challenge_reused"
 
 
@@ -105,29 +102,6 @@ async def test_no_gpus_and_optionals() -> None:
         return "model-x"
 
     col, _, fake = setup(expect_gpus=False, weight_report=wr, served_model=sm)
-    ev = await col.collect(make_challenge(), CTX)
+    ev = EvidenceObject.model_validate(await col.collect(nonce(), expires(), None))
     assert ev.gpus == [] and ev.gpu_raw is None and fake.gpu_calls == []
     assert ev.weight_hashes.manifest_hash == "h" and ev.served_model == "model-x"
-
-
-async def test_challenge_supplies_miner_key_id_and_hotkey() -> None:
-    col, keys, _ = setup()
-    ch = make_challenge(miner_key_id="ed25519:fromchal", hotkey="5FromChal")
-    ev = await col.collect(ch, BindingContext("", "", None, None))
-    assert (ev.miner_key_id, ev.hotkey) == ("ed25519:fromchal", "5FromChal")
-    expect = binding.report_data(
-        b64url_decode(ch.challenge),
-        keys.session_pubkey,
-        "ed25519:fromchal",
-        "5FromChal",
-        None,
-        None,
-    )
-    assert ev.report_data == expect.hex()
-
-
-async def test_missing_binding_without_challenge_values() -> None:
-    col, _, _ = setup()
-    with pytest.raises(AttestError) as ei:
-        await col.collect(make_challenge(), BindingContext("", "", None, None))
-    assert ei.value.code == "missing_binding"

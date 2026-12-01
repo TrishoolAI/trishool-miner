@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from devplatform import sshtools
-from trishool_miner.protocol.keys import b64url_decode
+from trishool_miner.protocol.signing import from_text as b64url_decode
 
 ROOT = Path(__file__).resolve().parents[3]
 ENV = {

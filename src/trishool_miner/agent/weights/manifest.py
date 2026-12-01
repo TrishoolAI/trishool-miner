@@ -10,9 +10,10 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import ValidationError
 
-from trishool_miner.protocol.canonical import canonicalize
-from trishool_miner.protocol.keys import b64url_decode, b64url_encode, load_public_key
-from trishool_miner.protocol.messages import Manifest
+from trishool_miner.protocol import signing
+from trishool_miner.protocol.errors import ProtocolError
+from trishool_miner.protocol.messages import canonical_json
+from trishool_miner.protocol.objects import Manifest
 
 from .errors import WeightsError
 from .format import num_chunks
@@ -23,11 +24,11 @@ _RELEASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
 def manifest_hash(manifest: dict[str, Any]) -> str:
-    return hashlib.sha256(canonicalize(manifest)).hexdigest()
+    return hashlib.sha256(canonical_json(manifest)).hexdigest()
 
 
 def sign_manifest(manifest: dict[str, Any], control_private_key: Ed25519PrivateKey) -> str:
-    return b64url_encode(control_private_key.sign(SIG_PREFIX + canonicalize(manifest)))
+    return signing.to_text(control_private_key.sign(SIG_PREFIX + canonical_json(manifest)))
 
 
 def safe_path(path: str) -> bool:
@@ -59,14 +60,11 @@ def validate_manifest(manifest: dict[str, Any]) -> Manifest:
 
 
 def verify_manifest(
-    manifest: dict[str, Any], sig_b64: str, control_pubkey: Ed25519PublicKey | bytes
+    manifest: dict[str, Any], sig_b64: str, control_pubkey: Ed25519PublicKey
 ) -> None:
     """Verify the platform signature first, then the structure."""
     try:
-        pub = (
-            load_public_key(control_pubkey) if isinstance(control_pubkey, bytes) else control_pubkey
-        )
-        pub.verify(b64url_decode(sig_b64), SIG_PREFIX + canonicalize(manifest))
-    except (InvalidSignature, ValueError, TypeError) as exc:
+        control_pubkey.verify(signing.from_text(sig_b64), SIG_PREFIX + canonical_json(manifest))
+    except (InvalidSignature, ProtocolError, ValueError, TypeError) as exc:
         raise WeightsError("bad_manifest_sig") from exc
     validate_manifest(manifest)

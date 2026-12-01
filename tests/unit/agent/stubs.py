@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
-from trishool_miner.agent.interfaces import SendFn
-from trishool_miner.protocol.messages import Request
+from trishool_miner.agent.interfaces import ChatRequest, SendFn
 
 
 class StubEngine:
@@ -41,17 +41,20 @@ class StubServer:
     def __init__(self) -> None:
         self.in_flight = 0
         self.accepting = True
-        self.handled: list[Request] = []
+        self.handled: list[ChatRequest] = []
+        self.cancelled: list[str] = []
         self.drains: list[float] = []
         self.resumes = 0
 
-    async def handle(self, req: Request, send: SendFn) -> None:
+    async def handle(self, req: ChatRequest, send: SendFn) -> None:
         self.handled.append(req)
         text = "".join(str(m.get("content", "")) for m in req.messages)
-        await send(
-            "chunk", {"request_id": req.request_id, "index": 0, "data": {"text": text.upper()}}
-        )
-        await send("done", {"request_id": req.request_id, "receipt": {"v": "stub"}, "usage": {}})
+        event = "data: " + json.dumps({"text": text.upper()}) + "\n\n"
+        await send("chunk", {"request_id": req.request_id, "index": 0, "data": event})
+        await send("done", {"request_id": req.request_id, "receipt": {"v": "stub"}})
+
+    def cancel(self, request_id: str) -> None:
+        self.cancelled.append(request_id)
 
     async def drain(self, deadline_s: float) -> None:
         self.drains.append(deadline_s)

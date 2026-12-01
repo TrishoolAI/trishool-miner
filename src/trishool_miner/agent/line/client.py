@@ -1,22 +1,22 @@
-"""LineClient: owns the dial-out WebSocket, the handshake and signed, ordered dispatch."""
+"""LineClient: owns the dial-out WebSocket, the join (hello, challenge, evidence, admitted),
+signed ordered dispatch and the reconnect loop. Spec: docs/box_protocol_v1.md."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
-import os
-from collections.abc import Awaitable, Coroutine
+import time
+from collections.abc import Callable, Coroutine
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
 from pydantic import ValidationError
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from trishool_miner import __version__
-from trishool_miner.agent.attest import AttestError, BindingContext, EvidenceCollector
+from trishool_miner.agent.attest import AttestError, EvidenceCollector
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.interfaces import LineDownError
 from trishool_miner.agent.keys import BoxKeys
@@ -24,52 +24,32 @@ from trishool_miner.agent.line.backoff import Backoff
 from trishool_miner.agent.line.heartbeat import HeartbeatSender
 from trishool_miner.agent.line.watchdog import Watchdog
 from trishool_miner.agent.logs import log_event
-from trishool_miner.protocol.envelope import (
-    EnvelopeRejectedError,
-    EnvelopeVerifier,
-    SeqCounter,
-    sign_envelope,
-)
-from trishool_miner.protocol.keys import b64url_encode
-from trishool_miner.protocol.messages import (
-    BOX_TO_PLATFORM,
-    PLATFORM_TO_BOX,
-    Admitted,
-    Body,
-    Challenge,
-    Hello,
-    Refused,
-    dump_body,
-    parse_body,
-)
+from trishool_miner.protocol import messages, signing
+from trishool_miner.protocol.errors import ProtocolError
+from trishool_miner.protocol.objects import ARGS, Declared, Hardware, Shape
+from trishool_miner.protocol.orders import OrderGuard
 
 log = logging.getLogger("trishool_miner.agent.line")
 
-MAX_SKEW_MS = 300_000
-# Platform message types acted on after admission ('challenge' only during the handshake).
+REFUSED_CLOSE_CODES = frozenset({4401, 4403})
+MIN_HEARTBEAT_S = 1
+# Platform messages acted on once admitted ('challenge' only while joining).
 DISPATCHED = frozenset(
-    {
-        "admitted",
-        "refused",
-        "load_model",
-        "weights_key",
-        "drain",
-        "restart_engine",
-        "recheck",
-        "request",
-        "ssh_open",
-        "ssh_data",
-        "ssh_close",
-    }
+    {"order", "request", "cancel", "weights_key", "ssh_open", "ssh_data", "ssh_close"}
 )
 _SSH_TYPES = frozenset({"ssh_open", "ssh_data", "ssh_close"})
+# Order results for an order that is refused before it runs.
+REFUSED = "refused"
+OK = "ok"
 
 
 class LineHandler(Protocol):
     def current_model_release_id(self) -> str | None: ...
-    def heartbeat_snapshot(self) -> Awaitable[dict[str, Any]]: ...
-    async def on_admitted(self, admitted: Admitted) -> None: ...
-    async def handle(self, type: str, body: Body) -> None: ...
+    def in_flight(self) -> int: ...
+    async def report_status(self, detail: dict[str, Any]) -> None: ...
+    async def on_admitted(self) -> None: ...
+    async def handle(self, type: str, body: dict[str, Any]) -> None: ...
+    async def run_order(self, action: str, args: Shape, expires_at: int) -> str: ...
     async def on_line_down(self) -> None: ...
 
 
@@ -77,6 +57,28 @@ class _HandshakeFailedError(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class _RefusedError(Exception):
+    """The platform refused this box (`refused`, close 4401 or 4403): redialling cannot help."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _Connection:
+    """State of one connection: sequence numbers and the key that signs request and cancel."""
+
+    def __init__(self, ws: ClientConnection) -> None:
+        self.ws = ws
+        self.out_seq = 0
+        self.in_seq = 0
+        self.line_key: str | None = None
+
+
+def _now_ms() -> int:
+    return time.time_ns() // 1_000_000
 
 
 class LineClient:
@@ -91,50 +93,54 @@ class LineClient:
         host_key: str | None = None,
         backoff: Backoff | None = None,
         gpu_health_fn: Any = None,
+        clock_ms: Callable[[], int] = _now_ms,
     ) -> None:
         self.config = config
         self._keys = keys
+        self._session_key = signing.to_text(keys.session_pubkey)
         self._collector = collector
         self._handler = handler
         self._watchdog = watchdog
         self._host_key = host_key
         self._gpu_health_fn = gpu_health_fn
+        self._clock_ms = clock_ms
         self.backoff = backoff or Backoff(
             config.backoff_base_s,
             config.backoff_cap_s,
-            config.backoff_jitter,
             config.backup_after,
             main_url=config.line_url,
             backup_url=config.line_backup_url,
         )
-        self._seq = SeqCounter()  # process-wide: keeps increasing across connections
+        self._orders = OrderGuard(config.control_pubkey, self._session_key)
         self._send_lock = asyncio.Lock()
-        self._ws: ClientConnection | None = None
-        self._conn: str | None = None
-        self._control_key = config.control_key
+        self._conn: _Connection | None = None
+        self._heartbeat_s = 15
+        self._hardware: list[Hardware] | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._ssh_tail: dict[str, asyncio.Task[None]] = {}
         # identity learned from the platform (kept across reconnects within the process)
         self.server_id: str | None = None
-        self.attestation_id: str | None = None
-        self.hotkey: str | None = None
-        self.miner_key_id: str | None = None
+        self.attestation_id: str | None = None  # report_data (hex) of the admission evidence
         self.connected = False  # admitted and line up
-        self.current_conn_id: str | None = None
         self.connections = 0
+        self.stood_down: str | None = None  # why the box stopped redialling
 
     # ---- sending ----------------------------------------------------------------------------
 
     async def send(self, type: str, body: dict[str, Any]) -> None:
-        if type not in BOX_TO_PLATFORM:
-            raise ValueError(f"not a box message type: {type}")
-        ws, conn = self._ws, self._conn
-        if ws is None or conn is None:
+        conn = self._conn
+        if conn is None:
             raise LineDownError("not connected")
         async with self._send_lock:
-            env = sign_envelope(type, self._seq.next(), body, self._keys.session_private, conn=conn)
+            conn.out_seq += 1
+            message = signing.sign(
+                self._keys.session_private,
+                {"v": messages.VERSION, "type": type, "seq": conn.out_seq, "body": body},
+            )
+            raw = messages.encode(message)
+            messages.parse(raw, sender="box")  # a frame we would not accept is a bug, never sent
             try:
-                await ws.send(json.dumps(env, separators=(",", ":")))
+                await conn.ws.send(raw.decode())
             except ConnectionClosed as exc:
                 raise LineDownError("connection closed") from exc
 
@@ -142,22 +148,30 @@ class LineClient:
 
     async def run(self) -> None:
         self._watchdog.mark_down()
+        # asked before the first dial: `hello` must reach the platform within 5 s
+        self._hardware = await self._collector.hardware()
         while True:
             url = self.backoff.next_url()
             admitted = False
-            delay: float
+            refusal: str | None = None
+            retry_after_s = 0.0
             try:
-                async with connect(
-                    url,
-                    max_size=self.config.max_message_bytes,
-                    ping_interval=self.config.ping_interval_s,
-                    open_timeout=self.config.open_timeout_s,
-                ) as ws:
-                    admitted = await self._connection(ws)
+                admitted, refusal = await self._dial(url)
             except asyncio.CancelledError:
                 raise
+            except _RefusedError as exc:
+                refusal = exc.reason
             except _HandshakeFailedError as exc:
                 log_event(log, "handshake_failed", level=logging.WARNING, reason=exc.reason)
+            except InvalidStatus as exc:
+                retry_after_s = _retry_after_s(exc)
+                log_event(
+                    log,
+                    "connect_refused",
+                    level=logging.WARNING,
+                    status=exc.response.status_code,
+                    retry_after_s=retry_after_s,
+                )
             except Exception as exc:
                 log_event(
                     log,
@@ -169,12 +183,34 @@ class LineClient:
             finally:
                 await self._teardown(admitted)
             self._watchdog.mark_down()
-            delay = self.backoff.dropped() if admitted else self.backoff.failure()
+            if refusal is not None:
+                await self._stand_down(refusal)
+            delay = self.backoff.dropped() if admitted else self.backoff.failure(retry_after_s)
             log_event(log, "redial", delay_s=round(delay, 3), count=self.backoff.failures)
             await asyncio.sleep(delay)
 
+    async def _dial(self, url: str) -> tuple[bool, str | None]:
+        """One connection. Returns (was admitted, reason the platform refused it, if it did)."""
+        cfg = self.config
+        async with connect(
+            url,
+            max_size=cfg.max_message_bytes,
+            ping_interval=cfg.ping_interval_s,
+            ping_timeout=cfg.ping_timeout_s,
+            open_timeout=cfg.open_timeout_s,
+        ) as ws:
+            admitted = await self._connection(ws)
+        refused = ws.close_code in REFUSED_CLOSE_CODES
+        return admitted, (ws.close_reason or str(ws.close_code)) if refused else None
+
+    async def _stand_down(self, reason: str) -> None:
+        """A refusal is not retried in a loop: the reason has to change first. The watchdog
+        restarts the agent after 5 minutes and reboots the box after 15, which is that change."""
+        self.stood_down = reason
+        log_event(log, "stood_down", level=logging.ERROR, reason=reason)
+        await asyncio.Event().wait()
+
     async def _teardown(self, admitted: bool) -> None:
-        self._ws = None
         self._conn = None
         self.connected = False
         for t in list(self._tasks):
@@ -189,133 +225,159 @@ class LineClient:
                 await self._handler.on_line_down()
 
     async def _connection(self, ws: ClientConnection) -> bool:
-        """One connection: handshake then serve. Returns True if it was admitted."""
-        conn = b64url_encode(os.urandom(16))
-        self._ws, self._conn = ws, conn
+        """One connection: join, then serve. Returns True if it was admitted."""
+        conn = _Connection(ws)
+        self._conn = conn
         self.connections += 1
-        verifier = EnvelopeVerifier(
-            self._control_key, PLATFORM_TO_BOX, max_skew_ms=MAX_SKEW_MS, expected_conn=conn
-        )
-        await self._send_hello(conn)
-        admitted = await self._handshake(ws, verifier)
-        self.server_id = admitted.server_id
-        self.attestation_id = admitted.attestation_id
-        self.hotkey = admitted.hotkey
-        self.miner_key_id = admitted.miner_key_id
-        self.current_conn_id = conn
+        await self._send_hello()
+        await self._join(conn)
         self.connected = True
         self.backoff.reset()
         self._watchdog.mark_up()
-        log_event(log, "admitted", server_id=admitted.server_id, state=admitted.state)
+        log_event(log, "admitted", server_id=self.server_id)
         hb = HeartbeatSender(
             self.send,
-            self._handler.heartbeat_snapshot,
-            self.config.heartbeat_s,
+            self._handler.in_flight,
+            self._heartbeat_s,
             self.config.gpu_every,
             self._gpu_health_fn,
+            self._handler.report_status,
         )
         hb_task = asyncio.create_task(hb.run())
         try:
-            await self._handler.on_admitted(admitted)
-            await self._receive_loop(ws, verifier)
+            await self._handler.on_admitted()
+            await self._receive_loop(conn)
         finally:
             hb_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await hb_task
         return True
 
-    async def _send_hello(self, conn: str) -> None:
+    async def _send_hello(self) -> None:
         c = self.config
-        hello = Hello(
-            miner_key=c.miner_key,
-            box_release_id=c.box_release_id,
-            patch_id=c.patch_id,
-            declared_profile=c.declared_profile,
-            session_pubkey=b64url_encode(self._keys.session_pubkey),
-            kex_pubkey=b64url_encode(self._keys.kex_pubkey),
-            agent_version=__version__,
-            server_id_hint=self.server_id,
-            conn_id=conn,
+        declared = Declared(
+            max_in_flight=c.max_in_flight,
+            profile=c.declared_profile,
+            kex_key=signing.to_text(self._keys.kex_pubkey),
             host_key=self._host_key,
+            hardware=self._hardware or [],
+            patch_id=c.patch_id,
+            agent_version=__version__,
         )
-        await self.send("hello", dump_body(hello))
+        await self.send(
+            "hello",
+            {
+                "miner_key": c.miner_key,
+                "release": c.box_release_id,
+                "session_key": self._session_key,
+                "declared": declared.model_dump(mode="json"),
+            },
+        )
 
-    # ---- receiving --------------------------------------------------------------------------
+    # ---- joining ----------------------------------------------------------------------------
 
-    def _accept(self, raw: str | bytes, verifier: EnvelopeVerifier) -> tuple[str, Body] | None:
-        """Verify + parse one frame. Anything not fully valid is dropped (None)."""
+    async def _join(self, conn: _Connection) -> None:
+        cfg = self.config
+        challenge = await self._next(conn, {"challenge"}, cfg.handshake_timeout_s)
+        evidence = await self._answer_challenge(challenge)
+        await self.send("evidence", {"nonce": challenge["nonce"], "evidence": evidence})
+        reply_type, reply = await self._next_typed(
+            conn, {"admitted", "refused"}, cfg.admit_timeout_s
+        )
+        if reply_type == "refused":
+            log_event(log, "refused", code=reply["code"])
+            raise _RefusedError(reply["code"])
         try:
-            env = verifier.verify(raw)
-        except EnvelopeRejectedError as exc:
-            log_event(log, "frame_dropped", level=logging.WARNING, reason=exc.reason)
-            return None
-        try:
-            body = parse_body(env.type, env.body)
-        except (KeyError, ValidationError):
-            log_event(log, "frame_dropped", level=logging.WARNING, reason="bad_body", type=env.type)
-            return None
-        return env.type, body
+            signing.load_public_key(reply["line_key"])
+        except ProtocolError as exc:
+            raise _HandshakeFailedError("bad_line_key") from exc
+        conn.line_key = reply["line_key"]
+        self.server_id = reply["server_id"]
+        self._heartbeat_s = max(reply["heartbeat_s"], MIN_HEARTBEAT_S)
 
-    async def _next_message(
+    async def _answer_challenge(self, challenge: dict[str, Any]) -> dict[str, Any]:
+        """The evidence object for the challenge; `{}` on a reconnect with the same session key,
+        where the platform checks only the nonce and the signature."""
+        nonce, expires_at = challenge["nonce"], challenge["expires_at"]
+        try:
+            if self.attestation_id is not None:
+                self._collector.check_nonce(nonce, expires_at)
+                return {}
+            evidence = await self._collector.collect(
+                nonce, expires_at, self._handler.current_model_release_id()
+            )
+        except AttestError as exc:
+            raise _HandshakeFailedError(exc.code) from exc
+        self.attestation_id = evidence["report_data"]
+        return evidence
+
+    async def _next(
         self,
-        ws: ClientConnection,
-        verifier: EnvelopeVerifier,
+        conn: _Connection,
         allowed: set[str],
         timeout: float,  # noqa: ASYNC109
-    ) -> tuple[str, Body]:
-        async def go() -> tuple[str, Body]:
+    ) -> dict[str, Any]:
+        _, body = await self._next_typed(conn, allowed, timeout)
+        return body
+
+    async def _next_typed(
+        self,
+        conn: _Connection,
+        allowed: set[str],
+        timeout: float,  # noqa: ASYNC109
+    ) -> tuple[str, dict[str, Any]]:
+        async def go() -> tuple[str, dict[str, Any]]:
             while True:
-                raw = await ws.recv()
-                msg = self._accept(raw, verifier)
-                if msg is None:
-                    continue
-                if msg[0] not in allowed:
-                    log_event(log, "frame_dropped", reason="unexpected_type", type=msg[0])
-                    continue
-                return msg
+                try:
+                    raw = await conn.ws.recv()
+                except ConnectionClosed as exc:
+                    code = exc.rcvd.code if exc.rcvd else None
+                    if code in REFUSED_CLOSE_CODES:
+                        raise _RefusedError(exc.rcvd.reason or str(code)) from exc
+                    raise _HandshakeFailedError("closed_while_joining") from exc
+                env = self._accept(conn, raw, allowed)
+                if env is not None:
+                    return env.type, env.body
 
         try:
             return await asyncio.wait_for(go(), timeout)
         except TimeoutError as exc:
             raise _HandshakeFailedError("handshake_timeout") from exc
 
-    async def _handshake(self, ws: ClientConnection, verifier: EnvelopeVerifier) -> Admitted:
-        cfg = self.config
-        _, body = await self._next_message(ws, verifier, {"challenge"}, cfg.handshake_timeout_s)
-        assert isinstance(body, Challenge)  # noqa: S101
-        if body.purpose != "admission":
-            raise _HandshakeFailedError("bad_challenge_purpose")
-        ctx = BindingContext(
-            miner_key_id=self.miner_key_id or "",
-            hotkey=self.hotkey or "",
-            server_id=self.server_id,
-            model_release_id=self._handler.current_model_release_id(),
-        )
-        try:
-            evidence = await self._collector.collect(body, ctx)
-        except AttestError as exc:
-            raise _HandshakeFailedError(exc.code) from exc
-        await self.send("evidence", dump_body(evidence))
-        _, reply = await self._next_message(
-            ws, verifier, {"admitted", "refused"}, cfg.admit_timeout_s
-        )
-        if isinstance(reply, Refused):
-            log_event(log, "refused", failed_check=reply.failed_check)
-            raise _HandshakeFailedError(f"refused:{reply.failed_check}")
-        assert isinstance(reply, Admitted)  # noqa: S101
-        return reply
+    # ---- receiving --------------------------------------------------------------------------
 
-    async def _receive_loop(self, ws: ClientConnection, verifier: EnvelopeVerifier) -> None:
+    def _accept(
+        self, conn: _Connection, raw: str | bytes, allowed: frozenset[str] | set[str]
+    ) -> messages.Envelope | None:
+        """Parse, check the type and the signing key, then the sequence. A frame that fails
+        any step is dropped without an answer."""
         try:
-            async for raw in ws:
-                msg = self._accept(raw, verifier)
-                if msg is None:
-                    continue
-                mtype, body = msg
-                if mtype not in DISPATCHED:
-                    log_event(log, "frame_dropped", reason="not_dispatched", type=mtype)
-                    continue
-                self._dispatch(mtype, body)
+            env = messages.parse(raw, sender="platform")
+            if env.type not in allowed:
+                raise ProtocolError("unexpected_type")
+            self._verify(conn, env)
+            if env.seq <= conn.in_seq:
+                raise ProtocolError("out_of_order")
+        except ProtocolError as exc:
+            log_event(log, "frame_dropped", level=logging.WARNING, reason=exc.code)
+            return None
+        conn.in_seq = env.seq
+        return env
+
+    def _verify(self, conn: _Connection, env: messages.Envelope) -> None:
+        if messages.signing_role(env.type, "platform") == "control":
+            signing.verify(self.config.control_pubkey, env.raw)
+        elif conn.line_key is not None:
+            signing.verify(conn.line_key, env.raw)
+        else:
+            raise ProtocolError("unknown_key")
+
+    async def _receive_loop(self, conn: _Connection) -> None:
+        try:
+            async for raw in conn.ws:
+                env = self._accept(conn, raw, DISPATCHED)
+                if env is not None:
+                    self._dispatch(env)
         except ConnectionClosed:
             log_event(log, "line_closed")
 
@@ -327,38 +389,31 @@ class LineClient:
         task.add_done_callback(self._tasks.discard)
         return task
 
-    def _dispatch(self, mtype: str, body: Body) -> None:
-        if mtype == "refused":
-            log_event(log, "refused_midsession", type=mtype)
-            return
-        if mtype in _SSH_TYPES:
-            sid: str = body.session_id  # type: ignore[attr-defined]
-            prev = self._ssh_tail.get(sid)
-            task = self._spawn(self._after(prev, mtype, body))
+    def _dispatch(self, env: messages.Envelope) -> None:
+        if env.type == "order":
+            self._spawn(self._guarded(env.type, self._run_order(env)))
+        elif env.type in _SSH_TYPES:
+            sid: str = env.body["session_id"]
+            task = self._spawn(self._guarded(env.type, self._after(self._ssh_tail.get(sid), env)))
             self._ssh_tail[sid] = task
-            if mtype == "ssh_close":
+            if env.type == "ssh_close":
                 task.add_done_callback(lambda t, s=sid: self._drop_tail(s, t))  # type: ignore[misc]
-            return
-        self._spawn(self._run_handler(mtype, body))
+        else:
+            self._spawn(self._guarded(env.type, self._handler.handle(env.type, env.body)))
 
     def _drop_tail(self, sid: str, task: asyncio.Task[None]) -> None:
         if self._ssh_tail.get(sid) is task:
             del self._ssh_tail[sid]
 
-    async def _after(self, prev: asyncio.Task[None] | None, mtype: str, body: Body) -> None:
+    async def _after(self, prev: asyncio.Task[None] | None, env: messages.Envelope) -> None:
         if prev is not None:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await prev
-        await self._run_handler(mtype, body)
+        await self._handler.handle(env.type, env.body)
 
-    async def _run_handler(self, mtype: str, body: Body) -> None:
+    async def _guarded(self, mtype: str, coro: Coroutine[Any, Any, None]) -> None:
         try:
-            if mtype == "admitted":
-                assert isinstance(body, Admitted)  # noqa: S101
-                self.server_id = body.server_id
-                await self._handler.on_admitted(body)
-            else:
-                await self._handler.handle(mtype, body)
+            await coro
         except asyncio.CancelledError:
             raise
         except LineDownError:
@@ -367,3 +422,31 @@ class LineClient:
             log_event(
                 log, "handler_error", level=logging.ERROR, type=mtype, error_type=type(exc).__name__
             )
+
+    async def _run_order(self, env: messages.Envelope) -> None:
+        """Obey an order only if it passes every check; the result says what happened."""
+        body = env.body
+        code = await self._order_code(env)
+        await self.send(
+            "order_result", {"order_id": body["order_id"], "ok": code == OK, "code": code}
+        )
+
+    async def _order_code(self, env: messages.Envelope) -> str:
+        body = env.body
+        try:
+            self._orders.check(env.raw, now_ms=self._clock_ms())
+            args = ARGS[body["action"]].model_validate(body["args"])
+        except (ProtocolError, KeyError, ValidationError):
+            log_event(log, "order_refused", level=logging.WARNING, action=body["action"])
+            return REFUSED
+        return await self._handler.run_order(body["action"], args, body["expires_at"])
+
+
+def _retry_after_s(exc: InvalidStatus) -> float:
+    """Seconds a 429 asks the box to wait; anything else (or junk) asks for nothing."""
+    if exc.response.status_code != 429:
+        return 0.0
+    try:
+        return max(0.0, float(exc.response.headers.get("Retry-After", "0")))
+    except ValueError:
+        return 0.0

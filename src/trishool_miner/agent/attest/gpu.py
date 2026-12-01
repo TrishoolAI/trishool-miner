@@ -126,8 +126,8 @@ async def gpu_health(runner: Runner | None = None) -> list[dict[str, Any]]:
                 "xid_errors": 0,
                 "ecc_errors": _int(parts[4]) or 0,
                 "throttle_reasons": decode_throttle(parts[5]),
-                "temp_c": _float(parts[1]),
-                "power_w": _float(parts[2]),
+                "temp_c": _int(parts[1]),
+                "power_w": _int(parts[2]),
                 "mem_used_mib": _int(parts[3]),
             }
         )

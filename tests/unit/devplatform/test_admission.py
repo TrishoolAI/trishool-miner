@@ -8,16 +8,16 @@ import pytest
 
 from devplatform.admission import (
     ChallengeStore,
+    check_challenge,
     derive_server_id,
     tdx_quote_report_data,
     verify_evidence,
 )
-from trishool_miner.agent.attest import BindingContext, EvidenceCollector
+from trishool_miner.agent.attest import EvidenceCollector
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.protocol import binding
-from trishool_miner.protocol.keys import b64url_encode
-from trishool_miner.protocol.messages import Challenge
+from trishool_miner.protocol.objects import EvidenceObject
 
 
 def tdx_quote(report_data64: bytes, version: int = 4) -> bytes:
@@ -53,26 +53,15 @@ def test_tdx_report_data_offsets(version: int) -> None:
 
 async def _evidence(dstack: Any, challenge: Any = None) -> tuple[Any, Any, BoxKeys, Any]:
     store = ChallengeStore()
-    ch = store.issue("admission", "conn-1") if challenge is None else challenge
     keys = BoxKeys.generate()
+    ch = store.issue("admission", keys.session_pubkey) if challenge is None else challenge
     collector = EvidenceCollector(keys, dstack, expect_gpus=True)
-    body = Challenge.model_validate(ch.body("mk", "hk"))
-    ev = await collector.collect(body, BindingContext("mk", "hk", None, None))
+    ev = EvidenceObject.model_validate(await collector.collect(ch.nonce, ch.expires_at, None))
     return ev, ch, keys, store
 
 
 def _verify(ev: Any, ch: Any, keys: BoxKeys, **kw: Any) -> Any:
-    return verify_evidence(
-        ev,
-        ch,
-        conn_id="conn-1",
-        session_pubkey=keys.session_pubkey,
-        kex_pubkey=keys.kex_pubkey,
-        miner_key_id="mk",
-        hotkey="hk",
-        server_id=derive_server_id("hk", ev),
-        **kw,
-    )
+    return verify_evidence(ev, ch, session_pubkey=keys.session_pubkey, **kw)
 
 
 @pytest.mark.parametrize("version", [4, 5])
@@ -109,7 +98,7 @@ def _nvattest(nonce: str) -> dict[str, Any]:
 
 
 def _expected_nonce(ev: Any, ch: Any, keys: BoxKeys) -> str:
-    rd = binding.report_data(ch.raw, keys.session_pubkey, "mk", "hk", ev.server_id, None)
+    rd = binding.report_data(ch.nonce, keys.session_pubkey, None)
     return binding.gpu_nonce_hex(rd)
 
 
@@ -149,29 +138,52 @@ async def test_challenge_rules() -> None:
     ch.used = True
     assert _verify(ev, ch, keys).reason == "reused"
     ch.used = False
-    ch.conn_id = "other-connection"
-    assert _verify(ev, ch, keys).failed_check == "challenge"
-    ch.conn_id = "conn-1"
+    other = ch.session_pubkey
+    ch.session_pubkey = bytes(32)
+    assert _verify(ev, ch, keys).reason == "wrong_session"
+    ch.session_pubkey = other
     ch.expires_at = 0
     assert _verify(ev, ch, keys).reason == "expired"
     assert _verify(ev, None, keys).reason == "unknown"
     ch.expires_at = 2**62
-    ev.hotkey = "someone-else"
-    assert _verify(ev, ch, keys).failed_check == "binding"
+    assert _verify(ev, ch, keys).ok
+
+
+async def test_challenge_for_a_release_needs_evidence_bound_to_it() -> None:
+    ev, ch, keys, _ = await _evidence(FakeDstack())
+    ch.model_release_id = "mr-1"  # the platform asked for a proof about this release
+    v = _verify(ev, ch, keys)
+    assert (v.failed_check, v.reason) == ("model_release_id", "not_the_requested_release")
+
+
+async def test_report_data_must_come_from_this_nonce_and_session() -> None:
+    ev, ch, keys, store = await _evidence(FakeDstack())
+    other_nonce = store.issue("admission", keys.session_pubkey)
+    assert _verify(ev, other_nonce, keys).failed_check == "report_data"
+    stranger = BoxKeys.generate()  # the same evidence offered on another session
+    ch.session_pubkey = stranger.session_pubkey
+    assert _verify(ev, ch, stranger).failed_check == "report_data"
+
+
+def test_check_challenge_is_the_evidence_free_path() -> None:
+    store = ChallengeStore()
+    ch = store.issue("admission", b"k" * 32)
+    assert check_challenge(ch, b"k" * 32) is None
+    verdict = check_challenge(ch, b"x" * 32)
+    assert verdict is not None and verdict.reason == "wrong_session"
 
 
 async def test_server_id_is_stable_across_sessions() -> None:
     ev1, *_ = await _evidence(FakeDstack())
     ev2, *_ = await _evidence(FakeDstack())
-    assert ev1.session_pubkey != ev2.session_pubkey
+    assert ev1.report_data != ev2.report_data
     assert derive_server_id("hk", ev1) == derive_server_id("hk", ev2)
     assert derive_server_id("hk", ev1) != derive_server_id("other", ev1)
 
 
 def test_challenge_store_ttl_and_uniqueness() -> None:
     store = ChallengeStore(ttl_ms=60_000)
-    a, b = store.issue("admission", "c"), store.issue("admission", "c")
-    assert a.raw != b.raw and len(a.raw) == 32
-    assert store.get(a.challenge_id) is a
-    assert b64url_encode(a.raw)
+    a, b = store.issue("admission", b"k" * 32), store.issue("admission", b"k" * 32)
+    assert a.nonce != b.nonce and len(a.nonce) >= 43
+    assert store.get(a.nonce) is a
     assert asyncio  # keep import used for pytest-asyncio mode

@@ -1,6 +1,6 @@
 """Admission-lite: single-use challenges and the evidence checks the real platform will do.
 
-Checks here: challenge (known, unused, unexpired, purpose, this connection), bindings, report_data
+Checks here: challenge (known, unused, unexpired, purpose, this session), report_data
 recomputation, quote report_data (FakeDstack quote or real TDX v4/v5 layout), GPU nonces, weight
 hashes against the release manifest. For real TDX quotes with a list event_log: RTMR3 replay equals
 the quoted RTMR3, dstack runtime event digests, optional compose-hash allow-list. NOT checked (needs
@@ -18,9 +18,8 @@ from typing import Any
 
 from devplatform import tdx
 from trishool_miner.agent.attest.fake import fake_quote_report_data
-from trishool_miner.protocol import binding
-from trishool_miner.protocol.keys import b64url_decode, b64url_encode
-from trishool_miner.protocol.messages import Evidence
+from trishool_miner.protocol import binding, signing
+from trishool_miner.protocol.objects import EvidenceObject
 
 TDX_TEE_TYPE = 0x81
 TD_REPORT_DATA_OFFSET = 520  # inside the 584-byte TD report body
@@ -34,30 +33,19 @@ def now_ms() -> int:
 
 @dataclass
 class IssuedChallenge:
-    challenge_id: str
-    raw: bytes
+    nonce: str
     expires_at: int
-    purpose: str
-    conn_id: str
-    server_id: str | None = None
+    purpose: str  # 'admission' | 'load_model' | 'recheck' (platform-side bookkeeping only)
+    session_pubkey: bytes
     model_release_id: str | None = None
     used: bool = False
 
-    def body(self, miner_key_id: str, hotkey: str) -> dict[str, Any]:
-        return {
-            "challenge_id": self.challenge_id,
-            "challenge": b64url_encode(self.raw),
-            "expires_at": self.expires_at,
-            "purpose": self.purpose,
-            "server_id": self.server_id,
-            "model_release_id": self.model_release_id,
-            "miner_key_id": miner_key_id,
-            "hotkey": hotkey,
-        }
+    def body(self) -> dict[str, Any]:
+        return {"nonce": self.nonce, "expires_at": self.expires_at}
 
 
 class ChallengeStore:
-    """In-memory stand-in for the Redis store: 32 random bytes, TTL, single use, per connection."""
+    """In-memory stand-in for the Redis store: random nonce, TTL, single use, per session."""
 
     def __init__(self, ttl_ms: int = 60_000) -> None:
         self.ttl_ms = ttl_ms
@@ -66,27 +54,24 @@ class ChallengeStore:
     def issue(
         self,
         purpose: str,
-        conn_id: str,
+        session_pubkey: bytes,
         *,
-        server_id: str | None = None,
         model_release_id: str | None = None,
         ttl_ms: int | None = None,
     ) -> IssuedChallenge:
         self._prune()
         ch = IssuedChallenge(
-            challenge_id=b64url_encode(os.urandom(8)),
-            raw=os.urandom(32),
+            nonce=signing.to_text(os.urandom(32)),
             expires_at=now_ms() + (self.ttl_ms if ttl_ms is None else ttl_ms),
             purpose=purpose,
-            conn_id=conn_id,
-            server_id=server_id,
+            session_pubkey=session_pubkey,
             model_release_id=model_release_id,
         )
-        self._items[ch.challenge_id] = ch
+        self._items[ch.nonce] = ch
         return ch
 
-    def get(self, challenge_id: str) -> IssuedChallenge | None:
-        return self._items.get(challenge_id)
+    def get(self, nonce: str) -> IssuedChallenge | None:
+        return self._items.get(nonce)
 
     def _prune(self) -> None:
         cutoff = now_ms() - 10 * 60_000
@@ -177,7 +162,7 @@ def check_measurements(
     }, None
 
 
-def derive_server_id(hotkey: str, ev: Evidence) -> str:
+def derive_server_id(hotkey: str, ev: EvidenceObject) -> str:
     """Deterministic: survives reboots (new session key) because it uses only hardware identity.
 
     GPU UUIDs from the inventory when present, else identifiers in the GPU evidence entries
@@ -203,7 +188,7 @@ def _gpu_nonces(evidence: dict[str, Any]) -> list[str]:
     return [str(n) for n in found if n is not None]
 
 
-def _gpu_nonce_check(ev: Evidence, nonce_hex: str, require: bool) -> str | None:
+def _gpu_nonce_check(ev: EvidenceObject, nonce_hex: str, require: bool) -> str | None:
     """None when the GPU evidence is bound to the nonce, else "missing" or "mismatch"."""
     expected = nonce_hex.lower()
     missing = False
@@ -218,49 +203,38 @@ def _gpu_nonce_check(ev: Evidence, nonce_hex: str, require: bool) -> str | None:
     return "missing" if require and missing else None
 
 
-def verify_evidence(
-    ev: Evidence,
-    ch: IssuedChallenge | None,
-    *,
-    conn_id: str,
-    session_pubkey: bytes,
-    kex_pubkey: bytes,
-    miner_key_id: str,
-    hotkey: str,
-    server_id: str,
-    allow_fake_quotes: bool = True,
-    require_gpus: bool = True,
-    manifest: dict[str, Any] | None = None,
-    expected_compose_hashes: list[str] | None = None,
-) -> Verdict:
-    """Platform-side checks on one evidence bundle. The caller marks the challenge used."""
+def check_challenge(ch: IssuedChallenge | None, session_pubkey: bytes) -> Verdict | None:
+    """None if the challenge is known, unused, unexpired and was issued to this session."""
     if ch is None:
         return Verdict("challenge", "unknown")
     if ch.used:
         return Verdict("challenge", "reused")
     if now_ms() > ch.expires_at:
         return Verdict("challenge", "expired")
-    if ev.purpose != ch.purpose or ch.conn_id != conn_id:
-        return Verdict("challenge", "wrong_purpose_or_connection")
-    try:
-        if b64url_decode(ev.session_pubkey) != session_pubkey:
-            return Verdict("session_key", "differs_from_hello")
-        if b64url_decode(ev.kex_pubkey) != kex_pubkey:
-            return Verdict("kex_key", "differs_from_hello")
-    except ValueError:
-        return Verdict("session_key", "bad_encoding")
-    if ev.miner_key_id != miner_key_id or ev.hotkey != hotkey:
-        return Verdict("binding", "miner_key_or_hotkey")
-    if ev.server_id not in (None, server_id):
-        return Verdict("server_id", "not_this_box")
-    if ch.server_id is not None and ev.server_id != ch.server_id:
-        return Verdict("server_id", "challenge_server_id")
+    if ch.session_pubkey != session_pubkey:
+        return Verdict("challenge", "wrong_session")
+    return None
+
+
+def verify_evidence(
+    ev: EvidenceObject,
+    ch: IssuedChallenge | None,
+    *,
+    session_pubkey: bytes,
+    allow_fake_quotes: bool = True,
+    require_gpus: bool = True,
+    manifest: dict[str, Any] | None = None,
+    expected_compose_hashes: list[str] | None = None,
+) -> Verdict:
+    """Platform-side checks on one evidence object. The caller marks the challenge used."""
+    refusal = check_challenge(ch, session_pubkey)
+    if refusal is not None:
+        return refusal
+    assert ch is not None
     if ch.model_release_id is not None and ev.model_release_id != ch.model_release_id:
         return Verdict("model_release_id", "not_the_requested_release")
     try:
-        rd = binding.report_data(
-            ch.raw, session_pubkey, miner_key_id, hotkey, ev.server_id, ev.model_release_id
-        )
+        rd = binding.report_data(ch.nonce, session_pubkey, ev.model_release_id)
     except ValueError:
         return Verdict("report_data", "bad_inputs")
     if ev.report_data != rd.hex():
@@ -284,7 +258,7 @@ def verify_evidence(
         )
         if refusal is not None:
             return refusal
-    if manifest is not None and ev.purpose != "admission" and ev.weight_hashes.files:
+    if manifest is not None and ch.purpose != "admission" and ev.weight_hashes.files:
         pins = {f["path"]: f["sha256"] for f in manifest.get("files", [])}
         if any(pins.get(p) != h for p, h in ev.weight_hashes.files.items()):
             return Verdict("weights", "hash_not_pinned", kind)

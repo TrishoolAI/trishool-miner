@@ -5,18 +5,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from trishool_miner.protocol import binding
-from trishool_miner.protocol.canonical import canonicalize
-from trishool_miner.protocol.keys import b64url_encode, public_key_bytes
-from trishool_miner.protocol.receipt import (
-    AttestationRecord,
-    build_receipt,
-    session_key_id,
-    verify_receipt,
-)
+from trishool_miner.protocol.messages import canonical_json
+from trishool_miner.protocol.receipt import AttestationRecord, build_receipt, verify_receipt
+from trishool_miner.protocol.signing import key_id, public_key_bytes, to_text
 
 KEY = Ed25519PrivateKey.generate()
 PUB = public_key_bytes(KEY)
-CHALLENGE = bytes(range(32))
+NONCE = "challenge-nonce-1"
 
 
 def make(**over: Any) -> dict[str, Any]:
@@ -45,10 +40,7 @@ def record(**over: Any) -> AttestationRecord:
     kw: dict[str, Any] = {
         "attestation_id": "att-1",
         "session_pubkey": PUB,
-        "challenge": CHALLENGE,
-        "miner_key_id": "mk",
-        "hotkey": "5H",
-        "server_id": "srv",
+        "nonce": NONCE,
         "model_release_id": "rel-1",
         "verdict": "pass",
         "admitted_at": 900,
@@ -57,19 +49,14 @@ def record(**over: Any) -> AttestationRecord:
     kw.update(over)
     if "report_data" not in kw:
         kw["report_data"] = binding.report_data(
-            kw["challenge"],
-            kw["session_pubkey"],
-            kw["miner_key_id"],
-            kw["hotkey"],
-            kw["server_id"],
-            kw["model_release_id"],
+            kw["nonce"], kw["session_pubkey"], kw["model_release_id"]
         )
     return AttestationRecord(**kw)
 
 
 def resign(r: dict[str, Any]) -> dict[str, Any]:
     r = {k: v for k, v in r.items() if k != "sig"}
-    r["sig"] = b64url_encode(KEY.sign(b"trishool-receipt-v1\n" + canonicalize(r)))
+    r["sig"] = to_text(KEY.sign(b"trishool-receipt-v1\n" + canonical_json(r)))
     return r
 
 
@@ -77,18 +64,8 @@ def test_valid() -> None:
     r = make()
     assert verify_receipt(r, PUB).ok
     assert verify_receipt(r, PUB, lambda _id: record(), lambda _r: True).ok
-    assert r["session_key_id"] == session_key_id(PUB)
+    assert r["session_key_id"] == key_id(PUB)
     assert len(r["receipt_id"]) == 32
-
-
-def test_valid_policy_refused_without_first_token() -> None:
-    r = make(
-        outcome="policy_refused",
-        finish_reason=None,
-        tokens={"input": 3, "cached_input": 0, "output": 0},
-        times={"received_at": 1000, "first_token_at": None, "finished_at": 1010},
-    )
-    assert verify_receipt(r, PUB).ok
 
 
 MUTATIONS: dict[str, Any] = {
@@ -165,16 +142,6 @@ def test_wrong_key() -> None:
     assert verify_receipt(make(), other).failed_step == "signature"
 
 
-def test_policy_refused_with_output_fails_sanity() -> None:
-    r = make(
-        outcome="policy_refused",
-        finish_reason=None,
-        tokens={"input": 3, "cached_input": 0, "output": 1},
-        times={"received_at": 1000, "first_token_at": None, "finished_at": 1010},
-    )
-    assert verify_receipt(r, PUB).failed_step == "sanity"
-
-
 def test_sanity_other_cases() -> None:
     t = {"received_at": 1000, "first_token_at": 900, "finished_at": 1500}
     assert verify_receipt(make(times=t), PUB).failed_step == "sanity"
@@ -197,7 +164,7 @@ def test_attestation_failures() -> None:
     other = public_key_bytes(Ed25519PrivateKey.generate())
     assert check(record(session_pubkey=other)) == "attestation"
     assert check(record(report_data=bytes(32))) == "attestation"
-    assert check(record(hotkey="tampered", report_data=record().report_data)) == "attestation"
+    assert check(record(nonce="tampered", report_data=record().report_data)) == "attestation"
     assert check(record(verdict="fail")) == "attestation"
     assert check(record(admitted_at=1001)) == "attestation"
     assert check(record(admitted_at=1000)) is None
@@ -222,12 +189,7 @@ def test_release_check() -> None:
 
 
 def test_step_order() -> None:
-    bad = make(
-        outcome="policy_refused",
-        finish_reason=None,
-        tokens={"input": 3, "cached_input": 0, "output": 1},
-        times={"received_at": 1000, "first_token_at": None, "finished_at": 1010},
-    )
+    bad = make(times={"received_at": 1000, "first_token_at": 900, "finished_at": 1500})
     res = verify_receipt(bad, PUB, lambda _i: None, lambda _r: False)
     assert res.failed_step == "attestation"
     res = verify_receipt(bad, PUB, lambda _i: record(), lambda _r: False)

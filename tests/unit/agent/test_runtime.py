@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
@@ -9,11 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from trishool_miner.agent.logs import configure_logging
 from trishool_miner.agent.weights import sign_manifest
 from trishool_miner.agent.weights.cli import encrypt_dir
-from trishool_miner.protocol.keys import b64url_encode
+from trishool_miner.protocol import signing
 
 from .conftest import MINER_KEY, Box
 from .line.fakeplat import FakePlatform, PlatConn
@@ -35,14 +37,14 @@ class Release:
         self.plat = plat
         plat.weights_keys[RID] = self.key
 
-    def load_body(self, sign_key: Any = None, release: str = RID) -> dict[str, Any]:
-        ch = self.plat.issue("load_model", model_release_id=release)
+    def load_args(self, conn: PlatConn, sign_key: Any = None, release: str = RID) -> dict[str, Any]:
+        ch = self.plat.issue(conn, "load_model", model_release_id=release)
         sig = sign_manifest(self.manifest, sign_key or self.plat.control_key)
         return {
             "model_release_id": release,
             "manifest": self.manifest,
             "manifest_sig": sig,
-            "challenge": self.plat.body(ch),
+            "nonce": ch.nonce,
         }
 
 
@@ -55,6 +57,15 @@ def statuses(conn: PlatConn) -> list[dict[str, Any]]:
     return conn.of("status")
 
 
+def request_body(request_id: str, content: str = "hi", tier: str = "blue") -> dict[str, Any]:
+    payload = {
+        "model": RID,
+        "messages": [{"role": "user", "content": content}],
+        "trishool": {"tier": tier},
+    }
+    return {"request_id": request_id, "payload": json.dumps(payload)}
+
+
 async def start_box(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> tuple[Box, PlatConn]:
@@ -62,61 +73,54 @@ async def start_box(
     return box, await plat.wait_admitted()
 
 
-async def do_load(plat: FakePlatform, conn: PlatConn, release: Release) -> None:
-    await plat.send(conn, "load_model", release.load_body())
-    await plat.wait_for(
-        lambda: any(s["step"] == "engine_ready" or s["error_code"] for s in statuses(conn))
-    )
+async def order_and_wait(
+    plat: FakePlatform, conn: PlatConn, action: str, args: dict[str, Any]
+) -> dict[str, Any]:
+    """Send an order and wait for its `order_result`."""
+    body = await plat.order(conn, action, args)
+    await plat.wait_for(lambda: plat.result_of(conn, body["order_id"]) is not None)
+    return plat.result_of(conn, body["order_id"])  # type: ignore[return-value]
+
+
+async def do_load(plat: FakePlatform, conn: PlatConn, release: Release) -> dict[str, Any]:
+    return await order_and_wait(plat, conn, "load_model", release.load_args(conn))
 
 
 async def test_load_model_flow(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
 ) -> None:
     box, conn = await start_box(plat, make_box, release)
-    await do_load(plat, conn, release)
+    result = await do_load(plat, conn, release)
+    assert result["ok"] and result["code"] == "ok"
 
-    st = statuses(conn)
+    st = statuses(conn)[1:]  # the first status is the one sent when admitted
     steps = [s["step"] for s in st]
     assert steps[0] == "proof"
     assert "ready" in steps and steps.index("engine_starting") > steps.index("ready")
     assert steps[-1] == "engine_ready" and st[-1]["state"] == "active"
-    assert any(s["detail"] and s["detail"].endswith("bytes") for s in st)
-    assert all(s["error_code"] is None for s in st)
+    assert any("bytes_done" in s["detail"] for s in st)
+    assert all(s["error_code"] == "" for s in st)
     # proof named the model, was accepted, and no refusals happened
-    ev = [e for e in conn.of("evidence") if e["purpose"] == "load_model"]
+    ev = [e["evidence"] for e in conn.of("evidence")[1:]]
     assert len(ev) == 1 and ev[0]["model_release_id"] == RID and plat.refusals == []
     assert ev[0]["weight_hashes"]["files"] == {}  # nothing on disk yet at proof time
     # weights landed on disk, engine started with them
     model_dir, rid, _ = box.engine.started[0]
     assert rid == RID and (model_dir / "a.bin").stat().st_size == CHUNK * 3 + 7
     assert box.runtime.state == "active" and box.server.resumes == 1
-    # heartbeat reflects it
-    await plat.wait_for(lambda: conn.of("heartbeat")[-1]["state"] == "active")
-    assert conn.of("heartbeat")[-1]["engine"] == {"ready": True, "model_release_id": RID}
 
     # requests are served now
-    await plat.send(
-        conn,
-        "request",
-        {
-            "request_id": "r1",
-            "model": RID,
-            "params": {},
-            "messages": [{"role": "user", "content": "hi"}],
-            "tier": "blue",
-        },
-    )
+    await plat.send(conn, "request", request_body("r1"))
     await plat.wait_for(lambda: len(conn.of("done")) == 1)
-    assert conn.of("chunk")[0]["data"] == {"text": "HI"}
+    assert conn.of("chunk")[0]["data"] == 'data: {"text": "HI"}\n\n'
+    assert box.server.handled[0].tier == "blue"
 
     # a later recheck reports the loaded weight hashes and model
-    await plat.send_challenge(conn, "recheck")
-    await plat.wait_for(lambda: len(conn.of("evidence")) == 3)
+    ch, order = await plat.recheck(conn)
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
     last = conn.of("evidence")[-1]
-    assert last["model_release_id"] == RID and set(last["weight_hashes"]["files"]) == {
-        "a.bin",
-        "b.json",
-    }
+    assert last["nonce"] == ch.nonce and last["evidence"]["model_release_id"] == RID
+    assert set(last["evidence"]["weight_hashes"]["files"]) == {"a.bin", "b.json"}
 
 
 async def test_reconnect_resumes_active_without_reload(
@@ -126,10 +130,10 @@ async def test_reconnect_resumes_active_without_reload(
     await do_load(plat, conn, release)
     await plat.drop_connections()
     conn2 = await plat.wait_admitted(2)
-    await plat.wait_for(lambda: conn2.of("heartbeat") != [])
-    assert conn2.of("heartbeat")[0]["state"] == "active"
+    await plat.wait_for(lambda: conn2.of("status") != [])
+    assert conn2.of("status")[0]["state"] == "active"
     assert len(box.engine.started) == 1
-    assert conn2.of("evidence")[0]["model_release_id"] == RID
+    assert conn2.of("evidence")[0]["evidence"] == {}
 
 
 async def test_tampered_weights_fail_and_engine_never_starts(
@@ -139,15 +143,14 @@ async def test_tampered_weights_fail_and_engine_never_starts(
     data[100] ^= 0xFF
     release.server.tamper["a.bin.wenc"] = bytes(data)
     box, conn = await start_box(plat, make_box, release)
-    await do_load(plat, conn, release)
+    result = await do_load(plat, conn, release)
+    assert result["code"] == "weights_hash_mismatch" and not result["ok"]
     last = statuses(conn)[-1]
     assert last["state"] == "failed" and last["error_code"] == "weights_hash_mismatch"
     assert box.engine.started == []
     assert box.runtime.state == "failed"
     # stays stopped: no automatic retry
     n = len(release.server.requests)
-    import asyncio
-
     await asyncio.sleep(0.2)
     assert len(release.server.requests) == n
     assert box.runtime.loaded_release is None
@@ -156,15 +159,14 @@ async def test_tampered_weights_fail_and_engine_never_starts(
 async def test_bad_manifest_signature_rejected(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
     box, conn = await start_box(plat, make_box, release)
-    await plat.send(conn, "load_model", release.load_body(sign_key=Ed25519PrivateKey.generate()))
-    await plat.wait_for(lambda: statuses(conn) != [])
-    st = statuses(conn)[0]
+    args = release.load_args(conn, sign_key=Ed25519PrivateKey.generate())
+    result = await order_and_wait(plat, conn, "load_model", args)
+    assert result["code"] == "refused"
+    st = statuses(conn)[-1]
     assert st["error_code"] == "bad_manifest_sig" and st["state"] == "hardware_verified"
     assert box.runtime.state == "hardware_verified"
-    assert [e["purpose"] for e in conn.of("evidence")] == ["admission"]
+    assert len(conn.of("evidence")) == 1  # the admission proof only
     assert box.engine.started == [] and release.server.requests == []
 
 
@@ -172,7 +174,8 @@ async def test_weights_key_timeout(plat: FakePlatform, make_box: MakeBox, releas
     plat.weights_keys.clear()
     box = make_box(plat, http=release.server.client(), weights_key_timeout_s=0.2)
     conn = await plat.wait_admitted()
-    await do_load(plat, conn, release)
+    result = await do_load(plat, conn, release)
+    assert result["code"] == "unknown_model"
     last = statuses(conn)[-1]
     assert last["state"] == "failed" and last["error_code"] == "weights_key_timeout"
     assert box.engine.started == []
@@ -183,38 +186,35 @@ async def test_engine_failure_reported(
 ) -> None:
     box, conn = await start_box(plat, make_box, release)
     box.engine.fail_start = RuntimeError("boom")
-    await do_load(plat, conn, release)
+    result = await do_load(plat, conn, release)
+    assert result["code"] == "engine_error"
     assert statuses(conn)[-1]["error_code"] == "engine_failed"
     assert box.runtime.state == "failed"
 
 
-async def test_drain_and_restart_engine_dispatch(
+async def test_drain_and_restart_engine_orders(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
     box, conn = await start_box(plat, make_box, release)
     await do_load(plat, conn, release)
 
-    await plat.send(conn, "restart_engine", {"reason": "ops"})
-    await plat.wait_for(lambda: box.engine.restarts == ["ops"])
-    await plat.wait_for(lambda: statuses(conn)[-1]["step"] == "engine_ready")
-    assert box.runtime.state == "active"
+    assert (await order_and_wait(plat, conn, "restart_engine", {"reason": "ops"}))["ok"]
+    assert box.engine.restarts == ["ops"] and box.runtime.state == "active"
+    assert statuses(conn)[-1]["step"] == "engine_ready"
 
-    await plat.send(conn, "drain", {"reason": "maint", "deadline_s": 5000})
-    await plat.wait_for(lambda: box.server.drains == [900.0])
-    assert box.runtime.state == "draining"
-    await plat.wait_for(lambda: conn.of("heartbeat")[-1]["state"] == "draining")
-    await plat.send(
-        conn,
-        "request",
-        {"request_id": "r2", "model": RID, "params": {}, "messages": [], "tier": "blue"},
-    )
-    await plat.wait_for(lambda: conn.of("error") != [])
-    assert conn.of("error")[-1]["code"] == "not_serving"
+    assert (await order_and_wait(plat, conn, "drain", {"reason": "maint", "deadline_s": 5000}))[
+        "ok"
+    ]
+    assert box.server.drains == [900.0]
+    assert box.runtime.state == "draining" and statuses(conn)[-1]["state"] == "draining"
+    await plat.send(conn, "request", request_body("r2"))
+    await plat.wait_for(lambda: conn.of("failed") != [])
+    assert conn.of("failed")[-1] == {"request_id": "r2", "code": "overloaded"}
     assert box.server.handled == []
 
     # a fresh load_model of the same release lifts the drain
-    await plat.send(conn, "load_model", release.load_body())
-    await plat.wait_for(lambda: box.runtime.state == "active")
+    assert (await do_load(plat, conn, release))["ok"]
+    assert box.runtime.state == "active"
     assert box.server.resumes == 2 and len(box.engine.started) == 1
 
 
@@ -222,27 +222,32 @@ async def test_request_when_not_active(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
     box, conn = await start_box(plat, make_box, release)
-    await plat.send(
-        conn,
-        "request",
-        {"request_id": "r9", "model": "m", "params": {}, "messages": [], "tier": "red"},
-    )
-    await plat.wait_for(lambda: conn.of("error") != [])
-    assert conn.of("error")[0] == {"request_id": "r9", "code": "not_serving", "message": ""}
+    await plat.send(conn, "request", request_body("r9", tier="red"))
+    await plat.wait_for(lambda: conn.of("failed") != [])
+    assert conn.of("failed")[0] == {"request_id": "r9", "code": "overloaded"}
     assert box.server.handled == []
+
+
+async def test_cancel_reaches_the_server(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    await plat.send(conn, "cancel", {"request_id": "r1"})
+    await plat.wait_for(lambda: box.server.cancelled == ["r1"])
 
 
 async def test_ssh_messages_reach_gateway_in_order(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
     box, conn = await start_box(plat, make_box, release)
-    await plat.send(conn, "ssh_open", {"session_id": "s", "cert_hint": None})
+    await plat.send(conn, "ssh_open", {"session_id": "s"})
     for i in range(5):
-        await plat.send(conn, "ssh_data", {"session_id": "s", "data": b64url_encode(bytes([i]))})
+        await plat.send(conn, "ssh_data", {"session_id": "s", "data": signing.to_text(bytes([i]))})
     await plat.send(conn, "ssh_close", {"session_id": "s", "reason": "bye"})
     await plat.wait_for(lambda: len(box.gateway.calls) == 7)
     assert [c[0] for c in box.gateway.calls] == ["open", *["data"] * 5, "close"]
     assert [c[1][1] for c in box.gateway.calls[1:6]] == [bytes([i]) for i in range(5)]
+    assert box.gateway.calls[-1][1] == ("s", "bye")
 
 
 async def test_no_content_or_secrets_in_logs(
@@ -262,22 +267,13 @@ async def test_no_content_or_secrets_in_logs(
         caplog.set_level(logging.DEBUG)
         box, conn = await start_box(plat, make_box, release)
         await do_load(plat, conn, release)
-        await plat.send(
-            conn,
-            "request",
-            {
-                "request_id": "r1",
-                "model": RID,
-                "params": {},
-                "messages": [{"role": "user", "content": marker}],
-                "tier": "blue",
-            },
-        )
+        await plat.send(conn, "request", request_body("r1", marker))
         await plat.wait_for(lambda: len(conn.of("done")) == 1)
-        await plat.send(conn, "request", {"request_id": "bad", "messages": marker})  # invalid body
-        await plat.send(conn, "drain", {"reason": marker, "deadline_s": 1})
-        await plat.wait_for(lambda: box.server.drains != [])
-        assert conn.of("chunk")[0]["data"] == {"text": marker.upper()}
+        await plat.send(conn, "request", {"request_id": "bad", "payload": marker})  # not JSON
+        await plat.wait_for(lambda: conn.of("failed") != [])
+        await order_and_wait(plat, conn, "drain", {"reason": marker, "deadline_s": 1})
+        assert box.server.drains != []
+        assert marker.upper() in conn.of("chunk")[0]["data"]
     finally:
         root.handlers[:] = saved
         root.setLevel(saved_level)

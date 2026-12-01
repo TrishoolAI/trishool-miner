@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from trishool_miner.protocol.keys import public_key_b64
+from trishool_miner.protocol.signing import public_key_text
 
 from . import logs, sshtools
 from .config import ConfigError, DevConfig, MinerEntry, load_config, write_key_file
@@ -79,7 +79,7 @@ def _cmd_serve(a: argparse.Namespace) -> int:
 def _cmd_keygen(a: argparse.Namespace) -> int:
     key = Ed25519PrivateKey.generate()
     write_key_file(a.out, key)
-    print(public_key_b64(key))
+    print(public_key_text(key))
     return 0
 
 

@@ -40,10 +40,8 @@ def make_config(plat: FakePlatform, tmp_path: Path, **kw: Any) -> AgentConfig:
         "state_file": tmp_path / "state.json",
         "tee_mode": "fake",
         "allow_insecure": True,
-        "heartbeat_s": 0.05,
         "backoff_base_s": 0.02,
         "backoff_cap_s": 0.1,
-        "backoff_jitter": 0.0,
         "weights_key_timeout_s": 5.0,
         "open_timeout_s": 2.0,
     }

@@ -16,7 +16,6 @@ from trishool_miner.agent.weights import (
     verify_manifest,
     wrap_key,
 )
-from trishool_miner.protocol.messages import WrappedKey
 
 SHA = "a" * 64
 
@@ -86,7 +85,7 @@ def test_keywrap_roundtrip() -> None:
     dk = os.urandom(32)
     w = wrap_key(dk, pub, "rel-1")
     assert unwrap_key(w, ex, pub, "rel-1") == dk
-    assert unwrap_key(WrappedKey(**w), ex, pub, "rel-1") == dk
+    assert set(w) == {"epk", "nonce", "ct"}
 
 
 def test_keywrap_failures() -> None:

@@ -1,6 +1,8 @@
+"""Per-request receipts: built and signed by the box with its session key (it travels in
+`done.receipt`), checked by the platform in five steps. Every field is always present."""
+
 from __future__ import annotations
 
-import hashlib
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -9,13 +11,12 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from . import binding
-from .canonical import canonicalize
-from .keys import b64url_decode, b64url_encode, public_key_bytes
+from . import binding, signing
+from .messages import canonical_json
 
 VERSION = "trishool-receipt-v1"
 SIG_PREFIX = b"trishool-receipt-v1\n"
-OUTCOMES = ("completed", "interrupted", "policy_refused")
+OUTCOMES = ("completed", "interrupted")
 FINISH_REASONS = ("stop", "length", "tool_calls")
 MAX_CLIENT_NONCE_BYTES = 64
 
@@ -42,10 +43,7 @@ _TIME_FIELDS = ("received_at", "first_token_at", "finished_at")
 class AttestationRecord:
     attestation_id: str
     session_pubkey: bytes
-    challenge: bytes
-    miner_key_id: str
-    hotkey: str
-    server_id: str | None
+    nonce: str
     model_release_id: str | None
     report_data: bytes
     verdict: str  # 'pass' when every platform check passed
@@ -59,12 +57,8 @@ class VerifyResult:
     failed_step: str | None = None
 
 
-def session_key_id(pubkey_bytes: bytes) -> str:
-    return "ed25519:" + hashlib.sha256(pubkey_bytes).hexdigest()[:32]
-
-
 def _signing_input(receipt: dict[str, Any]) -> bytes:
-    return SIG_PREFIX + canonicalize({k: v for k, v in receipt.items() if k != "sig"})
+    return SIG_PREFIX + canonical_json({k: v for k, v in receipt.items() if k != "sig"})
 
 
 def build_receipt(
@@ -94,7 +88,7 @@ def build_receipt(
         "server_id": server_id,
         "worker_id": worker_id,
         "attestation_id": attestation_id,
-        "session_key_id": session_key_id(public_key_bytes(private_key)),
+        "session_key_id": signing.key_id(signing.public_key_bytes(private_key)),
         "box_release_id": box_release_id,
         "patch_id": patch_id,
         "model_release_id": model_release_id,
@@ -105,7 +99,7 @@ def build_receipt(
         "finish_reason": finish_reason,
         "toploc_commitment": toploc_commitment,
     }
-    receipt["sig"] = b64url_encode(private_key.sign(_signing_input(receipt)))
+    receipt["sig"] = signing.to_text(private_key.sign(_signing_input(receipt)))
     return receipt
 
 
@@ -141,8 +135,6 @@ def _format_ok(r: dict[str, Any]) -> bool:
         return False
     if outcome == "completed" and finish is None:
         return False
-    if outcome == "policy_refused":
-        return True
     return times["first_token_at"] is not None or outcome == "interrupted"
 
 
@@ -160,14 +152,7 @@ def _attestation_ok(
     if rec.revoked_at is not None and rec.revoked_at < finished_at:
         return False
     try:
-        expected = binding.report_data(
-            rec.challenge,
-            rec.session_pubkey,
-            rec.miner_key_id,
-            rec.hotkey,
-            rec.server_id,
-            rec.model_release_id,
-        )
+        expected = binding.report_data(rec.nonce, rec.session_pubkey, rec.model_release_id)
     except ValueError:
         return False
     return expected == rec.report_data
@@ -180,9 +165,7 @@ def _sanity_ok(r: dict[str, Any]) -> bool:
     if t["received_at"] > t["finished_at"]:
         return False
     ft = t["first_token_at"]
-    if ft is not None and not (t["received_at"] <= ft <= t["finished_at"]):
-        return False
-    return not (r["outcome"] == "policy_refused" and tok["output"] != 0)
+    return ft is None or t["received_at"] <= ft <= t["finished_at"]
 
 
 def verify_receipt(
@@ -195,8 +178,8 @@ def verify_receipt(
     if not isinstance(receipt, dict) or not _safe(_format_ok, receipt):
         return VerifyResult(False, "format")
     try:
-        sig = b64url_decode(receipt["sig"])
-        if session_key_id(session_pubkey) != receipt["session_key_id"]:
+        sig = signing.from_text(receipt["sig"])
+        if signing.key_id(session_pubkey) != receipt["session_key_id"]:
             return VerifyResult(False, "signature")
         Ed25519PublicKey.from_public_bytes(session_pubkey).verify(sig, _signing_input(receipt))
     except (ValueError, InvalidSignature, TypeError):

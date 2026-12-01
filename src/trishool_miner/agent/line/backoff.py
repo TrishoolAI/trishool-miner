@@ -1,4 +1,8 @@
-"""Reconnect delays (1 s doubling to 60 s, jittered) and main/backup URL selection."""
+"""Reconnect delays and main/backup URL selection.
+
+The wait before try n is a random time from `base` up to min(base * 2^(n-1), cap): 1, 2, 4, 8,
+then at most 10 s by default, so many boxes never redial in step.
+"""
 
 from __future__ import annotations
 
@@ -10,8 +14,7 @@ class Backoff:
     def __init__(
         self,
         base: float = 1.0,
-        cap: float = 60.0,
-        jitter: float = 0.2,
+        cap: float = 10.0,
         backup_after: int = 3,
         main_url: str = "",
         backup_url: str | None = None,
@@ -19,7 +22,6 @@ class Backoff:
     ) -> None:
         self.base = base
         self.cap = cap
-        self.jitter = jitter
         self.backup_after = backup_after
         self.main_url = main_url
         self.backup_url = backup_url
@@ -28,29 +30,30 @@ class Backoff:
         self._url_failures = 0  # consecutive on the current URL
         self.on_backup = False
 
-    def _jittered(self, delay: float) -> float:
-        factor = 1.0 + (self._rng() * 2.0 - 1.0) * self.jitter
-        return max(delay * factor, 0.5 * self.base)
+    def _delay(self, ceiling: float) -> float:
+        ceiling = max(ceiling, self.base)
+        return self.base + self._rng() * (ceiling - self.base)
 
     def next_url(self) -> str:
         if self.on_backup and self.backup_url:
             return self.backup_url
         return self.main_url
 
-    def failure(self) -> float:
-        """Record a failed attempt; returns the delay before the next one."""
+    def failure(self, retry_after_s: float = 0.0) -> float:
+        """Record a failed attempt; returns the delay before the next one. A platform
+        `Retry-After` is a floor."""
         self.failures += 1
         self._url_failures += 1
-        delay = min(self.base * 2 ** (self.failures - 1), self.cap)
+        ceiling = min(self.base * 2 ** (self.failures - 1), self.cap)
         if self.backup_url and self._url_failures >= self.backup_after:
             self.on_backup = not self.on_backup
             self._url_failures = 0
-        return self._jittered(delay)
+        return max(self._delay(ceiling), retry_after_s)
 
     def dropped(self) -> float:
-        """An admitted connection ended: counters reset, first redial after ~base."""
+        """An admitted connection ended: counters reset, the first redial comes after `base`."""
         self.reset()
-        return self._jittered(self.base)
+        return self._delay(self.base)
 
     def reset(self) -> None:
         self.failures = 0

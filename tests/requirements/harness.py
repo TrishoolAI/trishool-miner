@@ -177,7 +177,6 @@ class AgentRunner:
             "TRISHOOL_DATA_DIR": str(w.data),
             "TRISHOOL_ENGINE_URL": f"http://127.0.0.1:{w.engine.port}",
             "TRISHOOL_EXPECT_GPUS": "true",
-            "TRISHOOL_HEARTBEAT_S": "1",
             "TRISHOOL_RESTART_AFTER_S": "30",
             "TRISHOOL_REBOOT_AFTER_S": "60",
             "TRISHOOL_BACKOFF_BASE_S": "0.2",
@@ -352,42 +351,40 @@ class ScriptedBox:
         from trishool_miner.agent.attest import EvidenceCollector
         from trishool_miner.agent.attest.fake import FakeDstack
         from trishool_miner.agent.keys import BoxKeys
-        from trishool_miner.protocol.envelope import SeqCounter
 
         self.world = world
         self.keys = BoxKeys.generate()
         self.collector = EvidenceCollector(self.keys, FakeDstack(), expect_gpus=True)
-        self.seq = SeqCounter()
-        self.conn_id = ""
+        self.seq = 0
         self.ws: Any = None
 
     def sign(self, mtype: str, body: dict[str, Any], seq: int | None = None) -> dict[str, Any]:
-        from trishool_miner.protocol.envelope import sign_envelope
+        from trishool_miner.protocol import signing
 
-        return sign_envelope(
-            mtype,
-            self.seq.next() if seq is None else seq,
-            body,
-            self.keys.session_private,
-            conn=self.conn_id,
-        )
+        if seq is None:
+            self.seq += 1
+            seq = self.seq
+        message = {"v": 1, "type": mtype, "seq": seq, "body": body}
+        return signing.sign(self.keys.session_private, message)
 
     async def connect(self) -> dict[str, Any]:
-        """Dial, send hello, return the platform's first message (challenge or refused)."""
+        """Dial, send hello, return the platform's first message (a challenge)."""
         from websockets.asyncio.client import connect
 
-        from trishool_miner.protocol.keys import b64url_encode
+        from trishool_miner.protocol import signing
 
-        self.conn_id = b64url_encode(os.urandom(16))
-        self.seq = type(self.seq)()
+        self.seq = 0
         self.ws = await connect(self.world.plat.ws_url)
         hello = {
             "miner_key": MINER_KEY,
-            "box_release_id": "scripted",
-            "session_pubkey": b64url_encode(self.keys.session_pubkey),
-            "kex_pubkey": b64url_encode(self.keys.kex_pubkey),
-            "agent_version": "scripted",
-            "conn_id": self.conn_id,
+            "release": "scripted",
+            "session_key": signing.to_text(self.keys.session_pubkey),
+            "declared": {
+                "max_in_flight": 8,
+                "kex_key": signing.to_text(self.keys.kex_pubkey),
+                "hardware": [],
+                "agent_version": "scripted",
+            },
         }
         await self.ws.send(json.dumps(self.sign("hello", hello)))
         return await self.recv()
@@ -397,14 +394,22 @@ class ScriptedBox:
         return msg
 
     async def evidence(self, challenge_body: dict[str, Any]) -> dict[str, Any]:
-        from trishool_miner.agent.attest import BindingContext
-        from trishool_miner.protocol.messages import Challenge, dump_body
-
+        """The `evidence` body (nonce and evidence object) answering a challenge."""
         ev = await self.collector.collect(
-            Challenge.model_validate(challenge_body),
-            BindingContext("mk-e2e", "5E2EHotkey", None, None),
+            challenge_body["nonce"], challenge_body["expires_at"], None
         )
-        return dump_body(ev)
+        return {"nonce": challenge_body["nonce"], "evidence": ev}
+
+    async def closed_with(self) -> int:
+        """Wait for the platform to close the line; returns the close code."""
+        from websockets.exceptions import ConnectionClosed
+
+        try:
+            while True:  # frames the platform sent before it closed do not matter
+                await asyncio.wait_for(self.ws.recv(), 10)
+        except ConnectionClosed as exc:
+            assert exc.rcvd is not None
+            return int(exc.rcvd.code)
 
     async def close(self) -> None:
         if self.ws is not None:
@@ -444,6 +449,7 @@ async def make_world(
         model_dir=str(release),
         data_key_file=str(key_file),
         auto_declare_model=True,
+        heartbeat_s=1,
         recheck_window_s=5.0,
         ping_interval_s=2.0,
         request_timeout_s=30.0,

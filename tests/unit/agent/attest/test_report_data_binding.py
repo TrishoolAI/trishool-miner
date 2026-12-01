@@ -4,7 +4,8 @@ import trishool_miner.agent.attest as attest
 
 
 def test_no_public_function_accepts_raw_proof_inputs() -> None:
-    forbidden = {"report_data", "report_data64", "nonce", "nonce32", "gpu_nonce"}
+    # `nonce` is the platform's challenge string; the digests derived from it are never inputs
+    forbidden = {"report_data", "report_data64", "nonce32", "gpu_nonce"}
     for name in attest.__all__:
         obj = getattr(attest, name)
         targets = [obj]

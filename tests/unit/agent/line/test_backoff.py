@@ -3,23 +3,29 @@ from __future__ import annotations
 from trishool_miner.agent.line.backoff import Backoff
 
 
-def test_delay_sequence_capped() -> None:
-    b = Backoff(1, 60, jitter=0.0, rng=lambda: 0.5)
-    assert [b.failure() for _ in range(9)] == [1, 2, 4, 8, 16, 32, 60, 60, 60]
+def test_longest_wait_doubles_then_stops_at_ten_seconds() -> None:
+    b = Backoff(rng=lambda: 1.0)
+
+    assert [b.failure() for _ in range(7)] == [1, 2, 4, 8, 10, 10, 10]
 
 
-def test_jitter_bounds() -> None:
-    lo = Backoff(1, 60, jitter=0.2, rng=lambda: 0.0)
-    hi = Backoff(1, 60, jitter=0.2, rng=lambda: 1.0)
-    for n in range(8):
-        base = min(2**n, 60)
-        assert abs(lo.failure() - base * 0.8) < 1e-9 or base * 0.8 < 0.5
-        assert abs(hi.failure() - base * 1.2) < 1e-9
+def test_shortest_wait_is_always_one_second() -> None:
+    b = Backoff(rng=lambda: 0.0)
+
+    assert [b.failure() for _ in range(6)] == [1, 1, 1, 1, 1, 1]
 
 
-def test_never_below_half_base() -> None:
-    b = Backoff(1, 60, jitter=0.9, rng=lambda: 0.0)
-    assert b.failure() == 0.5
+def test_wait_is_random_between_one_second_and_the_ceiling() -> None:
+    b = Backoff(rng=lambda: 0.5)
+
+    assert [b.failure() for _ in range(5)] == [1, 1.5, 2.5, 4.5, 5.5]
+
+
+def test_retry_after_from_the_platform_is_a_floor() -> None:
+    b = Backoff(rng=lambda: 0.0)
+
+    assert b.failure(retry_after_s=30) == 30
+    assert b.failure(retry_after_s=0) == 1
 
 
 def test_backup_switching() -> None:
@@ -33,7 +39,7 @@ def test_backup_switching() -> None:
 
 
 def test_reset_on_success() -> None:
-    b = Backoff(main_url="m", backup_url="b", jitter=0.0)
+    b = Backoff(main_url="m", backup_url="b", rng=lambda: 1.0)
     for _ in range(4):
         b.failure()
     assert b.next_url() == "b"
@@ -57,7 +63,7 @@ def test_no_backup_url_stays_on_main() -> None:
 
 
 def test_dropped_resets_and_returns_base() -> None:
-    b = Backoff(1, 60, jitter=0.0, main_url="m")
+    b = Backoff(main_url="m", rng=lambda: 1.0)
     for _ in range(5):
         b.failure()
     assert b.dropped() == 1.0
