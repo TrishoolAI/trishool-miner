@@ -258,7 +258,9 @@ A `weights_key` nobody is waiting for is ignored.
 `{model_release_id: str, files: [{path, size, sha256, chunks}], chunk_size: int,
 ciphertext_base_url: str, engine_settings: object}`. `manifest_sig` is the unpadded base64url
 Ed25519 signature, by the control key, over the bytes `trishool-manifest-v1\n` followed by the
-canonical JSON of the manifest (keys sorted, no spaces, UTF-8).
+canonical JSON of the manifest (keys sorted, no spaces, UTF-8). `engine_settings` obeys
+the no-float rule: a fractional value travels as a string (`"gpu_memory_utilization": "0.5"`),
+which the box parses. A JSON float makes the box drop the whole `order`.
 
 ### `weights_key`†
 
@@ -426,6 +428,8 @@ which release it names. The platform must recompute it.
 - The box checks a same-session `{}` evidence against the nonce's expiry and reuse itself.
 - `heartbeat_s` below 1 counts as 1.
 - A receipt `outcome` is `completed` or `interrupted` only.
+- `engine_settings` contains no JSON floats. A fractional setting is a string (`"0.5"`), which
+  the box parses. A float in the manifest makes the box drop the `load_model` order.
 - Platform-side objects the box does not see (for example the platform's per-server records)
   are free to differ; the receipt check above is the contract.
 

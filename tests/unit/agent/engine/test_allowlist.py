@@ -98,6 +98,11 @@ def test_chat_template_symlink_escape_rejected(tmp_path: Path) -> None:
         parse_settings({"chat_template": "evil.jinja"}, d, REL)
 
 
+def test_gpu_memory_utilization_accepts_a_decimal_string(tmp_path: Path) -> None:
+    argv = argv_for(tmp_path, {"gpu_memory_utilization": "0.5"})
+    assert argv[argv.index("--gpu-memory-utilization") + 1] == "0.5"
+
+
 @pytest.mark.parametrize(
     "settings",
     [
@@ -106,6 +111,8 @@ def test_chat_template_symlink_escape_rejected(tmp_path: Path) -> None:
         {"tensor_parallel_size": True},
         {"gpu_memory_utilization": 0.1},
         {"gpu_memory_utilization": 0.99},
+        {"gpu_memory_utilization": "0.1"},
+        {"gpu_memory_utilization": "nope"},
         {"dtype": "float64"},
         {"quantization": "evil"},
         {"enable_prefix_caching": "yes"},

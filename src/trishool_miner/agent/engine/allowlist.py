@@ -133,6 +133,11 @@ def parse_settings(
         put("--max-model-len", _int(settings["max_model_len"], 128, 4_000_000))
     if "gpu_memory_utilization" in settings:
         g = settings["gpu_memory_utilization"]
+        if isinstance(g, str):
+            try:
+                g = float(g)
+            except ValueError:
+                raise _bad() from None
         if isinstance(g, bool) or not isinstance(g, (int, float)) or not 0.5 <= g <= 0.98:
             raise _bad()
         put("--gpu-memory-utilization", float(g))
