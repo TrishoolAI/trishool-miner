@@ -26,8 +26,9 @@ from websockets.exceptions import ConnectionClosed
 
 from trishool_miner.agent.weights import wrap_key
 from trishool_miner.agent.weights.manifest import sign_manifest
-from trishool_miner.protocol import messages, orders, signing
+from trishool_miner.protocol import linecrypt, messages, orders, signing
 from trishool_miner.protocol.errors import ProtocolError
+from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
 from trishool_miner.protocol.objects import Declared, EvidenceObject
 from trishool_miner.protocol.receipt import AttestationRecord, verify_receipt
 
@@ -143,6 +144,10 @@ class BoxConn:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     admitted: bool = False
     rec: ServerRec | None = None
+    encrypted: bool = False
+    line_keys: linecrypt.LineKeys | None = None
+    in_msg: int = 0
+    out_msg: int = 0
 
     @property
     def session_key(self) -> str:
@@ -366,17 +371,32 @@ class Platform:
     # ---- sending ----------------------------------------------------------------------------
 
     def make_env(self, conn: BoxConn, mtype: str, body: dict[str, Any]) -> dict[str, Any]:
-        """Sign with the key the spec names for this type: control, or the line key."""
-        conn.out_seq += 1
-        control = messages.signing_role(mtype, "platform") == "control"
-        return signing.sign(
-            self.control_key if control else conn.line_key,
-            {"v": messages.VERSION, "type": mtype, "seq": conn.out_seq, "body": body},
-        )
+        """Sign with the control key, or the line key on a plaintext line.
 
-    async def send(self, conn: BoxConn, mtype: str, body: dict[str, Any]) -> None:
+        An encrypted line does not use a line-key signature. ``order`` and ``weights_key``
+        stay control-key signed.
+        """
+        conn.out_seq += 1
+        env = {"v": messages.VERSION, "type": mtype, "seq": conn.out_seq, "body": body}
+        if messages.signing_role(mtype, "platform") == "control":
+            return signing.sign(self.control_key, env)
+        if conn.encrypted:
+            return env | {"sig": ""}
+        return signing.sign(conn.line_key, env)
+
+    async def send(
+        self, conn: BoxConn, mtype: str, body: dict[str, Any], *, compress: bool = False
+    ) -> None:
         async with conn.lock:
-            await conn.ws.send(messages.encode(self.make_env(conn, mtype, body)).decode())
+            raw = messages.encode(self.make_env(conn, mtype, body))
+            if conn.encrypted and conn.line_keys is not None:
+                conn.out_msg += 1
+                frame = linecrypt.seal(
+                    conn.line_keys.hub_to_box(), conn.out_msg, raw, compress=compress
+                )
+                await conn.ws.send(frame)
+                return
+            await conn.ws.send(raw.decode())
 
     async def send_envelope(self, conn: BoxConn, env: dict[str, Any]) -> None:
         """Send an already-built (possibly forged) envelope; used by tests."""
@@ -440,7 +460,8 @@ class Platform:
             ch = self.issue_challenge(conn, "admission")
             await self.send(conn, "challenge", ch.body())
             async for raw in ws:
-                await self._on_frame(conn, raw)
+                if not await self._on_frame(conn, raw):
+                    break
         except ConnectionClosed:
             pass
         except Exception as exc:
@@ -489,7 +510,27 @@ class Platform:
             await self.send(conn, "refused", {"code": code})
         await self._close(conn.ws, 4403, code)
 
-    async def _on_frame(self, conn: BoxConn, raw: str | bytes) -> None:
+    def _unwrap(self, conn: BoxConn, raw: str | bytes) -> bytes:
+        if conn.line_keys is None or not isinstance(raw, bytes | bytearray):
+            raise LineCryptoError("bad_header")
+        flags, payload = linecrypt.open_payload(
+            conn.line_keys.box_to_hub(), conn.in_msg + 1, bytes(raw)
+        )
+        if flags & FLAG_COMPRESSED:
+            payload = linecrypt.inflate_raw(payload)
+        conn.in_msg += 1
+        return payload
+
+    async def _on_frame(self, conn: BoxConn, raw: str | bytes) -> bool:
+        """False once the line has been closed."""
+        if conn.encrypted:
+            try:
+                raw = self._unwrap(conn, raw)
+            except LineCryptoError as exc:
+                self.dropped[exc.code] += 1
+                logs.event("frame_dropped", reason=exc.code)
+                await self._close(conn.ws, 4400, exc.code)
+                return False
         try:
             env = messages.parse(raw, sender="box")
             signing.verify(conn.session_key, env.raw)
@@ -500,12 +541,12 @@ class Platform:
             logs.event("frame_dropped", reason=exc.code)
             auth = exc.code in ("bad_signature", "bad_key", "unknown_key", "session_mismatch")
             await self._close(conn.ws, 4401 if auth else 4400, exc.code)
-            return
+            return False
         conn.in_seq = env.seq
         body = env.body
         if env.type == "evidence":
             await self._on_evidence(conn, body)
-            return
+            return True
         rec = conn.rec
         if not conn.admitted or rec is None:
             self.dropped["not_admitted"] += 1
@@ -531,8 +572,12 @@ class Platform:
                 t.box_closed()
         elif env.type == "ssh_recording":
             self._on_recording(body)
+        return True
 
     async def _disconnected(self, conn: BoxConn) -> None:
+        if conn.line_keys is not None:
+            conn.line_keys.forget()
+            conn.line_keys = None
         rec = conn.rec
         if rec is None or rec.conn is not conn:
             return
@@ -734,15 +779,21 @@ class Platform:
                 self.verifier_results[att_id] = verifier
             rec.attestation_id = att_id
         logs.event("admitted", server_id=server_id, attestation_id=rec.attestation_id)
-        await self.send(
-            conn,
-            "admitted",
-            {
-                "server_id": server_id,
-                "line_key": signing.public_key_text(conn.line_key),
-                "heartbeat_s": self.cfg.heartbeat_s,
-            },
-        )
+        body: dict[str, Any] = {
+            "server_id": server_id,
+            "heartbeat_s": self.cfg.heartbeat_s,
+            "nonce": nonce,
+        }
+        if self.cfg.encrypt_line:
+            line_kex, keys = linecrypt.hub_line_keys(conn.kex_pubkey)
+            conn.line_keys = keys
+            body["line_kex"] = signing.to_text(line_kex)
+            body["enc"] = "aes-256-gcm"
+        else:
+            body["line_key"] = signing.public_key_text(conn.line_key)
+            body["enc"] = "none"
+        await self.send(conn, "admitted", body)
+        conn.encrypted = self.cfg.encrypt_line
         self._start_rechecks(rec)
         if (
             self.cfg.auto_declare_model

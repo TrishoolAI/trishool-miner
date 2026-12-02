@@ -55,11 +55,22 @@ MESSAGES: dict[str, MessageSpec] = {
     "done": MessageSpec("box", {"request_id": "str", "receipt": "object"}),
     "failed": MessageSpec("box", {"request_id": "str", "code": "str"}),
     "order_result": MessageSpec("box", {"order_id": "str", "ok": "bool", "code": "str"}),
-    # Platform → box. challenge, admitted, refused and order are signed by the control key;
-    # request and cancel by the line key that `admitted` introduces.
+    # Platform → box. challenge, admitted, refused and order are signed by the control key.
+    # On a plaintext line, request and cancel are signed by the line key `admitted` introduces.
+    # On an encrypted line that signature is not required (see protocol/linecrypt.py).
     "challenge": MessageSpec("platform", {"nonce": "str", "expires_at": "int"}),
     "admitted": MessageSpec(
-        "platform", {"server_id": "str", "line_key": "str", "heartbeat_s": "int"}
+        "platform",
+        {
+            "server_id": "str",
+            "heartbeat_s": "int",
+            "nonce": "str",
+            "line_kex": "str",
+            "enc": "str",
+            "compress_answers": "bool",
+            "line_key": "str",
+        },
+        optional=frozenset({"nonce", "line_kex", "enc", "compress_answers", "line_key"}),
     ),
     "refused": MessageSpec("platform", {"code": "str"}),
     "request": MessageSpec("platform", {"request_id": "str", "payload": "str"}),
@@ -166,6 +177,8 @@ def check_body(message_type: str, body: Any) -> None:
         engine = body["detail"].get("engine")
         if "engine" in body["detail"]:
             _check_engine(engine)
+    if message_type == "admitted":
+        _check_admitted(body)
 
 
 def without_floats(value: Any) -> Any:
@@ -208,6 +221,22 @@ def _check_fingerprints(body: dict[str, Any]) -> None:
         items = body[name]
         if len(items) > MAX_FINGERPRINTS or any(pattern.fullmatch(item) is None for item in items):
             raise ProtocolError("bad_field", name)
+
+
+def _check_admitted(body: dict[str, Any]) -> None:
+    enc = body.get("enc", "aes-256-gcm")
+    if enc not in ("aes-256-gcm", "none"):
+        raise ProtocolError("bad_field", "enc")
+    if "line_kex" not in body:
+        return
+    from trishool_miner.protocol.signing import from_text
+
+    try:
+        raw = from_text(body["line_kex"])
+    except ProtocolError:
+        raise ProtocolError("bad_field", "line_kex") from None
+    if len(raw) != 32:
+        raise ProtocolError("bad_field", "line_kex")
 
 
 def _check_engine(engine: Any) -> None:

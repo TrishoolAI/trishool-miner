@@ -58,6 +58,7 @@ class DevConfig:
     dstack_verifier_url: str | None = None
     expected_compose_hashes: list[str] = field(default_factory=list)  # empty: accept any, record
     # transport
+    encrypt_line: bool = False  # aes-256-gcm after admitted; false keeps signed JSON (`enc: none`)
     ping_interval_s: float | None = 20.0
     request_timeout_s: float = 300.0
     base_dir: str = "."  # relative paths resolve here (config file directory)

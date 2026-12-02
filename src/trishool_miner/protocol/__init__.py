@@ -7,6 +7,7 @@ JSON envelope `{"v", "type", "seq", "body", "sig"}`, signed with Ed25519 over it
 bytes (sorted keys, no spaces, no `sig`, no floats).
 
     messages.py   the fixed message list, parsing and canonical bytes
+    linecrypt.py  AES-256-GCM frames after admitted (the only encrypted-line layout)
     signing.py    Ed25519 keys, sign and verify, unpadded base64url
     orders.py     the box's check of the platform's signed orders (60 s life, once only)
     objects.py    shapes of the objects inside bodies: declared, evidence, order args, manifest
