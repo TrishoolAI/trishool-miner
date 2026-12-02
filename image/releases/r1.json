@@ -1,0 +1,30 @@
+{
+  "status": "draft",
+  "release_id": "r1",
+  "profiles": {
+    "dev-h100x1": {
+      "os_image_hash": "5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec",
+      "compose_hash": "71ad2975eb847aa581ecd5edbd6e41fac27dba05dd5ee5b62439b74fb458cbdb",
+      "images": {
+        "agent": "us-central1-docker.pkg.dev/trishool-subnet/trishool-subnet-dev/trishool-agent@sha256:35e7e7048759efe112eb9dc00a194d3b769c4b553a67bee3f3f5413526ac152e",
+        "engine": "us-central1-docker.pkg.dev/trishool-subnet/trishool-subnet-dev/trishool-engine@sha256:3f21f551d3c6d11f3d210780711880ee79b695356e29b600bf016abaf586753a"
+      },
+      "vm_size": {
+        "machine_type": "a3-highgpu-1g",
+        "vcpus": 26,
+        "memory_mb": 239616,
+        "gpus": [
+          {
+            "type": "nvidia-h100-80gb",
+            "count": 1
+          }
+        ],
+        "disk_gb": 500
+      },
+      "mrtd": "8feb9ece523f9e458b156ffd84268bd88e6bfae2054c107d35a70f235e2fab67273bb4cb4d9e986e38a71ae4a402c4b6",
+      "rtmr0": "7caafa49a6db41c4f2361d9b016641262cfc3e094188aed94de1d4b505029c98f35b90a57621c8942d5f63ba087bfde5",
+      "rtmr1": "09328a31bcc05f3c0f1f40a52f822b3a19fb987f67179f569cecef0500e9444a3387518849b0e231b12173371dfdac1a",
+      "rtmr2": "97c2b630118d3b027eb2ed399df39d10be6d03a502ebeaf14a40459ff0789ffa2e7ef4d657265c01ec0497df19d2fefc"
+    }
+  }
+}
