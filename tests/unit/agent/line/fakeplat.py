@@ -25,8 +25,9 @@ from devplatform.admission import (
     verify_evidence,
 )
 from trishool_miner.agent.weights import wrap_key
-from trishool_miner.protocol import messages, orders, signing
+from trishool_miner.protocol import linecrypt, messages, orders, signing
 from trishool_miner.protocol.errors import ProtocolError
+from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
 from trishool_miner.protocol.objects import EvidenceObject
 
 
@@ -48,6 +49,12 @@ class PlatConn:
     seqs: list[int] = field(default_factory=list)  # `seq` of every frame accepted from the box
     rejected: list[str] = field(default_factory=list)
     admitted: bool = False
+    encrypted: bool = False
+    line_keys: linecrypt.LineKeys | None = None
+    in_msg: int = 0
+    out_msg: int = 0
+    outbound: list[bytes] = field(default_factory=list)
+    wire_flags: list[tuple[str, int]] = field(default_factory=list)
 
     @property
     def session_key(self) -> str:
@@ -69,10 +76,14 @@ class FakePlatform:
         server_id: str = "srv-1",
         heartbeat_s: int = 1,
         challenge_ttl_ms: int = 60_000,
+        encrypted: bool = False,
+        compress_answers: bool | None = None,
     ) -> None:
         self.control_key = control_key or Ed25519PrivateKey.generate()
         self.server_id = server_id
         self.heartbeat_s = heartbeat_s
+        self.encrypted = encrypted
+        self.compress_answers = compress_answers
         self.challenges = ChallengeStore(challenge_ttl_ms)
         self.conns: list[PlatConn] = []
         self.refusals: list[str] = []
@@ -168,14 +179,31 @@ class FakePlatform:
         if seq is None:
             conn.out_seq += 1
             seq = conn.out_seq
+        if key is None and conn.encrypted and messages.signing_role(mtype, "platform") != "control":
+            return {"v": messages.VERSION, "type": mtype, "seq": seq, "body": body, "sig": ""}
         if key is None:
             control = messages.signing_role(mtype, "platform") == "control"
             key = self.control_key if control else conn.line_key
         env = {"v": messages.VERSION, "type": mtype, "seq": seq, "body": body}
         return signing.sign(key, env) if sign else env | {"sig": ""}
 
-    async def send(self, conn: PlatConn, mtype: str, body: dict[str, Any], **kw: Any) -> None:
-        await conn.ws.send(json.dumps(self.make_env(conn, mtype, body, **kw)))
+    async def send(
+        self, conn: PlatConn, mtype: str, body: dict[str, Any], *, compress: bool = False, **kw: Any
+    ) -> None:
+        env = self.make_env(conn, mtype, body, **kw)
+        raw = messages.encode(env)
+        if conn.encrypted and conn.line_keys is not None:
+            conn.out_msg += 1
+            frame = linecrypt.seal(
+                conn.line_keys.hub_to_box(), conn.out_msg, raw, compress=compress
+            )
+            conn.outbound.append(frame)
+            await conn.ws.send(frame)
+            return
+        await conn.ws.send(raw.decode())
+
+    async def send_bytes(self, conn: PlatConn, data: bytes) -> None:
+        await conn.ws.send(data)
 
     async def send_env(self, conn: PlatConn, env: dict[str, Any]) -> None:
         await conn.ws.send(json.dumps(env))
@@ -237,21 +265,34 @@ class FakePlatform:
             await self.send(conn, "challenge", ch.body())
         try:
             async for raw in ws:
+                flags = 0
                 try:
+                    if conn.encrypted:
+                        flags, raw = self._unwrap(conn, raw)
                     env = messages.parse(raw, sender="box")
                     signing.verify(conn.hello["session_key"], env.raw)
                     if env.seq <= conn.in_seq:
                         raise ProtocolError("out_of_order")
+                except LineCryptoError as exc:
+                    conn.rejected.append(exc.code)
+                    await ws.close(4400, exc.code)
+                    return
                 except ProtocolError as exc:
                     conn.rejected.append(exc.code)
                     continue
                 conn.in_seq = env.seq
                 conn.seqs.append(env.seq)
                 conn.received.append((env.type, env.body))
+                if conn.encrypted:
+                    conn.wire_flags.append((env.type, flags))
                 if env.type == "evidence":
                     await self._on_evidence(conn, env.body)
         except ConnectionClosed:
             pass
+        finally:
+            if conn.line_keys is not None:
+                conn.line_keys.forget()
+                conn.line_keys = None
 
     async def _refuse(self, conn: PlatConn, code: str) -> None:
         self.refusals.append(code)
@@ -307,12 +348,32 @@ class FakePlatform:
             return
         self.sessions.add(conn.session_pubkey)
         conn.admitted = True
-        await self.send(
-            conn,
-            "admitted",
-            {
-                "server_id": self.server_id,
-                "line_key": signing.public_key_text(conn.line_key),
-                "heartbeat_s": self.heartbeat_s,
-            },
+        body: dict[str, Any] = {
+            "server_id": self.server_id,
+            "heartbeat_s": self.heartbeat_s,
+            "nonce": nonce,
+        }
+        if self.encrypted:
+            box_pub = signing.from_text(conn.declared["kex_key"])
+            line_kex, keys = linecrypt.hub_line_keys(box_pub)
+            conn.line_keys = keys
+            body["line_kex"] = signing.to_text(line_kex)
+            body["enc"] = "aes-256-gcm"
+            if self.compress_answers is not None:
+                body["compress_answers"] = self.compress_answers
+        else:
+            body["line_key"] = signing.public_key_text(conn.line_key)
+            body["enc"] = "none"
+        await self.send(conn, "admitted", body)
+        conn.encrypted = self.encrypted
+
+    def _unwrap(self, conn: PlatConn, raw: str | bytes) -> tuple[int, bytes]:
+        if conn.line_keys is None or not isinstance(raw, bytes | bytearray):
+            raise LineCryptoError("bad_header")
+        flags, payload = linecrypt.open_payload(
+            conn.line_keys.box_to_hub(), conn.in_msg + 1, bytes(raw)
         )
+        if flags & FLAG_COMPRESSED:
+            payload = linecrypt.inflate_raw(payload)
+        conn.in_msg += 1
+        return flags, payload

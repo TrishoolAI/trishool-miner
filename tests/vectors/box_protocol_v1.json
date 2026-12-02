@@ -266,6 +266,20 @@
       "signed_by": "line",
       "frame": "{\"v\":1,\"type\":\"request\",\"seq\":20,\"body\":{\"request_id\":\"r-no-tier\",\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"hi\\\"}],\\\"temperature\\\":0.2,\\\"user\\\":\\\"bob\\\",\\\"chat_template_kwargs\\\":{\\\"enable_thinking\\\":false},\\\"parallel_tool_calls\\\":true,\\\"reasoning_effort\\\":\\\"low\\\",\\\"logit_bias\\\":{\\\"1\\\":5},\\\"trishool\\\":{\\\"client_nonce\\\":\\\"client-1\\\",\\\"cache_salt\\\":\\\"salt-1\\\",\\\"prefix\\\":[{\\\"fp\\\":\\\"abababababababababababababababab\\\",\\\"msg\\\":0,\\\"end\\\":2}]}}\"},\"sig\":\"u278h8x2tGgxb4vEbnCVdeEPLCxN8B9myb4VA7I33GO1xqiKX32zy5otpUe5px7-PBX891ZEIE0AAJIYaQiDBw\"}",
       "canonical": "{\"body\":{\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"hi\\\"}],\\\"temperature\\\":0.2,\\\"user\\\":\\\"bob\\\",\\\"chat_template_kwargs\\\":{\\\"enable_thinking\\\":false},\\\"parallel_tool_calls\\\":true,\\\"reasoning_effort\\\":\\\"low\\\",\\\"logit_bias\\\":{\\\"1\\\":5},\\\"trishool\\\":{\\\"client_nonce\\\":\\\"client-1\\\",\\\"cache_salt\\\":\\\"salt-1\\\",\\\"prefix\\\":[{\\\"fp\\\":\\\"abababababababababababababababab\\\",\\\"msg\\\":0,\\\"end\\\":2}]}}\",\"request_id\":\"r-no-tier\"},\"seq\":20,\"type\":\"request\",\"v\":1}"
+    },
+    {
+      "name": "admitted_encrypted",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"admitted\",\"seq\":50,\"body\":{\"server_id\":\"01960000-0000-7000-8000-000000000001\",\"heartbeat_s\":15,\"nonce\":\"bm9uY2Utb25l\",\"line_kex\":\"mVBo9wlVairyhzAzrIxfYO5poyeH9_ORGJ9igeJT-HE\",\"enc\":\"aes-256-gcm\",\"compress_answers\":true},\"sig\":\"1VykC1H2epbHDXOhD1DWv65pRTSh-1ghW1UGb4auJqs7eSoz09Uw0tjS8MqHBwfQSifLV7LuaHsDcduMk_fyDA\"}",
+      "canonical": "{\"body\":{\"compress_answers\":true,\"enc\":\"aes-256-gcm\",\"heartbeat_s\":15,\"line_kex\":\"mVBo9wlVairyhzAzrIxfYO5poyeH9_ORGJ9igeJT-HE\",\"nonce\":\"bm9uY2Utb25l\",\"server_id\":\"01960000-0000-7000-8000-000000000001\"},\"seq\":50,\"type\":\"admitted\",\"v\":1}"
+    },
+    {
+      "name": "admitted_plaintext",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"admitted\",\"seq\":51,\"body\":{\"server_id\":\"01960000-0000-7000-8000-000000000001\",\"heartbeat_s\":15,\"nonce\":\"bm9uY2Utb25l\",\"enc\":\"none\",\"line_key\":\"XySl2BIRaojO8eO4b7KzTmD7-oAwOwhTbCDe232qYAc\"},\"sig\":\"3qAedTWcpYor02xc3zV2TI6mHV9q9xEcacJC9xSd2lSuaIjyycdehFpuxii1Os9SePaH1A7fVbHQks9U3WjgDA\"}",
+      "canonical": "{\"body\":{\"enc\":\"none\",\"heartbeat_s\":15,\"line_key\":\"XySl2BIRaojO8eO4b7KzTmD7-oAwOwhTbCDe232qYAc\",\"nonce\":\"bm9uY2Utb25l\",\"server_id\":\"01960000-0000-7000-8000-000000000001\"},\"seq\":51,\"type\":\"admitted\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -414,6 +428,13 @@
       "sender": "box",
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"status\",\"seq\":48,\"body\":{\"state\":\"active\",\"step\":\"\",\"error_code\":\"\",\"detail\":{\"engine\":{\"name\":\"other\",\"version\":\"0.34.0\",\"block_tokens\":16,\"capacity_tokens\":1600,\"cache_events\":true}}},\"sig\":\"AA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "admitted_bad_enc",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"admitted\",\"seq\":52,\"body\":{\"server_id\":\"s\",\"heartbeat_s\":15,\"enc\":\"rot13\"},\"sig\":\"AA\"}",
       "code": "bad_field"
     }
   ],
@@ -688,5 +709,35 @@
         "cache_salt": "salt-1"
       }
     }
+  },
+  "line_crypt": {
+    "about": "MN-17 AES-256-GCM line, the only encrypted-line layout. The hub copies this object and checks the same bytes. Private keys are SHA-256 of the seed texts, used as X25519 scalars. hub_to_box and box_to_hub are the HKDF-SHA256 results (32 bytes). The uncompressed frame is byte-exact. The compressed frame opens to its plaintext.",
+    "box_kex_seed_text": "trishool box protocol v1 test box_kex",
+    "hub_kex_seed_text": "trishool box protocol v1 test hub_kex",
+    "box_kex_public_hex": "53a83162269f3112c9db5b4b96b755968982a144e0642e02f36a340e2c8a1a70",
+    "line_kex_hex": "995068f709556a2af2873033ac8c5f60ee69a32787f7f391189f6281e253f871",
+    "salt_hex": "995068f709556a2af2873033ac8c5f60ee69a32787f7f391189f6281e253f87153a83162269f3112c9db5b4b96b755968982a144e0642e02f36a340e2c8a1a70",
+    "info_hub_to_box": "trishool-line-v1 hub-to-box",
+    "info_box_to_hub": "trishool-line-v1 box-to-hub",
+    "hub_to_box_hex": "abfc67f24e29219dcd3b22d4ad8b32abff3aa2be7e8666250d3d53c37a0945ec",
+    "box_to_hub_hex": "3d3beb036f13b10ce9438b3653ccfc86962a49c1a11fdd486a52a8187ce64522",
+    "frames": [
+      {
+        "name": "hub_to_box_1",
+        "direction": "hub-to-box",
+        "number": 1,
+        "compressed": false,
+        "plaintext": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":3,\"body\":{\"in_flight\":0},\"sig\":\"AA\"}",
+        "frame_hex": "010000000000000000000001e5eebe8815fe538ea5b4527b3d69e7ec420ebe7198fcba984893836ed9e1d752a6434a3d2c8e46394d50bf64c717bd095ed681ee1491483f6f8c686b10266e861c9b2a13d5a8db4b24bd809100da0fe165130c23"
+      },
+      {
+        "name": "box_to_hub_1_chunk",
+        "direction": "box-to-hub",
+        "number": 1,
+        "compressed": true,
+        "plaintext": "{\"v\":1,\"type\":\"chunk\",\"seq\":4,\"body\":{\"request_id\":\"r-1\",\"index\":0,\"data\":\"data: hi\"},\"sig\":\"AA\"}",
+        "frame_hex": "010100000000000000000001cb4b708a8fdb524abd533a9550b194b82781a8f8e56c14722bce1826f52eb4df12679aa08b8255a75986096420305c43ff4179e51131da5f95016fffe2f1bf5a2a8f37f5729b7d3dbb8d7e3688c0a78fee21b1025ed04ae0a65453c8dd6abb7526d40946a98512"
+      }
+    ]
   }
 }

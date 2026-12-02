@@ -91,6 +91,14 @@ def test_good_compose_lints() -> None:
     rel.lint_compose(good_compose())
 
 
+def test_release_refuses_insecure_line() -> None:
+    """A release box cannot accept `enc: none`. The dev flag is what allows that line."""
+    compose = good_compose()
+    compose["services"]["trishool-agent"]["environment"]["TRISHOOL_ALLOW_INSECURE_LINE"] = "true"
+    with pytest.raises(rel.ReleaseError, match="TRISHOOL_ALLOW_INSECURE_LINE"):
+        rel.lint_compose(compose)
+
+
 def _mutations() -> list[tuple[str, Any]]:
     def svc(c: dict[str, Any], n: str = "trishool-agent") -> dict[str, Any]:
         s: dict[str, Any] = c["services"][n]

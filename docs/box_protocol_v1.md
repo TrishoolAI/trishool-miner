@@ -17,6 +17,7 @@ draft, unchanged.
 - The box dials out: `wss://<platform box host>/v1/box/connect`. Boxes never open a port.
 - One WebSocket per box. Each frame is one text message holding one JSON envelope.
 - The box accepts a frame up to 64 MiB, because a customer request is one message. The hub still rejects anything the box sends that is over 1 MiB.
+- † After `admitted` selects `aes-256-gcm`, every later frame on that line is binary. That layout is [Encrypted line](#encrypted-line) and there is no other one. `enc: none` keeps these text frames, and only a box built with the insecure-line flag accepts it.
 
 ## Envelope
 
@@ -45,7 +46,7 @@ draft, unchanged.
 |---|---|---|
 | Session key | the box, made at boot, in memory only | every box message, starting with `hello`, which carries its public key |
 | Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`† |
-| Line key | the platform, one per line | `request`, `cancel`, `ssh_open`†, `ssh_data`†, `ssh_close`†; its public key arrives in `admitted` (signed by the control key) |
+| Line key | the platform, one per line | `request`, `cancel`, `ssh_open`†, `ssh_data`†, `ssh_close`† on a plaintext line (`enc: none`); its public key arrives in `admitted` (signed by the control key). An encrypted line does not use it † |
 
 The box knows the control key's public key from its release. It obeys nothing signed by any
 other key.
@@ -57,7 +58,7 @@ other key.
 | `hello` | box | `miner_key: str`, `release: str`, `session_key: str`, `declared: object` |
 | `challenge` | platform | `nonce: str`, `expires_at: int` (ms since the Unix epoch, UTC) |
 | `evidence` | box | `nonce: str`, `evidence: object` |
-| `admitted` | platform | `server_id: str`, `line_key: str`, `heartbeat_s: int` |
+| `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
 | `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int` |
 | `request` | platform | `request_id: str`, `payload: str` |
@@ -148,6 +149,81 @@ box                                   platform
   or whose nonce it already answered, even though it sends no hardware proof.
 - After `admitted` the box sends one `status` with its state, so the platform need not guess
   what a reconnected box is doing.
+
+## Encrypted line†
+
+`admitted` stays a text frame signed by the control key. It carries:
+
+| Field | Rule |
+|---|---|
+| `server_id`, `heartbeat_s` | unchanged |
+| `nonce` | the challenge nonce on this connection. Any other value closes the line |
+| `enc` | `"aes-256-gcm"` or `"none"`. Absent means `"aes-256-gcm"` |
+| `line_kex` | unpadded base64url of a 32-byte X25519 public key. Required when `enc` is `aes-256-gcm` |
+| `compress_answers` | bool. Absent means true |
+| `line_key` | required only when `enc` is `"none"` |
+
+`enc: none` is accepted only when the box was built with the insecure-line flag. A release
+refuses that flag. When the flag is false and `admitted` says `enc: none`, the box closes the
+line. When the flag is true and `enc` is `none`, the line stays the signed JSON text frames
+above, so a dev platform still works. `line_key` is not used on an encrypted line.
+
+`hello` and the joining `evidence` stay outside encryption, signed with the session key.
+
+### Key agreement
+
+Only for `aes-256-gcm`. `shared = X25519(box kex private, admitted.line_kex)`. If `shared` is
+32 zero bytes, the box closes the line. Both direction keys are HKDF-SHA256, length 32:
+
+- salt = raw `line_kex` (32) ‖ raw box kex public (32)
+- IKM = `shared`
+- info `trishool-line-v1 hub-to-box` and `trishool-line-v1 box-to-hub`
+
+The hub encrypts to the box with the first key. The box encrypts to the hub with the second.
+The keys live in memory only. They are never logged, never written, and never put in `repr`.
+The box forgets them when the line ends. A new admission derives new keys.
+
+Fixed inputs (private key = SHA-256 of the seed text, X25519):
+
+| | |
+|---|---|
+| box seed | `trishool box protocol v1 test box_kex` |
+| hub seed | `trishool box protocol v1 test hub_kex` |
+| hub → box | `abfc67f24e29219dcd3b22d4ad8b32abff3aa2be7e8666250d3d53c37a0945ec` |
+| box → hub | `3d3beb036f13b10ce9438b3653ccfc86962a49c1a11fdd486a52a8187ce64522` |
+
+### Binary frame
+
+Both directions, every message after `admitted` on an encrypted line. The 12-byte header is
+the AES-GCM nonce and is not sent again:
+
+| Bytes | Contents |
+|---|---|
+| 0 | version `1` |
+| 1 | flags. Bit 0 (`0x01`) means raw-deflate compressed. Every other bit is `0` |
+| 2–3 | `0` |
+| 4–11 | uint64 big-endian message number |
+| 12… | AES-GCM ciphertext including the 16-byte tag (`AESGCM.encrypt` output) |
+
+Message numbers start at 1, independently in each direction. The next number is exactly the
+last plus 1. A failed tag, a bad header, a truncated frame, a skipped or replayed number, or a
+message that does not decrypt with the key for that direction closes the line.
+
+The plaintext is the same JSON envelope as a text frame. On an encrypted line the box does
+not require a line-key signature. It still verifies the control-key signature on `order` and
+`weights_key`. The hub still verifies the session-key signature on `evidence` and on the
+receipt inside `done`. The box still signs every envelope it sends with the session key.
+
+### Compression
+
+A hub message whose flag bit 0 is set is raw deflate. The box inflates it with zlib `wbits=-15`,
+in a worker thread so a large inflate does not pause heartbeats, and closes the line if the
+output would grow past 64 MiB.
+
+When `compress_answers` is true the box compresses only `chunk` messages (raw deflate, then
+encrypt). It does not compress `done`, heartbeats, `status`, `evidence`, `cache_report`,
+`failed`, `order_result`, or ssh messages. `done` carries the receipt signature and does not
+share a compression with customer text. When `compress_answers` is false, chunks go uncompressed.
 
 ## Keepalive
 
@@ -516,6 +592,9 @@ which release it names. The platform must recompute it.
   orders, challenges and `load_model` nonces.
 - Platform-side objects the box does not see (for example the platform's per-server records)
   are free to differ; the receipt check above is the contract.
+- After `admitted`, `aes-256-gcm` is the line. The binary frame, the HKDF inputs, and the two
+  direction keys are [Encrypted line](#encrypted-line). The hub copies the `line_crypt` vectors.
+  `enc: none` remains only for a box whose insecure-line flag is on.
 
 ## Test vectors
 
@@ -537,3 +616,6 @@ which release it names. The platform must recompute it.
 - `receipt`: a signed receipt, its canonical bytes and signing input.
 - `manifest`: a manifest, its signature and signing input.
 - `weights_key`: a wrapped key with the box's X25519 test key, to unwrap.
+- `line_crypt`: the HKDF vectors and the binary frames for the encrypted line. The hub copies
+  this object and checks the same bytes. `valid` also gains `admitted_encrypted` and
+  `admitted_plaintext` after the draft prefix, which stays byte-identical.

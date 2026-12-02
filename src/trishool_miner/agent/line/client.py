@@ -24,8 +24,9 @@ from trishool_miner.agent.line.backoff import Backoff
 from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader
 from trishool_miner.agent.line.watchdog import Watchdog
 from trishool_miner.agent.logs import log_event
-from trishool_miner.protocol import messages, signing
+from trishool_miner.protocol import linecrypt, messages, signing
 from trishool_miner.protocol.errors import ProtocolError
+from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
 from trishool_miner.protocol.objects import ARGS, Declared, Hardware, Shape
 from trishool_miner.protocol.orders import OrderGuard
 
@@ -67,14 +68,32 @@ class _RefusedError(Exception):
         self.reason = reason
 
 
+class _LineClosedError(Exception):
+    """The box closed the line after a bad encrypted frame."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class _Connection:
-    """State of one connection: sequence numbers and the key that signs request and cancel."""
+    """State of one connection: sequence numbers, and the line keys while it is encrypted."""
 
     def __init__(self, ws: ClientConnection) -> None:
         self.ws = ws
         self.out_seq = 0
         self.in_seq = 0
         self.line_key: str | None = None
+        self.encrypted = False
+        self.compress_answers = True
+        self.line_keys: linecrypt.LineKeys | None = None
+        self.in_msg = 0
+        self.out_msg = 0
+
+    def forget_keys(self) -> None:
+        if self.line_keys is not None:
+            self.line_keys.forget()
+            self.line_keys = None
 
 
 def _now_ms() -> int:
@@ -140,7 +159,17 @@ class LineClient:
             raw = messages.encode(message)
             messages.parse(raw, sender="box")  # a frame we would not accept is a bug, never sent
             try:
-                await conn.ws.send(raw.decode())
+                if conn.encrypted:
+                    if conn.line_keys is None:
+                        raise LineDownError("not connected")
+                    compress = conn.compress_answers and type == "chunk"
+                    conn.out_msg += 1
+                    frame = linecrypt.seal(
+                        conn.line_keys.box_to_hub(), conn.out_msg, raw, compress=compress
+                    )
+                    await conn.ws.send(frame)
+                else:
+                    await conn.ws.send(raw.decode())
             except ConnectionClosed as exc:
                 raise LineDownError("connection closed") from exc
 
@@ -211,7 +240,11 @@ class LineClient:
         await asyncio.Event().wait()
 
     async def _teardown(self, admitted: bool) -> None:
-        self._conn = None
+        async with self._send_lock:
+            conn = self._conn
+            self._conn = None
+            if conn is not None:
+                conn.forget_keys()
         self.connected = False
         for t in list(self._tasks):
             t.cancel()
@@ -288,13 +321,52 @@ class LineClient:
         if reply_type == "refused":
             log_event(log, "refused", code=reply["code"])
             raise _RefusedError(reply["code"])
-        try:
-            signing.load_public_key(reply["line_key"])
-        except ProtocolError as exc:
-            raise _HandshakeFailedError("bad_line_key") from exc
-        conn.line_key = reply["line_key"]
+        self._accept_admitted(conn, reply, challenge["nonce"])
         self.server_id = reply["server_id"]
         self._heartbeat_s = max(reply["heartbeat_s"], MIN_HEARTBEAT_S)
+
+    def _accept_admitted(self, conn: _Connection, reply: dict[str, Any], nonce: str) -> None:
+        """Lock the line, or keep signed JSON when the dev flag allows `enc: none`."""
+        if reply.get("nonce") != nonce:
+            raise _HandshakeFailedError("nonce")
+        enc = reply.get("enc", "aes-256-gcm")
+        if enc == "none":
+            if not self.config.allow_insecure:
+                raise _HandshakeFailedError("insecure_line")
+            if "line_key" not in reply:
+                raise _HandshakeFailedError("bad_line_key")
+            try:
+                signing.load_public_key(reply["line_key"])
+            except ProtocolError as exc:
+                raise _HandshakeFailedError("bad_line_key") from exc
+            conn.line_key = reply["line_key"]
+            conn.encrypted = False
+            return
+        if enc != "aes-256-gcm":
+            raise _HandshakeFailedError("bad_enc")
+        if "line_kex" not in reply:
+            raise _HandshakeFailedError("bad_kex")
+        try:
+            peer = signing.from_text(reply["line_kex"])
+        except ProtocolError as exc:
+            raise _HandshakeFailedError("bad_kex") from exc
+        if len(peer) != 32:
+            raise _HandshakeFailedError("bad_kex")
+        try:
+            shared = bytearray(self._keys.exchange(peer))
+        except Exception as exc:
+            raise _HandshakeFailedError("bad_kex") from exc
+        try:
+            if len(shared) != 32 or bytes(shared) == b"\x00" * 32:
+                raise _HandshakeFailedError("bad_kex")
+            conn.line_keys = linecrypt.derive_line_keys(bytes(shared), peer, self._keys.kex_pubkey)
+        except LineCryptoError as exc:
+            raise _HandshakeFailedError(exc.code) from exc
+        finally:
+            shared[:] = b"\x00" * len(shared)
+        conn.encrypted = True
+        conn.compress_answers = bool(reply.get("compress_answers", True))
+        conn.line_key = None
 
     async def _answer_challenge(self, challenge: dict[str, Any]) -> dict[str, Any]:
         """The evidence object for the challenge; `{}` on a reconnect with the same session key,
@@ -368,19 +440,50 @@ class LineClient:
     def _verify(self, conn: _Connection, env: messages.Envelope) -> None:
         if messages.signing_role(env.type, "platform") == "control":
             signing.verify(self.config.control_pubkey, env.raw)
-        elif conn.line_key is not None:
+            return
+        if conn.encrypted:
+            return  # no line-key signature on an encrypted line
+        if conn.line_key is not None:
             signing.verify(conn.line_key, env.raw)
-        else:
-            raise ProtocolError("unknown_key")
+            return
+        raise ProtocolError("unknown_key")
+
+    async def _open_encrypted(self, conn: _Connection, raw: str | bytes) -> bytes:
+        if conn.line_keys is None or not isinstance(raw, bytes | bytearray):
+            raise LineCryptoError("bad_header")
+        flags, payload = linecrypt.open_payload(
+            conn.line_keys.hub_to_box(), conn.in_msg + 1, bytes(raw)
+        )
+        if flags & FLAG_COMPRESSED:
+            payload = await asyncio.to_thread(linecrypt.inflate_raw, payload)
+        conn.in_msg += 1
+        return payload
+
+    async def _close_line(self, conn: _Connection, code: str) -> None:
+        log_event(log, "line_closed", level=logging.WARNING, reason=code)
+        with contextlib.suppress(Exception):
+            await conn.ws.close(4400, code)
+
+    async def _incoming(self, conn: _Connection, raw: str | bytes) -> messages.Envelope | None:
+        if not conn.encrypted:
+            return self._accept(conn, raw, DISPATCHED)
+        try:
+            plain = await self._open_encrypted(conn, raw)
+        except LineCryptoError as exc:
+            await self._close_line(conn, exc.code)
+            raise _LineClosedError(exc.code) from None
+        return self._accept(conn, plain, DISPATCHED)
 
     async def _receive_loop(self, conn: _Connection) -> None:
         try:
             async for raw in conn.ws:
-                env = self._accept(conn, raw, DISPATCHED)
+                env = await self._incoming(conn, raw)
                 if env is not None:
                     self._dispatch(env)
         except ConnectionClosed:
             log_event(log, "line_closed")
+        except _LineClosedError:
+            pass
 
     # ---- dispatch ---------------------------------------------------------------------------
 

@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from trishool_miner.agent.serve.covered import locate_cut, rebuild
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.weights import keywrap, manifest
-from trishool_miner.protocol import binding, messages, objects, orders, receipt, signing
+from trishool_miner.protocol import binding, linecrypt, messages, objects, orders, receipt, signing
 from trishool_miner.protocol.errors import ProtocolError
 
 VECTORS = json.loads((Path(__file__).parents[2] / "vectors" / "box_protocol_v1.json").read_text())
@@ -233,6 +233,50 @@ def test_payload_examples_accept_prefix_and_refuse_a_missing_salt() -> None:
     for name in ("missing_cache_salt", "unknown_trishool_key", "with_tier"):
         with pytest.raises(BadRequestError):
             parse_request("r-1", json.dumps(payloads[name]))
+
+
+def test_line_crypt_vectors_match_the_published_keys_and_frames() -> None:
+    """HKDF vectors for the fixed seeds. The hub copies ``line_crypt`` and checks these bytes."""
+    case = VECTORS["line_crypt"]
+    box_seed = hashlib.sha256(case["box_kex_seed_text"].encode()).digest()
+    hub_seed = hashlib.sha256(case["hub_kex_seed_text"].encode()).digest()
+    box = X25519PrivateKey.from_private_bytes(box_seed)
+    hub = X25519PrivateKey.from_private_bytes(hub_seed)
+    box_pub = box.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    line_kex = hub.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    shared = box.exchange(X25519PublicKey.from_public_bytes(line_kex))
+
+    assert box_pub.hex() == case["box_kex_public_hex"]
+    assert line_kex.hex() == case["line_kex_hex"]
+    assert (line_kex + box_pub).hex() == case["salt_hex"]
+    assert case["info_hub_to_box"].encode() == linecrypt.INFO_HUB_TO_BOX
+    assert case["info_box_to_hub"].encode() == linecrypt.INFO_BOX_TO_HUB
+    keys = linecrypt.derive_line_keys(shared, line_kex, box_pub)
+    assert keys.hub_to_box().hex() == case["hub_to_box_hex"]
+    assert keys.box_to_hub().hex() == case["box_to_hub_hex"]
+    assert repr(keys) == "LineKeys()"
+    assert case["hub_to_box_hex"] not in repr(keys)
+    assert case["box_to_hub_hex"] not in repr(keys)
+
+    for frame in case["frames"]:
+        key = keys.hub_to_box() if frame["direction"] == "hub-to-box" else keys.box_to_hub()
+        raw = bytes.fromhex(frame["frame_hex"])
+        flags = linecrypt.FLAG_COMPRESSED if frame["compressed"] else 0
+        assert raw[: linecrypt.HEADER_LEN] == linecrypt.header(flags, frame["number"])
+        opened_flags, payload = linecrypt.open_payload(key, frame["number"], raw)
+        if frame["compressed"]:
+            assert opened_flags & linecrypt.FLAG_COMPRESSED
+            payload = linecrypt.inflate_raw(payload)
+        else:
+            assert opened_flags == 0
+        assert payload == frame["plaintext"].encode()
+        assert linecrypt.seal(key, frame["number"], payload, compress=frame["compressed"]) == raw
+
+    with pytest.raises(linecrypt.LineCryptoError) as refused:
+        linecrypt.derive_line_keys(bytes(32), line_kex, box_pub)
+    assert refused.value.code == "bad_kex"
+    keys.forget()
+    assert keys.hub_to_box() == bytes(32) and keys.box_to_hub() == bytes(32)
 
 
 @pytest.mark.parametrize("name", ["evidence_bound", "evidence_load_model"])
