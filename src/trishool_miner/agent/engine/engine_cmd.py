@@ -46,6 +46,8 @@ VLLM_KEYS = frozenset(
         "served_model_name",
         "tensor_parallel_size",
         "max_model_len",
+        "limit_mm_per_prompt",
+        "max_pixels",
         "gpu_memory_utilization",
         "dtype",
         "quantization",
@@ -128,6 +130,14 @@ def build_argv(
         put("--tensor-parallel-size", _int(settings["tensor_parallel_size"], 1, 8))
     if "max_model_len" in settings:
         put("--max-model-len", _int(settings["max_model_len"], 128, 4_000_000))
+    # The box builds both objects. A release names a count or a pixel cap, never a
+    # processor dict or a second modality, so it cannot widen what was signed.
+    if "limit_mm_per_prompt" in settings:
+        images = _int(settings["limit_mm_per_prompt"], 1, 64)
+        put("--limit-mm-per-prompt", json.dumps({"image": images}, separators=(",", ":")))
+    if "max_pixels" in settings:
+        pixels = _int(settings["max_pixels"], 784, 67_108_864)
+        put("--mm-processor-kwargs", json.dumps({"max_pixels": pixels}, separators=(",", ":")))
     if "gpu_memory_utilization" in settings:
         put("--gpu-memory-utilization", _gpu_memory_utilization(settings["gpu_memory_utilization"]))
     if "dtype" in settings:
