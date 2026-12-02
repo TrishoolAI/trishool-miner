@@ -341,6 +341,23 @@ def pre_launch_script(images: list[dict[str, str]]) -> str:
             "}",
         ]
     lines += [f"preload '{i['image']}' '{i['url']}' '{i['sha256']}'" for i in images]
+    # The quote is extended before this script runs. Printing it here is how a
+    # release boot is recorded: the guest has no login, and the measured file
+    # cannot grow a second channel. Markers keep the serial log parseable.
+    lines += [
+        "echo TRISHOOL_QUOTE_B64_BEGIN",
+        "( dd if=/dev/zero bs=64 count=1 status=none | "
+        "/bin/dstack-util quote | base64 -w 76 ) || true",
+        "echo TRISHOOL_QUOTE_B64_END",
+        "echo TRISHOOL_EVENTLOG_B64_BEGIN",
+        "( /bin/dstack-util eventlog | base64 -w 76 ) || true",
+        "echo TRISHOOL_EVENTLOG_B64_END",
+        "echo TRISHOOL_SHOW_BEGIN",
+        "/bin/dstack-util show || true",
+        "echo TRISHOOL_SHOW_END",
+        "echo TRISHOOL_NPROC $(nproc 2>/dev/null || echo 0)",
+        "echo TRISHOOL_MEMKB $(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)",
+    ]
     return "\n".join(lines) + "\n"
 
 
