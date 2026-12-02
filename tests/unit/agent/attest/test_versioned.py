@@ -130,10 +130,10 @@ def test_split_gpus_bundles() -> None:
     assert gpus[0].evidence == {
         "vendor": "nvidia",
         "format": "f",
-        "evidence_hex": nv.hex(),
         "evidence_json": {"k": 1},
     }
-    assert gpus[1].evidence == {"vendor": "nvidia", "format": "f", "evidence_hex": "ff00"}
+    assert gpus[1].evidence == {"vendor": "nvidia", "format": "f"}
+    assert "evidence_hex" not in gpus[0].evidence and "evidence_hex" not in gpus[1].evidence
 
 
 async def test_client_v1_attest_and_gpu_paths() -> None:

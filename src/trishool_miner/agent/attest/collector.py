@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import contextlib
 import json
 import time
 from collections.abc import Awaitable, Callable
@@ -36,17 +35,19 @@ class DstackLike(Protocol):
 
 
 def _bundle_evidence(bundle: Any) -> dict[str, Any]:
+    """One copy of a GPU proof: vendor, format, and the parsed evidence object.
+
+    The hex form is not sent. A bundle that is not UTF-8 JSON keeps vendor and format only.
+    """
     if not isinstance(bundle, dict):
         return {"value": bundle}
     out: dict[str, Any] = {k: bundle.get(k) for k in ("vendor", "format")}
     try:
         data = versioned.to_bytes(bundle.get("evidence"))
-    except AttestError:
-        out["evidence_hex"] = bundle.get("evidence")
+        parsed = json.loads(data.decode("utf-8"))
+    except (AttestError, ValueError):
         return out
-    out["evidence_hex"] = data.hex()
-    with contextlib.suppress(ValueError):
-        out["evidence_json"] = json.loads(data.decode("utf-8"))
+    out["evidence_json"] = parsed
     return out
 
 
@@ -180,10 +181,8 @@ class EvidenceCollector:
         cpu = _cpu_evidence(await self._dstack.attest(tdx_digest), tdx_digest)
 
         gpus: list[GpuEvidence] = []
-        gpu_raw: dict[str, Any] | None = None
         if self._expect_gpus:
-            gpu_raw = await self._dstack.attest_gpu(binding.gpu_nonce(digest))
-            gpus = _split_gpus(gpu_raw)
+            gpus = _split_gpus(await self._dstack.attest_gpu(binding.gpu_nonce(digest)))
 
         weights = (
             WeightHashes.model_validate(await self._weight_report())
@@ -195,7 +194,6 @@ class EvidenceCollector:
             model_release_id=model_release_id,
             cpu=cpu,
             gpus=gpus,
-            gpu_raw=gpu_raw,
             gpu_inventory=await self.hardware(),
             weight_hashes=weights,
             served_model=await self._served_model() if self._served_model else None,

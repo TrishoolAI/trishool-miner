@@ -29,7 +29,6 @@ class ChatRequest:
     request_id: str
     params: dict[str, Any]
     messages: list[dict[str, Any]]
-    tier: str
     cache_salt: str
     client_nonce: str | None = None
     prefix: tuple[PrefixCut, ...] = ()
@@ -55,6 +54,7 @@ class Engine(Protocol):
     async def restart(self, reason: str) -> None: ...
     async def wait_ready(self, timeout_s: float) -> None: ...  # raises EngineError on timeout/crash
     async def is_ready(self) -> bool: ...
+    def exit_error(self) -> str | None: ...  # engine_crash once the process has exited
     async def served_model(self) -> str | None: ...
 
 

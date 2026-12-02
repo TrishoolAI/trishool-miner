@@ -110,15 +110,15 @@
       "name": "evidence_bound",
       "sender": "box",
       "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"evidence\",\"seq\":2,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"evidence\":{\"report_data\":\"b75968741e93f77ebe5488a9ba4f6090780a55490e454bbba151e971c1e796c4\",\"model_release_id\":null,\"cpu\":{\"quote\":\"00\",\"event_log\":[],\"vm_config\":null,\"tpm\":null,\"raw\":null},\"gpus\":[{\"index\":0,\"evidence\":{\"vendor\":\"nvidia\",\"format\":\"json\",\"nonce\":\"22abd880adecd672c4ea051585366f4a2c3855a21606ea12730c5ee7c734489b\"}}],\"gpu_raw\":null,\"gpu_inventory\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"weight_hashes\":{\"manifest_hash\":null,\"files\":{}},\"served_model\":null,\"break_glass\":false}},\"sig\":\"pzWtZhx45V81IQfsVD4u3YjhonbTRLSmelkgHS-FLqhnjXZSxQ-pRpg7bG1jG-FUb7764LCEMnJYtwSIcoBRCA\"}",
-      "canonical": "{\"body\":{\"evidence\":{\"break_glass\":false,\"cpu\":{\"event_log\":[],\"quote\":\"00\",\"raw\":null,\"tpm\":null,\"vm_config\":null},\"gpu_inventory\":[{\"cc_mode\":\"on\",\"index\":0,\"memory_mib\":143771,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\"}],\"gpu_raw\":null,\"gpus\":[{\"evidence\":{\"format\":\"json\",\"nonce\":\"22abd880adecd672c4ea051585366f4a2c3855a21606ea12730c5ee7c734489b\",\"vendor\":\"nvidia\"},\"index\":0}],\"model_release_id\":null,\"report_data\":\"b75968741e93f77ebe5488a9ba4f6090780a55490e454bbba151e971c1e796c4\",\"served_model\":null,\"weight_hashes\":{\"files\":{},\"manifest_hash\":null}},\"nonce\":\"bm9uY2Utb25l\"},\"seq\":2,\"type\":\"evidence\",\"v\":1}"
+      "frame": "{\"v\":1,\"type\":\"evidence\",\"seq\":2,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"evidence\":{\"report_data\":\"b75968741e93f77ebe5488a9ba4f6090780a55490e454bbba151e971c1e796c4\",\"model_release_id\":null,\"cpu\":{\"quote\":\"00\",\"event_log\":[],\"vm_config\":null,\"tpm\":null,\"raw\":null},\"gpus\":[{\"index\":0,\"evidence\":{\"vendor\":\"nvidia\",\"format\":\"json\",\"nonce\":\"22abd880adecd672c4ea051585366f4a2c3855a21606ea12730c5ee7c734489b\"}}],\"gpu_inventory\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"weight_hashes\":{\"manifest_hash\":null,\"files\":{}},\"served_model\":null,\"break_glass\":false}},\"sig\":\"KsGYuCVNuprrRsJMHsg0vc4M4U_97NvVet_OSlmQun2GFuWc2jZSVbXgjKkKRRFwejGAL2V3wiDEQGaRi8AbBw\"}",
+      "canonical": "{\"body\":{\"evidence\":{\"break_glass\":false,\"cpu\":{\"event_log\":[],\"quote\":\"00\",\"raw\":null,\"tpm\":null,\"vm_config\":null},\"gpu_inventory\":[{\"cc_mode\":\"on\",\"index\":0,\"memory_mib\":143771,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\"}],\"gpus\":[{\"evidence\":{\"format\":\"json\",\"nonce\":\"22abd880adecd672c4ea051585366f4a2c3855a21606ea12730c5ee7c734489b\",\"vendor\":\"nvidia\"},\"index\":0}],\"model_release_id\":null,\"report_data\":\"b75968741e93f77ebe5488a9ba4f6090780a55490e454bbba151e971c1e796c4\",\"served_model\":null,\"weight_hashes\":{\"files\":{},\"manifest_hash\":null}},\"nonce\":\"bm9uY2Utb25l\"},\"seq\":2,\"type\":\"evidence\",\"v\":1}"
     },
     {
       "name": "evidence_load_model",
       "sender": "box",
       "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"evidence\",\"seq\":4,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"evidence\":{\"report_data\":\"d35e4d5dcd0c41bd19a597d32e078173b0d00195f5427487302638707cce04ae\",\"model_release_id\":\"rel-1\",\"cpu\":{\"quote\":\"00\",\"event_log\":[],\"vm_config\":null,\"tpm\":null,\"raw\":null},\"gpus\":[{\"index\":0,\"evidence\":{\"vendor\":\"nvidia\",\"format\":\"json\",\"nonce\":\"ff132a3843f1c0ca0a509473c7ed5b2d5105889677995445334c14fc9fa8db26\"}}],\"gpu_raw\":null,\"gpu_inventory\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"weight_hashes\":{\"manifest_hash\":null,\"files\":{}},\"served_model\":null,\"break_glass\":false}},\"sig\":\"8gwJsbC77Po15-5pWjdV07Tn4dz_rkBXPB_iR2Mh0kF5rDhNxEGUMHh5qgLYGNO_0OeQiCysNkmkgWFgs5bOAw\"}",
-      "canonical": "{\"body\":{\"evidence\":{\"break_glass\":false,\"cpu\":{\"event_log\":[],\"quote\":\"00\",\"raw\":null,\"tpm\":null,\"vm_config\":null},\"gpu_inventory\":[{\"cc_mode\":\"on\",\"index\":0,\"memory_mib\":143771,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\"}],\"gpu_raw\":null,\"gpus\":[{\"evidence\":{\"format\":\"json\",\"nonce\":\"ff132a3843f1c0ca0a509473c7ed5b2d5105889677995445334c14fc9fa8db26\",\"vendor\":\"nvidia\"},\"index\":0}],\"model_release_id\":\"rel-1\",\"report_data\":\"d35e4d5dcd0c41bd19a597d32e078173b0d00195f5427487302638707cce04ae\",\"served_model\":null,\"weight_hashes\":{\"files\":{},\"manifest_hash\":null}},\"nonce\":\"bm9uY2Utb25l\"},\"seq\":4,\"type\":\"evidence\",\"v\":1}"
+      "frame": "{\"v\":1,\"type\":\"evidence\",\"seq\":4,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"evidence\":{\"report_data\":\"d35e4d5dcd0c41bd19a597d32e078173b0d00195f5427487302638707cce04ae\",\"model_release_id\":\"rel-1\",\"cpu\":{\"quote\":\"00\",\"event_log\":[],\"vm_config\":null,\"tpm\":null,\"raw\":null},\"gpus\":[{\"index\":0,\"evidence\":{\"vendor\":\"nvidia\",\"format\":\"json\",\"nonce\":\"ff132a3843f1c0ca0a509473c7ed5b2d5105889677995445334c14fc9fa8db26\"}}],\"gpu_inventory\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"weight_hashes\":{\"manifest_hash\":null,\"files\":{}},\"served_model\":null,\"break_glass\":false}},\"sig\":\"CDEOLgbx7tfTc6QfthYet0KNWcMheFnSpun05LkQrjssQ232104Xp0RShF8V_Sj_LikXpTQF1_8Ywictl8ZSDQ\"}",
+      "canonical": "{\"body\":{\"evidence\":{\"break_glass\":false,\"cpu\":{\"event_log\":[],\"quote\":\"00\",\"raw\":null,\"tpm\":null,\"vm_config\":null},\"gpu_inventory\":[{\"cc_mode\":\"on\",\"index\":0,\"memory_mib\":143771,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\"}],\"gpus\":[{\"evidence\":{\"format\":\"json\",\"nonce\":\"ff132a3843f1c0ca0a509473c7ed5b2d5105889677995445334c14fc9fa8db26\",\"vendor\":\"nvidia\"},\"index\":0}],\"model_release_id\":\"rel-1\",\"report_data\":\"d35e4d5dcd0c41bd19a597d32e078173b0d00195f5427487302638707cce04ae\",\"served_model\":null,\"weight_hashes\":{\"files\":{},\"manifest_hash\":null}},\"nonce\":\"bm9uY2Utb25l\"},\"seq\":4,\"type\":\"evidence\",\"v\":1}"
     },
     {
       "name": "evidence_same_session",
@@ -259,6 +259,13 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"cache_report\",\"seq\":43,\"body\":{\"held\":[\"abababababababababababababababab\"],\"dropped\":[\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\"]},\"sig\":\"bqfS9Qyyu5bdDbabpn3gvai2U56QJqmf_TEzB-PUTOrkMF67SR0UuUwF6qea_AM29qZJZXOx6QjVrYkPQF1_CA\"}",
       "canonical": "{\"body\":{\"dropped\":[\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\"],\"held\":[\"abababababababababababababababab\"]},\"seq\":43,\"type\":\"cache_report\",\"v\":1}"
+    },
+    {
+      "name": "request_no_tier",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"request\",\"seq\":20,\"body\":{\"request_id\":\"r-no-tier\",\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"hi\\\"}],\\\"temperature\\\":0.2,\\\"user\\\":\\\"bob\\\",\\\"chat_template_kwargs\\\":{\\\"enable_thinking\\\":false},\\\"parallel_tool_calls\\\":true,\\\"reasoning_effort\\\":\\\"low\\\",\\\"logit_bias\\\":{\\\"1\\\":5},\\\"trishool\\\":{\\\"client_nonce\\\":\\\"client-1\\\",\\\"cache_salt\\\":\\\"salt-1\\\",\\\"prefix\\\":[{\\\"fp\\\":\\\"abababababababababababababababab\\\",\\\"msg\\\":0,\\\"end\\\":2}]}}\"},\"sig\":\"u278h8x2tGgxb4vEbnCVdeEPLCxN8B9myb4VA7I33GO1xqiKX32zy5otpUe5px7-PBX891ZEIE0AAJIYaQiDBw\"}",
+      "canonical": "{\"body\":{\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"hi\\\"}],\\\"temperature\\\":0.2,\\\"user\\\":\\\"bob\\\",\\\"chat_template_kwargs\\\":{\\\"enable_thinking\\\":false},\\\"parallel_tool_calls\\\":true,\\\"reasoning_effort\\\":\\\"low\\\",\\\"logit_bias\\\":{\\\"1\\\":5},\\\"trishool\\\":{\\\"client_nonce\\\":\\\"client-1\\\",\\\"cache_salt\\\":\\\"salt-1\\\",\\\"prefix\\\":[{\\\"fp\\\":\\\"abababababababababababababababab\\\",\\\"msg\\\":0,\\\"end\\\":2}]}}\",\"request_id\":\"r-no-tier\"},\"seq\":20,\"type\":\"request\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -633,7 +640,6 @@
         }
       ],
       "trishool": {
-        "tier": "blue",
         "client_nonce": null,
         "cache_salt": "salt-1",
         "prefix": [
@@ -653,7 +659,6 @@
         }
       ],
       "trishool": {
-        "tier": "blue",
         "client_nonce": null
       }
     },
@@ -665,10 +670,22 @@
         }
       ],
       "trishool": {
-        "tier": "blue",
         "client_nonce": null,
         "cache_salt": "salt-1",
         "note": 1
+      }
+    },
+    "with_tier": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "trishool": {
+        "tier": "blue",
+        "client_nonce": null,
+        "cache_salt": "salt-1"
       }
     }
   }

@@ -9,6 +9,7 @@ import pytest
 
 from trishool_miner.agent.config import AgentConfig, ConfigError, split_keys
 from trishool_miner.agent.logs import JsonFormatter, log_event, register_secret
+from trishool_miner.agent.ssh.config import SshConfig
 from trishool_miner.protocol.signing import to_text
 
 PUB = to_text(b"\x01" * 32)
@@ -30,6 +31,9 @@ def test_from_env_defaults_and_mask() -> None:
     assert str(cfg.state_file) == "/data/.trishool/line-state.json"
     assert "trmk_supersecret" not in repr(cfg) and "trmk_supersecret" not in str(cfg)
     assert cfg.miner_key == "trmk_supersecret"
+    assert cfg.ssh_principal == "trishool-ops"
+    ssh = SshConfig(ca_public_keys=[])
+    assert ssh.principal == "trishool-ops" and ssh.max_sessions == 2
 
 
 def test_state_file_defaults_under_data_dir_and_env_wins(tmp_path: Any) -> None:

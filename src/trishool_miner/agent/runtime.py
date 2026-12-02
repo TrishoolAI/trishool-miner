@@ -51,6 +51,8 @@ OK = "ok"
 MAX_DRAIN_S = 900.0
 DEFAULT_ENGINE_READY_S = 3600.0
 PROGRESS_MIN_INTERVAL_S = 2.0
+# An exit is noticed on the next poll, so this stays well under the 30 s bound.
+ENGINE_WATCH_S = 5.0
 
 
 def _order_code(weights_code: str) -> str:
@@ -76,6 +78,7 @@ class AgentRuntime:
         http: httpx.AsyncClient | None = None,
         gpu_health_fn: Any = None,
         gpu_runner: Any = None,
+        engine_watch_s: float = ENGINE_WATCH_S,
     ) -> None:
         self.config = config
         self.engine = engine
@@ -88,6 +91,7 @@ class AgentRuntime:
         self._key_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._lifecycle = asyncio.Lock()
         self._stop = asyncio.Event()
+        self._engine_watch_s = engine_watch_s
         self._last_progress = 0.0
         self._last_step: str | None = None
 
@@ -187,7 +191,7 @@ class AgentRuntime:
     def receipt_context(self) -> ReceiptContext | None:
         """Receipt fields for the current admission; None until admitted with a loaded model.
 
-        worker_id is the server_id (one box = one worker) -- to confirm with the platform team.
+        worker_id is the server_id: one box is one worker.
         """
         c = self.client
         manifest_hash = self._weight_report.get("manifest_hash")
@@ -471,6 +475,7 @@ class AgentRuntime:
         tasks = [
             asyncio.create_task(self.client.run()),
             asyncio.create_task(self.watchdog.run(self.config.watchdog_interval_s)),
+            asyncio.create_task(self._watch_engine()),
         ]
         stop = asyncio.create_task(self._stop.wait())
         try:
@@ -481,17 +486,45 @@ class AgentRuntime:
         finally:
             await self.shutdown([*tasks, stop])
 
+    async def _watch_engine(self) -> None:
+        """While the box is active, notice an engine exit and fail within one poll."""
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(self._stop.wait(), self._engine_watch_s)
+            except TimeoutError:
+                pass
+            else:
+                return
+            if self.state != ACTIVE:
+                continue
+            code = self._engine_exit_code()
+            if not code or self.state != ACTIVE:
+                continue
+            self.state = FAILED
+            await self._status(FAILED, error_code=code)
+
+    def _engine_exit_code(self) -> str | None:
+        probe = getattr(self.engine, "exit_error", None)
+        if probe is None:
+            return None
+        try:
+            code = probe()
+        except Exception:
+            return None
+        return code if isinstance(code, str) and code else None
+
     async def shutdown(
         self, tasks: list[asyncio.Task[Any]] | None = None, drain_s: float = 30.0
     ) -> None:
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(self.server.drain(drain_s), drain_s + 5)
-        for t in list(self._lifecycle_tasks):
-            t.cancel()
-        for t in tasks or []:
-            t.cancel()
-        for t in tasks or []:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await t
-        with contextlib.suppress(Exception):
-            await self.on_line_down()
+        pending = list(tasks or [])
+        try:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self.server.drain(drain_s), drain_s + 5)
+            for task in pending:
+                task.cancel()
+            for task in pending:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        finally:
+            with contextlib.suppress(Exception):
+                await self.on_line_down()

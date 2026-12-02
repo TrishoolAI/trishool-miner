@@ -3,7 +3,7 @@
 The envelope only says "object"; these models say what goes inside. Strict (no extra
 fields) and float-free, like everything on the line."""
 
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -46,7 +46,7 @@ class CpuEvidence(Shape):
 
 class GpuEvidence(Shape):
     index: int
-    evidence: dict[str, Any]  # raw per-GPU AttestGpu entry
+    evidence: dict[str, Any]  # one parsed GPU attestation (evidence_json)
 
 
 class WeightHashes(Shape):
@@ -59,7 +59,6 @@ class EvidenceObject(Shape):
     model_release_id: str | None = None  # the release the report_data is bound to
     cpu: CpuEvidence
     gpus: list[GpuEvidence]
-    gpu_raw: dict[str, Any] | None = None
     gpu_inventory: list[Hardware]
     weight_hashes: WeightHashes
     served_model: str | None = None
@@ -137,9 +136,8 @@ class PrefixEntry(Shape):
 
 class Extension(Shape):
     """The `trishool` key of a request payload: set by the platform, removed by the box
-    before the payload reaches the engine."""
+    before the payload reaches the engine. Any other key, including `tier`, is refused."""
 
-    tier: Literal["blue", "red"]
     client_nonce: str | None = None
     cache_salt: str = Field(min_length=1)
     prefix: list[PrefixEntry] | None = Field(default=None, max_length=16)

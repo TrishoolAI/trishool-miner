@@ -2,20 +2,13 @@
 
 server.py    RequestServer: one answer per request, limits, drain, cancel
 bundle.py    ChunkBundler: first event at once, then one chunk per 50 ms
-policy.py    the request payload, tier check, system policy, safe parameters
+policy.py    the request payload and which fields reach the engine
 receipts.py  receipt construction
 sse.py       engine event-stream parser
 """
 
 from .bundle import ChunkBundler
-from .policy import (
-    BadRequestError,
-    engine_stream_options,
-    parse_request,
-    safe_params,
-    tier_allowed,
-    with_system_policy,
-)
+from .policy import BadRequestError, engine_stream_options, parse_request, safe_params
 from .receipts import ReceiptBuilder
 from .server import RequestServer
 from .sse import iter_sse
@@ -29,6 +22,4 @@ __all__ = [
     "iter_sse",
     "parse_request",
     "safe_params",
-    "tier_allowed",
-    "with_system_policy",
 ]

@@ -57,11 +57,11 @@ def statuses(conn: PlatConn) -> list[dict[str, Any]]:
     return conn.of("status")
 
 
-def request_body(request_id: str, content: str = "hi", tier: str = "blue") -> dict[str, Any]:
+def request_body(request_id: str, content: str = "hi") -> dict[str, Any]:
     payload = {
         "model": RID,
         "messages": [{"role": "user", "content": content}],
-        "trishool": {"tier": tier, "cache_salt": "salt-1"},
+        "trishool": {"client_nonce": "n-1", "cache_salt": "salt-1"},
     }
     return {"request_id": request_id, "payload": json.dumps(payload)}
 
@@ -113,7 +113,7 @@ async def test_load_model_flow(
     await plat.send(conn, "request", request_body("r1"))
     await plat.wait_for(lambda: len(conn.of("done")) == 1)
     assert conn.of("chunk")[0]["data"] == 'data: {"text": "HI"}\n\n'
-    assert box.server.handled[0].tier == "blue"
+    assert box.server.handled[0].cache_salt == "salt-1"
 
     # a later recheck reports the loaded weight hashes and model
     ch, order = await plat.recheck(conn)
@@ -222,7 +222,7 @@ async def test_request_when_not_active(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
     box, conn = await start_box(plat, make_box, release)
-    await plat.send(conn, "request", request_body("r9", tier="red"))
+    await plat.send(conn, "request", request_body("r9"))
     await plat.wait_for(lambda: conn.of("failed") != [])
     assert conn.of("failed")[0] == {"request_id": "r9", "code": "overloaded"}
     assert box.server.handled == []
@@ -288,3 +288,30 @@ async def test_no_content_or_secrets_in_logs(
     for line in buf.getvalue().splitlines():
         rec = json.loads(line)
         assert {"ts", "level", "logger", "event"} <= set(rec)
+
+
+async def test_normal_stop_closes_the_gateway(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, _conn = await start_box(plat, make_box, release)
+    box.runtime.request_stop()
+    await asyncio.wait_for(box.task, timeout=5)
+    assert box.task.exception() is None
+    assert ("close_all", ("line_down",)) in box.gateway.calls
+
+
+async def test_engine_exit_while_serving_fails_within_one_poll(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box = make_box(plat, http=release.server.client(), engine_watch_s=0.01)
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    assert box.runtime.state == "active"
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(
+        lambda: any(
+            s["state"] == "failed" and s["error_code"] == "engine_crash" for s in statuses(conn)
+        ),
+        timeout=2,
+    )
+    assert box.runtime.state == "failed"

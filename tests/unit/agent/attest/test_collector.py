@@ -1,6 +1,7 @@
 """EvidenceCollector: the evidence object, its binding to the nonce and session key, the
 checks on the nonce, and the rule that evidence carries no floats."""
 
+import json
 import os
 import time
 from typing import Any
@@ -8,10 +9,17 @@ from typing import Any
 import pytest
 
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
+from trishool_miner.agent.attest.collector import _bundle_evidence
 from trishool_miner.agent.attest.fake import FakeDstack, fake_quote_report_data
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.protocol import binding, signing
-from trishool_miner.protocol.objects import EvidenceObject
+from trishool_miner.protocol import binding, messages, signing
+from trishool_miner.protocol.objects import (
+    CpuEvidence,
+    EvidenceObject,
+    GpuEvidence,
+    Hardware,
+    WeightHashes,
+)
 
 
 def nonce() -> str:
@@ -52,7 +60,8 @@ async def test_binding_and_gpus() -> None:
     assert fake_quote_report_data(obj.cpu.quote) == binding.tdx_report_data(rd)
     assert [g.index for g in obj.gpus] == [0, 1, 2]
     assert all(g.evidence["nonce"] == binding.gpu_nonce(rd).hex() for g in obj.gpus)
-    assert obj.gpu_raw is not None and obj.cpu.raw is not None
+    assert "gpu_raw" not in ev and obj.cpu.raw is not None
+    assert all("evidence_hex" not in g.evidence for g in obj.gpus)
     assert obj.gpu_inventory[0].cc_mode == "on"
     assert not has_float(ev)
 
@@ -107,5 +116,52 @@ async def test_no_gpus_and_optionals() -> None:
 
     col, _, fake = setup(expect_gpus=False, weight_report=wr, served_model=sm)
     ev = EvidenceObject.model_validate(await col.collect(nonce(), expires(), None))
-    assert ev.gpus == [] and ev.gpu_raw is None and fake.gpu_calls == []
+    assert ev.gpus == [] and fake.gpu_calls == []
     assert ev.weight_hashes.manifest_hash == "h" and ev.served_model == "model-x"
+
+
+# No captured NVIDIA nvattest bundle is in this repository. This is the parsed object
+# `_bundle_evidence` stores as evidence_json: vendor, format, and this JSON. It is not an
+# 8-GPU field measurement.
+_PARSED_GPU_PROOF = {"nonce": "ab" * 32, "arch": "HOPPER"}
+
+
+def test_eight_parsed_gpu_proofs_fit_in_one_frame() -> None:
+    proof = _bundle_evidence(
+        {
+            "vendor": "nvidia",
+            "format": "nvidia-nvattest-collect-evidence-json-v1",
+            "evidence": json.dumps(_PARSED_GPU_PROOF).encode().hex(),
+        }
+    )
+    assert proof == {
+        "vendor": "nvidia",
+        "format": "nvidia-nvattest-collect-evidence-json-v1",
+        "evidence_json": _PARSED_GPU_PROOF,
+    }
+    evidence = EvidenceObject(
+        report_data="cd" * 32,
+        cpu=CpuEvidence(quote="00", event_log=[]),
+        gpus=[GpuEvidence(index=i, evidence=dict(proof)) for i in range(8)],
+        gpu_inventory=[
+            Hardware(
+                index=i,
+                name="NVIDIA H200",
+                uuid=f"GPU-{i:08d}-0000-0000-0000-000000000000",
+                memory_mib=143771,
+                cc_mode="on",
+            )
+            for i in range(8)
+        ],
+        weight_hashes=WeightHashes(),
+    )
+    dumped = evidence.model_dump(mode="json")
+    assert "gpu_raw" not in dumped
+    assert all("evidence_hex" not in gpu["evidence"] for gpu in dumped["gpus"])
+    message = {
+        "v": 1,
+        "type": "evidence",
+        "seq": 2,
+        "body": {"nonce": "bm9uY2Utb25l", "evidence": dumped},
+    }
+    assert len(messages.canonical(message)) < messages.MAX_FRAME_BYTES

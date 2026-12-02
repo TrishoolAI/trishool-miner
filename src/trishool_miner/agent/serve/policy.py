@@ -1,4 +1,4 @@
-"""In-box policy: the request payload, tier check, system-policy prepend, safe parameters."""
+"""Request payload: the platform's `trishool` key, and which fields reach the engine."""
 
 from __future__ import annotations
 
@@ -10,48 +10,28 @@ from pydantic import ValidationError
 from trishool_miner.agent.interfaces import ChatRequest, PrefixCut
 from trishool_miner.protocol.objects import Extension
 
-DEFAULT_TIERS = ("blue", "red")
-
-# Caller params forwarded to the engine. Everything else (incl. `user`, `n`>1, `model`,
-# `stream*`, logit_bias, vendor extras such as guided_*/chat_template*) is dropped.
-SAFE_PARAMS = frozenset(
+# Replaced by the box, so a customer value must not pass through.
+_REPLACED = frozenset({"model", "stream", "n", "cache_salt", "stream_options", "messages"})
+# Engine-internal fields. A neighbour such as chat_template_kwargs is forwarded.
+DROPPED_PARAMS = frozenset(
     {
-        "temperature",
-        "top_p",
-        "max_tokens",
-        "max_completion_tokens",
-        "stop",
-        "seed",
-        "tools",
-        "tool_choice",
-        "response_format",
-        "presence_penalty",
-        "frequency_penalty",
-        "logprobs",
-        "top_logprobs",
+        "trishool",
+        "chat_template",
+        "kv_transfer_params",
+        "priority",
+        "request_id",
+        "mm_processor_kwargs",
     }
 )
 
 
-def tier_allowed(settings: dict[str, Any], tier: str) -> bool:
-    allowed = settings.get("allowed_tiers", DEFAULT_TIERS)
-    return isinstance(allowed, (list, tuple)) and tier in allowed
-
-
-def with_system_policy(
-    settings: dict[str, Any], tier: str, messages: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    policy = settings.get("system_policy")
-    text = policy.get(tier) if isinstance(policy, dict) else None
-    if isinstance(text, str) and text:
-        return [{"role": "system", "content": text}, *messages]
-    return list(messages)
-
-
 def safe_params(params: dict[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in params.items() if k in SAFE_PARAMS}
-    out["n"] = 1
-    return out
+    """Customer fields to copy onto the engine request.
+
+    The caller sets `model`, `stream`, `n`, `cache_salt` and `stream_options` itself.
+    """
+    skip = DROPPED_PARAMS | _REPLACED
+    return {key: value for key, value in params.items() if key not in skip}
 
 
 def engine_stream_options(params: dict[str, Any]) -> dict[str, Any]:
@@ -93,7 +73,6 @@ def parse_request(request_id: str, payload: str) -> ChatRequest:
         request_id=request_id,
         params=params,
         messages=messages,
-        tier=extension.tier,
         cache_salt=extension.cache_salt,
         client_nonce=extension.client_nonce,
         prefix=prefix,

@@ -69,16 +69,34 @@ async def test_param_filtering_and_model_lookup(rig: RigFactory) -> None:
             "n": 4,
             "model": "evil",
             "stream": False,
-            "guided_json": {},
+            "chat_template_kwargs": {"enable_thinking": False},
+            "parallel_tool_calls": True,
+            "reasoning_effort": "low",
             "logit_bias": {"1": 5},
+            "chat_template": "evil.jinja",
+            "kv_transfer_params": {"from": "x"},
+            "priority": 3,
+            "request_id": "nope",
+            "mm_processor_kwargs": {"image": 1},
         }
     )
     await r.server.handle(req, Sink())
     body = r.engine.seen[0]
     assert body["model"] == "served-m"  # from /v1/models
     assert body["temperature"] == 0.5 and body["max_tokens"] == 9 and body["n"] == 1
-    for k in ("user", "guided_json", "logit_bias"):
-        assert k not in body
+    assert body["user"] == "bob"
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["parallel_tool_calls"] is True
+    assert body["reasoning_effort"] == "low"
+    assert body["logit_bias"] == {"1": 5}
+    for key in (
+        "chat_template",
+        "kv_transfer_params",
+        "priority",
+        "request_id",
+        "mm_processor_kwargs",
+    ):
+        assert key not in body
     assert body["stream"] is True
     assert body["cache_salt"] == "salt-1"
 
@@ -114,39 +132,18 @@ async def test_platform_salt_reaches_the_engine_and_usage_is_unchanged(rig: RigF
     assert sink.of("done")[0]["receipt"]["tokens"]["cached_input"] == 16
 
 
-async def test_policy_refused_no_engine_call(rig: RigFactory) -> None:
-    r = rig(Engine(parts=GOOD), settings={"allowed_tiers": ["blue"], "served_model_name": "m"})
-    sink = Sink()
-    await r.server.handle(make_req(tier="red"), sink)
-    assert sink.msgs == [("failed", {"request_id": "r1", "code": "policy_refused"})]
-    assert r.engine.seen == [] and r.engine.models_calls == 0
+async def test_policy_marker_is_forwarded_and_the_code_name_stays(rig: RigFactory) -> None:
+    from trishool_miner.agent.serve.server import FAILED_CODES
 
-
-async def test_policy_marker_fails_request_and_never_leaves_the_box(
-    rig: RigFactory, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.DEBUG)
     marker = "[[TRISHOOL_POLICY_REFUSED]]"
-    parts = sse(ROLE, delta("[[TRISHOOL_"), delta("POLICY_REFUSED]]"), finish("stop"), usage())
-    r = rig(
-        Engine(parts=parts),
-        settings={"served_model_name": "m", "system_policy": {"blue": "SECRET-POLICY-TEXT"}},
-    )
-    sink = Sink()
-    await r.server.handle(make_req(), sink)
-    assert sink.msgs == [("failed", {"request_id": "r1", "code": "policy_refused"})]
-    assert marker not in json.dumps(sink.msgs)
-    assert marker not in caplog.text and "SECRET-POLICY-TEXT" not in caplog.text
-    assert r.server.in_flight == 0
-
-
-async def test_policy_marker_after_release_still_fails_without_receipt(rig: RigFactory) -> None:
-    parts = sse(ROLE, delta("x" * 40), delta("[[TRISHOOL_POLICY"), delta("_REFUSED]]"), usage())
+    parts = sse(ROLE, delta(marker), finish("stop"), usage())
     r = rig(Engine(parts=parts), settings={"served_model_name": "m"})
     sink = Sink()
     await r.server.handle(make_req(), sink)
-    assert sink.types[-1] == "failed" and sink.of("done") == []
-    assert sink.msgs[-1][1]["code"] == "policy_refused"
+    assert sink.types[-1] == "done"
+    assert marker in json.dumps(sink.msgs)
+    assert FAILED_CODES["policy_refused"] == "policy_refused"
+    assert r.server.in_flight == 0
 
 
 async def test_held_events_are_flushed_in_order(rig: RigFactory) -> None:
@@ -158,18 +155,11 @@ async def test_held_events_are_flushed_in_order(rig: RigFactory) -> None:
     assert sink.types[-1] == "done"
 
 
-async def test_system_policy_prepended(rig: RigFactory) -> None:
-    r = rig(
-        Engine(parts=GOOD),
-        settings={"served_model_name": "m", "system_policy": {"blue": "POLICY-BLUE"}},
-    )
+async def test_messages_are_forwarded_unchanged(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD), settings={"served_model_name": "m"})
     msgs = [{"role": "system", "content": "caller sys"}, {"role": "user", "content": "q"}]
     await r.server.handle(make_req(messages=msgs), Sink())
-    sent = r.engine.seen[0]["messages"]
-    assert sent[0] == {"role": "system", "content": "POLICY-BLUE"}
-    assert sent[1:] == msgs
-    await r.server.handle(make_req("r2", tier="red", messages=msgs), Sink())
-    assert r.engine.seen[1]["messages"] == msgs  # no policy for red
+    assert r.engine.seen[0]["messages"] == msgs
 
 
 async def test_stream_broken_mid_answer_is_interrupted(rig: RigFactory) -> None:

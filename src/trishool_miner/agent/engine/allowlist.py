@@ -15,8 +15,7 @@ from .errors import EngineError
 
 NOT_ALLOWED = "engine_setting_not_allowed"
 
-TIERS = ("blue", "red")
-AGENT_KEYS = frozenset({"ready_timeout_s", "allowed_tiers", "system_policy", "cache_events"})
+AGENT_KEYS = frozenset({"ready_timeout_s", "cache_events"})
 ALLOWED_KEYS = engine_cmd.VLLM_KEYS | AGENT_KEYS
 
 
@@ -35,8 +34,6 @@ class EngineSettings:
     engine_settings: dict[str, Any] = field(default_factory=dict)  # checked; goes to the engine
     served_model_name: str = ""
     ready_timeout_s: int | None = None
-    allowed_tiers: list[str] = field(default_factory=lambda: list(TIERS))
-    system_policy: dict[str, str] = field(default_factory=dict)
     cache_events: bool = False
 
 
@@ -61,35 +58,16 @@ def parse_settings(
     if "ready_timeout_s" in settings:
         ready = _int(settings["ready_timeout_s"], 1, 24 * 3600)
 
-    tiers = list(TIERS)
-    if "allowed_tiers" in settings:
-        t = settings["allowed_tiers"]
-        if not isinstance(t, list) or any(x not in TIERS for x in t):
-            raise _bad()
-        tiers = list(dict.fromkeys(t))
-
     cache_events = False
     if "cache_events" in settings:
         if not isinstance(settings["cache_events"], bool):
             raise _bad()
         cache_events = settings["cache_events"]
 
-    policy: dict[str, str] = {}
-    if "system_policy" in settings:
-        p = settings["system_policy"]
-        if not isinstance(p, dict):
-            raise _bad()
-        for tier, text in p.items():
-            if tier not in TIERS or not isinstance(text, str) or len(text) > 32_768:
-                raise _bad()
-        policy = dict(p)
-
     return EngineSettings(
         engine_settings,
         engine_settings["served_model_name"],
         ready,
-        tiers,
-        policy,
         cache_events,
     )
 

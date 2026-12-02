@@ -197,9 +197,6 @@ def _gpu_nonce_check(ev: EvidenceObject, nonce_hex: str, require: bool) -> str |
         if any(n.lower() != expected for n in nonces):
             return "mismatch"
         missing = missing or not nonces
-    raw_nonce = (ev.gpu_raw or {}).get("nonce")
-    if raw_nonce is not None and str(raw_nonce).lower() != expected:
-        return "mismatch"
     return "missing" if require and missing else None
 
 
