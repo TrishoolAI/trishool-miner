@@ -230,7 +230,7 @@ def test_payload_examples_accept_prefix_and_refuse_a_missing_salt() -> None:
 
     assert request.cache_salt == "salt-1"
     assert request.prefix[0].fp == payloads["with_prefix"]["trishool"]["prefix"][0]["fp"]
-    for name in ("missing_cache_salt", "unknown_trishool_key"):
+    for name in ("missing_cache_salt", "unknown_trishool_key", "with_tier"):
         with pytest.raises(BadRequestError):
             parse_request("r-1", json.dumps(payloads[name]))
 

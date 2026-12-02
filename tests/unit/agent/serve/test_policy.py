@@ -6,7 +6,12 @@ from typing import Any
 import pytest
 
 from trishool_miner.agent.interfaces import PrefixCut
-from trishool_miner.agent.serve.policy import BadRequestError, engine_stream_options, parse_request
+from trishool_miner.agent.serve.policy import (
+    BadRequestError,
+    engine_stream_options,
+    parse_request,
+    safe_params,
+)
 
 
 def payload(**overrides: Any) -> str:
@@ -15,7 +20,7 @@ def payload(**overrides: Any) -> str:
         "messages": [{"role": "user", "content": "hi"}],
         "temperature": 0.7,
         "stream": False,
-        "trishool": {"tier": "red", "client_nonce": "n-1", "cache_salt": "salt-1"},
+        "trishool": {"client_nonce": "n-1", "cache_salt": "salt-1"},
     }
     return json.dumps(body | overrides)
 
@@ -24,7 +29,7 @@ def test_reads_the_customer_body_and_the_platform_extension() -> None:
     request = parse_request("r-1", payload())
 
     assert request.request_id == "r-1"
-    assert request.tier == "red" and request.client_nonce == "n-1"
+    assert request.client_nonce == "n-1"
     assert request.cache_salt == "salt-1"
     assert request.messages == [{"role": "user", "content": "hi"}]
     assert request.params == {"model": "m", "temperature": 0.7, "stream": False}
@@ -35,7 +40,7 @@ def test_the_extension_never_stays_in_the_params() -> None:
 
 
 def test_client_nonce_is_optional() -> None:
-    request = parse_request("r-1", payload(trishool={"tier": "blue", "cache_salt": "salt-1"}))
+    request = parse_request("r-1", payload(trishool={"cache_salt": "salt-1"}))
 
     assert request.client_nonce is None
 
@@ -70,20 +75,19 @@ def test_an_explicit_include_usage_is_kept() -> None:
         "not json",
         "[]",
         json.dumps({"messages": []}),
+        payload(trishool={"tier": "blue", "cache_salt": "salt-1"}),
         payload(trishool={"tier": "gold", "cache_salt": "salt-1"}),
-        payload(trishool={"tier": "blue", "extra": 1, "cache_salt": "salt-1"}),
-        payload(trishool={"tier": "blue"}),
-        payload(trishool={"tier": "blue", "cache_salt": ""}),
+        payload(trishool={"extra": 1, "cache_salt": "salt-1"}),
+        payload(trishool={}),
+        payload(trishool={"cache_salt": ""}),
         payload(
             trishool={
-                "tier": "blue",
                 "cache_salt": "salt-1",
                 "prefix": [{"fp": "ZZ", "msg": 0, "end": 1}],
             }
         ),
         payload(
             trishool={
-                "tier": "blue",
                 "cache_salt": "salt-1",
                 "prefix": [{"fp": "ab" * 16, "msg": 0, "end": 1}] * 17,
             }
@@ -93,7 +97,7 @@ def test_an_explicit_include_usage_is_kept() -> None:
         payload(messages=["hi"]),
     ],
 )
-def test_refuses_a_payload_that_is_not_a_chat_request_with_a_tier(bad: str) -> None:
+def test_refuses_a_payload_that_is_not_a_chat_request(bad: str) -> None:
     with pytest.raises(BadRequestError):
         parse_request("r-1", bad)
 
@@ -104,7 +108,6 @@ def test_prefix_is_kept_for_the_cache_map() -> None:
         "r-1",
         payload(
             trishool={
-                "tier": "blue",
                 "cache_salt": "salt-1",
                 "prefix": [{"fp": fp, "msg": 0, "end": 2}],
             }
@@ -113,3 +116,41 @@ def test_prefix_is_kept_for_the_cache_map() -> None:
 
     assert request.prefix == (PrefixCut(fp, 0, 2),)
     assert "prefix" not in request.params
+
+
+def test_customer_fields_are_forwarded_and_engine_internals_are_not() -> None:
+    request = parse_request(
+        "r-1",
+        payload(
+            user="bob",
+            chat_template_kwargs={"enable_thinking": False},
+            parallel_tool_calls=True,
+            reasoning_effort="low",
+            logit_bias={"1": 5},
+            chat_template="hidden.jinja",
+            kv_transfer_params={"from": "x"},
+            priority=3,
+            request_id="nope",
+            mm_processor_kwargs={"image": 1},
+            n=4,
+            model="evil",
+        ),
+    )
+
+    forwarded = safe_params(request.params)
+    assert forwarded["user"] == "bob"
+    assert forwarded["chat_template_kwargs"] == {"enable_thinking": False}
+    assert forwarded["parallel_tool_calls"] is True
+    assert forwarded["reasoning_effort"] == "low"
+    assert forwarded["logit_bias"] == {"1": 5}
+    for key in (
+        "chat_template",
+        "kv_transfer_params",
+        "priority",
+        "request_id",
+        "mm_processor_kwargs",
+        "n",
+        "model",
+        "cache_salt",
+    ):
+        assert key not in forwarded

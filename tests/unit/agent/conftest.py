@@ -66,10 +66,14 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
     def factory(plat: FakePlatform, **kw: Any) -> Box:
         http = kw.pop("http", None)
         gpu_health_fn = kw.pop("gpu_health_fn", None)
+        engine_watch_s = kw.pop("engine_watch_s", None)
         cfg = make_config(plat, tmp_path, **kw)
         engine, server, gw = StubEngine(), StubServer(), StubGateway()
         exits: list[int] = []
         wd = Watchdog(cfg.state_file, cfg.restart_after_s, cfg.reboot_after_s, exit_fn=exits.append)
+        extra: dict[str, Any] = {}
+        if engine_watch_s is not None:
+            extra["engine_watch_s"] = engine_watch_s
         rt = AgentRuntime(
             cfg,
             engine,
@@ -78,6 +82,7 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
             watchdog=wd,
             http=http,
             gpu_health_fn=gpu_health_fn,
+            **extra,
         )
         task = asyncio.create_task(rt.run())
         box = Box(rt, engine, server, gw, task, exits)
@@ -86,6 +91,7 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
 
     yield factory
     for b in boxes:
-        b.task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
+        if not b.task.done():
+            b.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
             await b.task

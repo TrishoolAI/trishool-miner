@@ -19,7 +19,7 @@ def _req(
     params: dict = {"temperature": 0}
     if tools is not None:
         params["tools"] = tools
-    return ChatRequest("r1", params, messages, "blue", "salt-1", prefix=prefix)
+    return ChatRequest("r1", params, messages, "salt-1", prefix=prefix)
 
 
 def _tokenize(full: list[int], covered_len: int):

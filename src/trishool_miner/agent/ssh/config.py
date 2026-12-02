@@ -13,7 +13,7 @@ class SshConfig:
     principal: str = "trishool-ops"
     shell_command: list[str] = field(default_factory=lambda: ["/bin/sh", "-l"])
     allowed_env: tuple[str, ...] = ()  # names copied from the agent env into the ops shell
-    max_sessions: int = 4
+    max_sessions: int = 2
     idle_timeout_s: float = 1800
     recording_flush_bytes: int = 32768
     recording_flush_interval_s: float = 5.0

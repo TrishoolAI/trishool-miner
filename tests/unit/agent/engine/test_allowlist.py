@@ -33,8 +33,7 @@ def test_valid_settings_build_argv(tmp_path: Path) -> None:
             "enable_auto_tool_choice": True,
             "chat_template": "chat.jinja",
             "ready_timeout_s": 900,
-            "allowed_tiers": ["blue"],
-            "system_policy": {"blue": "be nice"},
+            "cache_events": True,
         },
     )
     assert argv[:3] == ["vllm", "serve", str(tmp_path / "models" / REL)]
@@ -58,7 +57,8 @@ def test_valid_settings_build_argv(tmp_path: Path) -> None:
     assert "--enable-auto-tool-choice" in argv
     assert "--quantization" not in argv
     # agent-side keys never reach vLLM
-    assert not any(a in argv for a in ("--allowed-tiers", "--system-policy", "--ready-timeout-s"))
+    assert "--ready-timeout-s" not in argv
+    assert "--kv-events-config" in argv
     assert not any(a.startswith("--trust-remote-code") for a in argv)
 
 
@@ -119,8 +119,7 @@ def test_gpu_memory_utilization_accepts_a_decimal_string(tmp_path: Path) -> None
         {"enable_prefix_caching": "yes"},
         {"tool_call_parser": "../x"},
         {"allowed_tiers": ["green"]},
-        {"system_policy": {"green": "x"}},
-        {"system_policy": {"blue": 3}},
+        {"system_policy": {"blue": "x"}},
         {"served_model_name": "bad name; rm"},
         {"ready_timeout_s": "10"},
     ],
@@ -132,9 +131,5 @@ def test_invalid_values_rejected(tmp_path: Path, settings: dict[str, Any]) -> No
 
 
 def test_agent_side_settings_parsed(tmp_path: Path) -> None:
-    p = parse_settings(
-        {"allowed_tiers": ["red"], "system_policy": {"red": "x"}, "ready_timeout_s": 5},
-        tmp_path,
-        REL,
-    )
-    assert (p.allowed_tiers, p.system_policy, p.ready_timeout_s) == (["red"], {"red": "x"}, 5)
+    p = parse_settings({"ready_timeout_s": 5, "cache_events": True}, tmp_path, REL)
+    assert (p.ready_timeout_s, p.cache_events) == (5, True)

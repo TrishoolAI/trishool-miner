@@ -14,6 +14,7 @@ class StubEngine:
         self.started: list[tuple[Path, str, dict[str, Any]]] = []
         self.restarts: list[str] = []
         self.fail_start: Exception | None = None
+        self.exit_code: str | None = None
 
     async def start(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
@@ -35,6 +36,9 @@ class StubEngine:
 
     async def served_model(self) -> str | None:
         return self.model_release_id
+
+    def exit_error(self) -> str | None:
+        return self.exit_code
 
 
 class StubServer:

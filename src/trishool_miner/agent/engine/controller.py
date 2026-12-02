@@ -111,6 +111,19 @@ class EngineController:
                 raise EngineError("engine_start_timeout")
             await asyncio.sleep(self.poll_interval_s)
 
+    def exit_error(self) -> str | None:
+        """`engine_crash` once this generation has exited, otherwise None."""
+        if self._generation is None:
+            return None
+        st = cf.read_state(self.control_dir)
+        if (
+            st is None
+            or int(st.get("generation", -1)) < self._generation
+            or st.get("state") != cf.EXITED
+        ):
+            return None
+        return "engine_crash"
+
     async def is_ready(self) -> bool:
         if self._generation is None:
             return False

@@ -75,14 +75,12 @@ def gpu_evidence_summary(ev: EvidenceObject) -> dict[str, Any]:
                 "index": g.index,
                 "vendor": e.get("vendor"),
                 "format": e.get("format"),
-                "evidence_hex_len": len(str(e.get("evidence_hex") or "")),
                 "evidence_json": _json_shape(e.get("evidence_json"), nonces),
                 "nonces": nonces,
             }
         )
     return {
         "gpus": gpus,
-        "raw_fields": sorted(ev.gpu_raw or {}),
         "inventory": [i.model_dump() for i in ev.gpu_inventory],
     }
 
@@ -868,7 +866,6 @@ class Platform:
         messages: list[dict[str, Any]],
         params: dict[str, Any] | None = None,
         *,
-        tier: str = "blue",
         client_nonce: str | None = None,
         cache_salt: str = "dev-cache",
         server_id: str | None = None,
@@ -891,7 +888,6 @@ class Platform:
                 "model": str(params.pop("model", None) or rec.release_id or "default"),
                 "messages": messages,
                 "trishool": {
-                    "tier": tier,
                     "client_nonce": client_nonce,
                     "cache_salt": cache_salt,
                 },
@@ -1182,7 +1178,6 @@ class Platform:
         if not isinstance(messages, list):
             raise ValueError("messages required")
         stream = bool(body.get("stream", True))
-        tier = str(req.headers.get("x-trishool-tier") or body.get("tier") or "blue")
         params = {
             k: v
             for k, v in body.items()
@@ -1194,7 +1189,6 @@ class Platform:
         events = self.chat(
             messages,
             params,
-            tier=tier,
             client_nonce=body.get("client_nonce"),
             cache_salt=salt,
             server_id=body.get("server_id"),

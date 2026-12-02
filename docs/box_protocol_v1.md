@@ -103,8 +103,7 @@ all listed fields are always present unless a default is given.
 | `report_data` | str, hex of the 32-byte [binding](#evidence-binding) |
 | `model_release_id?` | str, the release the binding names; `null` when nothing is loaded |
 | `cpu` | `{quote: str (hex), event_log: str or list, vm_config?: object, tpm?: object, raw?: object}` |
-| `gpus` | list of `{index: int, evidence: object}` (the raw per-GPU attestation) |
-| `gpu_raw?` | object, the raw GPU attestation response |
+| `gpus` | list of `{index: int, evidence: object}`. `evidence` holds `vendor`, `format`, and `evidence_json`, the parsed attestation object. That parsed object is the only copy of the GPU proof |
 | `gpu_inventory` | list, same shape as `declared.hardware` |
 | `weight_hashes` | `{manifest_hash?: str, files: {path: sha256 hex}}`; `files` is empty until weights are on disk |
 | `served_model?` | str, what the engine says it serves |
@@ -190,9 +189,9 @@ stream into one whole answer for a customer who did not ask for `stream: true`.
   token. Whatever is left is sent in a last `chunk` before `done`.
 - **Usage is on the last event** (the one with `usage` and no `choices`), as engines send it.
 - `request` is served only while the box is `active` and not draining; otherwise the box
-  answers `failed` with `overloaded`. A payload that is not a chat request with a `trishool`
-  tier and a `cache_salt` gets `failed` with `engine_error`. A tier the release does not allow
-  gets `failed` with `policy_refused`.
+  answers `failed` with `overloaded`. A payload that is not a chat request with `trishool`
+  and a `cache_salt`, or whose `trishool` object contains any other key, gets `failed` with
+  `engine_error`.
 - `done` carries `receipt` and nothing else: the usage is on the last event of the stream.
 - `cancel` stops the answer: the box stops generating for that request and sends nothing
   more for it (a `failed` with `cancelled` is allowed).
@@ -201,6 +200,7 @@ stream into one whole answer for a customer who did not ask for `stream: true`.
 
 - `failed.code`: `engine_error`, `context_too_long`, `overloaded`, `cancelled`,
   `interrupted`, `policy_refused`. Any other value is treated as `box_error`.
+  `policy_refused` stays a known name. The box does not send it.
 - `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
   `engine_error`, `refused`.
 
@@ -302,24 +302,31 @@ loading weights makes progress, once after `admitted`, and on every 4th heartbea
 `detail.gpu_health`. When the state becomes `active`, and after every engine restart, `detail`
 also carries `engine` when the box can read it: `{name: "vllm" or "sglang", version: str,
 block_tokens: int, capacity_tokens: int, cache_events: bool}`. A missing `engine` is not an error.
+If the engine process exits while the box is `active`, the box sends `status` with state
+`failed` and `error_code` `engine_crash` within 30 s.
 
 ### Request payload†
 
 `request.payload` is the customer's chat request as JSON text, plus one key set by the
-platform: `"trishool": {"tier": "blue" or "red", "client_nonce": str or null, "cache_salt": str,
-"prefix"?: list}`. `cache_salt` is required and non-empty: one value per customer, set by the
-platform. The box copies it onto the engine request as `cache_salt` and ignores any `cache_salt`
-the customer put at the top of the payload. `prefix`, when present, is at most 16 entries
+platform: `"trishool": {"client_nonce": str or null, "cache_salt": str, "prefix"?: list}`.
+`trishool` may contain only those keys. `tier` is refused the same way as any other unknown
+key. `cache_salt` is required and non-empty: one value per customer, set by the platform. The
+box copies it onto the engine request as `cache_salt` and ignores any `cache_salt` the customer
+put at the top of the payload. `prefix`, when present, is at most 16 entries
 `{fp: 32 lowercase hex, msg: int, end: int}`. Each entry covers every tool definition, every
 message before index `msg`, and the first `end` characters of message `msg`. Text parts are
 joined; an image or file part is included only when it sits before that cut. A payload without
 `trishool`, without `cache_salt`, or with other keys inside `trishool`, is not a request the box
 can serve (`failed` `engine_error`). The box removes `trishool` before the payload reaches the
-engine. It forwards only a fixed set of
-parameters (`temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `seed`,
-`tools`, `tool_choice`, `response_format`, `presence_penalty`, `frequency_penalty`, `logprobs`,
-`top_logprobs`), plus `stream_options` as described above, forces `n` to 1, and may prepend a
-system message that the release defines per tier.
+engine.
+
+Every other payload field is passed to the engine, except these. `model` is set to the served
+model. `stream` is `true`. `n` is 1. `cache_salt` comes from `trishool.cache_salt` only.
+`stream_options` is passed through, with `include_usage` added when that key is missing, and
+`continuous_usage_stats` kept. These fields are always removed and never forwarded:
+`chat_template`, `kv_transfer_params`, `priority`, `request_id`, `mm_processor_kwargs`. A field
+such as `chat_template_kwargs`, `parallel_tool_calls`, `user`, `reasoning_effort`, or
+`logit_bias` is forwarded. The box does not prepend a system message.
 
 ### Heartbeat and cache reports†
 
@@ -373,7 +380,7 @@ its tail before the blocks it opens with. Watching block `n` means the same thin
 | Field | Type |
 |---|---|
 | `v` | `trishool-receipt-v1` |
-| `receipt_id`, `request_id`, `server_id`, `worker_id`, `attestation_id`, `box_release_id`, `model_release_id`, `weights_manifest_hash` | string |
+| `receipt_id`, `request_id`, `server_id`, `worker_id`, `attestation_id`, `box_release_id`, `model_release_id`, `weights_manifest_hash` | string. `worker_id` is the box's `server_id` (one box is one worker) |
 | `session_key_id` | `ed25519:` and the first 32 hex characters of the SHA-256 of the session public key |
 | `client_nonce`, `patch_id`, `toploc_commitment` | string or `null` (`client_nonce` at most 64 bytes UTF-8) |
 | `tokens` | `{input, cached_input, output}` integers ≥ 0 |
@@ -400,9 +407,9 @@ counts).
 Engineers reach a box through the line; the box has no listening port.
 
 - `ssh_open {session_id}`: the box starts an SSH session on its own SSH server (private
-  socket; the host key was sent as `declared.host_key`). At most a fixed number of sessions run
-  at once; beyond that the box answers `ssh_close` with reason `too_many_sessions`. A repeated
-  `session_id` is ignored.
+  socket; the host key was sent as `declared.host_key`). The principal is `trishool-ops`.
+  At most 2 sessions run at once; beyond that the box answers `ssh_close` with reason
+  `too_many_sessions`. A repeated `session_id` is ignored. There is no separate engineer user.
 - `ssh_data` flows both ways. The box handles the messages of one session in order.
 - `ssh_close` ends a session from either side; unknown sessions are ignored. When the line
   drops, every session closes.
@@ -475,9 +482,18 @@ which release it names. The platform must recompute it.
   loop".
 - `failed` replaces any "box error" message for a request: `overloaded` when the box is not
   serving or is draining, `engine_error` for a payload that is not a chat request,
-  `policy_refused` for a tier the release forbids, `context_too_long` as in the draft. An answer
-  that is cut off by `drain` ends with `done` and a receipt whose outcome is `interrupted`,
-  not with `failed`.
+  `context_too_long` as in the draft. `policy_refused` stays a known code and the box does not
+  send it. An answer that is cut off by `drain` ends with `done` and a receipt whose outcome is
+  `interrupted`, not with `failed`.
+- `trishool` holds only `client_nonce`, `cache_salt`, and optional `prefix`. There is no tier
+  and no per-tier system message. Customer payload fields are forwarded except the denylist in
+  [Request payload](#request-payload).
+- A GPU proof is sent once, as `gpus[].evidence.evidence_json`. The box does not send
+  `evidence_hex` or `gpu_raw`.
+- SSH allows 2 sessions. The principal is `trishool-ops`.
+- A receipt's `worker_id` is that box's `server_id`.
+- If the engine exits while the box is `active`, `status` reports state `failed` and
+  `error_code` `engine_crash` within 30 s.
 - `status` is sent once after `admitted`. Heartbeats carry only `in_flight`; GPU health arrives
   in `status.detail.gpu_health` on every 4th heartbeat. The box never sends the platform's own
   state names.
