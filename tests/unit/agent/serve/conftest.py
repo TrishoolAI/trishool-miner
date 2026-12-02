@@ -73,6 +73,7 @@ class Engine:
     closed: int = 0
     models_calls: int = 0
     connect_error: bool = False
+    error: Exception | None = None
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         if req.url.path == "/v1/models":
@@ -81,6 +82,8 @@ class Engine:
         assert req.url.path == "/v1/chat/completions"
         if self.connect_error:
             raise httpx.ConnectError("down")
+        if self.error is not None:
+            raise self.error
         self.seen.append(json.loads(req.content))
         if self.status >= 400:
             return httpx.Response(self.status, text=self.error_body)

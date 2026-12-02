@@ -213,21 +213,41 @@ async def test_request_timeout(rig: RigFactory) -> None:
 
 
 @pytest.mark.parametrize(
-    ("body", "code"),
+    ("status", "body", "code"),
     [
-        ('{"message": "This model\'s maximum context length is 10 tokens"}', "context_too_long"),
-        ('{"message": "bad param"}', "engine_error"),
+        (
+            400,
+            '{"message": "This model\'s maximum context length is 10 tokens"}',
+            "context_too_long",
+        ),
+        (400, '{"message": "bad param"}', "engine_error"),
+        (422, '{"message": "bad param"}', "engine_error"),
+        (400, '{"message": "cannot identify image file \'x.jpg\'"}', "invalid_input"),
+        (400, "OSError: while loading image data", "invalid_input"),
+        (
+            400,
+            '{"message": "maximum context length; cannot identify image file"}',
+            "context_too_long",
+        ),
     ],
 )
-async def test_4xx_error_no_receipt(rig: RigFactory, body: str, code: str) -> None:
-    r = rig(Engine(status=400, error_body=body))
+async def test_4xx_error_no_receipt(rig: RigFactory, status: int, body: str, code: str) -> None:
+    r = rig(Engine(status=status, error_body=body))
     sink = Sink()
     await r.server.handle(make_req(), sink)
     assert sink.msgs == [("failed", {"request_id": "r1", "code": code})]
 
 
 async def test_engine_unavailable_no_receipt(rig: RigFactory) -> None:
-    for eng in (Engine(connect_error=True), Engine(status=503)):
+    for eng in (
+        Engine(connect_error=True),
+        Engine(status=503),
+        Engine(error=httpx.RemoteProtocolError("engine exited")),
+        Engine(status=500, error_body="cannot identify image file"),
+        Engine(status=404, error_body="cannot identify image file"),
+        Engine(status=408, error_body="while loading image data"),
+        Engine(status=429, error_body="cannot identify image file"),
+    ):
         r = rig(eng)
         sink = Sink()
         await r.server.handle(make_req(), sink)

@@ -46,6 +46,8 @@ MAX_DRAIN_S = 900.0
 FINISH_OK = ("stop", "length", "tool_calls")
 MODEL_CACHE_S = 30.0
 _CONTEXT_MARKERS = ("context length", "context_length", "maximum context", "too many tokens")
+# A customer image the engine cannot decode. Checked only after the context markers.
+_IMAGE_MARKERS = ("cannot identify image file", "while loading image data")
 # What the box tells the platform for each reason it cannot answer (`failed.code`).
 # `policy_refused` stays in the list and is unused: the box does not send it.
 FAILED_CODES = {
@@ -55,6 +57,7 @@ FAILED_CODES = {
     "overloaded": "overloaded",
     "engine_unavailable": "engine_error",
     "bad_request": "engine_error",
+    "invalid_input": "invalid_input",
     "context_length_exceeded": "context_too_long",
     "policy_refused": "policy_refused",
 }
@@ -456,5 +459,7 @@ class RequestServer:
         if 400 <= status < 500 and status not in (404, 408, 429):
             if any(m in body for m in _CONTEXT_MARKERS):
                 return "context_length_exceeded"
+            if any(m in body for m in _IMAGE_MARKERS):
+                return "invalid_input"
             return "bad_request"
         return "engine_unavailable"

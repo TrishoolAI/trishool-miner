@@ -75,7 +75,17 @@ def test_trust_remote_code_always_rejected(tmp_path: Path, value: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "key", ["trust-remote-code", "api_key", "host", "port", "ssl_keyfile", "foo", "extra_args"]
+    "key",
+    [
+        "trust-remote-code",
+        "api_key",
+        "host",
+        "port",
+        "ssl_keyfile",
+        "foo",
+        "extra_args",
+        "mm_processor_kwargs",
+    ],
 )
 def test_unknown_key_rejected(tmp_path: Path, key: str) -> None:
     with pytest.raises(EngineError) as ei:
@@ -122,12 +132,30 @@ def test_gpu_memory_utilization_accepts_a_decimal_string(tmp_path: Path) -> None
         {"system_policy": {"blue": "x"}},
         {"served_model_name": "bad name; rm"},
         {"ready_timeout_s": "10"},
+        {"limit_mm_per_prompt": 0},
+        {"limit_mm_per_prompt": 65},
+        {"limit_mm_per_prompt": True},
+        {"limit_mm_per_prompt": "4"},
+        {"limit_mm_per_prompt": {"image": 4}},
+        {"max_pixels": 783},
+        {"max_pixels": 67_108_865},
+        {"max_pixels": {"max_pixels": 784}},
     ],
 )
 def test_invalid_values_rejected(tmp_path: Path, settings: dict[str, Any]) -> None:
     with pytest.raises(EngineError) as ei:
         argv_for(tmp_path, settings)
     assert ei.value.code == "engine_setting_not_allowed"
+
+
+def test_signed_image_limits_reach_vllm(tmp_path: Path) -> None:
+    argv = argv_for(
+        tmp_path,
+        {"max_model_len": 128, "limit_mm_per_prompt": 2, "max_pixels": 784},
+    )
+    assert argv[argv.index("--max-model-len") + 1] == "128"
+    assert argv[argv.index("--limit-mm-per-prompt") + 1] == '{"image":2}'
+    assert argv[argv.index("--mm-processor-kwargs") + 1] == '{"max_pixels":784}'
 
 
 def test_agent_side_settings_parsed(tmp_path: Path) -> None:

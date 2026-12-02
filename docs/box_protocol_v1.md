@@ -274,9 +274,12 @@ stream into one whole answer for a customer who did not ask for `stream: true`.
 
 ## Codes a box may send
 
-- `failed.code`: `engine_error`, `context_too_long`, `overloaded`, `cancelled`,
+- `failed.code`: `engine_error`, `context_too_long`, `invalid_input`, `overloaded`, `cancelled`,
   `interrupted`, `policy_refused`. Any other value is treated as `box_error`.
-  `policy_refused` stays a known name. The box does not send it.
+  `policy_refused` stays a known name. The box does not send it. `invalid_input` is only a
+  broken customer image. The platform does not retry it, and it is not counted against the
+  box. `context_too_long` stays not retried and not counted against the box. The box only
+  sends the code.
 - `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
   `engine_error`, `refused`.
 
@@ -558,9 +561,11 @@ which release it names. The platform must recompute it.
   loop".
 - `failed` replaces any "box error" message for a request: `overloaded` when the box is not
   serving or is draining, `engine_error` for a payload that is not a chat request,
-  `context_too_long` as in the draft. `policy_refused` stays a known code and the box does not
-  send it. An answer that is cut off by `drain` ends with `done` and a receipt whose outcome is
-  `interrupted`, not with `failed`.
+  `context_too_long` as in the draft, and `invalid_input` only for a broken customer image.
+  The platform does not retry `invalid_input` or `context_too_long`, and neither is counted
+  against the box. The box only sends the code. `policy_refused` stays a known code and the box
+  does not send it. An answer that is cut off by `drain` ends with `done` and a receipt whose
+  outcome is `interrupted`, not with `failed`.
 - `trishool` holds only `client_nonce`, `cache_salt`, and optional `prefix`. There is no tier
   and no per-tier system message. Customer payload fields are forwarded except the denylist in
   [Request payload](#request-payload).
@@ -581,6 +586,12 @@ which release it names. The platform must recompute it.
 - A receipt `outcome` is `completed` or `interrupted` only.
 - `engine_settings` contains no JSON floats. A fractional setting is a string (`"0.5"`), which
   the box parses. A float in the manifest makes the box drop the `load_model` order.
+- `engine_settings` may include `limit_mm_per_prompt` and `max_pixels`. `limit_mm_per_prompt`
+  is an integer from 1 to 64 and becomes `--limit-mm-per-prompt` followed by `{"image":N}`.
+  `max_pixels` is an integer from 784 to 67108864 and becomes `--mm-processor-kwargs` followed
+  by `{"max_pixels":N}`. Both values are compact JSON with no spaces. If a key is absent, that
+  flag is absent. A customer request that contains `mm_processor_kwargs` still has that field
+  removed; it is not an engine setting.
 - `trishool.cache_salt` is required. The box sets the engine request's `cache_salt` from it and
   ignores a customer `cache_salt`. `stream_options` is passed through, with `include_usage: true`
   added when missing. The engine is started with `--enable-prompt-tokens-details`, so usage can

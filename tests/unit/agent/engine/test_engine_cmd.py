@@ -66,6 +66,76 @@ def test_validate_start_rejects_bad_generation_dir_and_settings(tmp_path: Path) 
     assert cf.validate_start({**good, "settings": None}, tmp_path) == "bad_settings"
 
 
+def test_image_limits_become_compact_json_flags() -> None:
+    argv = engine_cmd.build_argv(
+        "/weights/rel",
+        {
+            "served_model_name": "m",
+            "max_model_len": 4096,
+            "limit_mm_per_prompt": 4,
+            "max_pixels": 100352,
+        },
+    )
+    assert argv[argv.index("--max-model-len") + 1] == "4096"
+    assert argv[argv.index("--limit-mm-per-prompt") + 1] == '{"image":4}'
+    assert argv[argv.index("--mm-processor-kwargs") + 1] == '{"max_pixels":100352}'
+
+
+def test_text_only_settings_omit_image_flags() -> None:
+    argv = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m", "max_model_len": 128})
+    assert "--max-model-len" in argv
+    assert "--limit-mm-per-prompt" not in argv
+    assert "--mm-processor-kwargs" not in argv
+
+
+def test_one_image_limit_omits_the_other_flag() -> None:
+    images = engine_cmd.build_argv(
+        "/weights/rel", {"served_model_name": "m", "limit_mm_per_prompt": 1}
+    )
+    pixels = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m", "max_pixels": 784})
+    assert "--limit-mm-per-prompt" in images and "--mm-processor-kwargs" not in images
+    assert images[images.index("--limit-mm-per-prompt") + 1] == '{"image":1}'
+    assert "--mm-processor-kwargs" in pixels and "--limit-mm-per-prompt" not in pixels
+    assert pixels[pixels.index("--mm-processor-kwargs") + 1] == '{"max_pixels":784}'
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"limit_mm_per_prompt": 0},
+        {"limit_mm_per_prompt": 65},
+        {"limit_mm_per_prompt": True},
+        {"limit_mm_per_prompt": "4"},
+        {"limit_mm_per_prompt": {"image": 4}},
+        {"limit_mm_per_prompt": {"image": 4, "video": 1}},
+        {"max_pixels": 783},
+        {"max_pixels": 67_108_865},
+        {"max_pixels": False},
+        {"max_pixels": "784"},
+        {"max_pixels": {"max_pixels": 784}},
+        {"mm_processor_kwargs": {"max_pixels": 784}},
+    ],
+)
+def test_image_limits_outside_the_allow_list_are_refused(settings: dict[str, Any]) -> None:
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/weights/rel", {"served_model_name": "m", **settings})
+
+
+def test_image_limit_edges_are_accepted() -> None:
+    low = engine_cmd.build_argv(
+        "/weights/rel",
+        {"served_model_name": "m", "limit_mm_per_prompt": 1, "max_pixels": 784},
+    )
+    high = engine_cmd.build_argv(
+        "/weights/rel",
+        {"served_model_name": "m", "limit_mm_per_prompt": 64, "max_pixels": 67_108_864},
+    )
+    assert low[low.index("--limit-mm-per-prompt") + 1] == '{"image":1}'
+    assert low[low.index("--mm-processor-kwargs") + 1] == '{"max_pixels":784}'
+    assert high[high.index("--limit-mm-per-prompt") + 1] == '{"image":64}'
+    assert high[high.index("--mm-processor-kwargs") + 1] == '{"max_pixels":67108864}'
+
+
 def test_cache_events_are_off_unless_the_release_asks_and_stay_inside_the_box() -> None:
     off = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m"})
     assert "--kv-events-config" not in off
