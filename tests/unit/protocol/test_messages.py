@@ -59,12 +59,37 @@ def test_refuses_a_float_hidden_inside_an_object() -> None:
 
 
 def test_refuses_a_frame_over_the_size_limit() -> None:
+    assert messages.MAX_FRAME_BYTES == 64 * 1024 * 1024
     raw = b" " * (messages.MAX_FRAME_BYTES + 1)
 
     with pytest.raises(ProtocolError) as refused:
         messages.parse(raw, sender="box")
 
     assert refused.value.code == "frame_too_large"
+
+
+def test_size_check_accepts_exactly_64_mib_and_refuses_one_extra_byte(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One buffer. The exact limit passes the size check; one byte over is refused.
+
+    `json.loads` is replaced so the exact-size frame is not decoded into a second copy.
+    """
+    raw = bytearray(messages.MAX_FRAME_BYTES + 1)
+    with pytest.raises(ProtocolError) as refused:
+        messages.parse(raw, sender="box")
+    assert refused.value.code == "frame_too_large"
+
+    del raw[-1]
+    assert len(raw) == 64 * 1024 * 1024
+
+    def stop_before_a_copy(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("past the size check")
+
+    monkeypatch.setattr(messages.json, "loads", stop_before_a_copy)
+    with pytest.raises(ProtocolError) as refused:
+        messages.parse(raw, sender="box")
+    assert refused.value.code == "bad_frame"
 
 
 def test_canonical_bytes_ignore_key_order_and_the_signature() -> None:

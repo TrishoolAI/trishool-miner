@@ -12,7 +12,9 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from trishool_miner.agent.interfaces import ChatRequest, SendFn
 from trishool_miner.agent.logs import configure_logging
+from trishool_miner.agent.runtime import ACTIVE
 from trishool_miner.agent.weights import sign_manifest
 from trishool_miner.agent.weights.cli import encrypt_dir
 from trishool_miner.protocol import signing
@@ -315,3 +317,51 @@ async def test_engine_exit_while_serving_fails_within_one_poll(
         timeout=2,
     )
     assert box.runtime.state == "failed"
+
+
+_PLATFORM_BODY = 27 * 1024 * 1024
+
+
+def platform_max_payload() -> tuple[str, int]:
+    """One request payload of exactly 27 MiB: the largest body the platform allows."""
+    prefix = '{"model":"m","messages":[{"role":"user","content":"'
+    suffix = '"}],"trishool":{"cache_salt":"salt-1","client_nonce":"n-1"}}'
+    filler = _PLATFORM_BODY - len(prefix) - len(suffix)
+    payload = prefix + ("x" * filler) + suffix
+    assert len(payload) == _PLATFORM_BODY
+    return payload, filler
+
+
+async def test_27_mib_request_reaches_the_engine_and_the_line_stays_up(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    box = make_box(plat)
+    conn = await plat.wait_admitted()
+    await plat.wait_for(lambda: conn.of("status") != [])
+    box.runtime.state = ACTIVE
+    received: list[int] = []
+
+    async def handle(req: ChatRequest, send: SendFn) -> None:
+        received.append(len(req.messages[0]["content"]))
+        await send("done", {"request_id": req.request_id, "receipt": {"v": "ok"}})
+
+    box.server.handle = handle  # type: ignore[method-assign]
+    payload, filler = platform_max_payload()
+    body = {"request_id": "big", "payload": payload}
+    env = plat.make_env(conn, "request", body)
+    raw = json.dumps(env)
+    assert len(raw) > len(payload)
+    await conn.ws.send(raw)
+    del raw, env, body, payload
+
+    await plat.wait_for(lambda: received == [filler], timeout=60)
+    await plat.wait_for(lambda: len(conn.of("done")) == 1, timeout=30)
+    assert conn.of("done")[0]["request_id"] == "big"
+    assert conn.of("failed") == []
+    assert box.runtime.client.connected
+
+    await plat.send(conn, "request", request_body("small", "hi"))
+    await plat.wait_for(lambda: len(conn.of("done")) == 2, timeout=10)
+    assert [d["request_id"] for d in conn.of("done")] == ["big", "small"]
+    assert received == [filler, 2]
+    assert box.runtime.client.connected and conn.ws.close_code is None

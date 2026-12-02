@@ -13,8 +13,9 @@ from typing import Any, Literal
 from trishool_miner.protocol.errors import ProtocolError
 
 VERSION = 1
-# Evidence bundles (8 GPU proofs) are the largest frames; 1 MiB leaves room.
-MAX_FRAME_BYTES = 1024 * 1024
+# A customer request is one message, so the box accepts a frame up to 64 MiB.
+# The hub still rejects anything the box sends that is over 1 MiB.
+MAX_FRAME_BYTES = 64 * 1024 * 1024
 
 Sender = Literal["box", "platform"]
 SpecSender = Literal["box", "platform", "both"]
