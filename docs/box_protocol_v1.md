@@ -16,7 +16,7 @@ draft, unchanged.
 
 - The box dials out: `wss://<platform box host>/v1/box/connect`. Boxes never open a port.
 - One WebSocket per box. Each frame is one text message holding one JSON envelope.
-- Frames are at most 1 MiB.
+- The box accepts a frame up to 64 MiB, because a customer request is one message. The hub still rejects anything the box sends that is over 1 MiB.
 
 ## Envelope
 

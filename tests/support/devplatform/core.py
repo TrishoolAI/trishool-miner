@@ -320,7 +320,8 @@ class Platform:
             host or h,
             p if port is None else port,
             ssl=ctx,
-            max_size=16 * 1024 * 1024,
+            # A 27 MiB customer body is one frame, larger than the body, and within 64 MiB.
+            max_size=64 * 1024 * 1024,
             ping_interval=self.cfg.ping_interval_s,
             ping_timeout=self.cfg.ping_interval_s,
             process_request=self._process_request,

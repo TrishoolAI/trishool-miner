@@ -164,4 +164,5 @@ def test_eight_parsed_gpu_proofs_fit_in_one_frame() -> None:
         "seq": 2,
         "body": {"nonce": "bm9uY2Utb25l", "evidence": dumped},
     }
-    assert len(messages.canonical(message)) < messages.MAX_FRAME_BYTES
+    # 1 MiB is the hub's limit on messages the box sends.
+    assert len(messages.canonical(message)) < 1024 * 1024

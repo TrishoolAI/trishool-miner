@@ -18,7 +18,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import logs
 
 MAX_HEAD = 64 * 1024
-MAX_BODY = 16 * 1024 * 1024
+# A 27 MiB customer body must fit; this stays within the box's 64 MiB receive limit.
+MAX_BODY = 64 * 1024 * 1024
 REASONS = {
     200: "OK",
     206: "Partial Content",
