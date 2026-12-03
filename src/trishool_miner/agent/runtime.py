@@ -145,14 +145,6 @@ class AgentRuntime:
                 self._send,
             )
         self.watchdog.set_report(self._on_watchdog_fault)
-        self.gateway = ssh_gateway or ssh.SshGateway(
-            ssh.SshConfig(
-                ca_public_keys=config.ssh_ca_pubkeys,
-                principal=config.ssh_principal,
-                home=str(config.data_dir),
-            ),
-            self._send,
-        )
         self.attestor = CustomerAttestor(dstack, self.keys, self._clock_ms, self._attest_subject)
         self.client = LineClient(
             config,
