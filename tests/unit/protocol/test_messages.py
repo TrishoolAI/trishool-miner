@@ -136,6 +136,7 @@ def test_ssh_data_and_close_travel_both_ways(
         ("order", "platform", "control"),
         ("weights_key", "platform", "control"),
         ("request", "platform", "line"),
+        ("e2e_request", "platform", "line"),
         ("cancel", "platform", "line"),
         ("attest", "platform", "line"),
         ("keys", "box", "session"),

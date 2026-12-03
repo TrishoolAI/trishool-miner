@@ -56,8 +56,9 @@ MESSAGES: dict[str, MessageSpec] = {
     "failed": MessageSpec("box", {"request_id": "str", "code": "str"}),
     "order_result": MessageSpec("box", {"order_id": "str", "ok": "bool", "code": "str"}),
     # Platform → box. challenge, admitted, refused and order are signed by the control key.
-    # On a plaintext line, request and cancel are signed by the line key `admitted` introduces.
-    # On an encrypted line that signature is not required (see protocol/linecrypt.py).
+    # On a plaintext line, request, e2e_request and cancel are signed by the line key
+    # `admitted` introduces. On an encrypted line that signature is not required
+    # (see protocol/linecrypt.py): the sig is "" and is not checked.
     "challenge": MessageSpec("platform", {"nonce": "str", "expires_at": "int"}),
     "admitted": MessageSpec(
         "platform",
@@ -74,6 +75,10 @@ MESSAGES: dict[str, MessageSpec] = {
     ),
     "refused": MessageSpec("platform", {"code": "str"}),
     "request": MessageSpec("platform", {"request_id": "str", "payload": "str"}),
+    "e2e_request": MessageSpec(
+        "platform",
+        {"request_id": "str", "blob": "str", "headers": "object", "trishool": "object"},
+    ),
     "cancel": MessageSpec("platform", {"request_id": "str"}),
     "order": MessageSpec(
         "platform",

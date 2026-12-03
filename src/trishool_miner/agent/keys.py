@@ -55,6 +55,7 @@ class BoxKeys:
         "_e2e",
         "_kex",
         "_kex_pub",
+        "_opened",
         "_previous",
         "_receipt",
         "_receipt_text",
@@ -78,6 +79,7 @@ class BoxKeys:
         self._receipt_text = to_text(_raw_public(receipt))
         self._e2e = _E2E(e2e, now_ms + DAY_MS)
         self._previous: _Previous | None = None
+        self._opened: dict[str, set[bytes]] = {}
 
     @classmethod
     def generate(cls, now_ms: int | None = None) -> BoxKeys:
@@ -127,10 +129,29 @@ class BoxKeys:
 
         Returns the new public key and its `not_after` (now plus 24 hours).
         """
+        dropped = None if self._previous is None else self._previous.text
         old = self._e2e
         self._previous = _Previous(old.private, old.text, now_ms + HOUR_MS)
         self._e2e = _E2E(MLKEM768PrivateKey.generate(), now_ms + DAY_MS)
+        if dropped is not None:
+            self._opened.pop(dropped, None)
         return self._e2e.text, self._e2e.not_after
+
+    def e2e_unwrappers(self, now_ms: int) -> list[tuple[str, MLKEM768PrivateKey]]:
+        """Current end-to-end key, then the previous one while its hour lasts."""
+        found = [(self._e2e.text, self._e2e.private)]
+        prev = self._previous
+        if prev is not None and now_ms < prev.until_ms:
+            found.append((prev.text, prev.private))
+        return found
+
+    def claim_ct(self, key_text: str, digest: bytes) -> bool:
+        """Record SHA-256 of an opened capsule for this key. True if it was already recorded."""
+        seen = self._opened.setdefault(key_text, set())
+        if digest in seen:
+            return True
+        seen.add(digest)
+        return False
 
     def open_e2e(self, ciphertext: bytes, public_key: str, now_ms: int) -> bytes:
         """Decapsulate with the current key, or the previous key while its hour lasts."""

@@ -23,6 +23,7 @@ from trishool_miner.agent.line.client import LineClient
 from trishool_miner.agent.line.watchdog import Watchdog, make_reboot_fn, read_boot_id
 from trishool_miner.agent.logs import log_event, register_secret
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
+from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.weights import (
     ProgressEvent,
     WeightsError,
@@ -31,6 +32,7 @@ from trishool_miner.agent.weights import (
     verify_manifest,
 )
 from trishool_miner.protocol import keyset, signing
+from trishool_miner.protocol.e2e import E2EError, open_request
 from trishool_miner.protocol.objects import (
     DrainArgs,
     LoadModelArgs,
@@ -295,6 +297,8 @@ class AgentRuntime:
                 await self._send("attest_result", result)
         elif type == "request":
             await self._request(body)
+        elif type == "e2e_request":
+            await self._e2e_request(body)
         elif type == "cancel":
             self.server.cancel(body["request_id"])
         elif type == "weights_key":
@@ -349,6 +353,43 @@ class AgentRuntime:
             return
         if self.state != ACTIVE or not self.server.accepting:
             await self._failed(rid, "overloaded")
+            return
+        try:
+            await self.server.handle(req, self._send)
+        except LineDownError:
+            log_event(log, "request_aborted", request_id=rid, reason="line_down")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log_event(
+                log,
+                "request_failed",
+                level=logging.ERROR,
+                request_id=rid,
+                error_type=type(exc).__name__,
+            )
+            await self._failed(rid, "engine_error")
+
+    async def _e2e_request(self, body: dict[str, Any]) -> None:
+        """Open a sealed request. A normal `request` never comes through here."""
+        rid = body["request_id"]
+        if self.state != ACTIVE or not self.server.accepting:
+            await self._failed(rid, "overloaded")
+            return
+        limit = getattr(self.server, "max_in_flight", None)
+        if isinstance(limit, int) and self.server.in_flight >= limit:
+            await self._failed(rid, "overloaded")
+            return
+        try:
+            opened = open_request(self.keys, body["blob"], self._clock_ms())
+            served = getattr(self.server, "served_name", None)
+            model = await served() if served is not None else None
+            req = accept_e2e(rid, opened, body["headers"], body["trishool"], model)
+        except E2EError as exc:
+            await self._failed(rid, exc.code)
+            return
+        except BadRequestError:
+            await self._failed(rid, "engine_error")
             return
         try:
             await self.server.handle(req, self._send)
