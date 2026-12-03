@@ -39,6 +39,7 @@ DISPATCHED = frozenset(
     {
         "order",
         "request",
+        "e2e_request",
         "cancel",
         "weights_key",
         "ssh_open",

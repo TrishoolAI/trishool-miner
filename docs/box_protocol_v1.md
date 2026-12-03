@@ -48,7 +48,7 @@ draft, unchanged.
 | End-to-end key† | the box, in memory only | nothing on this line. Customers seal to the public key. It is replaced every 24 hours and on every successful model load. The previous private key still opens for one hour |
 | Receipt key† | the box, made at boot, in memory only | nothing in this version. It stays for the life of the boot |
 | Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`† |
-| Line key | the platform, one per line | `request`, `cancel`, `attest`†, `ssh_open`†, `ssh_data`†, `ssh_close`† on a plaintext line (`enc: none`); its public key arrives in `admitted` (signed by the control key). An encrypted line does not use it. On that line `attest.sig` is `""` and is not checked † |
+| Line key | the platform, one per line | `request`, `e2e_request`†, `cancel`, `attest`†, `ssh_open`†, `ssh_data`†, `ssh_close`† on a plaintext line (`enc: none`); its public key arrives in `admitted` (signed by the control key). An encrypted line does not use it. On that line `request.sig`, `e2e_request.sig` and `attest.sig` are `""` and are not checked † |
 
 The box knows the control key's public key from its release. It obeys nothing signed by any
 other key.
@@ -64,6 +64,7 @@ other key.
 | `refused` | platform | `code: str` |
 | `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int` |
 | `request` | platform | `request_id: str`, `payload: str` |
+| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
 | `done` | box | `request_id: str`, `receipt: object` |
 | `failed` | box | `request_id: str`, `code: str` |
@@ -254,8 +255,9 @@ as above; any other close code (including `4409` and `4408`) is redialled with t
 
 ## Answers: always streamed
 
-Every answer travels as a stream, whatever the customer asked for. The platform turns the
-stream into one whole answer for a customer who did not ask for `stream: true`.
+Every normal answer travels as a stream, whatever the customer asked for. The platform turns the
+stream into one whole answer for a customer who did not ask for `stream: true`. A sealed
+request is the exception in [Sealed requests](#sealed-requests).
 
 - `request.payload` is the customer's OpenAI chat request as JSON text. The box always runs
   it as a stream (`"stream": true`). It passes `stream_options` through as received and adds
@@ -283,11 +285,12 @@ stream into one whole answer for a customer who did not ask for `stream: true`.
 ## Codes a box may send
 
 - `failed.code`: `engine_error`, `context_too_long`, `invalid_input`, `overloaded`, `cancelled`,
-  `interrupted`, `policy_refused`. Any other value is treated as `box_error`.
+  `interrupted`, `policy_refused`, `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`,
+  `e2e_open_failed`. Any other value is treated as `box_error`.
   `policy_refused` stays a known name. The box does not send it. `invalid_input` is only a
-  broken customer image. The platform does not retry it, and it is not counted against the
-  box. `context_too_long` stays not retried and not counted against the box. The box only
-  sends the code.
+  broken customer image. The platform does not retry `invalid_input`, `context_too_long`,
+  `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, or `e2e_open_failed`, and it does
+  not count them against the box. The box only sends the code.
 - `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
   `engine_error`, `refused`.
 
@@ -496,6 +499,73 @@ model. `stream` is `true`. `n` is 1. `cache_salt` comes from `trishool.cache_sal
 such as `chat_template_kwargs`, `parallel_tool_calls`, `user`, `reasoning_effort`, or
 `logit_bias` is forwarded. The box does not prepend a system message.
 
+### Sealed requests†
+
+A normal `request` is unchanged. A sealed request is a separate hub message, `e2e_request`.
+The hub copies the blob layout and the HKDF labels below. It does not rebuild them. On an
+encrypted line `e2e_request.sig` is `""` and is not checked.
+
+`e2e_request` carries `request_id`, `blob` (standard base64, with padding), `headers`, and
+`trishool`. `trishool` is the same object as on a normal payload (`client_nonce`, `cache_salt`,
+optional `prefix`). `headers` is exactly `{model: str, max_tokens: int, body_bytes: int,
+stream: bool, path: str}`.
+
+The blob is raw bytes `ct (1088) || nonce (12) || ciphertext || tag (16)`. `ct` is an
+ML-KEM-768 ciphertext. `nonce` is 12 random bytes and is the ChaCha20-Poly1305 nonce. The tag
+is the last 16 bytes. There is no associated data. The plaintext is gzip of a JSON object
+(gzip wrapper, wbits 16+15). HKDF-SHA256 derives the 32-byte key with salt `ct[0:16]`.
+
+| Job | info |
+|---|---|
+| request | `e2e-req-v1` |
+| whole answer, not streamed | `e2e-resp-v1` |
+| streamed answer | `e2e-stream-v1` |
+
+The box decapsulates with the current end-to-end private key, then the previous one while that
+key is still inside its one hour. It stops gunzip at 64 MiB. A truncated blob, a bad tag, a
+gzip error, or output past 64 MiB is `failed` `e2e_open_failed`. No plaintext is kept. The
+SHA-256 of `ct` is remembered per private key, for that key's life, and only after the open
+succeeds. A repeat is `failed` `e2e_replay` and is not served. A failed open does not record
+the hash.
+
+The JSON object holds the customer's chat body plus `e2e_response_pk` (standard base64 of the
+customer's ML-KEM-768 public key) and, when the customer sent one, `cache_salt`. Both are
+removed and are not passed to the engine. Then:
+
+- The body `model` must equal the loaded served model name. No model loaded is
+  `e2e_model_mismatch`, and so is any other name.
+- `headers.model` must equal the body model. `headers.body_bytes` must equal the length of the
+  gunzip output. `headers.stream` must equal the body `stream` flag (absent means false).
+  `headers.path` must be `/v1/chat/completions`. If the body has neither `max_tokens` nor
+  `max_completion_tokens`, the box sets `max_tokens` to `headers.max_tokens`. If either value
+  is greater than `headers.max_tokens`, the box refuses. Any of these disagreements is
+  `e2e_header_mismatch`.
+- The platform salt is `trishool.cache_salt`. When the sealed body also had `cache_salt`, the
+  engine `cache_salt` is hex(SHA-256(platform salt as UTF-8, one `0x00` byte, customer salt as
+  UTF-8)). When it had none, the engine gets the platform salt alone. Neither salt is logged.
+- The request then follows the same rules as a normal request: forwarded parameters, the
+  required platform salt, and image limits as sizes only. The agent does not decode images. A
+  broken image is still `invalid_input` from the engine text.
+
+The box still streams from the engine. It seals the answer to `e2e_response_pk` with a fresh
+ML-KEM-768 encapsulation. Pieces are not gzipped on their own. The whole non-streamed answer
+is gzipped once, the same way as the request. The nonce on that answer is 12 random bytes.
+One `chunk` carries `{"e2e": base64(ct || nonce || ciphertext || tag), "usage": {...}}`, where
+`e2e` is standard base64 of the sealed chat.completion JSON the box assembled.
+
+A streamed answer uses one key for the whole answer. The first chunk is
+`{"e2e_init": base64(ct)}`. Each content piece is
+`{"e2e": base64(nonce || ciphertext || tag)}`. That nonce is the piece number 0, 1, 2, … as
+12 big-endian bytes, and the plaintext is the token text, not gzipped. Usage events stay
+readable JSON `{"usage": {...}}` and are not sealed. The last sealed piece is the UTF-8 text
+`[DONE]`, the next number, in the same `e2e` object. The box drops the engine's `[DONE]` on a
+normal request. On a sealed stream it seals `[DONE]` and sends it. `done` still carries the
+receipt. The request key and the response shared secret are wiped when the answer finishes
+or fails.
+
+The platform does not retry `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, or
+`e2e_open_failed`, and it does not count them against the box. The box only sends the code.
+
 ### Heartbeat and cache reports†
 
 A heartbeat is sent every `heartbeat_s` (15 unless `admitted` says otherwise) and may arrive early,
@@ -630,6 +700,9 @@ platform has to implement on top of the draft:
    not checked.
 10. `attest_result` (box, session key): the three raw dstack bodies and `keyset_digest`, or
     `error` alone (`bad_nonce`, `busy`). This is not a `failed.code`.
+11. `e2e_request` (platform, line key): `request_id`, `blob`, `headers`, `trishool`. On an
+    encrypted line the signature is empty and is not checked. The hub copies the blob layout
+    and the HKDF labels in [Sealed requests](#sealed-requests).
 
 **Shapes of the draft's free-form objects**: `hello.declared`, `evidence.evidence`,
 `done.receipt`, `order.args` (per action), and the `trishool` key in `request.payload`, all
@@ -660,7 +733,9 @@ which release it names. The platform must recompute it.
   The platform does not retry `invalid_input` or `context_too_long`, and neither is counted
   against the box. The box only sends the code. `policy_refused` stays a known code and the box
   does not send it. An answer that is cut off by `drain` ends with `done` and a receipt whose
-  outcome is `interrupted`, not with `failed`.
+  outcome is `interrupted`, not with `failed`. `e2e_replay`, `e2e_model_mismatch`,
+  `e2e_header_mismatch`, and `e2e_open_failed` are the same kind of code: the platform does
+  not retry them and does not count them against the box. The box only sends the code.
 - `trishool` holds only `client_nonce`, `cache_salt`, and optional `prefix`. There is no tier
   and no per-tier system message. Customer payload fields are forwarded except the denylist in
   [Request payload](#request-payload).

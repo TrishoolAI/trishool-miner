@@ -73,6 +73,34 @@ async def _wait_closed(plat: FakePlatform, conn: Any) -> None:
     await plat.wait_for(lambda: conn.ws.close_code is not None, timeout=5)
 
 
+async def test_sealed_request_fails_open_and_a_normal_request_still_completes(
+    tmp_path: Path,
+) -> None:
+    async with session(tmp_path) as (plat, _runtime, conn):
+        await plat.send(
+            conn,
+            "e2e_request",
+            {
+                "request_id": "e1",
+                "blob": "aaaa",
+                "headers": {
+                    "model": "m",
+                    "max_tokens": 8,
+                    "body_bytes": 1,
+                    "stream": False,
+                    "path": "/v1/chat/completions",
+                },
+                "trishool": {"cache_salt": "salt-1", "client_nonce": "n-1"},
+            },
+        )
+        await plat.wait_for(lambda: conn.of("failed") != [])
+        assert conn.of("failed")[-1] == {"request_id": "e1", "code": "e2e_open_failed"}
+        await plat.send(conn, "request", {"request_id": "r1", "payload": chat_payload("plain-hi")})
+        await plat.wait_for(lambda: len(conn.of("done")) == 1)
+        assert conn.of("done")[-1]["request_id"] == "r1"
+        assert "plain-hi" not in json.dumps(conn.of("failed"))
+
+
 async def test_dev_flag_accepts_plaintext_json(tmp_path: Path) -> None:
     async with session(tmp_path, encrypted=False) as (plat, _runtime, conn):
         await plat.send(conn, "request", {"request_id": "r1", "payload": chat_payload("hi")})

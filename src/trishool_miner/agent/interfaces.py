@@ -32,6 +32,8 @@ class ChatRequest:
     cache_salt: str
     client_nonce: str | None = None
     prefix: tuple[PrefixCut, ...] = ()
+    e2e_response_pk: bytes | None = None
+    e2e_stream: bool = False
 
 
 @dataclass
