@@ -134,6 +134,7 @@ async def test_encrypted_request_round_trip(tmp_path: Path) -> None:
     async with session(tmp_path) as (plat, _runtime, conn):
         await plat.send(conn, "request", {"request_id": "r1", "payload": chat_payload("hi")})
         await plat.wait_for(lambda: len(conn.of("done")) == 1)
+        await plat.wait_for(lambda: len(conn.of("heartbeat")) >= 1, timeout=5)
         flags = dict(conn.wire_flags)
         assert flags["chunk"] & FLAG_COMPRESSED
         assert flags["done"] == 0
