@@ -58,7 +58,8 @@ The agent container is unprivileged and cannot reboot the VM. `app-compose.json`
 measured `pre_launch_script` that starts a root helper (`trishool-reboot-helper`, transient systemd
 unit). Every 5 s it looks for `.trishool/reboot-request` in the host path of the data volume
 (`dstack_trishool-data`); on the line-down watchdog's request it removes the file and force-reboots.
-Dev only: `RESTART_AFTER_S` / `REBOOT_AFTER_S` shorten the watchdog timers (need `--allow-tags`).
+Dev only: `RESTART_AFTER_S` shortens the offline process restart (needs `--allow-tags`).
+`REBOOT_AFTER_S` is still written into the agent environment; it does not reboot an outage.
 
 ## Compose hash
 `compose_hash = SHA-256(bytes of app-compose.json)` — dstack-util hashes the file as deployed

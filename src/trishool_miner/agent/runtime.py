@@ -16,7 +16,9 @@ from trishool_miner.agent.attest import AttestError, EvidenceCollector
 from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
+from trishool_miner.agent.attest.gpu import gpu_health
 from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.engine import controlfile as cf
 from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.client import LineClient
@@ -101,6 +103,9 @@ class AgentRuntime:
         self._engine_watch_s = engine_watch_s
         self._last_progress = 0.0
         self._last_step: str | None = None
+        self._held_fault: str | None = None
+        self._held_send: asyncio.Task[None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
         if dstack is None:
             dstack = (
@@ -122,7 +127,11 @@ class AgentRuntime:
             config.reboot_after_s,
             reboot_fn=make_reboot_fn(config.reboot_command, config.data_dir),
             boot_id=read_boot_id(config.boot_id_file) if config.boot_id_file else None,
+            expect_gpus=config.expect_gpus,
+            engine_probe=self._engine_probe,
+            gpu_probe=self._gpu_probe,
         )
+        self.watchdog.set_report(self._on_watchdog_fault)
         self.gateway = ssh_gateway or ssh.SshGateway(
             ssh.SshConfig(
                 ca_public_keys=config.ssh_ca_pubkeys,
@@ -272,13 +281,18 @@ class AgentRuntime:
         bind = getattr(self.server, "bind_line", None)
         if bind is not None:
             bind(self._send)
-        if self.loaded_release is not None and ready:
+        if self._held_fault:
+            self.state = FAILED
+        elif self.loaded_release is not None and ready:
             if self.state == DRAINING:
                 return  # a drain stays in force until the platform says otherwise
             self.state = ACTIVE
             self.server.resume()
         elif self.state == BOOTED:
             self.state = HARDWARE_VERIFIED
+        if self._held_fault:
+            await self._status(FAILED, error_code=self._held_fault)
+            return
         detail = await self._engine_detail() if self.state == ACTIVE else None
         joined = getattr(self.server, "cache_joined", None)
         if joined is not None:
@@ -567,7 +581,49 @@ class AgentRuntime:
     def request_stop(self) -> None:
         self._stop.set()
 
+    def _on_watchdog_fault(self, code: str) -> None:
+        """A local fault stayed up (the hour already had a reboot). Send it when the line is up."""
+        self._held_fault = code
+        self.state = FAILED
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            return
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(self._schedule_held_fault)
+
+    def _schedule_held_fault(self) -> None:
+        self._held_send = asyncio.create_task(self._send_held_fault())
+
+    async def _send_held_fault(self) -> None:
+        code = self._held_fault
+        if not code:
+            return
+        self.state = FAILED
+        await self._status(FAILED, error_code=code)
+
+    def _engine_probe(self) -> tuple[str | None, int | None]:
+        """Supervisor state on disk. A missing file means the engine was never started."""
+        st = cf.read_state(self.config.data_dir / "engine" / "control")
+        if st is None:
+            return None, None
+        state = st.get("state")
+        gen = st.get("generation")
+        if not isinstance(state, str):
+            state = None
+        if isinstance(gen, bool) or not isinstance(gen, int):
+            gen = None
+        return state, gen
+
+    async def _gpu_probe(self) -> list[dict[str, Any]] | None:
+        try:
+            return await gpu_health()
+        except Exception:
+            return None
+
     async def run(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        if self._held_fault:
+            self._held_send = asyncio.create_task(self._send_held_fault())
         tasks = [
             asyncio.create_task(self.client.run()),
             asyncio.create_task(self.watchdog.run(self.config.watchdog_interval_s)),

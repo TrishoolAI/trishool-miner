@@ -1,7 +1,11 @@
-"""Line-down watchdog: restart the agent after ~5 min down, reboot the box after ~15 min.
+"""Watchdog: restart the process after 5 minutes offline; reboot only for a local fault.
 
-The 'down since' time is persisted (atomic write) together with the kernel boot id, so it
-survives an agent restart but not a reboot (no reboot loops).
+A hub outage, a refusal, a network cut, or dstack-kms being unreachable is not a fault. Those
+still restart the process (exit 75). The down-since time and boot id are persisted, so a
+process restart does not clear the outage and a new boot does not reboot-loop on it.
+
+A reboot is one of four local faults, or the 4-hour offline safety net. At most one fault
+reboot in a wall-clock hour. The safety net does not use that quota.
 """
 
 from __future__ import annotations
@@ -14,9 +18,10 @@ import os
 import secrets
 import shlex
 import subprocess
+import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -26,8 +31,35 @@ log = logging.getLogger("trishool_miner.agent.watchdog")
 
 EXIT_RESTART = 75
 EXIT_REBOOT_FAILED = 76
+ENGINE_DEAD_AFTER_S = 600.0
+CRASH_LIMIT = 3
+HOUR_S = 3600.0
+FREEZE_AFTER_S = 120.0
+FREEZE_LIMIT = 2
+SAFETY_AFTER_S = 4 * HOUR_S
+SAFETY_SPAN_S = HOUR_S
 _BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 _PROCESS_BOOT_ID = secrets.token_hex(16)
+
+FAULT_ENGINE_DEAD = "engine_dead"
+FAULT_GPU_BROKEN = "gpu_broken"
+FAULT_GPU_GONE = "gpu_gone"
+FAULT_CRASH_LOOP = "crash_loop"
+FAULT_LOOP_FROZEN = "loop_frozen"
+FAULT_REBOOT_LIMITED = "reboot_limited"
+_FAULTS = frozenset(
+    {
+        FAULT_ENGINE_DEAD,
+        FAULT_GPU_BROKEN,
+        FAULT_GPU_GONE,
+        FAULT_CRASH_LOOP,
+        FAULT_LOOP_FROZEN,
+    }
+)
+
+ReportFn = Callable[[str], None]
+EngineProbe = Callable[[], tuple[str | None, int | None]]
+GpuProbe = Callable[[], Awaitable[list[dict[str, Any]] | None]]
 
 
 def read_boot_id(path: Path | str | None = None) -> str:
@@ -85,6 +117,11 @@ def _default_exit(code: int) -> None:
     os._exit(code)
 
 
+def _default_safety_offset_s() -> int:
+    """Seconds after the 4-hour mark, chosen once per outage. 0 .. 3599."""
+    return secrets.randbelow(int(SAFETY_SPAN_S))
+
+
 class Watchdog:
     def __init__(
         self,
@@ -97,20 +134,55 @@ class Watchdog:
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         boot_id: str | None = None,
+        expect_gpus: bool = False,
+        report_fn: ReportFn | None = None,
+        engine_probe: EngineProbe | None = None,
+        gpu_probe: GpuProbe | None = None,
+        safety_offset_s: Callable[[], int] | None = None,
+        freeze_poll_s: float = 1.0,
     ) -> None:
+        # reboot_after used to reboot any outage. It no longer does. Callers still pass
+        # TRISHOOL_REBOOT_AFTER_S so an old compose keeps loading.
+        del reboot_after
         self.state_file = Path(state_file)
         self.restart_after = restart_after
-        self.reboot_after = reboot_after
         self._exit = exit_fn
         self._reboot = reboot_fn or make_reboot_fn()
         self._clock = clock
         self._wall = wall
         self.boot_id = boot_id or read_boot_id()
+        self.expect_gpus = expect_gpus
+        self._report = report_fn
+        self._engine_probe = engine_probe
+        self._gpu_probe = gpu_probe
+        self._safety_offset_s = safety_offset_s or _default_safety_offset_s
+        self._freeze_poll_s = freeze_poll_s
+        self._lock = threading.Lock()
         self._down_mono: float | None = None
         self._down_wall: float | None = None
         self._restarted = False
-        self._reboot_tried = False
+        self._safety_at: float | None = None
+        self._safety_used = False
+        self._crashes: list[float] = []
+        self._last_fault_reboot_wall: float | None = None
+        self._proc_open = False
+        self._exit_kind = ""
+        self._engine_dead_since: float | None = None
+        self._engine_gen: int | None = None
+        self._engine_obs: tuple[str | None, int | None] | None = None
+        self._gpu_sample: list[dict[str, Any]] | None = None
+        self._gpu_seen = False
+        self._reported: str | None = None
+        self._loop_beat: float | None = None
+        self._freeze_open = False
+        self._freeze_at: list[float] = []
+        self._freeze_stop = threading.Event()
+        self._freeze_thread: threading.Thread | None = None
+        self.pending_report: str | None = None
         self._load()
+
+    def set_report(self, report_fn: ReportFn) -> None:
+        self._report = report_fn
 
     # ---- persistence ------------------------------------------------------------------------
 
@@ -119,30 +191,68 @@ class Watchdog:
             state: Any = json.loads(self.state_file.read_text())
         except (OSError, ValueError):
             return
-        if not isinstance(state, dict) or state.get("boot_id") != self.boot_id:
+        if not isinstance(state, dict):
+            return
+        crashes = state.get("crashes")
+        if isinstance(crashes, list):
+            self._crashes = [float(t) for t in crashes if isinstance(t, int | float)]
+        last = state.get("last_fault_reboot_wall")
+        if isinstance(last, int | float):
+            self._last_fault_reboot_wall = float(last)
+        self._proc_open = bool(state.get("proc_open", False))
+        kind = state.get("exit_kind")
+        self._exit_kind = kind if isinstance(kind, str) else ""
+        if state.get("boot_id") != self.boot_id:
             return
         down = state.get("down_since_wall")
-        if not isinstance(down, int | float):
-            return
-        self._down_wall = float(down)
-        self._down_mono = self._clock() - max(0.0, self._wall() - self._down_wall)
-        self._restarted = bool(state.get("restarted", False))
+        if isinstance(down, int | float):
+            self._down_wall = float(down)
+            self._down_mono = self._clock() - max(0.0, self._wall() - self._down_wall)
+            self._restarted = bool(state.get("restarted", False))
+        safety = state.get("safety_at_wall")
+        if isinstance(safety, int | float):
+            self._safety_at = float(safety)
+        self._safety_used = bool(state.get("safety_used", False))
+        since = state.get("engine_dead_since_wall")
+        gen = state.get("engine_generation")
+        if isinstance(since, int | float) and isinstance(gen, int) and not isinstance(gen, bool):
+            self._engine_dead_since = float(since)
+            self._engine_gen = gen
 
-    def _persist(self) -> None:
-        state: dict[str, Any] = {"boot_id": self.boot_id}
+    def _snapshot(self) -> dict[str, Any]:
+        state: dict[str, Any] = {
+            "boot_id": self.boot_id,
+            "crashes": self._crashes,
+            "proc_open": self._proc_open,
+            "exit_kind": self._exit_kind,
+        }
+        if self._last_fault_reboot_wall is not None:
+            state["last_fault_reboot_wall"] = self._last_fault_reboot_wall
         if self._down_wall is not None:
             state["down_since_wall"] = self._down_wall
             state["restarted"] = self._restarted
+        if self._safety_at is not None:
+            state["safety_at_wall"] = self._safety_at
+            state["safety_used"] = self._safety_used
+        if self._engine_dead_since is not None and self._engine_gen is not None:
+            state["engine_dead_since_wall"] = self._engine_dead_since
+            state["engine_generation"] = self._engine_gen
+        return state
+
+    def _persist(self) -> None:
         try:
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.state_file.with_name(f"{self.state_file.name}.{uuid.uuid4().hex}.tmp")
             with tmp.open("w") as fh:
-                fh.write(json.dumps(state))
+                fh.write(json.dumps(self._snapshot()))
                 fh.flush()
                 os.fsync(fh.fileno())
             os.replace(tmp, self.state_file)
         except OSError:
             log_event(log, "watchdog_state_write_failed", level=logging.WARNING)
+
+    def _prune(self, stamps: list[float], now: float) -> list[float]:
+        return [t for t in stamps if now - t < HOUR_S]
 
     # ---- transitions ------------------------------------------------------------------------
 
@@ -158,49 +268,275 @@ class Watchdog:
     def restarted(self) -> bool:
         return self._restarted
 
+    @property
+    def exit_kind(self) -> str:
+        return self._exit_kind
+
+    @property
+    def safety_at(self) -> float | None:
+        return self._safety_at
+
     def mark_down(self) -> None:
-        if self._down_mono is not None:
-            return
-        self._down_mono = self._clock()
-        self._down_wall = self._wall()
-        self._restarted = False
-        self._reboot_tried = False
-        self._persist()
+        with self._lock:
+            if self._down_mono is not None:
+                return
+            self._down_mono = self._clock()
+            self._down_wall = self._wall()
+            self._restarted = False
+            self._safety_used = False
+            offset = min(max(int(self._safety_offset_s()), 0), int(SAFETY_SPAN_S) - 1)
+            self._safety_at = self._down_wall + SAFETY_AFTER_S + offset
+            self._persist()
         log_event(log, "line_down")
 
     def mark_up(self) -> None:
-        was_down = self._down_mono is not None or self._down_wall is not None
-        self._down_mono = None
-        self._down_wall = None
-        self._restarted = False
-        self._reboot_tried = False
+        with self._lock:
+            was_down = self._down_mono is not None or self._down_wall is not None
+            self._down_mono = None
+            self._down_wall = None
+            self._restarted = False
+            self._safety_at = None
+            self._safety_used = False
+            if was_down:
+                self._persist()
         if was_down:
-            self._persist()
             log_event(log, "line_up")
 
-    def check(self) -> None:
-        if self._down_mono is None:
-            return
-        elapsed = self._clock() - self._down_mono
-        if elapsed >= self.reboot_after:
-            if self._reboot_tried:
-                return
-            self._reboot_tried = True
-            log_event(log, "reboot", level=logging.WARNING)
-            ok = False
-            with contextlib.suppress(Exception):
-                ok = self._reboot()
-            if not ok:
-                log_event(log, "reboot_failed", level=logging.ERROR)
-                self._exit(EXIT_REBOOT_FAILED)
-            return
-        if elapsed >= self.restart_after and not self._restarted:
-            self._restarted = True
+    def mark_clean_shutdown(self) -> None:
+        """A clean stop. The next start does not count it as a crash."""
+        with self._lock:
+            self._proc_open = False
+            self._exit_kind = "clean"
             self._persist()
+
+    def note_process_start(self) -> None:
+        """Count an unexpected death of the previous process, then reboot on the third in an hour.
+
+        Exit 75 and a clean shutdown are not deaths. The count survives a new boot id.
+        """
+        fault = False
+        with self._lock:
+            now = self._wall()
+            if self._proc_open and self._exit_kind == "running":
+                self._crashes.append(now)
+            self._crashes = self._prune(self._crashes, now)
+            self._proc_open = True
+            self._exit_kind = "running"
+            self._persist()
+            fault = len(self._crashes) >= CRASH_LIMIT
+        if fault:
+            self._fault(FAULT_CRASH_LOOP)
+
+    def note_engine(self, state: str | None, generation: int | None) -> None:
+        """Latest supervisor state. Idle, or a generation that was never started, is not a fault.
+
+        A hub ``restart_engine`` moves the generation to ``starting`` and clears the clock.
+        The clock starts only once that generation stays ``exited``.
+        """
+        if isinstance(generation, bool) or not isinstance(generation, int):
+            gen: int | None = None
+        else:
+            gen = generation
+        with self._lock:
+            self._engine_obs = (state, gen)
+
+    def note_gpus(self, health: list[dict[str, Any]] | None) -> None:
+        """Latest gpu_health sample. None or an empty list means the probe failed or saw none."""
+        with self._lock:
+            self._gpu_seen = True
+            self._gpu_sample = health
+
+    def beat(self) -> None:
+        """The asyncio loop is moving. The freeze thread reads this stamp."""
+        with self._lock:
+            self._loop_beat = self._clock()
+            self._freeze_open = False
+
+    def check_freeze(self) -> None:
+        """One continuous stall is one episode. The loop must move before another counts."""
+        fault = False
+        with self._lock:
+            if self._loop_beat is None:
+                return
+            stalled = self._clock() - self._loop_beat >= FREEZE_AFTER_S
+            if not stalled:
+                self._freeze_open = False
+                return
+            if self._freeze_open:
+                return
+            self._freeze_open = True
+            now = self._wall()
+            self._freeze_at.append(now)
+            self._freeze_at = self._prune(self._freeze_at, now)
+            fault = len(self._freeze_at) >= FREEZE_LIMIT
+        if fault:
+            self._fault(FAULT_LOOP_FROZEN)
+
+    def check(self) -> None:
+        fault: str | None = None
+        restart = False
+        safety = False
+        with self._lock:
+            fault = self._observe_locked()
+            if fault is None:
+                self._reported = None
+            if fault is None and self._down_mono is not None:
+                elapsed = self._clock() - self._down_mono
+                if elapsed >= self.restart_after and not self._restarted:
+                    self._restarted = True
+                    self._proc_open = False
+                    self._exit_kind = "restart"
+                    self._persist()
+                    restart = True
+                elif (
+                    not self._safety_used
+                    and self._safety_at is not None
+                    and self._wall() >= self._safety_at
+                ):
+                    self._safety_used = True
+                    self._proc_open = False
+                    self._exit_kind = "reboot"
+                    self._persist()
+                    safety = True
+        if fault is not None:
+            self._fault(fault)
+            return
+        if restart:
             log_event(log, "watchdog_restart", level=logging.WARNING)
             self._exit(EXIT_RESTART)
+            return
+        if safety:
+            self._reboot_now("safety_net")
+
+    def _observe_locked(self) -> str | None:
+        engine = self._engine_fault_locked()
+        if engine is not None:
+            return engine
+        return self._gpu_fault_locked()
+
+    def _engine_fault_locked(self) -> str | None:
+        if self._engine_obs is None:
+            return None
+        state, gen = self._engine_obs
+        exited = state == "exited" and gen is not None and gen >= 1
+        if not exited:
+            if self._engine_dead_since is not None:
+                self._engine_dead_since = None
+                self._engine_gen = None
+                self._persist()
+            return None
+        if self._engine_gen != gen or self._engine_dead_since is None:
+            self._engine_gen = gen
+            self._engine_dead_since = self._wall()
+            self._persist()
+        if self._wall() - self._engine_dead_since >= ENGINE_DEAD_AFTER_S:
+            return FAULT_ENGINE_DEAD
+        return None
+
+    def _gpu_fault_locked(self) -> str | None:
+        if not self.expect_gpus or not self._gpu_seen:
+            return None
+        health = self._gpu_sample
+        if not health:
+            return FAULT_GPU_GONE
+        for item in health:
+            ecc = item.get("ecc_errors") or 0
+            if isinstance(ecc, bool) or not isinstance(ecc, int | float):
+                continue
+            if ecc > 0:
+                return FAULT_GPU_BROKEN
+        return None
+
+    def _fault(self, code: str) -> None:
+        if code not in _FAULTS:
+            return
+        report: str | None = None
+        reboot = False
+        with self._lock:
+            now = self._wall()
+            limited = (
+                self._last_fault_reboot_wall is not None
+                and now - self._last_fault_reboot_wall < HOUR_S
+            )
+            if limited:
+                if self._reported == code:
+                    return
+                self._reported = code
+                self.pending_report = FAULT_REBOOT_LIMITED
+                report = FAULT_REBOOT_LIMITED
+                log_event(log, "fault_kept", level=logging.WARNING, code=code)
+            else:
+                self._last_fault_reboot_wall = now
+                self._proc_open = False
+                self._exit_kind = "reboot"
+                self._persist()
+                reboot = True
+        if report is not None:
+            self._emit(report)
+            return
+        if reboot:
+            self._reboot_now(code)
+
+    def _emit(self, code: str) -> None:
+        fn = self._report
+        if fn is not None:
+            with contextlib.suppress(Exception):
+                fn(code)
+
+    def _reboot_now(self, code: str) -> None:
+        log_event(log, "reboot", level=logging.WARNING, code=code)
+        ok = False
+        with contextlib.suppress(Exception):
+            ok = self._reboot()
+        if not ok:
+            log_event(log, "reboot_failed", level=logging.ERROR, code=code)
+            self._exit(EXIT_REBOOT_FAILED)
+
+    # ---- loop -------------------------------------------------------------------------------
+
+    def start_freeze_thread(self) -> None:
+        """A thread, not an asyncio task: a frozen loop cannot notice itself."""
+        with self._lock:
+            if self._freeze_thread is not None and self._freeze_thread.is_alive():
+                return
+            self._freeze_stop.clear()
+            self._freeze_thread = threading.Thread(
+                target=self._freeze_loop, name="watchdog-freeze", daemon=True
+            )
+            self._freeze_thread.start()
+
+    def stop_freeze_thread(self) -> None:
+        self._freeze_stop.set()
+        thread = self._freeze_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2)
+
+    def _freeze_loop(self) -> None:
+        while not self._freeze_stop.wait(self._freeze_poll_s):
+            self.check_freeze()
 
     async def run(self, interval: float = 5.0) -> None:
-        while True:
-            self.check()
-            await asyncio.sleep(interval)
+        self.start_freeze_thread()
+        try:
+            while True:
+                self.beat()
+                await self._sample()
+                self.check()
+                self.beat()
+                await asyncio.sleep(interval)
+        finally:
+            self.stop_freeze_thread()
+
+    async def _sample(self) -> None:
+        if self._engine_probe is not None:
+            try:
+                state, gen = self._engine_probe()
+            except Exception:
+                state, gen = None, None
+            self.note_engine(state, gen)
+        if self.expect_gpus and self._gpu_probe is not None:
+            try:
+                health = await self._gpu_probe()
+            except Exception:
+                health = None
+            self.note_gpus(health)

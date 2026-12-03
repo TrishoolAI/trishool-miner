@@ -314,7 +314,7 @@ async def test_4a_network_cut_redial_backup_same_session_no_engine_reload(world:
     assert _receipt(events)["verify"]["ok"] is True
 
 
-async def test_4b_long_cut_reboot_and_return_to_active(world: World) -> None:
+async def test_4b_long_cut_restarts_process_without_reboot(world: World) -> None:
     runner = world.launch_agent(TRISHOOL_RESTART_AFTER_S="3", TRISHOOL_REBOOT_AFTER_S="6")
     rec = await world.wait_active()
     server_id, session, gets = rec.server_id, rec.session_pubkey, world.plat.weights_gets
@@ -322,23 +322,23 @@ async def test_4b_long_cut_reboot_and_return_to_active(world: World) -> None:
 
     await world.main_proxy.cut()
     await world.backup_proxy.cut()
-    await runner.wait_reboot(60)
-    assert world.reboot_marker.exists()
-    assert runner.starts >= 2  # restarted at ~3 s down, rebooted at ~6 s
+    await world.plat.wait_for(lambda: runner.starts >= 2, 30)
+    await asyncio.sleep(8)  # past the old 6 s outage-reboot timer
+    assert not world.reboot_marker.exists()
+    assert runner.starts >= 2  # process restarted; the box stayed up
     assert [e for e in _agent_events(world, "watchdog_restart")]
-    assert [e for e in _agent_events(world, "reboot")]
+    assert not [e for e in _agent_events(world, "reboot")]
+    assert world.boot_id_file.read_text() == boot1
 
     await world.main_proxy.start()
     await world.backup_proxy.start()
-    await runner.complete_reboot()
-    assert world.boot_id_file.read_text() != boot1
     await world.plat.wait_for(lambda: rec.admissions >= 2 and rec.session_pubkey != session, 30)
-    assert world.server().server_id == server_id  # same box after the reboot
+    assert world.server().server_id == server_id  # same box, process restarted, no reboot
     await world.wait_active(40)
     reasons = [e["reason"] for e in world.plat.timeline.entries if e["kind"] == "state"]
     assert "new_session" in reasons  # full admission again, state restarted from hardware_verified
     assert world.plat.weights_gets == gets  # weights came from the disk cache
-    events = await world.chat("after the reboot")
+    events = await world.chat("after the restart")
     assert _receipt(events)["verify"]["ok"] is True
 
 
