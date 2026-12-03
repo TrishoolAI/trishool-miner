@@ -93,7 +93,25 @@ MESSAGES: dict[str, MessageSpec] = {
         "box", {"session_id": "str", "part": "int", "final": "bool", "data": "str"}
     ),
     "cache_report": MessageSpec("box", {"held": "str_list", "dropped": "str_list"}),
+    # Customer attestation. `keys` follows an end-to-end rotation. `attest` is a hub message
+    # signed like `request` (on an encrypted line the sig is empty and is not checked).
+    "keys": MessageSpec("box", {"e2e_key": "str", "not_after": "int"}),
+    "attest": MessageSpec("platform", {"nonce": "str"}),
+    "attest_result": MessageSpec(
+        "box",
+        {
+            "attestation": "str",
+            "info": "str",
+            "gpu": "str",
+            "keyset_digest": "str",
+            "error": "str",
+        },
+        optional=frozenset({"attestation", "info", "gpu", "keyset_digest", "error"}),
+    ),
 }
+
+_KEYSET_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
+_ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
 
 # Platform messages signed by the control key; every other platform message by the line key.
 CONTROL_SIGNED = frozenset({"challenge", "admitted", "refused", "order", "weights_key"})
@@ -179,6 +197,8 @@ def check_body(message_type: str, body: Any) -> None:
             _check_engine(engine)
     if message_type == "admitted":
         _check_admitted(body)
+    if message_type == "attest_result":
+        _check_attest_result(body)
 
 
 def without_floats(value: Any) -> Any:
@@ -237,6 +257,17 @@ def _check_admitted(body: dict[str, Any]) -> None:
         raise ProtocolError("bad_field", "line_kex") from None
     if len(raw) != 32:
         raise ProtocolError("bad_field", "line_kex")
+
+
+def _check_attest_result(body: dict[str, Any]) -> None:
+    keys = set(body)
+    if keys == {"error"}:
+        if body["error"] == "":
+            raise ProtocolError("bad_field", "error")
+        return
+    if keys == _ATTEST_OK and _KEYSET_DIGEST.fullmatch(body["keyset_digest"]):
+        return
+    raise ProtocolError("bad_field", "body keys")
 
 
 def _check_engine(engine: Any) -> None:

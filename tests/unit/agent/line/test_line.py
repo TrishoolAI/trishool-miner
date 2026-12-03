@@ -46,6 +46,10 @@ async def test_handshake_declared_and_heartbeats(plat: FakePlatform, make_box: M
     assert declared["profile"] == "dev-h100x1" and declared["host_key"] == "ssh-ed25519 AAAAFAKE"
     assert declared["max_in_flight"] == 64
     assert signing.from_text(declared["kex_key"]) == box.runtime.keys.kex_pubkey
+    assert declared["e2e_key"] == box.runtime.keys.e2e_key
+    assert declared["receipt_key"] == box.runtime.keys.receipt_key
+    assert len(signing.from_text(declared["e2e_key"])) == 1184
+    assert len(signing.from_text(declared["receipt_key"])) == 32
     assert plat.refusals == [] and conn.rejected == []
 
     await plat.wait_for(lambda: len(conn.of("heartbeat")) >= 3, timeout=10)

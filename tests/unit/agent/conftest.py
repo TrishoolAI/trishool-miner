@@ -67,6 +67,8 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
         http = kw.pop("http", None)
         gpu_health_fn = kw.pop("gpu_health_fn", None)
         engine_watch_s = kw.pop("engine_watch_s", None)
+        dstack = kw.pop("dstack", None)
+        clock_ms = kw.pop("clock_ms", None)
         cfg = make_config(plat, tmp_path, **kw)
         engine, server, gw = StubEngine(), StubServer(), StubGateway()
         exits: list[int] = []
@@ -82,6 +84,8 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
             watchdog=wd,
             http=http,
             gpu_health_fn=gpu_health_fn,
+            dstack=dstack,
+            clock_ms=clock_ms,
             **extra,
         )
         task = asyncio.create_task(rt.run())

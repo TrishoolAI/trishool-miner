@@ -5,7 +5,19 @@ fields) and float-free, like everything on the line."""
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializationInfo,
+    ValidationInfo,
+    field_validator,
+    model_serializer,
+)
+
+from trishool_miner.protocol import signing
+from trishool_miner.protocol.errors import ProtocolError
+from trishool_miner.protocol.keyset import E2E_PUBLIC_BYTES, RECEIPT_PUBLIC_BYTES
 
 
 class Shape(BaseModel):
@@ -27,10 +39,24 @@ class Declared(Shape):
     max_in_flight: int
     profile: str | None = None
     kex_key: str  # b64url X25519 public key the platform wraps weight keys to
+    e2e_key: str  # unpadded base64url ML-KEM-768 public key (1184 bytes)
+    receipt_key: str  # unpadded base64url Ed25519 public key (32 bytes)
     host_key: str | None = None  # SSH host public key, OpenSSH text
     hardware: list[Hardware]
     patch_id: str | None = None
     agent_version: str
+
+    @field_validator("e2e_key", "receipt_key")
+    @classmethod
+    def _public_key(cls, value: str, info: ValidationInfo) -> str:
+        try:
+            raw = signing.from_text(value)
+        except ProtocolError as exc:
+            raise ValueError("bad key") from exc
+        want = E2E_PUBLIC_BYTES if info.field_name == "e2e_key" else RECEIPT_PUBLIC_BYTES
+        if len(raw) != want:
+            raise ValueError("bad key")
+        return value
 
 
 # ---- evidence.evidence ------------------------------------------------------------------------
@@ -58,11 +84,21 @@ class EvidenceObject(Shape):
     report_data: str  # hex, see binding
     model_release_id: str | None = None  # the release the report_data is bound to
     cpu: CpuEvidence
+    # Exact JSON text of Attest's boot_gpu_evidence, copied without re-encoding. Absent when
+    # dstack does not send the field.
+    boot_gpu_evidence: str | None = None
     gpus: list[GpuEvidence]
     gpu_inventory: list[Hardware]
     weight_hashes: WeightHashes
     served_model: str | None = None
     break_glass: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_boot_gpu(self, handler: Any, _info: SerializationInfo) -> dict[str, Any]:
+        dumped = handler(self)
+        if dumped.get("boot_gpu_evidence") is None:
+            dumped.pop("boot_gpu_evidence", None)
+        return dumped
 
 
 # ---- status.detail ----------------------------------------------------------------------------

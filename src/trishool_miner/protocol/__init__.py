@@ -12,6 +12,7 @@ bytes (sorted keys, no spaces, no `sig`, no floats).
     orders.py     the box's check of the platform's signed orders (60 s life, once only)
     objects.py    shapes of the objects inside bodies: declared, evidence, order args, manifest
     binding.py    report_data and GPU nonce that tie hardware evidence to a session
+    keyset.py     customer attestation card, statement and report_data
     receipt.py    signed per-request receipts and their verification
     errors.py     ProtocolError with a stable code
 """

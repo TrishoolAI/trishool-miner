@@ -34,6 +34,116 @@ class DstackLike(Protocol):
     async def attest_gpu(self, nonce32: bytes) -> dict[str, Any]: ...
 
 
+def _skip_string(text: str, index: int) -> int:
+    index += 1
+    size = len(text)
+    while index < size:
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == '"':
+            return index + 1
+        index += 1
+    raise ValueError("truncated string")
+
+
+def _skip_value(text: str, index: int) -> int:
+    char = text[index]
+    if char == '"':
+        return _skip_string(text, index)
+    if char in "{[":
+        return _skip_container(text, index)
+    if text.startswith(("true", "null"), index):
+        return index + 4
+    if text.startswith("false", index):
+        return index + 5
+    end = index + (1 if char == "-" else 0)
+    while end < len(text) and text[end] in "0123456789.eE+-":
+        end += 1
+    if end == index:
+        raise ValueError("bad value")
+    return end
+
+
+def _skip_container(text: str, index: int) -> int:
+    stack = [text[index]]
+    index += 1
+    pairs = {"}": "{", "]": "["}
+    size = len(text)
+    while index < size and stack:
+        char = text[index]
+        if char == '"':
+            index = _skip_string(text, index)
+            continue
+        if char in "{[":
+            stack.append(char)
+        elif char in "}]":
+            if pairs[char] != stack[-1]:
+                raise ValueError("mismatch")
+            stack.pop()
+            if not stack:
+                return index + 1
+        index += 1
+    raise ValueError("truncated")
+
+
+def _string_at(text: str, index: int) -> tuple[str, int]:
+    """Decoded JSON string starting at the quote, and the index after it."""
+    end = _skip_string(text, index)
+    return json.loads(text[index:end]), end
+
+
+def raw_json_field(text: str, key: str) -> str | None:
+    """Exact JSON text of top-level `key`, or None when the object does not have it.
+
+    The slice is the value as dstack sent it. It is not parsed and written back.
+    """
+    index = 0
+    size = len(text)
+    while index < size and text[index] in " \t\r\n":
+        index += 1
+    if index >= size or text[index] != "{":
+        raise ValueError("not an object")
+    index += 1
+    while index < size:
+        while index < size and text[index] in " \t\r\n":
+            index += 1
+        if index < size and text[index] == "}":
+            return None
+        if index >= size or text[index] != '"':
+            raise ValueError("bad key")
+        name, index = _string_at(text, index)
+        while index < size and text[index] in " \t\r\n":
+            index += 1
+        if index >= size or text[index] != ":":
+            raise ValueError("bad key")
+        index += 1
+        while index < size and text[index] in " \t\r\n":
+            index += 1
+        start = index
+        index = _skip_value(text, index)
+        if name == key:
+            return text[start:index]
+        while index < size and text[index] in " \t\r\n":
+            index += 1
+        if index < size and text[index] == ",":
+            index += 1
+            continue
+        return None
+    raise ValueError("truncated")
+
+
+def _loads_object(text: str) -> dict[str, Any]:
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise AttestError("dstack_bad_response") from exc
+    if not isinstance(data, dict):
+        raise AttestError("dstack_bad_response")
+    return data
+
+
 def _bundle_evidence(bundle: Any) -> dict[str, Any]:
     """One copy of a GPU proof: vendor, format, and the parsed evidence object.
 
@@ -178,7 +288,9 @@ class EvidenceCollector:
         self.check_nonce(nonce, expires_at)
         digest = binding.report_data(nonce, self._keys.session_pubkey, model_release_id)
         tdx_digest = binding.tdx_report_data(digest)
-        cpu = _cpu_evidence(await self._dstack.attest(tdx_digest), tdx_digest)
+        cpu_resp, attest_text = await self._attest(tdx_digest)
+        cpu = _cpu_evidence(cpu_resp, tdx_digest)
+        boot_gpu = self._boot_gpu(attest_text)
 
         gpus: list[GpuEvidence] = []
         if self._expect_gpus:
@@ -193,9 +305,30 @@ class EvidenceCollector:
             report_data=digest.hex(),
             model_release_id=model_release_id,
             cpu=cpu,
+            boot_gpu_evidence=boot_gpu,
             gpus=gpus,
             gpu_inventory=await self.hardware(),
             weight_hashes=weights,
             served_model=await self._served_model() if self._served_model else None,
         )
-        return without_floats(evidence.model_dump(mode="json"))
+        dumped = without_floats(evidence.model_dump(mode="json"))
+        if boot_gpu is None:
+            dumped.pop("boot_gpu_evidence", None)
+        return dumped
+
+    async def _attest(self, report_data64: bytes) -> tuple[dict[str, Any], str | None]:
+        """Parsed Attest object, plus the raw body when the client can return it."""
+        body = getattr(self._dstack, "attest_body", None)
+        if body is None:
+            return await self._dstack.attest(report_data64), None
+        text = await body(report_data64)
+        return _loads_object(text), text
+
+    @staticmethod
+    def _boot_gpu(attest_text: str | None) -> str | None:
+        if attest_text is None:
+            return None
+        try:
+            return raw_json_field(attest_text, "boot_gpu_evidence")
+        except ValueError as exc:
+            raise AttestError("dstack_bad_response") from exc

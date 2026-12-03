@@ -20,7 +20,10 @@ async def test_attest_ok() -> None:
     out = await client(httpx.MockTransport(h)).attest(bytes(64))
     assert out == {"quote": "aa", "event_log": "[]"}
     assert seen[0].url.path == "/v1/Attest"
-    assert json.loads(seen[0].content) == {"report_data": "00" * 64}
+    assert json.loads(seen[0].content) == {
+        "report_data": "00" * 64,
+        "include_boottime_gpu_evidence": True,
+    }
 
 
 async def test_fallback_getquote() -> None:

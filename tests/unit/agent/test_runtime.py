@@ -5,12 +5,14 @@ import io
 import json
 import logging
 import os
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
 
 from trishool_miner.agent.interfaces import ChatRequest, SendFn
 from trishool_miner.agent.logs import configure_logging
@@ -18,6 +20,7 @@ from trishool_miner.agent.runtime import ACTIVE
 from trishool_miner.agent.weights import sign_manifest
 from trishool_miner.agent.weights.cli import encrypt_dir
 from trishool_miner.protocol import signing
+from trishool_miner.protocol.keyset import DAY_MS, HOUR_MS
 
 from .conftest import MINER_KEY, Box
 from .line.fakeplat import FakePlatform, PlatConn
@@ -365,3 +368,50 @@ async def test_27_mib_request_reaches_the_engine_and_the_line_stays_up(
     assert [d["request_id"] for d in conn.of("done")] == ["big", "small"]
     assert received == [filler, 2]
     assert box.runtime.client.connected and conn.ws.close_code is None
+
+
+async def test_hello_carries_both_keys_and_a_load_keeps_the_old_e2e_key_for_an_hour(
+    tmp_path: Path, make_box: MakeBox
+) -> None:
+    plat = FakePlatform(encrypted=True)
+    await plat.start()
+    try:
+        release = Release(tmp_path, plat)
+        clock = {"now": time.time_ns() // 1_000_000}
+        box = make_box(plat, http=release.server.client(), clock_ms=lambda: clock["now"])
+        conn = await plat.wait_admitted()
+        declared = conn.hello["declared"]
+        old, receipt = declared["e2e_key"], declared["receipt_key"]
+        assert old == box.runtime.keys.e2e_key
+        assert receipt == box.runtime.keys.receipt_key
+        assert len(signing.from_text(old)) == 1184
+        assert len(signing.from_text(receipt)) == 32
+        assert set(box.runtime._attest_subject()) == {"replica", "release"}
+
+        box.runtime.state = "starting"
+        box.runtime.loaded_release = RID
+        box.runtime._weight_report = {"manifest_hash": "ab" * 32, "files": {"a.bin": "cd" * 32}}
+        assert "model_release_id" not in box.runtime._attest_subject()
+        box.runtime.state = "hardware_verified"
+        box.runtime.loaded_release = None
+        box.runtime._weight_report = {}
+
+        result = await do_load(plat, conn, release)
+        assert result["ok"]
+        await plat.wait_for(lambda: conn.of("keys") != [])
+        rotated = conn.of("keys")[-1]
+        assert rotated["e2e_key"] != old
+        assert rotated["e2e_key"] == box.runtime.keys.e2e_key
+        assert rotated["not_after"] == clock["now"] + DAY_MS
+        assert box.runtime.keys.receipt_key == receipt
+        assert box.runtime._attest_subject()["model_release_id"] == RID
+        assert "manifest_hash" in box.runtime._attest_subject()
+
+        public = MLKEM768PublicKey.from_public_bytes(signing.from_text(old))
+        secret, ciphertext = public.encapsulate()
+        assert box.runtime.keys.open_e2e(ciphertext, old, clock["now"]) == secret
+        assert box.runtime.keys.open_e2e(ciphertext, old, clock["now"] + HOUR_MS - 1) == secret
+        with pytest.raises(KeyError):
+            box.runtime.keys.open_e2e(ciphertext, old, clock["now"] + HOUR_MS)
+    finally:
+        await plat.stop()

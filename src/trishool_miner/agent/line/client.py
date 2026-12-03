@@ -36,7 +36,16 @@ REFUSED_CLOSE_CODES = frozenset({4401, 4403})
 MIN_HEARTBEAT_S = 1
 # Platform messages acted on once admitted ('challenge' only while joining).
 DISPATCHED = frozenset(
-    {"order", "request", "cancel", "weights_key", "ssh_open", "ssh_data", "ssh_close"}
+    {
+        "order",
+        "request",
+        "cancel",
+        "weights_key",
+        "ssh_open",
+        "ssh_data",
+        "ssh_close",
+        "attest",
+    }
 )
 _SSH_TYPES = frozenset({"ssh_open", "ssh_data", "ssh_close"})
 # Order results for an order that is refused before it runs.
@@ -293,6 +302,8 @@ class LineClient:
             max_in_flight=c.max_in_flight,
             profile=c.declared_profile,
             kex_key=signing.to_text(self._keys.kex_pubkey),
+            e2e_key=self._keys.e2e_key,
+            receipt_key=self._keys.receipt_key,
             host_key=self._host_key,
             hardware=self._hardware or [],
             patch_id=c.patch_id,
