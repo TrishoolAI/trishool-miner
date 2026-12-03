@@ -65,6 +65,7 @@ FAILED_CODES = {
     "e2e_model_mismatch": "e2e_model_mismatch",
     "e2e_header_mismatch": "e2e_header_mismatch",
     "e2e_open_failed": "e2e_open_failed",
+    "e2e_not_confidential": "e2e_not_confidential",
 }
 
 

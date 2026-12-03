@@ -131,15 +131,20 @@ class AgentRuntime:
             engine_probe=self._engine_probe,
             gpu_probe=self._gpu_probe,
         )
+        # Confidential has no engineer shell. Every other release constructs the gateway,
+        # so an empty CA list still fails inside it.
+        if config.confidential:
+            self.gateway = None
+        else:
+            self.gateway = ssh_gateway or ssh.SshGateway(
+                ssh.SshConfig(
+                    ca_public_keys=config.ssh_ca_pubkeys,
+                    principal=config.ssh_principal,
+                    home=str(config.data_dir),
+                ),
+                self._send,
+            )
         self.watchdog.set_report(self._on_watchdog_fault)
-        self.gateway = ssh_gateway or ssh.SshGateway(
-            ssh.SshConfig(
-                ca_public_keys=config.ssh_ca_pubkeys,
-                principal=config.ssh_principal,
-                home=str(config.data_dir),
-            ),
-            self._send,
-        )
         self.attestor = CustomerAttestor(dstack, self.keys, self._clock_ms, self._attest_subject)
         self.client = LineClient(
             config,
@@ -322,10 +327,19 @@ class AgentRuntime:
             else:
                 log_event(log, "weights_key_unexpected", release_id=body["model_release_id"])
         elif type == "ssh_open":
-            await self.gateway.on_open(body["session_id"])
+            if self.gateway is None:
+                await self._send(
+                    "ssh_close", {"session_id": body["session_id"], "reason": "ssh_disabled"}
+                )
+            else:
+                await self.gateway.on_open(body["session_id"])
         elif type == "ssh_data":
+            if self.gateway is None:
+                return
             await self.gateway.on_data(body["session_id"], signing.from_text(body["data"]))
         elif type == "ssh_close":
+            if self.gateway is None:
+                return
             await self.gateway.on_close(body["session_id"], body["reason"])
 
     # ---- orders -----------------------------------------------------------------------------
@@ -393,6 +407,9 @@ class AgentRuntime:
         limit = getattr(self.server, "max_in_flight", None)
         if isinstance(limit, int) and self.server.in_flight >= limit:
             await self._failed(rid, "overloaded")
+            return
+        if self.config.ssh_ca_pubkeys:
+            await self._failed(rid, "e2e_not_confidential")
             return
         try:
             opened = open_request(self.keys, body["blob"], self._clock_ms())

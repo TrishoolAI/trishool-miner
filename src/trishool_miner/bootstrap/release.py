@@ -69,6 +69,8 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # older compose loads; the agent does not reboot an outage because of it. "" = omit.
     "RESTART_AFTER_S": "",
     "REBOOT_AFTER_S": "",
+    # True only on a release with no engineer shell. False leaves the compose unchanged.
+    "CONFIDENTIAL": False,
 }
 DEV_TIMER_ENV = {
     "RESTART_AFTER_S": "TRISHOOL_RESTART_AFTER_S",
@@ -250,6 +252,14 @@ def to_yaml(obj: Any, indent: int = 0) -> str:
 # ---- values / substitution ---------------------------------------------------------------------
 
 
+def _option_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
 def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
     """Split user values into placeholder strings and structural options; validate presence."""
     merged: dict[str, Any] = {**DEFAULT_VALUES, **DEFAULT_OPTIONS, **values}
@@ -259,7 +269,13 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
     for key in ("EXPECT_GPUS", "ALLOW_INSECURE_LINE"):
         if isinstance(merged.get(key), bool):
             merged[key] = "true" if merged[key] else "false"
-    missing = [k for k in REQUIRED_VALUES if not str(merged.get(k, "")).strip()]
+    merged["CONFIDENTIAL"] = _option_bool(merged.get("CONFIDENTIAL", False))
+    if merged["CONFIDENTIAL"] and not str(merged.get("SSH_CA_PUBKEYS") or "").strip():
+        merged["SSH_CA_PUBKEYS"] = ""
+    required = [
+        key for key in REQUIRED_VALUES if not (merged["CONFIDENTIAL"] and key == "SSH_CA_PUBKEYS")
+    ]
+    missing = [k for k in required if not str(merged.get(k, "")).strip()]
     if missing:
         raise ReleaseError(f"missing required values: {', '.join(missing)}")
     options = {k: merged[k] for k in DEFAULT_OPTIONS}
@@ -421,6 +437,12 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
             if not allow_tags:
                 raise ReleaseError(f"{key} is dev only (needs --allow-tags)")
             compose["services"][AGENT]["environment"][env_name] = options[key]
+    if options["CONFIDENTIAL"]:
+        agent_env = compose["services"][AGENT]["environment"]
+        agent_env["TRISHOOL_CONFIDENTIAL"] = "true"
+        if not str(agent_env.get("TRISHOOL_SSH_CA_PUBKEYS", "")).strip():
+            agent_env.pop("TRISHOOL_SSH_CA_PUBKEYS", None)
+        compose["services"][ENGINE]["environment"]["TRISHOOL_ENGINE_LOG"] = "memory"
     return compose  # type: ignore[no-any-return]
 
 
@@ -526,6 +548,11 @@ def lint_compose(
         errors.append(f"{MINER_KEY_ENV} must be the literal {MINER_KEY_REF} (encrypted env)")
     if str(agent_env.get("TRISHOOL_ENGINE_URL")) != "http://engine:8000":
         errors.append("TRISHOOL_ENGINE_URL must be http://engine:8000")
+    if (
+        str(agent_env.get("TRISHOOL_CONFIDENTIAL", "")).lower() == "true"
+        and str(agent_env.get("TRISHOOL_SSH_CA_PUBKEYS", "")).strip()
+    ):
+        errors.append("a confidential release cannot include an SSH CA key")
     if not allow_tags:  # release mode
         if agent_env.get("TRISHOOL_TEE_MODE") != "dstack":
             errors.append("TRISHOOL_TEE_MODE must be 'dstack' in a release")
