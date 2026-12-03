@@ -310,13 +310,16 @@ class LineClient:
             patch_id=c.patch_id,
             agent_version=__version__,
         )
+        declared_body = declared.model_dump(mode="json")
+        if declared_body.get("host_key") is None:
+            del declared_body["host_key"]
         await self.send(
             "hello",
             {
                 "miner_key": c.miner_key,
                 "release": c.box_release_id,
                 "session_key": self._session_key,
-                "declared": declared.model_dump(mode="json"),
+                "declared": declared_body,
             },
         )
 

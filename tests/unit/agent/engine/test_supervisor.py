@@ -18,7 +18,7 @@ import pytest
 
 from trishool_miner.agent.engine import controlfile as cf
 from trishool_miner.agent.engine import engine_cmd
-from trishool_miner.agent.engine.supervisor import Supervisor
+from trishool_miner.agent.engine.supervisor import MemoryLogHandler, Supervisor
 
 pytestmark = pytest.mark.skipif(
     shutil.which("python3") is None or sys.platform == "win32", reason="needs python3 + posix"
@@ -76,10 +76,10 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path: Path) -> Iterator[Callable[[], Rig]]:
+def rig(tmp_path: Path) -> Iterator[Callable[..., Rig]]:
     made: list[Rig] = []
 
-    def make() -> Rig:
+    def make(**extra: str) -> Rig:
         data = tmp_path / "data"
         model_dir = data / "models" / "rel"
         model_dir.mkdir(parents=True)
@@ -105,6 +105,7 @@ def rig(tmp_path: Path) -> Iterator[Callable[[], Rig]]:
             "TRISHOOL_SUPERVISOR_POLL_S": "0.05",
             "TRISHOOL_ENGINE_KILL_AFTER_S": "5",
         }
+        env.update(extra)
         proc = subprocess.Popen(  # noqa: S603
             [sys.executable, str(SUPERVISOR)],
             env=env,
@@ -124,6 +125,45 @@ def rig(tmp_path: Path) -> Iterator[Callable[[], Rig]]:
         if r.proc.poll() is None:
             r.proc.kill()
             r.proc.communicate()
+
+
+def test_memory_mode_creates_no_engine_log(rig: Callable[..., Rig], tmp_path: Path) -> None:
+    private_tmp = tmp_path / "private-tmp"
+    private_tmp.mkdir()
+    r = rig(TRISHOOL_ENGINE_LOG="memory", TMPDIR=str(private_tmp))
+    gen = r.request()
+    r.wait_state(gen, "ready")
+    out = r.stop()
+    assert "SECRET-PROMPT" not in out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert lines and all(ln.startswith("engine_") for ln in lines)
+    assert "engine_state=ready" in out
+    assert list(r.data.rglob("engine.log")) == []
+    assert list(private_tmp.rglob("engine.log")) == []
+
+
+def test_memory_handler_is_size_capped_and_opens_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[object] = []
+    real_open = open
+
+    def track(*args: object, **kwargs: object) -> object:
+        if args:
+            opened.append(args[0])
+        return real_open(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("builtins.open", track)
+    sup = Supervisor(
+        tmp_path, tmp_path / "control", tmp_path / "logs", log_memory=True, log_max_bytes=48
+    )
+    sup._logger.info("x" * 200)
+    handler = sup._logger.handlers[0]
+    assert isinstance(handler, MemoryLogHandler)
+    assert 0 < len(handler.buffer) <= 48
+    assert not any("engine.log" in str(path) for path in opened)
+    assert list(tmp_path.rglob("engine.log")) == []
+    assert not (tmp_path / "logs").exists()
 
 
 def test_ready_output_hygiene_and_log_file(rig: Callable[[], Rig]) -> None:

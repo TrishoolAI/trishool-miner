@@ -286,11 +286,11 @@ request is the exception in [Sealed requests](#sealed-requests).
 
 - `failed.code`: `engine_error`, `context_too_long`, `invalid_input`, `overloaded`, `cancelled`,
   `interrupted`, `policy_refused`, `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`,
-  `e2e_open_failed`. Any other value is treated as `box_error`.
+  `e2e_open_failed`, `e2e_not_confidential`. Any other value is treated as `box_error`.
   `policy_refused` stays a known name. The box does not send it. `invalid_input` is only a
   broken customer image. The platform does not retry `invalid_input`, `context_too_long`,
-  `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, or `e2e_open_failed`, and it does
-  not count them against the box. The box only sends the code.
+  `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, `e2e_open_failed`, or
+  `e2e_not_confidential`, and it does not count them against the box. The box only sends the code.
 - `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
   `engine_error`, `refused`.
 
@@ -563,8 +563,10 @@ normal request. On a sealed stream it seals `[DONE]` and sends it. `done` still 
 receipt. The request key and the response shared secret are wiped when the answer finishes
 or fails.
 
-The platform does not retry `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, or
-`e2e_open_failed`, and it does not count them against the box. The box only sends the code.
+A box whose process has SSH CA keys does not open the blob. It answers `failed`
+`e2e_not_confidential`. The platform does not retry `e2e_replay`, `e2e_model_mismatch`,
+`e2e_header_mismatch`, `e2e_open_failed`, or `e2e_not_confidential`, and it does not count them
+against the box. The box only sends the code.
 
 ### Heartbeat and cache reports†
 
@@ -655,6 +657,9 @@ Engineers reach a box through the line; the box has no listening port.
   recorded and uploaded as `ssh_recording` parts (`part` counts up from 0 per session, `final`
   marks the last; the last part is always sent, even if empty).
 
+A confidential release has no SSH server and refuses `ssh_open` with `ssh_close` reason
+`ssh_disabled`. The rules above are for every other release.
+
 
 ## Closing
 
@@ -734,8 +739,9 @@ which release it names. The platform must recompute it.
   against the box. The box only sends the code. `policy_refused` stays a known code and the box
   does not send it. An answer that is cut off by `drain` ends with `done` and a receipt whose
   outcome is `interrupted`, not with `failed`. `e2e_replay`, `e2e_model_mismatch`,
-  `e2e_header_mismatch`, and `e2e_open_failed` are the same kind of code: the platform does
-  not retry them and does not count them against the box. The box only sends the code.
+  `e2e_header_mismatch`, `e2e_open_failed`, and `e2e_not_confidential` are the same kind of code:
+  the platform does not retry them and does not count them against the box. The box only sends
+  the code.
 - `trishool` holds only `client_nonce`, `cache_salt`, and optional `prefix`. There is no tier
   and no per-tier system message. Customer payload fields are forwarded except the denylist in
   [Request payload](#request-payload).

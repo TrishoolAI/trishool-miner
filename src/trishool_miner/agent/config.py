@@ -57,6 +57,7 @@ class AgentConfig:
     line_backup_url: str | None = None
     ssh_ca_pubkeys: list[str] = field(default_factory=list)
     ssh_principal: str = "trishool-ops"
+    confidential: bool = False
     box_release_id: str = "dev"
     patch_id: str | None = None
     declared_profile: str | None = None
@@ -109,6 +110,8 @@ class AgentConfig:
             signing.load_public_key(self.control_pubkey)
         except ValueError as exc:
             raise ConfigError("TRISHOOL_CONTROL_PUBKEY is not a valid Ed25519 key") from exc
+        if self.confidential and self.ssh_ca_pubkeys:
+            raise ConfigError("a confidential agent cannot have SSH CA keys")
 
     @property
     def control_key(self) -> Ed25519PublicKey:
@@ -146,6 +149,7 @@ class AgentConfig:
             control_pubkey=get("TRISHOOL_CONTROL_PUBKEY"),
             ssh_ca_pubkeys=split_keys(e.get("TRISHOOL_SSH_CA_PUBKEYS")),
             ssh_principal=get("TRISHOOL_SSH_PRINCIPAL", "trishool-ops"),
+            confidential=_truthy(e.get("TRISHOOL_CONFIDENTIAL"), False),
             miner_key=miner_key,
             box_release_id=get("TRISHOOL_BOX_RELEASE_ID", "dev"),
             patch_id=get("TRISHOOL_PATCH_ID") or None,
