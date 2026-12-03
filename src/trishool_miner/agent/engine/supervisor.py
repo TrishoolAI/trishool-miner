@@ -7,10 +7,12 @@ and keeps `state.json` current. Ready = /health is 200 and /v1/models lists the 
 
 Privacy: the VM console is host-readable, so this process prints ONLY state lines
 (`engine_state=...`, `engine_exit code=N`). vLLM's stdout/stderr go to a size-capped rotating file
-`<data>/engine/logs/engine.log` on the encrypted disk.
+`<data>/engine/logs/engine.log` on the encrypted disk. `TRISHOOL_ENGINE_LOG=memory` (set by a
+confidential release) keeps those lines in a size-capped memory buffer and opens no log file.
 
 Env: TRISHOOL_DATA_DIR (/data), TRISHOOL_CONTROL_DIR (<data>/engine/control),
-TRISHOOL_ENGINE_LOG_DIR (<data>/engine/logs), TRISHOOL_ENGINE_HEALTH_URL
+TRISHOOL_ENGINE_LOG_DIR (<data>/engine/logs), TRISHOOL_ENGINE_LOG (unset: the file above;
+`memory`: the buffer), TRISHOOL_ENGINE_HEALTH_URL
 (http://127.0.0.1:8000/health), TRISHOOL_ENGINE_LOG_MAX_BYTES (50 MB), TRISHOOL_SUPERVISOR_POLL_S
 (1.0), TRISHOOL_ENGINE_KILL_AFTER_S (30), TRISHOOL_ENGINE_FILE (/run/trishool/engine.json),
 TRISHOOL_WEIGHTS_DIR (/weights; read-only mount of <data>/models), TRISHOOL_AGENT_UID /
@@ -40,6 +42,26 @@ import engine_cmd  # type: ignore[import-not-found,unused-ignore]
 LOG_BACKUPS = 1  # engine.log + engine.log.1 -> 2 x cap
 
 
+class MemoryLogHandler(logging.Handler):
+    """Size-capped log that stays in memory. It never opens a file."""
+
+    def __init__(self, max_bytes: int) -> None:
+        super().__init__()
+        self.max_bytes = max_bytes
+        self.buffer = bytearray()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            line = (self.format(record) + "\n").encode("utf-8", "replace")
+        except Exception:
+            self.handleError(record)
+            return
+        self.buffer.extend(line)
+        extra = len(self.buffer) - self.max_bytes
+        if extra > 0:
+            del self.buffer[:extra]
+
+
 def say(line: str) -> None:
     print(line, flush=True)
 
@@ -56,10 +78,12 @@ class Supervisor:
         poll_s: float = 1.0,
         kill_after_s: float = 30.0,
         log_max_bytes: int = 50 * 1024 * 1024,
+        log_memory: bool = False,
     ) -> None:
         self.data_dir, self.control_dir, self.log_dir = data_dir, control_dir, log_dir
         self.engine_file, self.weights_dir = engine_file, weights_dir
         self.health_url, self.poll_s, self.kill_after_s = health_url, poll_s, kill_after_s
+        self.log_memory = log_memory
         self.models_url = health_url.removesuffix("/health") + "/v1/models"
         self._served_name = ""
         self._stop = False
@@ -70,11 +94,15 @@ class Supervisor:
     # ---- helpers ----------------------------------------------------------------------------
 
     def _make_logger(self, max_bytes: int) -> logging.Logger:
-        self.log_dir.mkdir(parents=True, exist_ok=True)
         lg = logging.Logger("trishool.engine.output")  # detached: never propagates to console
-        handler = logging.handlers.RotatingFileHandler(
-            self.log_dir / "engine.log", maxBytes=max_bytes, backupCount=LOG_BACKUPS
-        )
+        handler: logging.Handler
+        if self.log_memory:
+            handler = MemoryLogHandler(max_bytes)
+        else:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            handler = logging.handlers.RotatingFileHandler(
+                self.log_dir / "engine.log", maxBytes=max_bytes, backupCount=LOG_BACKUPS
+            )
         handler.setFormatter(logging.Formatter("%(message)s"))
         lg.addHandler(handler)
         lg.setLevel(logging.INFO)
@@ -263,6 +291,7 @@ def main() -> int:
         poll_s=float(os.environ.get("TRISHOOL_SUPERVISOR_POLL_S", "1.0")),
         kill_after_s=float(os.environ.get("TRISHOOL_ENGINE_KILL_AFTER_S", "30")),
         log_max_bytes=int(os.environ.get("TRISHOOL_ENGINE_LOG_MAX_BYTES", str(50 * 1024 * 1024))),
+        log_memory=os.environ.get("TRISHOOL_ENGINE_LOG", "").strip() == "memory",
     )
     signal.signal(signal.SIGTERM, lambda *_: sup.stop())
     signal.signal(signal.SIGINT, lambda *_: sup.stop())

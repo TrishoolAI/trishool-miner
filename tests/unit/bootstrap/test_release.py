@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import sys
@@ -364,6 +365,52 @@ def test_committed_templates_in_sync() -> None:
     d = ROOT / "image" / "compose"
     assert (d / "docker-compose.template.yml").read_text() == rel.render_template(True)
     assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
+
+
+# SHA-256 of render(values()) and of its app-compose.json before CONFIDENTIAL existed.
+# r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
+CURRENT_COMPOSE_SHA256 = "1a39a90ad556b0eb43450a6e6759786f4b6e26fd4839ba92fbbd4b1f1630d34e"
+CURRENT_APP_COMPOSE_HASH = "b467ffd2472b7bf76ca5663720f414a84800814be907978360433cfda66c9d13"
+
+
+def test_non_confidential_render_is_byte_identical() -> None:
+    text = rel.render(values())
+    assert hashlib.sha256(text.encode()).hexdigest() == CURRENT_COMPOSE_SHA256
+    assert rel.build_release(values())["compose_hash"] == CURRENT_APP_COMPOSE_HASH
+    assert rel.render(values(CONFIDENTIAL=False)) == text
+    assert "TRISHOOL_CONFIDENTIAL" not in text and "TRISHOOL_ENGINE_LOG" not in text
+    assert "TRISHOOL_SSH_CA_PUBKEYS" in text
+
+
+def test_confidential_release_without_ssh_builds_and_lints() -> None:
+    cases: list[dict[str, Any]] = [
+        values(CONFIDENTIAL=True, SSH_CA_PUBKEYS=[]),
+        values(CONFIDENTIAL=True, SSH_CA_PUBKEYS=""),
+        values(CONFIDENTIAL=True, SSH_CA_PUBKEYS=None),
+    ]
+    omitted = values(CONFIDENTIAL=True)
+    del omitted["SSH_CA_PUBKEYS"]
+    cases.append(omitted)
+    for raw in cases:
+        compose = rel.build_compose(raw)
+        rel.lint_compose(compose)
+        text = rel.render(raw)
+        env = compose["services"]["trishool-agent"]["environment"]
+        assert env["TRISHOOL_CONFIDENTIAL"] == "true"
+        assert "TRISHOOL_SSH_CA_PUBKEYS" not in env and "TRISHOOL_SSH_CA_PUBKEYS" not in text
+        assert compose["services"]["engine"]["environment"]["TRISHOOL_ENGINE_LOG"] == "memory"
+        assert '"TRISHOOL_ENGINE_LOG": "memory"' in text
+
+
+def test_confidential_release_with_ssh_key_is_refused() -> None:
+    with pytest.raises(rel.ReleaseError, match="SSH CA"):
+        rel.render(values(CONFIDENTIAL=True))
+    one = rel.build_compose(values(CONFIDENTIAL=True, SSH_CA_PUBKEYS="ssh-ed25519 AAAA only"))
+    with pytest.raises(rel.ReleaseError, match="SSH CA"):
+        rel.lint_compose(one)
+    several = rel.build_compose(values(CONFIDENTIAL=True))
+    with pytest.raises(rel.ReleaseError, match="SSH CA"):
+        rel.lint_compose(several)
 
 
 def test_dev_values_render_with_tags() -> None:
