@@ -249,8 +249,9 @@ then at most 10 s between tries, so that many boxes don't all redial at once. It
 session key until it reboots, so it comes back as the same server after answering a fresh
 `challenge`. A refusal (`4401`, `4403`, or a `refused` frame) is not retried in a loop: the reason has to
 change first. The box stops dialling and leaves it to the line-down watchdog: it restarts
-the agent process after 5 minutes without a line and reboots the box after 15 (the watchdog is
-the box's own, the platform never sees it). A `429` with `Retry-After` is a floor on the wait,
+the agent process after 5 minutes without a line. A reboot is only for a local fault or the
+4-hour safety net (the watchdog is the box's own, the platform never sees it). A `429` with
+`Retry-After` is a floor on the wait,
 as above; any other close code (including `4409` and `4408`) is redialled with the normal wait.
 
 ## Answers: always streamed
@@ -730,8 +731,8 @@ which release it names. The platform must recompute it.
 - `attestation_id` is the admission `report_data` (hex). The platform stores the nonce and
   release with it; receipts name it. A same-session reconnect keeps it.
 - A refusal (`refused`, close `4401` or `4403`) makes the box stop redialling; the box's
-  watchdog restarts it after 5 minutes down and reboots it after 15. Draft: "not retried in a
-  loop".
+  watchdog restarts the process after 5 minutes offline. A reboot is only for a local fault
+  or the 4-hour safety net. Draft: "not retried in a loop".
 - `failed` replaces any "box error" message for a request: `overloaded` when the box is not
   serving or is draining, `engine_error` for a payload that is not a chat request,
   `context_too_long` as in the draft, and `invalid_input` only for a broken customer image.

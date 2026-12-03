@@ -244,7 +244,8 @@ class LineClient:
 
     async def _stand_down(self, reason: str) -> None:
         """A refusal is not retried in a loop: the reason has to change first. The watchdog
-        restarts the agent after 5 minutes and reboots the box after 15, which is that change."""
+        restarts the agent after 5 minutes offline. A refusal is not a fault, so it does not
+        reboot the box."""
         self.stood_down = reason
         log_event(log, "stood_down", level=logging.ERROR, reason=reason)
         await asyncio.Event().wait()

@@ -64,8 +64,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # Dev only (needs allow_tags): [{"image", "url", "sha256"}] archives (`docker save`) that the
     # measured pre_launch_script downloads, checks and `docker load`s, so no registry is needed.
     "PRELOAD_IMAGES": [],
-    # Dev only (needs allow_tags): seconds, as TRISHOOL_RESTART_AFTER_S / TRISHOOL_REBOOT_AFTER_S in
-    # the agent environment, so a short line-cut test is possible. "" = agent defaults (300 / 900).
+    # Dev only (needs allow_tags): seconds in the agent environment. RESTART_AFTER_S shortens the
+    # offline process restart (agent default 300). REBOOT_AFTER_S is still passed through so an
+    # older compose loads; the agent does not reboot an outage because of it. "" = omit.
     "RESTART_AFTER_S": "",
     "REBOOT_AFTER_S": "",
     # True only on a release with no engineer shell. False leaves the compose unchanged.

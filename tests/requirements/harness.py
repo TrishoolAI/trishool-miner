@@ -190,6 +190,7 @@ class AgentRunner:
             "TRISHOOL_BOOT_ID_FILE": str(w.boot_id_file),
             "TRISHOOL_REBOOT_COMMAND": str(w.reboot_script),
             "TRISHOOL_TEST_REBOOT_MARKER": str(w.reboot_marker),
+            "PATH": str(w.tmp / "bin") + os.pathsep + os.environ.get("PATH", ""),
             **self.extra_env,
         }
 
@@ -476,6 +477,24 @@ async def make_world(
     reboot = tmp / "reboot.sh"
     reboot.write_text('#!/bin/sh\ntouch "$TRISHOOL_TEST_REBOOT_MARKER"\nkill -9 $PPID\n')
     reboot.chmod(0o755)
+    # The e2e box admits with expect_gpus, but this machine has no GPU. A healthy probe
+    # keeps the watchdog from treating that as gpu_gone. Inventory queries still fail.
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    smi = bindir / "nvidia-smi"
+    smi.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        '  case "$a" in\n'
+        "    --query-gpu=index,temperature.gpu,*)\n"
+        "      echo '0, 40, 100, 0, 0, 0x0'\n"
+        "      exit 0\n"
+        "      ;;\n"
+        "  esac\n"
+        "done\n"
+        "exit 127\n"
+    )
+    smi.chmod(0o755)
     (tmp / "boot_id").write_text("boot-initial")
     world = World(tmp, plat, engine, main_proxy, backup_proxy, ca, user, ca_pub, data_key)
     engine.start()

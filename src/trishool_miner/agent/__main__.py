@@ -41,11 +41,17 @@ async def amain(config: AgentConfig) -> int:
     engine, server = build_engine_and_server(config, holder, keys)
     runtime = AgentRuntime(config, engine, server, keys=keys)
     holder["runtime"] = runtime
+    runtime.watchdog.note_process_start()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, runtime.request_stop)
     log_event(log, "agent_start", server_id=None)
-    await runtime.run()
+    try:
+        await runtime.run()
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        runtime.watchdog.mark_clean_shutdown()
+        raise
+    runtime.watchdog.mark_clean_shutdown()
     log_event(log, "agent_stop")
     return 0
 
