@@ -1,0 +1,137 @@
+"""Customer attest: a bad nonce never reaches dstack, and proofs run one at a time."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+
+from trishool_miner.agent.attest.customer import CustomerAttestor
+from trishool_miner.agent.attest.fake import FakeDstack
+from trishool_miner.agent.keys import BoxKeys
+
+from ..line.fakeplat import FakePlatform
+
+NONCE = "ab" * 32
+OTHER = "cd" * 32
+
+
+class _Gate(FakeDstack):
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+        self.entered = asyncio.Event()
+        self.bodies = 0
+
+    async def attest_body(self, report_data64: bytes) -> str:
+        self.bodies += 1
+        self.attest_calls.append(report_data64)
+        if self.bodies == 1:
+            self.entered.set()
+            await self.release.wait()
+        return '{"quote":"aa"}'
+
+    async def info_body(self) -> str:
+        return "{}"
+
+    async def gpu_body(self, nonce32: bytes) -> str:
+        self.gpu_calls.append(nonce32)
+        return "{}"
+
+
+def attestor(dstack: FakeDstack, now: int = 1_700_000_000_000) -> CustomerAttestor:
+    keys = BoxKeys.generate(now)
+    return CustomerAttestor(
+        dstack,
+        keys,
+        lambda: now,
+        lambda: {"replica": "srv-1", "release": "box-1"},
+    )
+
+
+async def test_bad_and_zero_nonces_do_not_call_dstack() -> None:
+    dstack = _Gate()
+    box = attestor(dstack)
+    for bad in ("", "ab" * 31, "ab" * 33, "AB" * 32, "g" * 64, "0" * 64):
+        assert await box.run(bad) == {"error": "bad_nonce"}
+    assert dstack.bodies == 0 and dstack.gpu_calls == []
+
+
+async def test_the_second_attest_waits_for_the_first() -> None:
+    dstack = _Gate()
+    box = attestor(dstack)
+    first = asyncio.create_task(box.run(NONCE))
+    await dstack.entered.wait()
+    second = asyncio.create_task(box.run(OTHER))
+    await asyncio.sleep(0.05)
+    assert dstack.bodies == 1 and not second.done()
+    dstack.release.set()
+    results = await asyncio.gather(first, second)
+    assert dstack.bodies == 2
+    assert all("keyset_digest" in item for item in results)
+    assert [len(call) for call in dstack.gpu_calls] == [32, 32]
+
+
+async def test_a_fifth_while_four_are_waiting_is_busy() -> None:
+    dstack = _Gate()
+    box = attestor(dstack)
+    running = asyncio.create_task(box.run(NONCE))
+    await dstack.entered.wait()
+    waiting = [asyncio.create_task(box.run(f"{i:064x}")) for i in range(1, 5)]
+    for _ in range(50):
+        if box._waiting == 4:
+            break
+        await asyncio.sleep(0.01)
+    assert box._waiting == 4
+    fifth = await box.run("f" * 64)
+    assert fifth == {"error": "busy"}
+    assert dstack.bodies == 1
+    dstack.release.set()
+    await running
+    await asyncio.gather(*waiting)
+    assert dstack.bodies == 5
+
+
+class _SlowAfterJoin(FakeDstack):
+    """The joining Attest returns at once. A later one waits, so heartbeats can pass it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+        self.entered = asyncio.Event()
+        self._n = 0
+
+    async def attest_body(self, report_data64: bytes) -> str:
+        self._n += 1
+        if self._n == 1:
+            return await super().attest_body(report_data64)
+        self.attest_calls.append(report_data64)
+        self.entered.set()
+        await self.release.wait()
+        return '{"quote":"bb","event_log":"[]"}'
+
+
+async def test_heartbeats_pass_a_proof_on_the_encrypted_line(
+    make_box: Callable[..., object],
+) -> None:
+    plat = FakePlatform(encrypted=True, heartbeat_s=1)
+    await plat.start()
+    dstack = _SlowAfterJoin()
+    try:
+        make_box(plat, dstack=dstack)
+        conn = await plat.wait_admitted()
+        beats = len(conn.of("heartbeat"))
+        await plat.send(conn, "attest", {"nonce": NONCE})
+        await dstack.entered.wait()
+        await plat.send(conn, "attest", {"nonce": "0" * 64})
+        await plat.wait_for(
+            lambda: any(body.get("error") == "bad_nonce" for body in conn.of("attest_result"))
+        )
+        await plat.wait_for(lambda: len(conn.of("heartbeat")) > beats)
+        assert dstack._n == 2  # join, then the one proof still inside dstack
+        assert conn.rejected == []
+        dstack.release.set()
+        await plat.wait_for(
+            lambda: any("keyset_digest" in body for body in conn.of("attest_result"))
+        )
+    finally:
+        await plat.stop()

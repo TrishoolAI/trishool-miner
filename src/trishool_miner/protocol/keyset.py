@@ -1,0 +1,86 @@
+"""The customer attestation card. Both sides use these bytes; the hub copies them.
+
+The card is sorted compact UTF-8 JSON (the same encoding as a signed envelope, which for
+this object is JSON Canonicalization Scheme). No floats.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from typing import Any
+
+from trishool_miner.protocol.messages import canonical_json
+
+DAY_MS = 24 * 60 * 60 * 1000
+HOUR_MS = 60 * 60 * 1000
+PURPOSE = "aci.report_data.v1"
+E2E_PUBLIC_BYTES = 1184
+RECEIPT_PUBLIC_BYTES = 32
+
+_NONCE = re.compile(r"^[0-9a-f]{64}\Z")
+
+
+def valid_nonce(nonce: str) -> bool:
+    """Exactly 64 lowercase hex characters, and not 64 zeroes."""
+    return _NONCE.fullmatch(nonce) is not None and nonce != "0" * 64
+
+
+def subject(
+    replica: str,
+    release: str,
+    model_release_id: str | None = None,
+    manifest_hash: str | None = None,
+) -> dict[str, str]:
+    """`replica` and `release` always. The model fields only when the caller has both."""
+    out = {"replica": replica, "release": release}
+    if model_release_id is not None and manifest_hash is not None:
+        out["model_release_id"] = model_release_id
+        out["manifest_hash"] = manifest_hash
+    return out
+
+
+def card(
+    subject_obj: dict[str, Any],
+    not_after: int,
+    e2e_key: str,
+    receipt_key: str,
+) -> dict[str, Any]:
+    return {
+        "subject": subject_obj,
+        "not_after": not_after,
+        "e2e_key": e2e_key,
+        "receipt_key": receipt_key,
+        "tls_public_keys": [],
+    }
+
+
+def card_bytes(
+    subject_obj: dict[str, Any],
+    not_after: int,
+    e2e_key: str,
+    receipt_key: str,
+) -> bytes:
+    return canonical_json(card(subject_obj, not_after, e2e_key, receipt_key))
+
+
+def fingerprint(card_raw: bytes) -> str:
+    return "sha256:" + hashlib.sha256(card_raw).hexdigest()
+
+
+def statement(keyset_digest: str, nonce: str) -> dict[str, str]:
+    return {"keyset_digest": keyset_digest, "nonce": nonce, "purpose": PURPOSE}
+
+
+def statement_bytes(keyset_digest: str, nonce: str) -> bytes:
+    return canonical_json(statement(keyset_digest, nonce))
+
+
+def report_data(statement_raw: bytes) -> bytes:
+    """64 bytes: SHA-256 of the statement, then 32 zero bytes."""
+    return hashlib.sha256(statement_raw).digest() + bytes(32)
+
+
+def gpu_nonce(statement_raw: bytes) -> bytes:
+    """32 bytes: SHA-256 of the statement. This is the AttestGpu nonce."""
+    return hashlib.sha256(statement_raw).digest()

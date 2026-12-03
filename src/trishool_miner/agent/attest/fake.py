@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 FAKE_QUOTE_PREFIX = b"FAKEQUOTE"
@@ -28,6 +29,10 @@ class FakeDstack:
             "vm_config": {"fake": True},
         }
 
+    async def attest_body(self, report_data64: bytes) -> str:
+        """Raw body for the customer proof. Join code that overrides `attest` still runs."""
+        return _compact(await self.attest(report_data64))
+
     async def attest_gpu(self, nonce32: bytes) -> dict[str, Any]:
         self.gpu_calls.append(nonce32)
         return {
@@ -37,8 +42,18 @@ class FakeDstack:
             ]
         }
 
+    async def gpu_body(self, nonce32: bytes) -> str:
+        return _compact(await self.attest_gpu(nonce32))
+
     async def info(self) -> dict[str, Any]:
         return {"fake": True}
+
+    async def info_body(self) -> str:
+        return _compact(await self.info())
+
+
+def _compact(value: dict[str, Any]) -> str:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
     async def aclose(self) -> None:
         return None

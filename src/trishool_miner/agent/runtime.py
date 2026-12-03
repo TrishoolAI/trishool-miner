@@ -6,12 +6,14 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 
 from trishool_miner.agent import ssh
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
+from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.config import AgentConfig
@@ -21,6 +23,7 @@ from trishool_miner.agent.line.client import LineClient
 from trishool_miner.agent.line.watchdog import Watchdog, make_reboot_fn, read_boot_id
 from trishool_miner.agent.logs import log_event, register_secret
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
+from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.weights import (
     ProgressEvent,
     WeightsError,
@@ -28,7 +31,8 @@ from trishool_miner.agent.weights import (
     unwrap_key,
     verify_manifest,
 )
-from trishool_miner.protocol import signing
+from trishool_miner.protocol import keyset, signing
+from trishool_miner.protocol.e2e import E2EError, open_request
 from trishool_miner.protocol.objects import (
     DrainArgs,
     LoadModelArgs,
@@ -79,11 +83,14 @@ class AgentRuntime:
         gpu_health_fn: Any = None,
         gpu_runner: Any = None,
         engine_watch_s: float = ENGINE_WATCH_S,
+        clock_ms: Callable[[], int] | None = None,
     ) -> None:
         self.config = config
         self.engine = engine
         self.server = server
-        self.keys = keys or BoxKeys.generate()
+        self._clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
+        self.keys = keys or BoxKeys.generate(self._clock_ms())
+        self._e2e_lock = asyncio.Lock()
         register_secret(config.miner_key)
         self.state = BOOTED
         self.loaded_release: str | None = None
@@ -124,6 +131,7 @@ class AgentRuntime:
             ),
             self._send,
         )
+        self.attestor = CustomerAttestor(dstack, self.keys, self._clock_ms, self._attest_subject)
         self.client = LineClient(
             config,
             self.keys,
@@ -132,6 +140,7 @@ class AgentRuntime:
             self.watchdog,
             host_key=getattr(self.gateway, "host_public_key", None),
             gpu_health_fn=gpu_health_fn,
+            clock_ms=self._clock_ms,
         )
 
     # ---- helpers ----------------------------------------------------------------------------
@@ -144,6 +153,48 @@ class AgentRuntime:
 
     def current_model_release_id(self) -> str | None:
         return self.loaded_release
+
+    def _attest_subject(self) -> dict[str, str]:
+        """Card subject. Model fields are absent while loading or until every weight file passed."""
+        replica = self.client.server_id or ""
+        if self.state == STARTING or self.loaded_release is None:
+            return keyset.subject(replica, self.config.box_release_id)
+        manifest_hash = self._weight_report.get("manifest_hash")
+        files = self._weight_report.get("files")
+        checked = (
+            isinstance(manifest_hash, str)
+            and bool(manifest_hash)
+            and isinstance(files, dict)
+            and bool(files)
+            and all(isinstance(item, str) and len(item) == 64 for item in files.values())
+        )
+        if not checked:
+            return keyset.subject(replica, self.config.box_release_id)
+        return keyset.subject(
+            replica, self.config.box_release_id, self.loaded_release, str(manifest_hash)
+        )
+
+    async def _rotate_e2e(self) -> None:
+        """New end-to-end key, then a `keys` message when the line is up."""
+        async with self._e2e_lock:
+            public, not_after = self.keys.rotate_e2e(self._clock_ms())
+            with contextlib.suppress(LineDownError):
+                await self._send("keys", {"e2e_key": public, "not_after": not_after})
+
+    async def _e2e_lifetime(self) -> None:
+        """Replace the end-to-end key when its 24 hours are up. The receipt key stays."""
+        while not self._stop.is_set():
+            delay_s = (self.keys.e2e_not_after - self._clock_ms()) / 1000
+            if delay_s > 0:
+                try:
+                    await asyncio.wait_for(self._stop.wait(), delay_s)
+                except TimeoutError:
+                    pass
+                else:
+                    return
+            if self._stop.is_set() or self._clock_ms() < self.keys.e2e_not_after:
+                continue
+            await self._rotate_e2e()
 
     async def _status(
         self,
@@ -240,8 +291,14 @@ class AgentRuntime:
             await close_all("line_down")
 
     async def handle(self, type: str, body: dict[str, Any]) -> None:
-        if type == "request":
+        if type == "attest":
+            result = await self.attestor.run(body["nonce"])
+            with contextlib.suppress(LineDownError):
+                await self._send("attest_result", result)
+        elif type == "request":
             await self._request(body)
+        elif type == "e2e_request":
+            await self._e2e_request(body)
         elif type == "cancel":
             self.server.cancel(body["request_id"])
         elif type == "weights_key":
@@ -296,6 +353,43 @@ class AgentRuntime:
             return
         if self.state != ACTIVE or not self.server.accepting:
             await self._failed(rid, "overloaded")
+            return
+        try:
+            await self.server.handle(req, self._send)
+        except LineDownError:
+            log_event(log, "request_aborted", request_id=rid, reason="line_down")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log_event(
+                log,
+                "request_failed",
+                level=logging.ERROR,
+                request_id=rid,
+                error_type=type(exc).__name__,
+            )
+            await self._failed(rid, "engine_error")
+
+    async def _e2e_request(self, body: dict[str, Any]) -> None:
+        """Open a sealed request. A normal `request` never comes through here."""
+        rid = body["request_id"]
+        if self.state != ACTIVE or not self.server.accepting:
+            await self._failed(rid, "overloaded")
+            return
+        limit = getattr(self.server, "max_in_flight", None)
+        if isinstance(limit, int) and self.server.in_flight >= limit:
+            await self._failed(rid, "overloaded")
+            return
+        try:
+            opened = open_request(self.keys, body["blob"], self._clock_ms())
+            served = getattr(self.server, "served_name", None)
+            model = await served() if served is not None else None
+            req = accept_e2e(rid, opened, body["headers"], body["trishool"], model)
+        except E2EError as exc:
+            await self._failed(rid, exc.code)
+            return
+        except BadRequestError:
+            await self._failed(rid, "engine_error")
             return
         try:
             await self.server.handle(req, self._send)
@@ -408,6 +502,7 @@ class AgentRuntime:
                     await self._status(
                         ACTIVE, step="engine_ready", detail=await self._engine_detail()
                     )
+                    await self._rotate_e2e()
                     return OK
 
                 try:
@@ -464,6 +559,7 @@ class AgentRuntime:
         self.state = ACTIVE
         self.server.resume()
         await self._status(ACTIVE, step="engine_ready", detail=await self._engine_detail())
+        await self._rotate_e2e()
         return OK
 
     # ---- lifecycle --------------------------------------------------------------------------
@@ -476,6 +572,7 @@ class AgentRuntime:
             asyncio.create_task(self.client.run()),
             asyncio.create_task(self.watchdog.run(self.config.watchdog_interval_s)),
             asyncio.create_task(self._watch_engine()),
+            asyncio.create_task(self._e2e_lifetime()),
         ]
         stop = asyncio.create_task(self._stop.wait())
         try:

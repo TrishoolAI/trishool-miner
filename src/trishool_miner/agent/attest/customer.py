@@ -1,0 +1,84 @@
+"""One customer proof at a time. Up to four more wait; a fifth is told the box is busy.
+
+The proof runs on the caller's task. The line spawns that task, so heartbeats keep going.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from typing import Any, Protocol
+
+from trishool_miner.agent.attest.dstack import AttestError
+from trishool_miner.agent.keys import BoxKeys
+from trishool_miner.protocol import keyset
+
+MAX_WAITING = 4
+
+
+class _Bodies(Protocol):
+    async def attest_body(self, report_data64: bytes) -> str: ...
+
+    async def info_body(self) -> str: ...
+
+    async def gpu_body(self, nonce32: bytes) -> str: ...
+
+
+class CustomerAttestor:
+    def __init__(
+        self,
+        dstack: _Bodies,
+        keys: BoxKeys,
+        clock_ms: Callable[[], int],
+        subject: Callable[[], dict[str, str]],
+    ) -> None:
+        self._dstack = dstack
+        self._keys = keys
+        self._clock_ms = clock_ms
+        self._subject = subject
+        self._slots = asyncio.Lock()
+        self._proof = asyncio.Lock()
+        self._waiting = 0
+
+    async def run(self, nonce: str) -> dict[str, Any]:
+        if not keyset.valid_nonce(nonce):
+            return {"error": "bad_nonce"}
+        async with self._slots:
+            if self._waiting >= MAX_WAITING:
+                return {"error": "busy"}
+            self._waiting += 1
+        started = False
+        try:
+            async with self._proof:
+                async with self._slots:
+                    self._waiting -= 1
+                    started = True
+                try:
+                    return await self._prove(nonce)
+                except AttestError as exc:
+                    return {"error": exc.code}
+        finally:
+            if not started:
+                async with self._slots:
+                    self._waiting -= 1
+
+    async def _prove(self, nonce: str) -> dict[str, str]:
+        now = self._clock_ms()
+        raw = keyset.card_bytes(
+            self._subject(),
+            now + keyset.DAY_MS,
+            self._keys.e2e_key,
+            self._keys.receipt_key,
+        )
+        digest = keyset.fingerprint(raw)
+        statement = keyset.statement_bytes(digest, nonce)
+        report = keyset.report_data(statement)
+        attestation = await self._dstack.attest_body(report)
+        info = await self._dstack.info_body()
+        gpu = await self._dstack.gpu_body(keyset.gpu_nonce(statement))
+        return {
+            "attestation": attestation,
+            "info": info,
+            "gpu": gpu,
+            "keyset_digest": digest,
+        }

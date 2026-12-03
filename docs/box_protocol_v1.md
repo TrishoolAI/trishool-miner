@@ -45,8 +45,10 @@ draft, unchanged.
 | Key | Held by | Signs |
 |---|---|---|
 | Session key | the box, made at boot, in memory only | every box message, starting with `hello`, which carries its public key |
+| End-to-end key† | the box, in memory only | nothing on this line. Customers seal to the public key. It is replaced every 24 hours and on every successful model load. The previous private key still opens for one hour |
+| Receipt key† | the box, made at boot, in memory only | nothing in this version. It stays for the life of the boot |
 | Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`† |
-| Line key | the platform, one per line | `request`, `cancel`, `ssh_open`†, `ssh_data`†, `ssh_close`† on a plaintext line (`enc: none`); its public key arrives in `admitted` (signed by the control key). An encrypted line does not use it † |
+| Line key | the platform, one per line | `request`, `e2e_request`†, `cancel`, `attest`†, `ssh_open`†, `ssh_data`†, `ssh_close`† on a plaintext line (`enc: none`); its public key arrives in `admitted` (signed by the control key). An encrypted line does not use it. On that line `request.sig`, `e2e_request.sig` and `attest.sig` are `""` and are not checked † |
 
 The box knows the control key's public key from its release. It obeys nothing signed by any
 other key.
@@ -62,6 +64,7 @@ other key.
 | `refused` | platform | `code: str` |
 | `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int` |
 | `request` | platform | `request_id: str`, `payload: str` |
+| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
 | `done` | box | `request_id: str`, `receipt: object` |
 | `failed` | box | `request_id: str`, `code: str` |
@@ -75,6 +78,9 @@ other key.
 | `ssh_close`† | both ways | `session_id: str`, `reason: str` (`""` for none) |
 | `ssh_recording`† | box | `session_id: str`, `part: int` (0, 1, 2…), `final: bool`, `data: str` (unpadded URL-safe base64) |
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
+| `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
+| `attest`† | platform | `nonce: str`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
+| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, or `error: str` alone |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
 by the line key. Everything else follows the key table above.
@@ -92,6 +98,8 @@ all listed fields are always present unless a default is given.
 | `max_in_flight` | int, 1 to 256 (the box declares 64 unless configured otherwise) |
 | `profile?` | str, the hardware profile the miner declared |
 | `kex_key` | str, unpadded base64url X25519 public key; the platform wraps weight keys to it |
+| `e2e_key` | str, unpadded base64url ML-KEM-768 public key, 1184 bytes. Always present |
+| `receipt_key` | str, unpadded base64url Ed25519 public key, 32 bytes. Always present |
 | `host_key?` | str, the box's SSH host public key in OpenSSH text form |
 | `hardware` | list of `{index: int, name: str, uuid: str, memory_mib: int, cc_mode?: str}` |
 | `patch_id?` | str |
@@ -104,6 +112,7 @@ all listed fields are always present unless a default is given.
 | `report_data` | str, hex of the 32-byte [binding](#evidence-binding) |
 | `model_release_id?` | str, the release the binding names; `null` when nothing is loaded |
 | `cpu` | `{quote: str (hex), event_log: str or list, vm_config?: object, tpm?: object, raw?: object}` |
+| `boot_gpu_evidence?` | str, the exact JSON text of `boot_gpu_evidence` inside the dstack Attest body. The box copies that text and does not parse it and write it back. Absent when dstack does not send the field |
 | `gpus` | list of `{index: int, evidence: object}`. `evidence` holds `vendor`, `format`, and `evidence_json`, the parsed attestation object. That parsed object is the only copy of the GPU proof |
 | `gpu_inventory` | list, same shape as `declared.hardware` |
 | `weight_hashes` | `{manifest_hash?: str, files: {path: sha256 hex}}`; `files` is empty until weights are on disk |
@@ -246,8 +255,9 @@ as above; any other close code (including `4409` and `4408`) is redialled with t
 
 ## Answers: always streamed
 
-Every answer travels as a stream, whatever the customer asked for. The platform turns the
-stream into one whole answer for a customer who did not ask for `stream: true`.
+Every normal answer travels as a stream, whatever the customer asked for. The platform turns the
+stream into one whole answer for a customer who did not ask for `stream: true`. A sealed
+request is the exception in [Sealed requests](#sealed-requests).
 
 - `request.payload` is the customer's OpenAI chat request as JSON text. The box always runs
   it as a stream (`"stream": true`). It passes `stream_options` through as received and adds
@@ -275,11 +285,12 @@ stream into one whole answer for a customer who did not ask for `stream: true`.
 ## Codes a box may send
 
 - `failed.code`: `engine_error`, `context_too_long`, `invalid_input`, `overloaded`, `cancelled`,
-  `interrupted`, `policy_refused`. Any other value is treated as `box_error`.
+  `interrupted`, `policy_refused`, `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`,
+  `e2e_open_failed`. Any other value is treated as `box_error`.
   `policy_refused` stays a known name. The box does not send it. `invalid_input` is only a
-  broken customer image. The platform does not retry it, and it is not counted against the
-  box. `context_too_long` stays not retried and not counted against the box. The box only
-  sends the code.
+  broken customer image. The platform does not retry `invalid_input`, `context_too_long`,
+  `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, or `e2e_open_failed`, and it does
+  not count them against the box. The box only sends the code.
 - `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
   `engine_error`, `refused`.
 
@@ -293,6 +304,87 @@ declared; e.g. 64 answers open: 1,800 a second). Chunks for a request the platfo
 sent are dropped but still count. The platform may close a line that sends more
 (`4429 too_many_frames`). A box that bundles as above never comes near it. It may also stop
 an answer that grows too large, or that nobody is reading any more, by sending `cancel` for it.
+
+`attest` is not a customer answer. `attest_result.error` is `bad_nonce` or `busy`. It is not a
+`failed.code`.
+
+## Customer attestation†
+
+The hub asks the box to prove itself to one customer. The box writes the card. The caller does
+not. The hub copies these bytes. It does not rebuild them.
+
+`attest` carries `nonce`: exactly 64 lowercase hex characters, and not 64 zeroes. Anything else
+is `attest_result` `{"error":"bad_nonce"}` and dstack is not called. The box runs one proof at
+a time, on its own task, and up to four more wait. A fifth while four are waiting is
+`attest_result` `{"error":"busy"}` and dstack is not called. Heartbeats are not held behind a
+proof.
+
+The card is sorted compact UTF-8 JSON, the same encoding as a signed envelope. For this object
+that is JSON Canonicalization Scheme. No floats.
+
+`subject` always has `replica` (the admitted `server_id`) and `release` (`box_release_id`). It
+also has `model_release_id` and `manifest_hash` when a model is loaded and every weight file has
+passed its check. While the box is loading, or when no model is loaded, those two keys are
+absent.
+
+| Field | Rule |
+|---|---|
+| `subject` | the object above |
+| `not_after` | int, unix milliseconds, now plus 24 hours |
+| `e2e_key` | the current ML-KEM-768 public key, unpadded base64url |
+| `receipt_key` | the boot Ed25519 public key, unpadded base64url |
+| `tls_public_keys` | `[]` |
+
+`keyset_digest` is `sha256:` and the hex SHA-256 of the card bytes. The statement is the same
+JSON encoding:
+
+```json
+{"keyset_digest":"<keyset_digest>","nonce":"<64 lowercase hex>","purpose":"aci.report_data.v1"}
+```
+
+`report_data` is SHA-256 of the statement bytes followed by 32 zero bytes (64 bytes). The GPU
+nonce is SHA-256 of the statement bytes (32 bytes). dstack `Attest` is sent
+`{"report_data":"<hex>","include_boottime_gpu_evidence":true}` for this proof and for the joining
+proof. `Info` is the existing info call. `AttestGpu` is sent the 32-byte statement hash as
+`nonce`.
+
+`attest_result` returns the three HTTP bodies unchanged, the exact UTF-8 response strings:
+
+`{"attestation":"<raw body>","info":"<raw body>","gpu":"<raw body>","keyset_digest":"sha256:…"}`
+
+The locked vector is `aci` in `tests/vectors/box_protocol_v1.json`. The hub copies `card`,
+`statement`, `report_data` and `gpu_nonce` from that object.
+
+Fixed inputs: nonce `0123456789abcdef` repeated four times, `not_after` `1800086400000`, replica
+`01960000-0000-7000-8000-000000000001`, release `r42`, model `rel-1`, manifest
+`cd` repeated 32 times. The end-to-end public key is ML-KEM-768 from SHA-512 of
+`trishool box protocol v1 test e2e`. The receipt public key is Ed25519 from SHA-256 of
+`trishool box protocol v1 test receipt`. These are test keys only.
+
+Statement the hub copies:
+
+```json
+{"keyset_digest":"sha256:d6fa041893609814c51f3922e50819da8bee922c527bfa248c7abe3ec717e833","nonce":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","purpose":"aci.report_data.v1"}
+```
+
+`report_data` the hub copies:
+
+`b843d8602d58d97644f4f5747a41ee1a6ad1bbecf680da3ab08b7fc6db162aae0000000000000000000000000000000000000000000000000000000000000000`
+
+GPU nonce the hub copies:
+
+`b843d8602d58d97644f4f5747a41ee1a6ad1bbecf680da3ab08b7fc6db162aae`
+
+Card the hub copies:
+
+```json
+{"e2e_key":"TdoD5hLPfRNhYkzEG2BBILkj6-Bi-VwBpfUlqCNbR8Ynztqsr1fLmME5kQSjUkF-xDFyHYbGnvgYgYQXaWiqYbUwkuIe99JHX7a4lcgGFEHFJsR4FwpisJK5tRc63zyzotdjrIk6NBNr2jQ2aBYmProUxOhz_MrLLlAvwfAAkse8hkY6nRklJUTC84V3lRgQT2tKqxGVz_kxaSQ5xyYF3lu5POQlQZUF7DPOuwuFtqHI1_YF3PiK_fcNI_snOWEuLogRobLM2sFn5rAT4KZs9xQwnSOSygwe4CyjblIDPgUEUrwdsBQK4yJav0IKFWKUfFZOzPZUBwoecAGBWLbIFfZdZNNAIgGSs2EwfhiJ3Qtx2Xi_R7ByA6xcBMdbCxBhQ-dZbccYB4TDNOOh-hK5CEh4ELs_aJQZ7fyqrOfOUeBEMuJks9y3CMa3lcOuPoN-rjayREA4_cmfQQqTu-Zp6QOg7BpaTlIswIJjSpC4BChf30ETpfouEkQMX1k_cWg3kuhIvYov6rY-7MGDHUab4HaWs8YKL7shHhs6ULGDFbd1ZhYJEDZGXBqZ2wPKUjsDg6kG23d-4UG_ropgEonHSwiME5oWUlq2joOqPBeIIIc7ZkVBazK6EwmNOys5Z6AqDcqWkKMoWGQmV9Vudrefhel_4xvCcNGbRokASBV0loAnGihKYaOigztRnjuxlqS2L1UUk8JrAygmHEJrjcNHX0MF0_SIlCGoMMRuYaHEKVISqyQthNYz8MYHAKu9-Rpn9NlirlcO4Wmm_5OedReHL4wWrkwnIAe75PVcapNWZtFecSkJbbsimBmnpXp_rxiIwOwfEuVQMculq2ORE9FxWjsmrVdqU8qocPYiR-YYHXjKHXGzgQUWuedIMBMlJBRu3QwrfZW2UhpWHfGDg-KSJgu4WxgdhZeTRMdMAoKqAQtl0jdfmHyJvSJwftghdGVhqwFIoxsQOHIUgLw_h5MGKjtrLFCp4HRoguYmDZSKe6YqNWaDuInFDBFk08J2bmSm6zwXF7mmXlouC9i35IDB4Sd8S2Y5tfl5daFFjZrJTDp5x4aSivKC5YchhCdTM8m0KEpx_UsFsnmrPYdae_FsU6PMKPd0oBiGnRNFE2FKU5dZYwBtisAoS6uSuZRqa7E7a2jIjLY6oYSHvshVp6wpxLrAAtpkNFh-YipF9LRJ5hRrx6U6jVwbd2jG8nkYYsAt6POYSQgyghZxvslLcwtnfggo8ccPEIYvWHFZYwECkofDkQljsMK3iDCjr9NtBYk8IHgLMDKnvGQj_nWGFdqF_rOARKeYN5UQApmLmQpcaHC5hoxA-4J3svMFL1sXtcpBJ1OULOEBylo0g9lrm-S4mMAUCfcqApAT_-hjD0yEkZVyg2izSjW4WZuBxZgswdSXOep3gXcKf7wkbSilhNoWfZCRyVGs3dlL_KSKrsc__CxdR2S6eTph0NFsFAaRsXGrCLZBqguxg8NEiYs8Nxpu1IW-kok-x3kwkQgavOHD1wQu9JSAi1teVObL7FDNiDDOUdWr5lSlEaBcpVXq4jKETbKXBnWQWlQymv2EUhUf5II","not_after":1800086400000,"receipt_key":"qnTnk-CzPvU0m6mDfdLAzhTf4sIrqaGwwCgxaydER0k","subject":{"manifest_hash":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","model_release_id":"rel-1","release":"r42","replica":"01960000-0000-7000-8000-000000000001"},"tls_public_keys":[]}
+```
+
+
+After a rotation the box sends `keys` with the new `e2e_key` and `not_after` exactly 24 hours
+ahead. The receipt key does not change. The previous end-to-end private key still opens a
+request sealed to it until one hour after the rotation.
 
 ## Orders
 
@@ -406,6 +498,73 @@ model. `stream` is `true`. `n` is 1. `cache_salt` comes from `trishool.cache_sal
 `chat_template`, `kv_transfer_params`, `priority`, `request_id`, `mm_processor_kwargs`. A field
 such as `chat_template_kwargs`, `parallel_tool_calls`, `user`, `reasoning_effort`, or
 `logit_bias` is forwarded. The box does not prepend a system message.
+
+### Sealed requests†
+
+A normal `request` is unchanged. A sealed request is a separate hub message, `e2e_request`.
+The hub copies the blob layout and the HKDF labels below. It does not rebuild them. On an
+encrypted line `e2e_request.sig` is `""` and is not checked.
+
+`e2e_request` carries `request_id`, `blob` (standard base64, with padding), `headers`, and
+`trishool`. `trishool` is the same object as on a normal payload (`client_nonce`, `cache_salt`,
+optional `prefix`). `headers` is exactly `{model: str, max_tokens: int, body_bytes: int,
+stream: bool, path: str}`.
+
+The blob is raw bytes `ct (1088) || nonce (12) || ciphertext || tag (16)`. `ct` is an
+ML-KEM-768 ciphertext. `nonce` is 12 random bytes and is the ChaCha20-Poly1305 nonce. The tag
+is the last 16 bytes. There is no associated data. The plaintext is gzip of a JSON object
+(gzip wrapper, wbits 16+15). HKDF-SHA256 derives the 32-byte key with salt `ct[0:16]`.
+
+| Job | info |
+|---|---|
+| request | `e2e-req-v1` |
+| whole answer, not streamed | `e2e-resp-v1` |
+| streamed answer | `e2e-stream-v1` |
+
+The box decapsulates with the current end-to-end private key, then the previous one while that
+key is still inside its one hour. It stops gunzip at 64 MiB. A truncated blob, a bad tag, a
+gzip error, or output past 64 MiB is `failed` `e2e_open_failed`. No plaintext is kept. The
+SHA-256 of `ct` is remembered per private key, for that key's life, and only after the open
+succeeds. A repeat is `failed` `e2e_replay` and is not served. A failed open does not record
+the hash.
+
+The JSON object holds the customer's chat body plus `e2e_response_pk` (standard base64 of the
+customer's ML-KEM-768 public key) and, when the customer sent one, `cache_salt`. Both are
+removed and are not passed to the engine. Then:
+
+- The body `model` must equal the loaded served model name. No model loaded is
+  `e2e_model_mismatch`, and so is any other name.
+- `headers.model` must equal the body model. `headers.body_bytes` must equal the length of the
+  gunzip output. `headers.stream` must equal the body `stream` flag (absent means false).
+  `headers.path` must be `/v1/chat/completions`. If the body has neither `max_tokens` nor
+  `max_completion_tokens`, the box sets `max_tokens` to `headers.max_tokens`. If either value
+  is greater than `headers.max_tokens`, the box refuses. Any of these disagreements is
+  `e2e_header_mismatch`.
+- The platform salt is `trishool.cache_salt`. When the sealed body also had `cache_salt`, the
+  engine `cache_salt` is hex(SHA-256(platform salt as UTF-8, one `0x00` byte, customer salt as
+  UTF-8)). When it had none, the engine gets the platform salt alone. Neither salt is logged.
+- The request then follows the same rules as a normal request: forwarded parameters, the
+  required platform salt, and image limits as sizes only. The agent does not decode images. A
+  broken image is still `invalid_input` from the engine text.
+
+The box still streams from the engine. It seals the answer to `e2e_response_pk` with a fresh
+ML-KEM-768 encapsulation. Pieces are not gzipped on their own. The whole non-streamed answer
+is gzipped once, the same way as the request. The nonce on that answer is 12 random bytes.
+One `chunk` carries `{"e2e": base64(ct || nonce || ciphertext || tag), "usage": {...}}`, where
+`e2e` is standard base64 of the sealed chat.completion JSON the box assembled.
+
+A streamed answer uses one key for the whole answer. The first chunk is
+`{"e2e_init": base64(ct)}`. Each content piece is
+`{"e2e": base64(nonce || ciphertext || tag)}`. That nonce is the piece number 0, 1, 2, … as
+12 big-endian bytes, and the plaintext is the token text, not gzipped. Usage events stay
+readable JSON `{"usage": {...}}` and are not sealed. The last sealed piece is the UTF-8 text
+`[DONE]`, the next number, in the same `e2e` object. The box drops the engine's `[DONE]` on a
+normal request. On a sealed stream it seals `[DONE]` and sends it. `done` still carries the
+receipt. The request key and the response shared secret are wiped when the answer finishes
+or fails.
+
+The platform does not retry `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, or
+`e2e_open_failed`, and it does not count them against the box. The box only sends the code.
 
 ### Heartbeat and cache reports†
 
@@ -535,6 +694,15 @@ platform has to implement on top of the draft:
 6. `ssh_recording` (box, session key): `session_id`, `part`, `final`, `data`.
 7. `cache_report` (box, session key): `held` and `dropped`, lists of fingerprints. Absent when
    the release has cache events off.
+8. `keys` (box, session key): `e2e_key` and `not_after`, after the end-to-end key is replaced.
+   On an encrypted line the message is sealed like any other box message.
+9. `attest` (platform, line key): `nonce`. On an encrypted line the signature is empty and is
+   not checked.
+10. `attest_result` (box, session key): the three raw dstack bodies and `keyset_digest`, or
+    `error` alone (`bad_nonce`, `busy`). This is not a `failed.code`.
+11. `e2e_request` (platform, line key): `request_id`, `blob`, `headers`, `trishool`. On an
+    encrypted line the signature is empty and is not checked. The hub copies the blob layout
+    and the HKDF labels in [Sealed requests](#sealed-requests).
 
 **Shapes of the draft's free-form objects**: `hello.declared`, `evidence.evidence`,
 `done.receipt`, `order.args` (per action), and the `trishool` key in `request.payload`, all
@@ -565,7 +733,9 @@ which release it names. The platform must recompute it.
   The platform does not retry `invalid_input` or `context_too_long`, and neither is counted
   against the box. The box only sends the code. `policy_refused` stays a known code and the box
   does not send it. An answer that is cut off by `drain` ends with `done` and a receipt whose
-  outcome is `interrupted`, not with `failed`.
+  outcome is `interrupted`, not with `failed`. `e2e_replay`, `e2e_model_mismatch`,
+  `e2e_header_mismatch`, and `e2e_open_failed` are the same kind of code: the platform does
+  not retry them and does not count them against the box. The box only sends the code.
 - `trishool` holds only `client_nonce`, `cache_salt`, and optional `prefix`. There is no tier
   and no per-tier system message. Customer payload fields are forwarded except the denylist in
   [Request payload](#request-payload).
@@ -630,3 +800,6 @@ which release it names. The platform must recompute it.
 - `line_crypt`: the HKDF vectors and the binary frames for the encrypted line. The hub copies
   this object and checks the same bytes. `valid` also gains `admitted_encrypted` and
   `admitted_plaintext` after the draft prefix, which stays byte-identical.
+- `aci`: the customer card, the statement, `report_data` and the GPU nonce. The hub copies
+  these bytes. `valid` also gains `hello_with_e2e`, `keys`, `attest` and `attest_result`
+  after the earlier frames. The draft prefix stays byte-identical.

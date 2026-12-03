@@ -6,10 +6,12 @@ import os
 import time
 from typing import Any
 
+import httpx
 import pytest
 
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
 from trishool_miner.agent.attest.collector import _bundle_evidence
+from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack, fake_quote_report_data
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.protocol import binding, messages, signing
@@ -105,6 +107,28 @@ async def test_reuse_refused() -> None:
     with pytest.raises(AttestError) as e:
         col.check_nonce(n, expires())  # the `{}` answer on a reconnect checks the same rules
     assert e.value.code == "challenge_reused"
+
+
+async def test_join_attest_asks_for_boot_gpu_and_copies_the_raw_field() -> None:
+    raw = (
+        '{"event_log":"[]","quote":"aa","boot_gpu_evidence":'
+        '{"note":"boot_gpu_evidence","z":1, "a":[true]}}'
+    )
+    seen: list[dict[str, Any]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, content=raw.encode())
+
+    client = DstackClient(transport=httpx.MockTransport(handler))
+    col, _, _ = setup()
+    col._dstack = client
+    col._expect_gpus = False
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert seen[0]["include_boottime_gpu_evidence"] is True
+    assert "report_data" in seen[0]
+    assert ev["boot_gpu_evidence"] == '{"note":"boot_gpu_evidence","z":1, "a":[true]}'
 
 
 async def test_no_gpus_and_optionals() -> None:

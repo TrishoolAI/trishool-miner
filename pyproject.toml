@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 # Every dependency has an upper bound (docs/CODING_STANDARDS.md §2). Ask before adding one.
 dependencies = [
-    "cryptography>=46,<51",
+    "cryptography>=48,<51",
     "websockets>=17,<18",
     "httpx>=0.28,<1",
     "asyncssh>=2.22,<3",

@@ -6,13 +6,23 @@ import json
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from trishool_miner.agent.serve.covered import locate_cut, rebuild
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.weights import keywrap, manifest
-from trishool_miner.protocol import binding, linecrypt, messages, objects, orders, receipt, signing
+from trishool_miner.protocol import (
+    binding,
+    keyset,
+    linecrypt,
+    messages,
+    objects,
+    orders,
+    receipt,
+    signing,
+)
 from trishool_miner.protocol.errors import ProtocolError
 
 VECTORS = json.loads((Path(__file__).parents[2] / "vectors" / "box_protocol_v1.json").read_text())
@@ -182,7 +192,7 @@ def test_every_order_action_has_a_vector() -> None:
 
 @pytest.mark.parametrize(
     "vector",
-    [vector for vector in VECTORS["valid"] if vector["name"] in {"hello_with_declared"}],
+    [vector for vector in VECTORS["valid"] if vector["name"] in {"hello_with_e2e"}],
     ids=lambda vector: vector["name"],
 )
 def test_declared_vector_has_the_documented_shape(vector: dict) -> None:
@@ -277,6 +287,40 @@ def test_line_crypt_vectors_match_the_published_keys_and_frames() -> None:
     assert refused.value.code == "bad_kex"
     keys.forget()
     assert keys.hub_to_box() == bytes(32) and keys.box_to_hub() == bytes(32)
+
+
+def test_customer_attest_vector_is_locked() -> None:
+    """Card, statement, report_data and GPU nonce from the fixed keys and nonce."""
+    case = VECTORS["aci"]
+    e2e = MLKEM768PrivateKey.from_seed_bytes(
+        hashlib.sha512(case["e2e_seed_text"].encode()).digest()
+    )
+    receipt = signing.private_key_from_bytes(
+        hashlib.sha256(case["receipt_seed_text"].encode()).digest()
+    )
+    e2e_key = signing.to_text(e2e.public_key().public_bytes_raw())
+    receipt_key = signing.public_key_text(receipt)
+    assert e2e_key == case["e2e_key"]
+    assert receipt_key == case["receipt_key"]
+
+    raw = keyset.card_bytes(
+        keyset.subject(
+            case["replica"], case["release"], case["model_release_id"], case["manifest_hash"]
+        ),
+        case["not_after"],
+        e2e_key,
+        receipt_key,
+    )
+    digest = keyset.fingerprint(raw)
+    statement = keyset.statement_bytes(digest, case["nonce"])
+
+    assert raw.decode() == case["card"]
+    assert digest == case["keyset_digest"]
+    assert statement.decode() == case["statement"]
+    assert keyset.report_data(statement).hex() == case["report_data"]
+    assert keyset.gpu_nonce(statement).hex() == case["gpu_nonce"]
+    assert case["report_data"].endswith("00" * 32)
+    assert len(bytes.fromhex(case["report_data"])) == 64
 
 
 @pytest.mark.parametrize("name", ["evidence_bound", "evidence_load_model"])

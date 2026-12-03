@@ -387,6 +387,8 @@ class ScriptedBox:
             "declared": {
                 "max_in_flight": 8,
                 "kex_key": signing.to_text(self.keys.kex_pubkey),
+                "e2e_key": self.keys.e2e_key,
+                "receipt_key": self.keys.receipt_key,
                 "hardware": [],
                 "agent_version": "scripted",
             },
