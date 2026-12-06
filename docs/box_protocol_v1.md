@@ -647,6 +647,34 @@ equals the recomputed [binding](#evidence-binding)), **release** (the box and mo
 on the approved list), **sanity** (`received_at ≤ first_token_at ≤ finished_at`, no negative
 counts).
 
+#### Receipt v2
+
+A box that declares `receipt_versions` containing `2` in `hello.declared` may get a `receipt`
+object on `request` and `e2e_request`: `{receipt_id, request_id, endpoint}`, plus `req_sha256`
+(plain requests: the platform's SHA-256 of the customer's exact body) and `caller` (a checked
+caller signature) when present. A box that did not declare it never gets one. For a request with a
+`receipt` object the box signs a v2 receipt in `done.receipt` instead of v1:
+
+`v` 2, `kind` `trishool-receipt`, `receipt_id`, `request_id`, `endpoint` (from the context),
+`method` `POST`, `status` 200, `outcome`, `finish_reason`, `served_at` (= `times.finished_at`),
+`times`, `model` (the served name), `model_release_id`, `weights_manifest_hash` (`sha256:` hex),
+`usage` `{prompt_tokens, cached_tokens, completion_tokens}`, `req_sha256`, `resp_sha256`,
+`caller` (copied, or null), `served` `{zdr: true, tee, trust: "hardware", sealed}`, `box`
+`{server_id, box_release_id, attestation_id}`, `session_id` (`sha256:` + attestation_id),
+`workload_keyset_digest` (or null), `key_id` (as `session_key_id`), `e2ee`, `toploc_commitment`
+(null) and `signature`: Ed25519 by the session key over the canonical JSON of the receipt without
+`signature` (no prefix line).
+
+`req_sha256` is the context's for a plain request and, for a sealed one, the SHA-256 of the
+plaintext JSON the box opened (after gunzip). `resp_sha256` is SHA-256 over choice 0's answer
+text (every `delta.content`, in order), a `\n`, then the canonical JSON of its joined tool calls
+(`[]` when none). Reasoning is not covered. `e2ee` is null for a plain request; for a sealed one
+`{scheme: "mlkem768-hkdf-sha256-chacha20poly1305-gzip", e2ee_key_id: "mlkem768:" + first 32 hex
+of SHA-256(the end-to-end public key that opened it), kem_ct_sha256, request_blob_sha256,
+response_key_sha256, response_sealed: true}` (hex SHA-256 of `ct`, of the whole blob, and of the
+customer's `e2e_response_pk`). The box removes `trishool_prefix_key` from an opened body before
+the engine. `tests/vectors/receipt_v2.json` holds a plain and a sealed v2 receipt.
+
 ### SSH over the line†
 
 Engineers reach a box through the line; the box has no listening port.

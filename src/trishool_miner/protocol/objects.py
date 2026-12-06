@@ -45,6 +45,9 @@ class Declared(Shape):
     hardware: list[Hardware]
     patch_id: str | None = None
     agent_version: str
+    # The receipt versions this box signs (v2 for a request that carries a receipt context).
+    # Optional: a hello without it means v1 only.
+    receipt_versions: list[int] | None = None
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod

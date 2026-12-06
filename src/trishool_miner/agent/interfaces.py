@@ -34,6 +34,12 @@ class ChatRequest:
     prefix: tuple[PrefixCut, ...] = ()
     e2e_response_pk: bytes | None = None
     e2e_stream: bool = False
+    # Receipt v2: the platform's receipt context (only to a box that declared v2), the hash of
+    # what the box received (a plain payload, or a sealed request's opened plaintext), and a
+    # sealed request's end-to-end proof.
+    receipt_context: dict[str, Any] | None = None
+    received_sha256: str = ""
+    e2ee_proof: dict[str, Any] | None = None
 
 
 @dataclass

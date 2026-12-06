@@ -198,7 +198,9 @@ def test_every_order_action_has_a_vector() -> None:
 def test_declared_vector_has_the_documented_shape(vector: dict) -> None:
     declared = json.loads(vector["frame"])["body"]["declared"]
 
-    assert objects.Declared.model_validate(declared).model_dump(mode="json") == declared
+    dumped = objects.Declared.model_validate(declared).model_dump(mode="json", exclude_none=False)
+    dumped = {key: value for key, value in dumped.items() if key in declared or value is not None}
+    assert dumped == declared
 
 
 @pytest.mark.parametrize("case", VECTORS["covered_parts"], ids=lambda case: case["name"])
