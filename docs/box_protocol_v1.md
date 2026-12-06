@@ -413,6 +413,11 @@ Each action has its own `args`, strict like every shape here. The box answers ev
 order with `order_result` when the action is over, which for `load_model` can be minutes.
 The box runs one `load_model` or `restart_engine` at a time; another one that arrives meanwhile
 is answered `busy`.
+A line drop does not stop a running `load_model` or `restart_engine`: it carries on while the
+box redials. Its `order_result` belonged to the old connection and is not sent; the `status`
+after the next `admitted` says where the box is (`starting` with the current `step`, or
+`active`). If the agent itself stops mid-way, the box sends `status` with `error_code`
+`load_interrupted`: `hardware_verified` when no model was loaded, else `failed`.
 
 | Action | `args` | What the box does | `order_result.code` |
 |---|---|---|---|

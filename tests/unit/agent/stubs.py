@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -15,12 +16,15 @@ class StubEngine:
         self.restarts: list[str] = []
         self.fail_start: Exception | None = None
         self.exit_code: str | None = None
+        self.start_gate: asyncio.Event | None = None  # when set, start waits for it
 
     async def start(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
     ) -> None:
         if self.fail_start is not None:
             raise self.fail_start
+        if self.start_gate is not None:
+            await self.start_gate.wait()
         self.started.append((model_dir, model_release_id, engine_settings))
         self.model_release_id = model_release_id
         self.ready = True

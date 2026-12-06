@@ -103,6 +103,8 @@ class AgentRuntime:
         self._engine_watch_s = engine_watch_s
         self._last_progress = 0.0
         self._last_step: str | None = None
+        self._step = ""  # the step of the last `starting` status, repeated after a reconnect
+        self._order_task: asyncio.Task[str] | None = None
         self._held_fault: str | None = None
         self._held_send: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -223,6 +225,8 @@ class AgentRuntime:
             "error_code": error_code,
             "detail": detail or {},
         }
+        if body["state"] == STARTING and step:
+            self._step = step
         log_event(log, "status", state=body["state"], step=step, code=error_code)
         with contextlib.suppress(LineDownError):
             await self._send("status", body)
@@ -286,9 +290,10 @@ class AgentRuntime:
         bind = getattr(self.server, "bind_line", None)
         if bind is not None:
             bind(self._send)
+        loading = self._order_task is not None and not self._order_task.done()
         if self._held_fault:
             self.state = FAILED
-        elif self.loaded_release is not None and ready:
+        elif self.loaded_release is not None and ready and not loading:
             if self.state == DRAINING:
                 return  # a drain stays in force until the platform says otherwise
             self.state = ACTIVE
@@ -302,7 +307,8 @@ class AgentRuntime:
         joined = getattr(self.server, "cache_joined", None)
         if joined is not None:
             joined()
-        await self._status(detail=detail)
+        step = self._step if self.state == STARTING else ""
+        await self._status(step=step, detail=detail)
 
     async def on_line_down(self) -> None:
         close_all = getattr(self.gateway, "close_all", None)
@@ -345,7 +351,34 @@ class AgentRuntime:
     # ---- orders -----------------------------------------------------------------------------
 
     async def run_order(self, action: str, args: Shape, expires_at: int) -> str:
-        """Do what a verified order says; the return value is `order_result.code`."""
+        """Do what a verified order says; the return value is `order_result.code`.
+
+        `load_model` and `restart_engine` run in a task the runtime owns, not the line's: a
+        line drop cancels the line's tasks, and must not abort a download or an engine start.
+        If the line drops first, that connection's `order_result` is lost; the `status` sent
+        after the next `admitted` says where the box is (`starting` with its step, or `active`).
+        """
+        if isinstance(args, LoadModelArgs | RestartEngineArgs):
+            if self._order_task is not None and not self._order_task.done():
+                return "busy"
+            task = asyncio.create_task(self._lifecycle_order(action, args, expires_at))
+            self._order_task = task
+            return await asyncio.shield(task)
+        return await self._run_order(action, args, expires_at)
+
+    async def _lifecycle_order(self, action: str, args: Shape, expires_at: int) -> str:
+        """Run a load or restart. If it is cancelled (agent stop), never leave a `starting` that
+        nothing will finish: with no model loaded the box is back to `hardware_verified`; with
+        one, the engine may be half started or stopped, so it fails closed."""
+        try:
+            return await self._run_order(action, args, expires_at)
+        except asyncio.CancelledError:
+            if self.state in (STARTING, DRAINING):
+                self.state = HARDWARE_VERIFIED if self.loaded_release is None else FAILED
+                await self._status(error_code="load_interrupted")
+            raise
+
+    async def _run_order(self, action: str, args: Shape, expires_at: int) -> str:
         try:
             if isinstance(args, DrainArgs):
                 return await self._drain(args)
@@ -690,6 +723,9 @@ class AgentRuntime:
         try:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self.server.drain(drain_s), drain_s + 5)
+            order = self._order_task
+            if order is not None and not order.done():
+                pending.append(order)
             for task in pending:
                 task.cancel()
             for task in pending:
