@@ -138,6 +138,11 @@ def ph(name: str) -> str:
     return "{{" + name + "}}"
 
 
+# NVIDIA driver capabilities a service may ask for: compute is libcuda, utility is NVML and
+# nvidia-smi. Nothing that reaches the host (graphics, display, video) is allowed.
+GPU_CAPABILITIES = frozenset({"gpu", "compute", "utility"})
+
+
 def _gpu_reservation(capabilities: list[str]) -> dict[str, Any]:
     return {
         "resources": {
@@ -194,7 +199,8 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
     }
     if gpu:
         agent["deploy"] = _gpu_reservation(["gpu", "utility"])
-        engine["deploy"] = _gpu_reservation(["gpu"])
+        # compute: libcuda; utility: NVML. vLLM cannot find the GPU without both.
+        engine["deploy"] = _gpu_reservation(["gpu", "compute", "utility"])
     return {
         "services": {AGENT: agent, ENGINE: engine},
         "networks": {"egress": {"driver": "bridge"}, "box": {"driver": "bridge", "internal": True}},
@@ -502,8 +508,10 @@ def lint_compose(
             errors.append(f"{name}: privileged")
         for dev in _devices(svc):
             caps = set(dev.get("capabilities") or [])
-            if dev.get("driver") != "nvidia" or not caps or not caps <= {"gpu", "utility"}:
-                errors.append(f"{name}: device reservation other than nvidia gpu/utility: {dev}")
+            if dev.get("driver") != "nvidia" or not caps or not caps <= GPU_CAPABILITIES:
+                errors.append(
+                    f"{name}: device reservation other than nvidia {GPU_CAPABILITIES}: {dev}"
+                )
         if "restart" in svc and svc["restart"] != "always":
             errors.append(f"{name}: restart must be 'always'")
         vols = list(svc.get("volumes") or [])
