@@ -64,9 +64,10 @@ class CustomerAttestor:
 
     async def _prove(self, nonce: str) -> dict[str, str]:
         now = self._clock_ms()
-        raw = keyset.card_bytes(
+        raw = keyset.aci_card_bytes(
             self._subject(),
-            now + keyset.DAY_MS,
+            (now + keyset.DAY_MS) // 1000,
+            self._keys.session_pubkey,
             self._keys.e2e_key,
             self._keys.receipt_key,
         )

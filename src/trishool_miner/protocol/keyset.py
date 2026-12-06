@@ -6,6 +6,7 @@ this object is JSON Canonicalization Scheme). No floats.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import re
 from typing import Any
@@ -62,6 +63,58 @@ def card_bytes(
     receipt_key: str,
 ) -> bytes:
     return canonical_json(card(subject_obj, not_after, e2e_key, receipt_key))
+
+
+def _b64url(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _short_id(prefix: str, raw: bytes) -> str:
+    return prefix + hashlib.sha256(raw).hexdigest()[:32]
+
+
+def aci_card(
+    subject_obj: dict[str, Any],
+    not_after_s: int,
+    session_key: bytes,
+    e2e_key: str,
+    receipt_key: str,
+) -> dict[str, Any]:
+    """The card as Phala ACI's workload keyset (spec/aci.md section 3.1): `not_after` in Unix
+    seconds, `receipt_signing_keys` naming the key that signs receipts (the session key), and
+    `e2ee_public_keys` the ML-KEM-768 key sealed requests go to. `e2e_key` and `receipt_key`
+    stay for readers of the first card shape; `subject` stays our object."""
+    return {
+        "subject": subject_obj,
+        "not_after": not_after_s,
+        "receipt_signing_keys": [
+            {
+                "key_id": _short_id("ed25519:", session_key),
+                "algo": "ed25519",
+                "public_key": session_key.hex(),
+            }
+        ],
+        "e2ee_public_keys": [
+            {
+                "key_id": _short_id("mlkem768:", _b64url(e2e_key)),
+                "algo": "mlkem768",
+                "public_key": e2e_key,
+            }
+        ],
+        "tls_public_keys": [],
+        "e2e_key": e2e_key,
+        "receipt_key": receipt_key,
+    }
+
+
+def aci_card_bytes(
+    subject_obj: dict[str, Any],
+    not_after_s: int,
+    session_key: bytes,
+    e2e_key: str,
+    receipt_key: str,
+) -> bytes:
+    return canonical_json(aci_card(subject_obj, not_after_s, session_key, e2e_key, receipt_key))
 
 
 def fingerprint(card_raw: bytes) -> str:
