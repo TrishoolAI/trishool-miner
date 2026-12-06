@@ -81,4 +81,5 @@ class CustomerAttestor:
             "info": info,
             "gpu": gpu,
             "keyset_digest": digest,
+            "card": raw.decode(),
         }

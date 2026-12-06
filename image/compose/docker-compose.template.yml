@@ -79,6 +79,8 @@
               "count": "all"
               "capabilities":
                 - "gpu"
+                - "compute"
+                - "utility"
 "networks":
   "egress":
     "driver": "bridge"

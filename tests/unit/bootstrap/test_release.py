@@ -369,8 +369,8 @@ def test_committed_templates_in_sync() -> None:
 
 # SHA-256 of render(values()) and of its app-compose.json before CONFIDENTIAL existed.
 # r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
-CURRENT_COMPOSE_SHA256 = "1a39a90ad556b0eb43450a6e6759786f4b6e26fd4839ba92fbbd4b1f1630d34e"
-CURRENT_APP_COMPOSE_HASH = "b467ffd2472b7bf76ca5663720f414a84800814be907978360433cfda66c9d13"
+CURRENT_COMPOSE_SHA256 = "3cea171d4e3ef02bf44f3e2a2e6afd19dccba82ebc48e12dd406c8d1c88136cd"
+CURRENT_APP_COMPOSE_HASH = "0875bc4fcef332fe16ae656a27ccc7a586dd041f0b816549ffb101418773d6aa"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
@@ -417,3 +417,13 @@ def test_dev_values_render_with_tags() -> None:
     for name in ("values.dev.json", "values.dev-cpu.json"):
         v = json.loads((ROOT / "image" / name).read_text())
         rel.render(v, allow_tags=True)
+
+
+def test_the_engine_gets_the_cuda_driver_and_nvml() -> None:
+    """Without `compute` and `utility` the NVIDIA toolkit mounts neither libcuda nor NVML and
+    vLLM exits with "Failed to infer device type" (found on the 6 Dec H100 test)."""
+    compose = good_compose()
+
+    [engine_gpu] = compose["services"]["engine"]["deploy"]["resources"]["reservations"]["devices"]
+
+    assert set(engine_gpu["capabilities"]) >= {"gpu", "compute", "utility"}
