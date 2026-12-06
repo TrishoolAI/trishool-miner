@@ -20,6 +20,8 @@ class FakeDstack:
         self.n_gpus = n_gpus
         self.attest_calls: list[bytes] = []
         self.gpu_calls: list[bytes] = []
+        self.events: list[tuple[str, bytes]] = []
+        self.app_compose = '{"fake":true}'
 
     async def attest(self, report_data64: bytes) -> dict[str, Any]:
         self.attest_calls.append(report_data64)
@@ -46,7 +48,10 @@ class FakeDstack:
         return _compact(await self.attest_gpu(nonce32))
 
     async def info(self) -> dict[str, Any]:
-        return {"fake": True}
+        return {"fake": True, "tcb_info": _compact({"app_compose": self.app_compose})}
+
+    async def emit_event(self, event: str, payload: bytes) -> None:
+        self.events.append((event, payload))
 
     async def info_body(self) -> str:
         return _compact(await self.info())

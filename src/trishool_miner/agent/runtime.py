@@ -456,6 +456,9 @@ class AgentRuntime:
             log_event(log, "recheck_failed", code=exc.code)
             return "refused"
         await self._send("evidence", {"nonce": nonce, "evidence": ev})
+        # Receipts from now on name this check: the platform keeps it (or refuses the box, which
+        # ends the line), and its quote is the freshest one a customer can look up.
+        self.client.attestation_id = ev["report_data"]
         return OK
 
     async def _restart_engine(self, reason: str) -> str:
@@ -575,6 +578,13 @@ class AgentRuntime:
             key = None  # drop the data key reference as soon as the load is over
 
         self._weight_report = report.to_message().model_dump(mode="json")
+        try:
+            await self.collector.measure_weights(release, str(self._weight_report["manifest_hash"]))
+        except AttestError as exc:
+            self.state = FAILED
+            await self._status(FAILED, error_code="weights_event_failed")
+            log_event(log, "weights_event_failed", code=exc.code)
+            return "engine_error"
         settings = dict(args.manifest.engine_settings)
         timeout = float(settings.get("ready_timeout_s", DEFAULT_ENGINE_READY_S))
         reset = getattr(self.server, "cache_reset", None)

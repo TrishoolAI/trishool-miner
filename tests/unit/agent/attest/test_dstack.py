@@ -86,3 +86,19 @@ async def test_real_unix_socket(tmp_path: object) -> None:
     finally:
         server.close()
         await server.wait_closed()
+
+
+async def test_emit_event_extends_rtmr3_through_dstack() -> None:
+    seen: list[httpx.Request] = []
+
+    def h(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json={})
+
+    await client(httpx.MockTransport(h)).emit_event("trishool.model-weights", b"{}")
+    assert seen[0].url.path == "/EmitEvent"
+    assert json.loads(seen[0].content) == {"event": "trishool.model-weights", "payload": "7b7d"}
+
+    refusing = client(httpx.MockTransport(lambda r: httpx.Response(500)))
+    with pytest.raises(AttestError, match="dstack_http_500"):
+        await refusing.emit_event("e", b"")

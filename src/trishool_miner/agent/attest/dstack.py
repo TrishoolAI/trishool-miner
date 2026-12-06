@@ -12,6 +12,7 @@ ATTEST_FALLBACK_PATH = "/GetQuote"
 ATTEST_GPU_PATH = "/v1/AttestGpu"
 ATTEST_GPU_FALLBACK_PATH = "/AttestGpu"
 INFO_PATH = "/Info"
+EMIT_EVENT_PATH = "/EmitEvent"
 ATTEST_TIMEOUT_S = 30.0
 ATTEST_GPU_TIMEOUT_S = 120.0
 INFO_TIMEOUT_S = 15.0
@@ -121,3 +122,12 @@ class DstackClient:
 
     async def info(self) -> dict[str, Any]:
         return self._object(await self.info_body())
+
+    async def emit_event(self, event: str, payload: bytes) -> None:
+        """Extends RTMR3 with a runtime event (dstack EmitEvent); it then shows in the event log
+        every later quote carries."""
+        resp = await self._request(
+            "POST", EMIT_EVENT_PATH, {"event": event, "payload": payload.hex()}, INFO_TIMEOUT_S
+        )
+        if resp.status_code != 200:
+            raise AttestError(f"dstack_http_{resp.status_code}")
