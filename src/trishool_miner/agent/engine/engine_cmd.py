@@ -26,6 +26,14 @@ KV_EVENTS_CONFIG = (
     '"publisher":"zmq","topic":"kv-events"}'
 )
 
+# TOPLOC (off unless a release sets `toploc_layer`): vLLM 0.34's hidden-state extraction
+# (docs/features/speculative_decoding/extract_hidden_states.md) writes each request's hidden
+# states to a .safetensors file in the engine container's own /dev/shm; toploc_server.py, next
+# to vLLM in the engine image, turns one into proofs and deletes it. Hidden states never leave
+# the engine container. Chunked prefill must be off for the extraction.
+TOPLOC_DIR = "/dev/shm/trishool-hs"  # noqa: S108 - the engine container's own tmpfs
+TOPLOC_PORT = 8001
+
 DTYPES = ("auto", "bfloat16", "float16")
 QUANTIZATIONS = ("awq", "gptq", "fp8", "compressed-tensors", "bitsandbytes", "modelopt")
 KV_CACHE_DTYPES = ("auto", "fp8", "fp8_e4m3", "fp8_e5m2")
@@ -58,6 +66,7 @@ VLLM_KEYS = frozenset(
         "tool_call_parser",
         "enable_auto_tool_choice",
         "chat_template",
+        "toploc_layer",
     }
 )
 _TEMPLATE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -114,6 +123,33 @@ def served_model_name(settings: dict[str, Any]) -> str:
     return name
 
 
+TOPLOC_KV_TRANSFER = {
+    "kv_connector": "ExampleHiddenStatesConnector",
+    "kv_role": "kv_producer",
+    # Paths are set by the agent only (a customer's kv_transfer_params is dropped).
+    "kv_connector_extra_config": {
+        "shared_storage_path": TOPLOC_DIR,
+        "allow_custom_save_path": True,
+    },
+}
+
+
+def toploc_speculative_config(layer: int) -> dict[str, Any]:
+    return {
+        "method": "extract_hidden_states",
+        "num_speculative_tokens": 1,
+        "draft_model_config": {"hf_config": {"eagle_aux_hidden_state_layer_ids": [layer]}},
+    }
+
+
+def toploc_enabled(settings: dict[str, Any]) -> bool:
+    return isinstance(settings, dict) and "toploc_layer" in settings
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
 def build_argv(
     model_dir: str | Path, settings: dict[str, Any], *, cache_events: bool = False
 ) -> list[str]:
@@ -160,6 +196,15 @@ def build_argv(
         args.append("--enable-auto-tool-choice")
     if "chat_template" in settings:
         put("--chat-template", _chat_template(settings["chat_template"], directory))
+    if "toploc_layer" in settings:
+        # The model's last layer is its num_hidden_layers (vLLM saves that layer's output).
+        layer = _int(settings["toploc_layer"], 1, 1024)
+        if settings.get("enable_chunked_prefill") is True:
+            raise SettingsError("bad_setting")
+        if "--enable-chunked-prefill" not in args and "--no-enable-chunked-prefill" not in args:
+            args.append("--no-enable-chunked-prefill")
+        put("--speculative-config", _compact(toploc_speculative_config(layer)))
+        put("--kv-transfer-config", _compact(TOPLOC_KV_TRANSFER))
 
     argv = [
         "vllm",

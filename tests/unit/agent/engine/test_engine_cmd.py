@@ -160,3 +160,32 @@ def test_engine_cmd_imports_stdlib_only() -> None:
         if isinstance(node, ast.ImportFrom)
     }
     assert modules <= {"__future__", "json", "re", "pathlib", "typing"}
+
+
+def test_toploc_layer_turns_on_hidden_state_extraction() -> None:
+    import json as _json
+
+    from trishool_miner.agent.engine import engine_cmd as ec
+
+    argv = ec.build_argv("/w", {"served_model_name": "m", "toploc_layer": 64})
+    spec = _json.loads(argv[argv.index("--speculative-config") + 1])
+    kv = _json.loads(argv[argv.index("--kv-transfer-config") + 1])
+    assert spec["method"] == "extract_hidden_states"
+    assert spec["draft_model_config"]["hf_config"]["eagle_aux_hidden_state_layer_ids"] == [64]
+    assert kv["kv_connector"] == "ExampleHiddenStatesConnector"
+    assert kv["kv_connector_extra_config"]["shared_storage_path"] == ec.TOPLOC_DIR
+    assert "--no-enable-chunked-prefill" in argv
+
+
+def test_toploc_refuses_chunked_prefill_and_bad_layers() -> None:
+    import pytest as _pytest
+
+    from trishool_miner.agent.engine import engine_cmd as ec
+
+    for settings in (
+        {"served_model_name": "m", "toploc_layer": 64, "enable_chunked_prefill": True},
+        {"served_model_name": "m", "toploc_layer": 0},
+        {"served_model_name": "m", "toploc_layer": True},
+    ):
+        with _pytest.raises(ec.SettingsError):
+            ec.build_argv("/w", settings)

@@ -15,7 +15,19 @@ ENV VLLM_LOGGING_LEVEL=WARNING \
 
 # supervisor.py + controlfile.py + engine_cmd.py are stdlib-only and live flat next to each other.
 COPY src/trishool_miner/agent/engine/supervisor.py src/trishool_miner/agent/engine/controlfile.py \
-     src/trishool_miner/agent/engine/engine_cmd.py /opt/trishool/
+     src/trishool_miner/agent/engine/engine_cmd.py src/trishool_miner/agent/engine/toploc_server.py \
+     /opt/trishool/
+
+# TOPLOC proofs (Prime Intellect's toploc, MIT), built from its source against this image's own
+# torch: the PyPI wheels are linked to the torch they were built with. Pinned by the sdist's
+# hash; no dependencies pulled (torch and numpy come with vLLM). Off unless TOPLOC=1.
+ARG TOPLOC=0
+RUN if [ "$TOPLOC" = "1" ]; then \
+      printf 'toploc==0.1.6 --hash=sha256:7a566c2db29d94865baa2c53b5563b426fd118b56a163b515551419b65ea7072\n' > /tmp/toploc.txt && \
+      python3 -m pip install --no-cache-dir --no-deps --no-build-isolation --no-binary toploc \
+          --require-hashes -r /tmp/toploc.txt && \
+      python3 -c "import toploc" && rm /tmp/toploc.txt; \
+    fi
 
 # No EXPOSE and no ports: vLLM listens on 8000 inside the internal `box` network only.
 ENTRYPOINT ["python3", "/opt/trishool/supervisor.py"]

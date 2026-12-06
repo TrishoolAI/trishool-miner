@@ -88,6 +88,7 @@ class Supervisor:
         self._served_name = ""
         self._stop = False
         self._proc: subprocess.Popen[bytes] | None = None
+        self._toploc: subprocess.Popen[bytes] | None = None
         self._reader: threading.Thread | None = None
         self._logger = self._make_logger(log_max_bytes)
 
@@ -140,7 +141,27 @@ class Supervisor:
         cf.write_json_atomic(self.engine_file, body, 0o644)
         _, settings = engine_cmd.load_engine_file(self.engine_file)
         self._served_name = engine_cmd.served_model_name(settings)
+        if engine_cmd.toploc_enabled(settings):
+            self._start_toploc()
         return engine_cmd.argv_from_file(self.engine_file)
+
+    def _start_toploc(self) -> None:
+        """The TOPLOC proof server (toploc_server.py next to this file), once, when a release
+        turns TOPLOC on. It only reads hidden-state files vLLM writes in this container."""
+        if self._toploc is not None and self._toploc.poll() is None:
+            return
+        script = Path(__file__).with_name("toploc_server.py")
+        if not script.exists():
+            say("toploc=unavailable")
+            return
+        self._toploc = subprocess.Popen(  # noqa: S603
+            [sys.executable, str(script)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        say("toploc=started")
 
     def _spawn(self, argv: list[str]) -> subprocess.Popen[bytes]:
         env = dict(os.environ)

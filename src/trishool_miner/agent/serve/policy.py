@@ -16,6 +16,8 @@ _REPLACED = frozenset({"model", "stream", "n", "cache_salt", "stream_options", "
 DROPPED_PARAMS = frozenset(
     {
         "trishool",
+        # Engy-style `provider.require_proof` is read by the box (TOPLOC), never sent on.
+        "provider",
         "chat_template",
         "kv_transfer_params",
         "priority",
