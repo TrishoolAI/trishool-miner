@@ -227,7 +227,7 @@ async def test_retry_after_is_the_backoff_floor(plat: FakePlatform, make_box: Ma
     assert plat.attempts[1] - plat.attempts[0] >= 1.0
 
 
-async def test_network_cut_redial_same_session_sends_empty_evidence(
+async def test_network_cut_redial_same_session_sends_full_evidence(
     plat: FakePlatform, make_box: MakeBox
 ) -> None:
     box, conn1 = await admitted(plat, make_box)
@@ -243,7 +243,10 @@ async def test_network_cut_redial_same_session_sends_empty_evidence(
     conn2 = await plat.wait_admitted(2)
     assert conn2 is not conn1
     assert conn2.hello["session_key"] == conn1.hello["session_key"]
-    assert conn2.of("evidence")[0]["evidence"] == {}  # same session: nonce and signature only
+    # Full evidence on a reconnect too (the hub re-checks it once the proof is stale), bound
+    # to this connection's challenge; receipts keep naming the first admission's proof.
+    evidence = conn2.of("evidence")[0]["evidence"]
+    assert evidence["report_data"] and evidence["report_data"] != attestation_id
     assert conn2.seqs[:2] == [1, 2]  # a new line counts from 1
     await plat.wait_for(lambda: len(conn2.of("heartbeat")) >= 1)
     assert not box.runtime.watchdog.is_down

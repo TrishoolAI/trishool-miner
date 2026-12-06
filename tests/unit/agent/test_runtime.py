@@ -167,7 +167,8 @@ async def test_reconnect_resumes_active_without_reload(
     await plat.wait_for(lambda: conn2.of("status") != [])
     assert conn2.of("status")[0]["state"] == "active"
     assert len(box.engine.started) == 1
-    assert conn2.of("evidence")[0]["evidence"] == {}
+    # full evidence, bound to the loaded release (the hub re-checks it once the proof is stale)
+    assert conn2.of("evidence")[0]["evidence"]["model_release_id"] == RID
 
 
 async def test_tampered_weights_fail_and_engine_never_starts(
