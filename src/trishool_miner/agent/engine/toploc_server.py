@@ -84,6 +84,9 @@ def build(name: str, prompt_tokens: int) -> dict[str, Any]:
         "decode_batching_size": DECODE_BATCHING_SIZE,
         "skip_prefill": False,
         "n_tokens": len(token_ids),
+        # How many hidden states the proofs cover (the last generated token may have none: it
+        # is sampled, never fed back). A re-run keeps this many.
+        "n_states": int(hidden.shape[0]),
         "prompt_ids": token_ids[:prompt_tokens],
         "output_token_ids": token_ids[prompt_tokens:],
         "layer": "last",
