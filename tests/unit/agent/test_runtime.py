@@ -126,6 +126,33 @@ async def test_load_model_flow(
     last = conn.of("evidence")[-1]
     assert last["nonce"] == ch.nonce and last["evidence"]["model_release_id"] == RID
     assert set(last["evidence"]["weight_hashes"]["files"]) == {"a.bin", "b.json"}
+    # the weights were measured into RTMR3 before the engine started, and receipts now name
+    # the recheck (the freshest proof), and every proof carries the measured compose text
+    [(event, payload)] = box.runtime.dstack.events
+    assert event == "trishool.model-weights"
+    assert json.loads(payload) == {
+        "model_release_id": RID,
+        "weights_manifest_hash": box.runtime._weight_report["manifest_hash"],
+    }
+    assert box.runtime.client.attestation_id == last["evidence"]["report_data"]
+    assert last["evidence"]["app_compose"] == box.runtime.dstack.app_compose
+
+
+async def test_a_load_whose_weights_cant_be_measured_fails(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    from trishool_miner.agent.attest import AttestError
+
+    box, conn = await start_box(plat, make_box, release)
+
+    async def refuse(event: str, payload: bytes) -> None:
+        raise AttestError("dstack_http_500")
+
+    box.runtime.dstack.emit_event = refuse  # type: ignore[method-assign]
+    result = await do_load(plat, conn, release)
+
+    assert result["code"] == "engine_error" and box.engine.started == []
+    assert statuses(conn)[-1]["error_code"] == "weights_event_failed"
 
 
 async def test_reconnect_resumes_active_without_reload(
