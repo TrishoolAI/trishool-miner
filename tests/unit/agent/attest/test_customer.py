@@ -135,3 +135,20 @@ async def test_heartbeats_pass_a_proof_on_the_encrypted_line(
         )
     finally:
         await plat.stop()
+
+
+async def test_the_answer_carries_the_card_its_digest_names() -> None:
+    """The customer gets the card's exact bytes, so it can check them against keyset_digest
+    and read the box's e2e_key and receipt_key from a proven card."""
+    import hashlib
+    import json
+
+    from trishool_miner.protocol import messages
+
+    result = await attestor(FakeDstack()).run(NONCE)
+
+    card = result["card"]
+    assert result["keyset_digest"] == "sha256:" + hashlib.sha256(card.encode()).hexdigest()
+    parsed = json.loads(card)
+    assert set(parsed) >= {"e2e_key", "receipt_key", "not_after", "subject"}
+    messages.check_body("attest_result", result)

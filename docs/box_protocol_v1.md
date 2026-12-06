@@ -80,7 +80,7 @@ other key.
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
 | `attest`† | platform | `nonce: str`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
-| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, or `error: str` alone |
+| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, or `error: str` alone |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
 by the line key. Everything else follows the key table above.
@@ -351,7 +351,11 @@ proof. `Info` is the existing info call. `AttestGpu` is sent the 32-byte stateme
 
 `attest_result` returns the three HTTP bodies unchanged, the exact UTF-8 response strings:
 
-`{"attestation":"<raw body>","info":"<raw body>","gpu":"<raw body>","keyset_digest":"sha256:…"}`
+`{"attestation":"<raw body>","info":"<raw body>","gpu":"<raw body>","keyset_digest":"sha256:…","card":"<card bytes>"}`
+
+`card` is the card's exact canonical JSON as a string; `keyset_digest` is `sha256:` plus the
+SHA-256 of its UTF-8 bytes. A customer checks the digest, then reads `e2e_key` and
+`receipt_key` from the card.
 
 The locked vector is `aci` in `tests/vectors/box_protocol_v1.json`. The hub copies `card`,
 `statement`, `report_data` and `gpu_nonce` from that object.

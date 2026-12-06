@@ -109,9 +109,10 @@ MESSAGES: dict[str, MessageSpec] = {
             "info": "str",
             "gpu": "str",
             "keyset_digest": "str",
+            "card": "str",
             "error": "str",
         },
-        optional=frozenset({"attestation", "info", "gpu", "keyset_digest", "error"}),
+        optional=frozenset({"attestation", "info", "gpu", "keyset_digest", "card", "error"}),
     ),
 }
 
@@ -270,7 +271,8 @@ def _check_attest_result(body: dict[str, Any]) -> None:
         if body["error"] == "":
             raise ProtocolError("bad_field", "error")
         return
-    if keys == _ATTEST_OK and _KEYSET_DIGEST.fullmatch(body["keyset_digest"]):
+    # `card` is optional so boxes from before it still parse; a box built now always sends it.
+    if keys - {"card"} == _ATTEST_OK and _KEYSET_DIGEST.fullmatch(body["keyset_digest"]):
         return
     raise ProtocolError("bad_field", "body keys")
 
