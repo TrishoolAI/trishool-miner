@@ -138,9 +138,10 @@ async def test_load_model_flow(
     assert last["evidence"]["app_compose"] == box.runtime.dstack.app_compose
 
 
-async def test_a_load_whose_weights_cant_be_measured_fails(
+async def test_a_load_still_serves_when_dstack_refuses_the_weights_event(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
+    """dstack 0.6.x removed EmitEvent: the refusal is noted, the model still loads and serves."""
     from trishool_miner.agent.attest import AttestError
 
     box, conn = await start_box(plat, make_box, release)
@@ -151,8 +152,9 @@ async def test_a_load_whose_weights_cant_be_measured_fails(
     box.runtime.dstack.emit_event = refuse  # type: ignore[method-assign]
     result = await do_load(plat, conn, release)
 
-    assert result["code"] == "engine_error" and box.engine.started == []
-    assert statuses(conn)[-1]["error_code"] == "weights_event_failed"
+    assert result["code"] == "ok" and box.engine.started != []
+    assert statuses(conn)[-1]["state"] == "active"
+    assert box.runtime.weights_event_recorded is False
 
 
 async def test_reconnect_resumes_active_without_reload(

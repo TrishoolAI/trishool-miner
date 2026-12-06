@@ -98,6 +98,8 @@ class AgentRuntime:
         self.state = BOOTED
         self.loaded_release: str | None = None
         self._weight_report: dict[str, Any] = {}
+        # Whether dstack took the weights RTMR3 event (dstack 0.6.x refuses it: EmitEvent removed).
+        self.weights_event_recorded: bool | None = None
         self._key_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._lifecycle = asyncio.Lock()
         self._stop = asyncio.Event()
@@ -611,13 +613,15 @@ class AgentRuntime:
             key = None  # drop the data key reference as soon as the load is over
 
         self._weight_report = report.to_message().model_dump(mode="json")
+        # dstack 0.6.0 removed EmitEvent (apps can no longer extend RTMR3), so on today's images
+        # the event is refused. The weights stay bound by the signed manifest and every receipt;
+        # the event is extra evidence where dstack allows it, never a reason to stop serving.
         try:
             await self.collector.measure_weights(release, str(self._weight_report["manifest_hash"]))
+            self.weights_event_recorded = True
         except AttestError as exc:
-            self.state = FAILED
-            await self._status(FAILED, error_code="weights_event_failed")
-            log_event(log, "weights_event_failed", code=exc.code)
-            return "engine_error"
+            self.weights_event_recorded = False
+            log_event(log, "weights_event_unavailable", code=exc.code)
         settings = dict(args.manifest.engine_settings)
         timeout = float(settings.get("ready_timeout_s", DEFAULT_ENGINE_READY_S))
         reset = getattr(self.server, "cache_reset", None)
