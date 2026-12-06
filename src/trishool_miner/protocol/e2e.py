@@ -35,8 +35,10 @@ from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from trishool_miner.agent.keys import BoxKeys
+from trishool_miner.protocol import signing
 from trishool_miner.protocol.keyset import E2E_PUBLIC_BYTES
 from trishool_miner.protocol.messages import MAX_FRAME_BYTES
+from trishool_miner.protocol.receipt_v2 import sealed_proof
 
 MLKEM768_CT_BYTES = 1088
 NONCE_BYTES = 12
@@ -72,6 +74,9 @@ class Opened:
     response_pk: bytes
     customer_salt: str | None
     stream: bool = False
+    # Receipt v2: SHA-256 of the plaintext JSON opened, and the sealed request's proof hashes.
+    plain_sha256: str = ""
+    proof: dict[str, Any] | None = None
 
 
 def derive_key(shared: bytes, mlkem_ct: bytes, info: bytes) -> bytes:
@@ -170,6 +175,7 @@ def open_request(keys: BoxKeys, blob_b64: str, now_ms: int) -> Opened:
     except ValueError:
         raise E2EError("e2e_open_failed") from None
     plain_len = len(plain)
+    plain_sha256 = hashlib.sha256(plain).hexdigest()
     del plain
     if not isinstance(obj, dict):
         raise E2EError("e2e_open_failed")
@@ -190,7 +196,17 @@ def open_request(keys: BoxKeys, blob_b64: str, now_ms: int) -> Opened:
     digest = hashlib.sha256(ct).digest()
     if keys.claim_ct(key_text, digest):
         raise E2EError("e2e_replay")
-    return Opened(body=obj, plain_len=plain_len, response_pk=response_pk, customer_salt=customer)
+    proof = sealed_proof(
+        blob=raw, ct=ct, response_pk=response_pk, e2e_public_key=signing.from_text(key_text)
+    )
+    return Opened(
+        body=obj,
+        plain_len=plain_len,
+        response_pk=response_pk,
+        customer_salt=customer,
+        plain_sha256=plain_sha256,
+        proof=proof,
+    )
 
 
 def seal_whole(public_key: bytes, plaintext: bytes, info: bytes) -> tuple[str, bytearray]:

@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from trishool_miner.agent.interfaces import ReceiptContext
+from trishool_miner.agent.interfaces import ChatRequest, ReceiptContext
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.protocol.receipt import build_receipt
+from trishool_miner.protocol.receipt_v2 import build_receipt_v2
+
+# How a box serves: an Intel TDX confidential VM with its GPUs in confidential-computing mode.
+TEE = "tdx+h100-cc"
 
 
 class ReceiptBuilder:
@@ -51,5 +55,39 @@ class ReceiptBuilder:
             outcome=outcome,
             finish_reason=finish_reason,
             toploc_commitment=None,
+            private_key=self._keys.session_private,
+        )
+
+    def build_v2(
+        self,
+        ctx: ReceiptContext,
+        req: ChatRequest,
+        *,
+        model: str,
+        answer_sha256: str,
+        outcome: str,
+        finish_reason: str | None,
+        tokens: tuple[int, int, int],
+        times: dict[str, int | None],
+    ) -> dict[str, Any]:
+        """A v2 receipt for a request that carried a receipt context (receipt_versions 2)."""
+        return build_receipt_v2(
+            context=req.receipt_context or {},
+            request_id=req.request_id,
+            server_id=ctx.server_id,
+            attestation_id=ctx.attestation_id,
+            box_release_id=ctx.box_release_id,
+            model=model,
+            model_release_id=ctx.model_release_id,
+            weights_manifest_hash=ctx.weights_manifest_hash,
+            tokens=tokens,
+            times=times,
+            outcome=outcome,
+            finish_reason=finish_reason,
+            req_sha256=req.received_sha256,
+            resp_sha256=answer_sha256,
+            e2ee=req.e2ee_proof,
+            tee=TEE,
+            keyset_digest=None,
             private_key=self._keys.session_private,
         )

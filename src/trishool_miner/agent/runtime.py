@@ -42,6 +42,7 @@ from trishool_miner.protocol.objects import (
     RestartEngineArgs,
     Shape,
 )
+from trishool_miner.protocol.receipt_v2 import plain_sha256
 
 log = logging.getLogger("trishool_miner.agent.runtime")
 
@@ -412,6 +413,8 @@ class AgentRuntime:
         except BadRequestError:
             await self._failed(rid, "engine_error")
             return
+        req.receipt_context = body.get("receipt")
+        req.received_sha256 = plain_sha256(body["payload"])
         if self.state != ACTIVE or not self.server.accepting:
             await self._failed(rid, "overloaded")
             return
@@ -449,6 +452,7 @@ class AgentRuntime:
             served = getattr(self.server, "served_name", None)
             model = await served() if served is not None else None
             req = accept_e2e(rid, opened, body["headers"], body["trishool"], model)
+            req.receipt_context = body.get("receipt")
         except E2EError as exc:
             await self._failed(rid, exc.code)
             return

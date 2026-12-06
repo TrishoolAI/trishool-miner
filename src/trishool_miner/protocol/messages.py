@@ -74,10 +74,22 @@ MESSAGES: dict[str, MessageSpec] = {
         optional=frozenset({"nonce", "line_kex", "enc", "compress_answers", "line_key"}),
     ),
     "refused": MessageSpec("platform", {"code": "str"}),
-    "request": MessageSpec("platform", {"request_id": "str", "payload": "str"}),
+    # `receipt` (receipt v2): sent only to a box that declared receipt_versions with 2.
+    "request": MessageSpec(
+        "platform",
+        {"request_id": "str", "payload": "str", "receipt": "object"},
+        optional=frozenset({"receipt"}),
+    ),
     "e2e_request": MessageSpec(
         "platform",
-        {"request_id": "str", "blob": "str", "headers": "object", "trishool": "object"},
+        {
+            "request_id": "str",
+            "blob": "str",
+            "headers": "object",
+            "trishool": "object",
+            "receipt": "object",
+        },
+        optional=frozenset({"receipt"}),
     ),
     "cancel": MessageSpec("platform", {"request_id": "str"}),
     "order": MessageSpec(

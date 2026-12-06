@@ -94,10 +94,14 @@ def accept_e2e(
     block: dict[str, Any] = {"client_nonce": extension.client_nonce, "cache_salt": salt}
     if extension.prefix:
         block["prefix"] = [item.model_dump() for item in extension.prefix]
+    # The customer's routing-hint key (a keyed X-Trishool-Prefix) never reaches the engine.
+    opened.body.pop("trishool_prefix_key", None)
     opened.body["trishool"] = block
     request = parse_request(request_id, json.dumps(opened.body))
     request.e2e_response_pk = opened.response_pk
     request.e2e_stream = opened.stream
+    request.received_sha256 = opened.plain_sha256
+    request.e2ee_proof = opened.proof
     return request
 
 

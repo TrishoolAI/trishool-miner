@@ -33,6 +33,7 @@ from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext, SendFn
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
+from trishool_miner.protocol.receipt_v2 import AnswerHash
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
@@ -92,6 +93,9 @@ class _Req:
     line_down: bool = False
     first_token_mono: float | None = None
     cache_armed: bool = False
+    # Receipt v2's resp_sha256, added up as the engine's events arrive (no text is kept).
+    answer: AnswerHash = field(default_factory=AnswerHash)
+    model: str = ""
 
 
 def _delta_has_token(choice: dict[str, Any]) -> bool:
@@ -229,6 +233,7 @@ class RequestServer:
     ) -> None:
         settings = self._settings() or {}
         model = await self._model_name(settings)
+        rs.model = model or ""
         if model is None:
             code = "e2e_model_mismatch" if req.e2e_response_pk is not None else "engine_unavailable"
             await self._error(send, req.request_id, code)
@@ -365,6 +370,23 @@ class RequestServer:
         first = rs.first_token_at
         if first is not None:
             first = min(max(first, received_at), finished_at)
+        if req.receipt_context is not None:
+            receipt = self._receipts.build_v2(
+                ctx,
+                req,
+                model=rs.model,
+                answer_sha256=rs.answer.hexdigest(),
+                outcome=outcome,
+                finish_reason=finish_reason,
+                tokens=tokens,
+                times={
+                    "received_at": received_at,
+                    "first_token_at": first,
+                    "finished_at": finished_at,
+                },
+            )
+            await send("done", {"request_id": req.request_id, "receipt": receipt})
+            return
         receipt = self._receipts.build(
             ctx,
             request_id=req.request_id,
@@ -468,6 +490,7 @@ class RequestServer:
             rs.stream_broken = True
 
     def _note(self, obj: dict[str, Any], rs: _Req) -> None:
+        rs.answer.add(obj)
         usage = obj.get("usage")
         if isinstance(usage, dict):
             rs.usage = usage

@@ -428,3 +428,39 @@ async def test_the_first_chunk_is_when_a_fingerprint_is_checked(rig: RigFactory)
     req.prefix = (PrefixCut("ab" * 16, 0, 1),)
     await r.server.handle(req, Sink())
     assert recorder.calls == ["r1:served-m"]
+
+
+async def test_a_request_with_a_receipt_context_gets_a_v2_receipt(rig: RigFactory) -> None:
+    from trishool_miner.protocol.receipt_v2 import answer_sha256, signature_ok
+
+    r = rig(Engine(parts=GOOD))
+    sink = Sink()
+    req = make_req()
+    req.receipt_context = {
+        "receipt_id": "rcpt-06H4RJS6RT593FK4QV8XV6TBB4",
+        "request_id": "chatcmpl-" + "0" * 32,
+        "endpoint": "/v1/chat/completions",
+        "req_sha256": "ab" * 32,
+    }
+
+    await r.server.handle(req, sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert signature_ok(rc, r.keys.session_pubkey)
+    assert (rc["v"], rc["receipt_id"], rc["req_sha256"]) == (
+        2,
+        "rcpt-06H4RJS6RT593FK4QV8XV6TBB4",
+        "ab" * 32,
+    )
+    assert rc["resp_sha256"] == answer_sha256("Hello")
+    assert rc["usage"] == {"prompt_tokens": 7, "cached_tokens": 3, "completion_tokens": 2}
+    assert rc["model"] == "served-m" and rc["served"]["sealed"] is False
+
+
+async def test_a_request_without_a_receipt_context_still_gets_v1(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD))
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+
+    assert sink.of("done")[0]["receipt"]["v"] == "trishool-receipt-v1"
