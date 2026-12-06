@@ -20,16 +20,20 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 
 from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.engine import engine_cmd
 from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext, SendFn
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
@@ -96,6 +100,23 @@ class _Req:
     # Receipt v2's resp_sha256, added up as the engine's events arrive (no text is kept).
     answer: AnswerHash = field(default_factory=AnswerHash)
     model: str = ""
+    # TOPLOC: the hidden-state file vLLM writes for this request, and the proof's commitment.
+    toploc_name: str | None = None
+    toploc_commitment: str | None = None
+    chunk_id: str | None = None
+    created: int | None = None
+
+
+def wants_proof(params: dict[str, Any]) -> bool:
+    """Engy's request field: `provider: {"require_proof": true}`."""
+    provider = params.get("provider")
+    return isinstance(provider, dict) and provider.get("require_proof") is True
+
+
+def toploc_url(engine_base: str) -> str:
+    parts = urlsplit(engine_base)
+    host = parts.hostname or "engine"
+    return f"{parts.scheme or 'http'}://{host}:{engine_cmd.TOPLOC_PORT}/proof"
 
 
 def _delta_has_token(choice: dict[str, Any]) -> bool:
@@ -247,6 +268,16 @@ class RequestServer:
             "stream_options": engine_stream_options(req.params),
             "cache_salt": req.cache_salt,
         }
+        if (
+            engine_cmd.toploc_enabled(settings)
+            and req.e2e_response_pk is None
+            and wants_proof(req.params)
+        ):
+            rs.toploc_name = uuid4().hex + ".safetensors"
+            payload["kv_transfer_params"] = {
+                "hidden_states_path": f"{engine_cmd.TOPLOC_DIR}/{rs.toploc_name}",
+                "include_output_tokens": True,
+            }
 
         async def send_chunk(index: int, data: str) -> None:
             await send("chunk", {"request_id": req.request_id, "index": index, "data": data})
@@ -312,6 +343,14 @@ class RequestServer:
                 sealer.seal_done = (
                     reason is None and rs.error_code is None and rs.finish_reason in FINISH_OK
                 )
+            if (
+                isinstance(bundler, ChunkBundler)
+                and rs.toploc_name is not None
+                and reason is None
+                and rs.error_code is None
+                and rs.finish_reason in FINISH_OK
+            ):
+                await self._add_proof(rs, bundler)
             await bundler.close()
             if reason is None and rs.error_code is not None:
                 reason = "engine_error"
@@ -379,6 +418,7 @@ class RequestServer:
                 outcome=outcome,
                 finish_reason=finish_reason,
                 tokens=tokens,
+                toploc_commitment=rs.toploc_commitment,
                 times={
                     "received_at": received_at,
                     "first_token_at": first,
@@ -401,6 +441,39 @@ class RequestServer:
             finished_at=finished_at,
         )
         await send("done", {"request_id": req.request_id, "receipt": receipt})
+
+    async def _add_proof(self, rs: _Req, bundler: ChunkBundler) -> None:
+        """Asks the engine container's TOPLOC server for this answer's proof and sends it as one
+        last chunk (`proof`, Engy's field); the receipt commits to its SHA-256. Any failure
+        sends no proof (the receipt's toploc_commitment stays null)."""
+        prompt = (rs.usage or {}).get("prompt_tokens")
+        if not isinstance(prompt, int) or isinstance(prompt, bool) or prompt < 1:
+            return
+        try:
+            resp = await self._http.post(
+                toploc_url(self.base),
+                json={"name": rs.toploc_name, "prompt_tokens": prompt},
+                timeout=httpx.Timeout(60.0),
+            )
+            proof = resp.json() if resp.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            proof = None
+        if not isinstance(proof, dict) or not isinstance(proof.get("proofs"), list):
+            log_event(log, "toploc_failed", request_id=rs.request_id)
+            return
+        event = {
+            "id": rs.chunk_id or rs.request_id,
+            "object": "chat.completion.chunk",
+            "created": rs.created or 0,
+            "model": rs.model,
+            "choices": [],
+            "proof": {"toploc": proof},
+        }
+        canonical = json.dumps(
+            event["proof"], sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        rs.toploc_commitment = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+        await bundler.add("data: " + json.dumps(event, separators=(",", ":")) + "\n\n")
 
     async def _model_name(self, settings: dict[str, Any]) -> str | None:
         named = settings.get("served_model_name")
@@ -491,6 +564,10 @@ class RequestServer:
 
     def _note(self, obj: dict[str, Any], rs: _Req) -> None:
         rs.answer.add(obj)
+        if isinstance(obj.get("id"), str):
+            rs.chunk_id = obj["id"]
+        if isinstance(obj.get("created"), int):
+            rs.created = obj["created"]
         usage = obj.get("usage")
         if isinstance(usage, dict):
             rs.usage = usage

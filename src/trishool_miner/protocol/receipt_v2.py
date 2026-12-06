@@ -129,6 +129,7 @@ def build_receipt_v2(
     tee: str,
     keyset_digest: str | None,
     private_key: Ed25519PrivateKey,
+    toploc_commitment: str | None = None,
 ) -> dict[str, Any]:
     """`context` is what the platform passed with the request (receipt_id, request_id,
     endpoint, req_sha256 for a plain request, caller); `req_sha256` is the box's own hash, used
@@ -170,7 +171,7 @@ def build_receipt_v2(
         "workload_keyset_digest": keyset_digest,
         "key_id": signing.key_id(signing.public_key_bytes(private_key)),
         "e2ee": e2ee,
-        "toploc_commitment": None,
+        "toploc_commitment": toploc_commitment,
     }
     receipt["signature"] = signing.to_text(private_key.sign(canonical_json(_unsigned(receipt))))
     return receipt
