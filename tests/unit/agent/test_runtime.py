@@ -126,6 +126,35 @@ async def test_load_model_flow(
     last = conn.of("evidence")[-1]
     assert last["nonce"] == ch.nonce and last["evidence"]["model_release_id"] == RID
     assert set(last["evidence"]["weight_hashes"]["files"]) == {"a.bin", "b.json"}
+    # the weights were measured into RTMR3 before the engine started, and receipts now name
+    # the recheck (the freshest proof), and every proof carries the measured compose text
+    [(event, payload)] = box.runtime.dstack.events
+    assert event == "trishool.model-weights"
+    assert json.loads(payload) == {
+        "model_release_id": RID,
+        "weights_manifest_hash": box.runtime._weight_report["manifest_hash"],
+    }
+    assert box.runtime.client.attestation_id == last["evidence"]["report_data"]
+    assert last["evidence"]["app_compose"] == box.runtime.dstack.app_compose
+
+
+async def test_a_load_still_serves_when_dstack_refuses_the_weights_event(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """dstack 0.6.x removed EmitEvent: the refusal is noted, the model still loads and serves."""
+    from trishool_miner.agent.attest import AttestError
+
+    box, conn = await start_box(plat, make_box, release)
+
+    async def refuse(event: str, payload: bytes) -> None:
+        raise AttestError("dstack_http_500")
+
+    box.runtime.dstack.emit_event = refuse  # type: ignore[method-assign]
+    result = await do_load(plat, conn, release)
+
+    assert result["code"] == "ok" and box.engine.started != []
+    assert statuses(conn)[-1]["state"] == "active"
+    assert box.runtime.weights_event_recorded is False
 
 
 async def test_reconnect_resumes_active_without_reload(
@@ -415,3 +444,71 @@ async def test_hello_carries_both_keys_and_a_load_keeps_the_old_e2e_key_for_an_h
             box.runtime.keys.open_e2e(ciphertext, old, clock["now"] + HOUR_MS)
     finally:
         await plat.stop()
+
+
+async def _load_until_engine_starting(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> tuple[Box, PlatConn, asyncio.Event]:
+    """Start a load that stops inside engine start until the returned gate is set."""
+    box, conn = await start_box(plat, make_box, release)
+    gate = asyncio.Event()
+    box.engine.start_gate = gate
+    await plat.order(conn, "load_model", release.load_args(conn))
+    await plat.wait_for(lambda: any(s["step"] == "engine_starting" for s in statuses(conn)))
+    return box, conn, gate
+
+
+async def test_line_drop_during_load_model_does_not_cancel_the_load(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, _conn, gate = await _load_until_engine_starting(plat, make_box, release)
+    await plat.drop_connections()
+    conn2 = await plat.wait_admitted(2)
+    gate.set()
+    await plat.wait_for(lambda: box.runtime.state == ACTIVE)
+    assert box.runtime.loaded_release == RID and len(box.engine.started) == 1
+    await plat.wait_for(
+        lambda: any(s["state"] == "active" and s["step"] == "engine_ready" for s in statuses(conn2))
+    )
+
+
+async def test_readmission_mid_load_reports_starting_with_the_step(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, _conn, gate = await _load_until_engine_starting(plat, make_box, release)
+    await plat.drop_connections()
+    conn2 = await plat.wait_admitted(2)
+    await plat.wait_for(lambda: statuses(conn2) != [])
+    first = statuses(conn2)[0]
+    assert first["state"] == "starting" and first["step"] == "engine_starting"
+    # a second load_model for the same release while the first runs is still busy
+    assert (await do_load(plat, conn2, release))["code"] == "busy"
+    gate.set()
+    await plat.wait_for(lambda: box.runtime.state == ACTIVE)
+    # once it has finished, the same release answers ok without loading again
+    assert (await do_load(plat, conn2, release))["ok"]
+    assert len(box.engine.started) == 1
+
+
+async def test_cancelled_load_resets_state_and_reports_load_interrupted(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn, _gate = await _load_until_engine_starting(plat, make_box, release)
+    task = box.runtime._order_task
+    assert task is not None
+    task.cancel()
+    await plat.wait_for(lambda: any(s["error_code"] == "load_interrupted" for s in statuses(conn)))
+    last = statuses(conn)[-1]
+    assert last["state"] == "hardware_verified" and last["error_code"] == "load_interrupted"
+    assert box.runtime.state == "hardware_verified" and box.runtime.loaded_release is None
+
+
+async def test_stopping_the_agent_cancels_a_running_load(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, _conn, _gate = await _load_until_engine_starting(plat, make_box, release)
+    task = box.runtime._order_task
+    box.runtime.request_stop()
+    await asyncio.wait_for(box.task, timeout=5)
+    assert task is not None and task.cancelled()
+    assert box.runtime.state == "hardware_verified"

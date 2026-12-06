@@ -245,6 +245,9 @@ def _cpu_evidence(resp: dict[str, Any], expected_report_data: bytes | None = Non
     return CpuEvidence(quote=quote, event_log=event_log, vm_config=vm_config, tpm=tpm, raw=resp)
 
 
+WEIGHTS_EVENT = "trishool.model-weights"
+
+
 class EvidenceCollector:
     """Builds the evidence bundle. The only caller of DstackClient; report_data is always
     derived here from the box's own session key."""
@@ -310,11 +313,39 @@ class EvidenceCollector:
             gpu_inventory=await self.hardware(),
             weight_hashes=weights,
             served_model=await self._served_model() if self._served_model else None,
+            app_compose=await self._app_compose(),
         )
         dumped = without_floats(evidence.model_dump(mode="json"))
         if boot_gpu is None:
             dumped.pop("boot_gpu_evidence", None)
         return dumped
+
+    async def _app_compose(self) -> str | None:
+        """dstack Info's tcb_info.app_compose; None if dstack can't say (never fails a proof)."""
+        info = getattr(self._dstack, "info", None)
+        if info is None:
+            return None
+        try:
+            tcb = (await info()).get("tcb_info")
+            tcb = json.loads(tcb) if isinstance(tcb, str) else tcb
+        except (AttestError, ValueError):
+            return None
+        text = tcb.get("app_compose") if isinstance(tcb, dict) else None
+        return text if isinstance(text, str) else None
+
+    async def measure_weights(self, model_release_id: str, manifest_hash: str) -> None:
+        """Extends RTMR3 with the weights about to be served (event `trishool.model-weights`,
+        payload sorted compact JSON {model_release_id, weights_manifest_hash}), so every later
+        quote's event log names them. Raises AttestError if dstack refuses."""
+        emit = getattr(self._dstack, "emit_event", None)
+        if emit is None:
+            raise AttestError("emit_event_unavailable")
+        payload = json.dumps(
+            {"model_release_id": model_release_id, "weights_manifest_hash": manifest_hash},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        await emit(WEIGHTS_EVENT, payload)
 
     async def _attest(self, report_data64: bytes) -> tuple[dict[str, Any], str | None]:
         """Parsed Attest object, plus the raw body when the client can return it."""

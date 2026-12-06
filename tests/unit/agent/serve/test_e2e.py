@@ -247,3 +247,31 @@ async def test_a_normal_request_still_completes_on_the_old_path(rig: Any) -> Non
     ]
     assert "e2e" not in sink.of("chunk")[0]["data"]
     assert r.engine.seen[0]["cache_salt"] == "salt-1"
+
+
+async def test_a_sealed_request_with_a_receipt_context_proves_its_seal_in_a_v2_receipt(
+    rig: Any,
+) -> None:
+    import base64
+    import hashlib
+
+    from trishool_miner.protocol.receipt_v2 import signature_ok
+
+    r: Rig = rig(Engine(parts=GOOD))
+    opener = Opener(signing.from_text(r.keys.e2e_key))
+    blob, nbytes = opener.seal_blob(_body(trishool_prefix_key="ab" * 32))
+    opened = open_request(r.keys, blob, 0)
+    req = accept_e2e("r1", opened, _headers(nbytes), _trishool(), "served-m")
+    req.receipt_context = {"receipt_id": "rcpt-SEALED", "endpoint": "/v1/e2e/chat/completions"}
+    sink = Sink()
+
+    await r.server.handle(req, sink)
+
+    assert "trishool_prefix_key" not in r.engine.seen[0]
+    rc = sink.of("done")[0]["receipt"]
+    raw = base64.b64decode(blob)
+    assert signature_ok(rc, r.keys.session_pubkey)
+    assert rc["served"]["sealed"] is True
+    assert rc["e2ee"]["request_blob_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert rc["e2ee"]["kem_ct_sha256"] == hashlib.sha256(raw[:1088]).hexdigest()
+    assert rc["req_sha256"] == opened.plain_sha256

@@ -310,10 +310,13 @@ class LineClient:
             hardware=self._hardware or [],
             patch_id=c.patch_id,
             agent_version=__version__,
+            receipt_versions=[1, 2],
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:
             del declared_body["host_key"]
+        if declared_body.get("receipt_versions") is None:
+            del declared_body["receipt_versions"]
         await self.send(
             "hello",
             {

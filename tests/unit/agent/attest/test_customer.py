@@ -152,3 +152,29 @@ async def test_the_answer_carries_the_card_its_digest_names() -> None:
     parsed = json.loads(card)
     assert set(parsed) >= {"e2e_key", "receipt_key", "not_after", "subject"}
     messages.check_body("attest_result", result)
+
+
+async def test_the_card_is_phala_acis_workload_keyset() -> None:
+    """spec/aci.md section 3.1: not_after in Unix seconds, the receipt-signing key (the session
+    key, which signs receipts) and the ML-KEM-768 key under Phala's names; the first card's
+    e2e_key and receipt_key stay for older readers."""
+    import hashlib
+    import json
+
+    keys = BoxKeys.generate()
+    attest = CustomerAttestor(
+        FakeDstack(), keys, lambda: 1_700_000_000_000, lambda: {"replica": "x", "release": "r"}
+    )
+    parsed = json.loads((await attest.run(NONCE))["card"])
+
+    assert parsed["not_after"] == 1_700_000_000 + 24 * 3600
+    [signing] = parsed["receipt_signing_keys"]
+    assert signing == {
+        "key_id": "ed25519:" + hashlib.sha256(keys.session_pubkey).hexdigest()[:32],
+        "algo": "ed25519",
+        "public_key": keys.session_pubkey.hex(),
+    }
+    [e2ee] = parsed["e2ee_public_keys"]
+    assert e2ee["algo"] == "mlkem768" and e2ee["public_key"] == keys.e2e_key == parsed["e2e_key"]
+    assert e2ee["key_id"].startswith("mlkem768:") and len(e2ee["key_id"]) == 9 + 32
+    assert parsed["tls_public_keys"] == [] and parsed["receipt_key"] == keys.receipt_key
