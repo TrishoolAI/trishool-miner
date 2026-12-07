@@ -38,13 +38,14 @@ class _Gate(FakeDstack):
         return "{}"
 
 
-def attestor(dstack: FakeDstack, now: int = 1_700_000_000_000) -> CustomerAttestor:
+def attestor(dstack: FakeDstack, now: int = 1_700_000_000_000, **timing: float) -> CustomerAttestor:
     keys = BoxKeys.generate(now)
     return CustomerAttestor(
         dstack,
         keys,
         lambda: now,
         lambda: {"replica": "srv-1", "release": "box-1"},
+        **timing,
     )
 
 
@@ -178,3 +179,45 @@ async def test_the_card_is_phala_acis_workload_keyset() -> None:
     assert e2ee["algo"] == "mlkem768" and e2ee["public_key"] == keys.e2e_key == parsed["e2e_key"]
     assert e2ee["key_id"].startswith("mlkem768:") and len(e2ee["key_id"]) == 9 + 32
     assert parsed["tls_public_keys"] == [] and parsed["receipt_key"] == keys.receipt_key
+
+
+# Every attest is answered in time: a stuck dstack never leaves the hub waiting in silence.
+
+
+async def test_a_stuck_proof_is_answered_timeout_within_its_budget() -> None:
+    dstack = _Gate()
+    box = attestor(dstack, budget_s=0.05)
+
+    result = await asyncio.wait_for(box.run(NONCE), 2)
+
+    assert result == {"error": "timeout"}
+
+
+async def test_attests_queued_behind_a_stuck_proof_fail_fast_when_it_times_out() -> None:
+    dstack = _Gate()
+    box = attestor(dstack, budget_s=0.2, stall_s=60)
+    stuck = asyncio.create_task(box.run(NONCE))
+    await dstack.entered.wait()
+    queued = asyncio.create_task(box.run(OTHER))
+
+    results = await asyncio.wait_for(asyncio.gather(stuck, queued), 2)
+
+    assert results == [{"error": "timeout"}, {"error": "timeout"}]
+    assert dstack.bodies == 1  # the queued one never called dstack
+
+
+async def test_after_a_stall_new_attests_fail_at_once_then_run_again() -> None:
+    dstack = _Gate()
+    now = [0.0]
+    box = attestor(dstack, budget_s=0.05, stall_s=30, monotonic=lambda: now[0])
+    first = asyncio.create_task(box.run(NONCE))
+    await dstack.entered.wait()
+    now[0] = 0.06
+    assert await first == {"error": "timeout"}
+
+    assert await box.run(OTHER) == {"error": "timeout"}
+    assert dstack.bodies == 1
+
+    now[0] = 31.0
+    dstack.release.set()
+    assert "keyset_digest" in await box.run(OTHER)
