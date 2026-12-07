@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -18,7 +18,6 @@ from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import gpu_health
 from trishool_miner.agent.config import AgentConfig
-from trishool_miner.agent.engine import controlfile as cf
 from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.client import LineClient
@@ -60,6 +59,10 @@ DEFAULT_ENGINE_READY_S = 3600.0
 PROGRESS_MIN_INTERVAL_S = 2.0
 # An exit is noticed on the next poll, so this stays well under the 30 s bound.
 ENGINE_WATCH_S = 5.0
+WATCHER_RETRY_S = 5.0
+# After an engine crash outside a load, restart only the engine at these waits, then give up and
+# wait for the hub. The hub doesn't restart a failed engine by itself.
+ENGINE_HEAL_DELAYS_S = (10.0, 60.0, 300.0)
 
 
 def _order_code(weights_code: str) -> str:
@@ -86,6 +89,7 @@ class AgentRuntime:
         gpu_health_fn: Any = None,
         gpu_runner: Any = None,
         engine_watch_s: float = ENGINE_WATCH_S,
+        heal_delays_s: tuple[float, ...] = ENGINE_HEAL_DELAYS_S,
         clock_ms: Callable[[], int] | None = None,
     ) -> None:
         self.config = config
@@ -104,6 +108,7 @@ class AgentRuntime:
         self._lifecycle = asyncio.Lock()
         self._stop = asyncio.Event()
         self._engine_watch_s = engine_watch_s
+        self._heal_delays_s = heal_delays_s
         self._last_progress = 0.0
         self._last_step: str | None = None
         self._step = ""  # the step of the last `starting` status, repeated after a reconnect
@@ -133,7 +138,7 @@ class AgentRuntime:
             reboot_fn=make_reboot_fn(config.reboot_command, config.data_dir),
             boot_id=read_boot_id(config.boot_id_file) if config.boot_id_file else None,
             expect_gpus=config.expect_gpus,
-            engine_probe=self._engine_probe,
+            busy_probe=self._lifecycle.locked,
             gpu_probe=self._gpu_probe,
         )
         # Confidential has no engineer shell. Every other release constructs the gateway,
@@ -514,7 +519,11 @@ class AgentRuntime:
                 self.state = FAILED
                 await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
                 return "engine_error"
-            self.state = ACTIVE if prev in (ACTIVE, STARTING) else prev
+            # A good restart of a loaded engine serves again, also after an engine crash (FAILED).
+            serving = prev in (ACTIVE, STARTING) or (
+                prev == FAILED and self.loaded_release is not None and not self._held_fault
+            )
+            self.state = ACTIVE if serving else prev
             detail = await self._engine_detail() if self.state == ACTIVE else None
             await self._status(self.state, step="engine_ready", detail=detail)
             return OK
@@ -548,7 +557,10 @@ class AgentRuntime:
                 return _order_code(exc.code)
 
             same = self.loaded_release == release and await self._engine_ready()
-            if self.loaded_release is not None and self.loaded_release != release:
+            settings = dict(args.manifest.engine_settings)
+            # The same release with new engine settings: restart only the engine, in place.
+            new_settings = same and self.engine.engine_settings != settings
+            if new_settings or (self.loaded_release is not None and self.loaded_release != release):
                 self.state = DRAINING
                 await self._status(DRAINING, step="switching_model")
                 await self.server.drain(MAX_DRAIN_S)
@@ -570,6 +582,8 @@ class AgentRuntime:
                     self.state = FAILED
                     return "engine_error"
 
+                if new_settings:
+                    return await self._restart_with_settings(release, settings)
                 if same:
                     self.state = ACTIVE
                     self.server.resume()
@@ -589,6 +603,29 @@ class AgentRuntime:
                 self._key_waiters.pop(release, None)
 
             return await self._load_weights_and_start(args, manifest, wk)
+
+    async def _restart_with_settings(self, release: str, settings: dict[str, Any]) -> str:
+        """The loaded weights, a new engine generation with these settings. No weights reload,
+        no agent restart. A failure reports FAILED and the box stays up for the next order."""
+        timeout = float(settings.get("ready_timeout_s", DEFAULT_ENGINE_READY_S))
+        reset = getattr(self.server, "cache_reset", None)
+        if reset is not None:
+            reset()
+        await self._status(STARTING, step="engine_settings")
+        try:
+            await self.engine.start(self.loader.model_dir(release), release, settings)
+            await self.engine.wait_ready(timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.state = FAILED
+            await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
+            return "engine_error"
+        self.state = ACTIVE
+        self.server.resume()
+        await self._status(ACTIVE, step="engine_ready", detail=await self._engine_detail())
+        await self._rotate_e2e()
+        return OK
 
     async def _adopt_engine(self, model_dir: Any, release: str, settings: dict[str, Any]) -> bool:
         """Model resume (D62): this agent restarted, but the engine container still serves this
@@ -685,19 +722,6 @@ class AgentRuntime:
         self.state = FAILED
         await self._status(FAILED, error_code=code)
 
-    def _engine_probe(self) -> tuple[str | None, int | None]:
-        """Supervisor state on disk. A missing file means the engine was never started."""
-        st = cf.read_state(self.config.data_dir / "engine" / "control")
-        if st is None:
-            return None, None
-        state = st.get("state")
-        gen = st.get("generation")
-        if not isinstance(state, str):
-            state = None
-        if isinstance(gen, bool) or not isinstance(gen, int):
-            gen = None
-        return state, gen
-
     async def _gpu_probe(self) -> list[dict[str, Any]] | None:
         try:
             return await gpu_health()
@@ -710,9 +734,13 @@ class AgentRuntime:
             self._held_send = asyncio.create_task(self._send_held_fault())
         tasks = [
             asyncio.create_task(self.client.run()),
-            asyncio.create_task(self.watchdog.run(self.config.watchdog_interval_s)),
-            asyncio.create_task(self._watch_engine()),
-            asyncio.create_task(self._e2e_lifetime()),
+            asyncio.create_task(
+                self._contained(
+                    "watchdog", lambda: self.watchdog.run(self.config.watchdog_interval_s)
+                )
+            ),
+            asyncio.create_task(self._contained("engine_watch", self._watch_engine)),
+            asyncio.create_task(self._contained("e2e_lifetime", self._e2e_lifetime)),
         ]
         stop = asyncio.create_task(self._stop.wait())
         try:
@@ -722,6 +750,29 @@ class AgentRuntime:
                     t.result()
         finally:
             await self.shutdown([*tasks, stop])
+
+    async def _contained(
+        self, name: str, watcher: Callable[[], Awaitable[None]], retry_s: float = WATCHER_RETRY_S
+    ) -> None:
+        """Run one watcher until stop. An error in it is logged and the watcher started again
+        after retry_s: a bug in a side task must not take down the line or a load."""
+        while not self._stop.is_set():
+            try:
+                await watcher()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log_event(
+                    log,
+                    "watcher_failed",
+                    level=logging.ERROR,
+                    watcher=name,
+                    error_type=type(exc).__name__,
+                )
+            else:
+                return
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._stop.wait(), retry_s)
 
     async def _watch_engine(self) -> None:
         """While the box is active, notice an engine exit and fail within one poll."""
@@ -739,6 +790,25 @@ class AgentRuntime:
                 continue
             self.state = FAILED
             await self._status(FAILED, error_code=code)
+            await self._heal_engine()
+
+    async def _heal_engine(self) -> None:
+        """Restart only the engine (never the agent or the box), at each wait in turn. Stops as
+        soon as it serves again, or when anything else acts on the box (an order holds the
+        lifecycle lock or changes the state). After the last try it stays failed for the hub."""
+        for delay in self._heal_delays_s:
+            try:
+                await asyncio.wait_for(self._stop.wait(), delay)
+            except TimeoutError:
+                pass
+            else:
+                return
+            if self.state != FAILED or self._lifecycle.locked():
+                return
+            log_event(log, "engine_heal", delay_s=delay)
+            if await self._restart_engine("self_heal") == OK and self.state == ACTIVE:
+                return
+        log_event(log, "engine_heal_gave_up", level=logging.WARNING)
 
     def _engine_exit_code(self) -> str | None:
         probe = getattr(self.engine, "exit_error", None)

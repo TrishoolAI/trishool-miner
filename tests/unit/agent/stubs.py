@@ -11,10 +11,12 @@ from trishool_miner.agent.interfaces import ChatRequest, SendFn
 class StubEngine:
     def __init__(self) -> None:
         self.model_release_id: str | None = None
+        self.engine_settings: dict[str, Any] = {}
         self.ready = False
         self.started: list[tuple[Path, str, dict[str, Any]]] = []
         self.restarts: list[str] = []
         self.fail_start: Exception | None = None
+        self.fail_restart: Exception | None = None
         self.exit_code: str | None = None
         self.start_gate: asyncio.Event | None = None  # when set, start waits for it
         # A release an engine started by an earlier agent process still serves (model resume).
@@ -28,6 +30,7 @@ class StubEngine:
             return False
         self.adopted.append(model_release_id)
         self.model_release_id = model_release_id
+        self.engine_settings = dict(engine_settings)
         self.ready = True
         return True
 
@@ -40,10 +43,14 @@ class StubEngine:
             await self.start_gate.wait()
         self.started.append((model_dir, model_release_id, engine_settings))
         self.model_release_id = model_release_id
+        self.engine_settings = dict(engine_settings)
         self.ready = True
 
     async def restart(self, reason: str) -> None:
         self.restarts.append(reason)
+        if self.fail_restart is not None:
+            raise self.fail_restart
+        self.exit_code = None
 
     async def wait_ready(self, timeout_s: float) -> None:
         return None

@@ -57,6 +57,7 @@ class ReceiptContext:
 
 class Engine(Protocol):
     model_release_id: str | None
+    engine_settings: dict[str, Any]  # what the running generation was started with
 
     async def start(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
