@@ -63,6 +63,11 @@ WATCHER_RETRY_S = 5.0
 # After an engine crash outside a load, restart only the engine at these waits, then give up and
 # wait for the hub. The hub doesn't restart a failed engine by itself.
 ENGINE_HEAL_DELAYS_S = (10.0, 60.0, 300.0)
+# A stop (SIGTERM; a spot preemption gives about 30 s) drains answers for SHUTDOWN_DRAIN_S, then
+# ends the rest; the whole stop, closing the line included, fits in SHUTDOWN_BUDGET_S.
+SHUTDOWN_DRAIN_S = 20.0
+SHUTDOWN_BUDGET_S = 25.0
+SHUTDOWN_REASON = "shutdown"
 
 
 def _order_code(weights_code: str) -> str:
@@ -810,6 +815,13 @@ class AgentRuntime:
                 return
         log_event(log, "engine_heal_gave_up", level=logging.WARNING)
 
+    async def _drain_for_stop(self) -> None:
+        if self.state == ACTIVE:
+            self.state = DRAINING
+            log_event(log, "drain", reason=SHUTDOWN_REASON)
+            await self._status(DRAINING)
+        await self.server.drain(SHUTDOWN_DRAIN_S)
+
     def _engine_exit_code(self) -> str | None:
         probe = getattr(self.engine, "exit_error", None)
         if probe is None:
@@ -820,13 +832,16 @@ class AgentRuntime:
             return None
         return code if isinstance(code, str) and code else None
 
-    async def shutdown(
-        self, tasks: list[asyncio.Task[Any]] | None = None, drain_s: float = 30.0
-    ) -> None:
+    async def shutdown(self, tasks: list[asyncio.Task[Any]] | None = None) -> None:
+        """Stop: an active box tells the hub it is draining (no new answers come), lets running
+        answers finish, then closes the line saying why, so the hub moves traffic at once
+        instead of waiting for a ping timeout."""
         pending = list(tasks or [])
         try:
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(self.server.drain(drain_s), drain_s + 5)
+                await asyncio.wait_for(self._drain_for_stop(), SHUTDOWN_BUDGET_S)
+            with contextlib.suppress(Exception):
+                await self.client.close(SHUTDOWN_REASON)
             order = self._order_task
             if order is not None and not order.done():
                 pending.append(order)

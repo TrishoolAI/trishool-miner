@@ -765,6 +765,12 @@ The platform closes a line with a WebSocket close code and a reason naming why:
 | 4409 | `second_line`, `replaced` |
 | 4429 | `too_many_hellos`, `too_many_failed_keys`, `busy`, `too_many_frames` |
 
+The box closes a line itself only when it is stopping (SIGTERM, which a spot preemption or a
+shutdown sends): an `active` box first sends `status` `draining`, so no new answers come, lets
+running answers finish for up to 20 s, ends the rest (receipt outcome `interrupted`), then
+closes with `1001` and the reason `shutdown`, all within 25 s. It does not redial. The platform
+moves its traffic at once instead of waiting for a ping timeout.
+
 ## Changes from the tested draft
 
 The vectors of the tested draft are unchanged and every one of them still passes. What the

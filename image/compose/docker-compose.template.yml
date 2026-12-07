@@ -36,6 +36,9 @@
       "options":
         "max-size": "10m"
         "max-file": "2"
+    "stop_grace_period": "30s"
+    "depends_on":
+      - "engine"
     "deploy":
       "resources":
         "reservations":

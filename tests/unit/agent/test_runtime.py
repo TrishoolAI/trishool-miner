@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
 
 from trishool_miner.agent.interfaces import ChatRequest, SendFn
 from trishool_miner.agent.logs import configure_logging
-from trishool_miner.agent.runtime import ACTIVE
+from trishool_miner.agent.runtime import ACTIVE, SHUTDOWN_DRAIN_S
 from trishool_miner.agent.weights import sign_manifest
 from trishool_miner.agent.weights.cli import encrypt_dir
 from trishool_miner.protocol import signing
@@ -362,6 +362,54 @@ async def test_normal_stop_closes_the_gateway(
     await asyncio.wait_for(box.task, timeout=5)
     assert box.task.exception() is None
     assert ("close_all", ("line_down",)) in box.gateway.calls
+
+
+async def test_stop_says_draining_then_closes_the_line_with_shutdown(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    await do_load(plat, conn, release)
+
+    box.runtime.request_stop()
+    await asyncio.wait_for(box.task, timeout=5)
+
+    assert statuses(conn)[-1]["state"] == "draining"
+    assert box.server.drains == [SHUTDOWN_DRAIN_S]
+    await plat.wait_for(lambda: conn.ws.close_code is not None)
+    assert (conn.ws.close_code, conn.ws.close_reason) == (1001, "shutdown")
+    assert len(plat.conns) == 1  # a box that is stopping never redials
+
+
+async def test_stop_before_a_model_is_loaded_closes_without_draining_state(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+
+    box.runtime.request_stop()
+    await asyncio.wait_for(box.task, timeout=5)
+
+    assert all(s["state"] != "draining" for s in statuses(conn))
+    await plat.wait_for(lambda: conn.ws.close_code is not None)
+    assert (conn.ws.close_code, conn.ws.close_reason) == (1001, "shutdown")
+
+
+async def test_stop_closes_the_line_even_when_answers_never_finish(
+    plat: FakePlatform, make_box: MakeBox, release: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    await do_load(plat, conn, release)
+    monkeypatch.setattr("trishool_miner.agent.runtime.SHUTDOWN_BUDGET_S", 0.05)
+
+    async def stuck(deadline_s: float) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(box.server, "drain", stuck)
+
+    box.runtime.request_stop()
+    await asyncio.wait_for(box.task, timeout=5)
+
+    await plat.wait_for(lambda: conn.ws.close_code is not None)
+    assert (conn.ws.close_code, conn.ws.close_reason) == (1001, "shutdown")
 
 
 async def test_engine_exit_while_serving_fails_within_one_poll(

@@ -77,6 +77,7 @@ DEV_TIMER_ENV = {
     "REBOOT_AFTER_S": "TRISHOOL_REBOOT_AFTER_S",
 }
 KEY_PROVIDERS = ("kms", "local", "tpm")
+STOP_GRACE_PERIOD = "30s"
 
 ALLOWED_SERVICE_KEYS = frozenset(
     {
@@ -93,6 +94,8 @@ ALLOWED_SERVICE_KEYS = frozenset(
         "cap_drop",
         "logging",
         "user",
+        "stop_grace_period",
+        "depends_on",
     }
 )
 FORBIDDEN_SERVICE_KEYS = (
@@ -182,6 +185,10 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         "volumes": [f"{DATA_VOLUME}:/data", f"{DSTACK_SOCKET}:{DSTACK_SOCKET}"],
         "networks": ["egress", "box"],
         "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "2"}},
+        # The agent drains answers for up to 25 s on SIGTERM (Docker's default is 10 s), and
+        # stops before the engine so the engine still serves the answers it is finishing.
+        "stop_grace_period": STOP_GRACE_PERIOD,
+        "depends_on": [ENGINE],
     }
     engine: dict[str, Any] = {
         "image": ph("ENGINE_IMAGE"),

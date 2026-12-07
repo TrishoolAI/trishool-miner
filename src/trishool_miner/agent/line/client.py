@@ -33,6 +33,8 @@ from trishool_miner.protocol.orders import OrderGuard
 log = logging.getLogger("trishool_miner.agent.line")
 
 REFUSED_CLOSE_CODES = frozenset({4401, 4403})
+GOING_AWAY = 1001
+CLOSE_WAIT_S = 2.0
 MIN_HEARTBEAT_S = 1
 # Platform messages acted on once admitted ('challenge' only while joining).
 DISPATCHED = frozenset(
@@ -153,6 +155,7 @@ class LineClient:
         self.connected = False  # admitted and line up
         self.connections = 0
         self.stood_down: str | None = None  # why the box stopped redialling
+        self._closing = False
 
     # ---- sending ----------------------------------------------------------------------------
 
@@ -182,6 +185,17 @@ class LineClient:
                     await conn.ws.send(raw.decode())
             except ConnectionClosed as exc:
                 raise LineDownError("connection closed") from exc
+
+    async def close(self, reason: str) -> None:
+        """Close the line on purpose (the box is stopping): code 1001 with the reason. `run`
+        then returns instead of redialling."""
+        self._closing = True
+        conn = self._conn
+        if conn is None:
+            return
+        log_event(log, "line_closing", reason=reason)
+        with contextlib.suppress(TimeoutError, ConnectionClosed):
+            await asyncio.wait_for(conn.ws.close(GOING_AWAY, reason), CLOSE_WAIT_S)
 
     # ---- main loop --------------------------------------------------------------------------
 
@@ -222,6 +236,8 @@ class LineClient:
             finally:
                 await self._teardown(admitted)
             self._watchdog.mark_down()
+            if self._closing:
+                return
             if refusal is not None:
                 await self._stand_down(refusal)
             delay = self.backoff.dropped() if admitted else self.backoff.failure(retry_after_s)
