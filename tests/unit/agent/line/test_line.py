@@ -280,3 +280,79 @@ async def test_backup_url_after_three_failures(make_box: MakeBox) -> None:
         assert main.conns == []
     finally:
         await backup.stop()
+
+
+# The box answers every message the platform waits on, even when its handler breaks or stalls.
+
+
+async def test_a_recheck_whose_evidence_stalls_is_answered_timeout(
+    plat: FakePlatform, make_box: MakeBox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box, conn = await admitted(plat, make_box, recheck_budget_s=0.05)
+
+    async def stalls(*_: Any) -> dict[str, Any]:
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    monkeypatch.setattr(box.runtime.collector, "collect", stalls)
+
+    _ch, order = await plat.recheck(conn)
+
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    assert plat.result_of(conn, order["order_id"]) == {
+        "order_id": order["order_id"],
+        "ok": False,
+        "code": "timeout",
+    }
+
+
+async def test_an_order_whose_handler_breaks_is_answered_internal_error(
+    plat: FakePlatform, make_box: MakeBox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box, conn = await admitted(plat, make_box)
+
+    async def breaks(*_: Any) -> str:
+        raise RuntimeError
+
+    monkeypatch.setattr(box.runtime, "run_order", breaks)
+
+    _ch, order = await plat.recheck(conn)
+
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    assert plat.result_of(conn, order["order_id"]) == {
+        "order_id": order["order_id"],
+        "ok": False,
+        "code": "internal_error",
+    }
+
+
+async def test_an_attest_whose_handler_breaks_is_answered_internal_error(
+    plat: FakePlatform, make_box: MakeBox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box, conn = await admitted(plat, make_box)
+
+    async def breaks(_: str) -> dict[str, Any]:
+        raise RuntimeError
+
+    monkeypatch.setattr(box.runtime.attestor, "run", breaks)
+
+    await plat.send(conn, "attest", {"nonce": "ab" * 32})
+
+    await plat.wait_for(lambda: conn.of("attest_result") != [])
+    assert conn.of("attest_result") == [{"error": "internal_error"}]
+
+
+async def test_a_request_whose_handler_breaks_is_answered_failed(
+    plat: FakePlatform, make_box: MakeBox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box, conn = await admitted(plat, make_box)
+
+    async def breaks(_: dict[str, Any]) -> None:
+        raise RuntimeError
+
+    monkeypatch.setattr(box.runtime, "_request", breaks)
+
+    await plat.send(conn, "request", {"request_id": "r1", "payload": "{}"})
+
+    await plat.wait_for(lambda: conn.of("failed") != [])
+    assert conn.of("failed") == [{"request_id": "r1", "code": "engine_error"}]

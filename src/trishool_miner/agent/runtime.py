@@ -68,6 +68,9 @@ ENGINE_HEAL_DELAYS_S = (10.0, 60.0, 300.0)
 SHUTDOWN_DRAIN_S = 20.0
 SHUTDOWN_BUDGET_S = 25.0
 SHUTDOWN_REASON = "shutdown"
+# The hub ends a line whose recheck brings no evidence in 150 s: answer before that.
+RECHECK_BUDGET_S = 140.0
+TIMEOUT = "timeout"
 
 
 def _order_code(weights_code: str) -> str:
@@ -95,6 +98,7 @@ class AgentRuntime:
         gpu_runner: Any = None,
         engine_watch_s: float = ENGINE_WATCH_S,
         heal_delays_s: tuple[float, ...] = ENGINE_HEAL_DELAYS_S,
+        recheck_budget_s: float = RECHECK_BUDGET_S,
         clock_ms: Callable[[], int] | None = None,
     ) -> None:
         self.config = config
@@ -114,6 +118,7 @@ class AgentRuntime:
         self._stop = asyncio.Event()
         self._engine_watch_s = engine_watch_s
         self._heal_delays_s = heal_delays_s
+        self._recheck_budget_s = recheck_budget_s
         self._last_progress = 0.0
         self._last_step: str | None = None
         self._step = ""  # the step of the last `starting` status, repeated after a reconnect
@@ -497,7 +502,13 @@ class AgentRuntime:
 
     async def _recheck(self, nonce: str, expires_at: int) -> str:
         try:
-            ev = await self.collector.collect(nonce, expires_at, self.loaded_release)
+            ev = await asyncio.wait_for(
+                self.collector.collect(nonce, expires_at, self.loaded_release),
+                self._recheck_budget_s,
+            )
+        except TimeoutError:
+            log_event(log, "recheck_failed", level=logging.WARNING, code=TIMEOUT)
+            return TIMEOUT
         except AttestError as exc:
             log_event(log, "recheck_failed", code=exc.code)
             return "refused"

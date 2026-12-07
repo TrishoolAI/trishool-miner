@@ -68,6 +68,7 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
         gpu_health_fn = kw.pop("gpu_health_fn", None)
         engine_watch_s = kw.pop("engine_watch_s", None)
         heal_delays_s = kw.pop("heal_delays_s", (60.0,))
+        recheck_budget_s = kw.pop("recheck_budget_s", None)
         dstack = kw.pop("dstack", None)
         clock_ms = kw.pop("clock_ms", None)
         cfg = make_config(plat, tmp_path, **kw)
@@ -77,6 +78,8 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
         extra: dict[str, Any] = {"heal_delays_s": heal_delays_s}
         if engine_watch_s is not None:
             extra["engine_watch_s"] = engine_watch_s
+        if recheck_budget_s is not None:
+            extra["recheck_budget_s"] = recheck_budget_s
         rt = AgentRuntime(
             cfg,
             engine,

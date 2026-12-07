@@ -314,7 +314,8 @@ request is the exception in [Sealed requests](#sealed-requests).
   `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, `e2e_open_failed`, or
   `e2e_not_confidential`, and it does not count them against the box. The box only sends the code.
 - `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
-  `engine_error`, `refused`.
+  `engine_error`, `refused`, `timeout` (a `recheck` whose evidence took over 140 s),
+  `internal_error` (the box's handler broke; it still answers).
 
 ## Limits after joining
 
@@ -327,8 +328,14 @@ sent are dropped but still count. The platform may close a line that sends more
 (`4429 too_many_frames`). A box that bundles as above never comes near it. It may also stop
 an answer that grows too large, or that nobody is reading any more, by sending `cancel` for it.
 
-`attest` is not a customer answer. `attest_result.error` is `bad_nonce` or `busy`. It is not a
+`attest` is not a customer answer. `attest_result.error` is `bad_nonce`, `busy`, `timeout`,
+`internal_error`, or a dstack code (`dstack_unavailable`, `dstack_bad_response`, …). It is not a
 `failed.code`.
+
+**Every message the platform waits on is answered.** If the box's handler for an `order`,
+`attest`, `request` or `e2e_request` breaks, the box still sends `order_result` `ok: false`
+`internal_error`, `attest_result` `{"error":"internal_error"}`, or `failed` `engine_error`.
+Silence never stands for a failure.
 
 ## Customer attestation†
 
@@ -339,7 +346,10 @@ not. The hub copies these bytes. It does not rebuild them.
 is `attest_result` `{"error":"bad_nonce"}` and dstack is not called. The box runs one proof at
 a time, on its own task, and up to four more wait. A fifth while four are waiting is
 `attest_result` `{"error":"busy"}` and dstack is not called. Heartbeats are not held behind a
-proof.
+proof. Each `attest` is answered within 50 s of arriving, waiting included (the platform gives up
+at 60 s): one that runs out of time is `{"error":"timeout"}`. A proof that times out marks dstack
+as stalled for 30 s: every `attest` still waiting, and every new one in that time, is answered
+`timeout` at once without calling dstack.
 
 The card is sorted compact UTF-8 JSON, the same encoding as a signed envelope. For this object
 that is JSON Canonicalization Scheme. No floats.
@@ -444,7 +454,7 @@ after the next `admitted` says where the box is (`starting` with the current `st
 |---|---|---|---|
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
-| `recheck` | `nonce: str` | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result | `ok`, or `refused` if the nonce is expired, malformed or already answered |
+| `recheck` | `nonce: str` | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result | `ok`, `refused` if the nonce is expired, malformed or already answered, or `timeout` if the evidence took over 140 s (no `evidence` is sent) |
 | `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str` | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
