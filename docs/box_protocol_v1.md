@@ -66,7 +66,7 @@ other key.
 | `request` | platform | `request_id: str`, `payload: str` |
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
-| `done` | box | `request_id: str`, `receipt: object` |
+| `done` | box | `request_id: str`, `receipt: object`, `aci_receipt: object` (optional) |
 | `failed` | box | `request_id: str`, `code: str` |
 | `cancel` | platform | `request_id: str` |
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
