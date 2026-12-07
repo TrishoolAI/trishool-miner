@@ -37,10 +37,12 @@ async def test_join_then_heartbeats_and_status(hub: StrictHub, make_real_box: Ma
 
 @pytest.mark.frames("refused")
 async def test_a_refused_box_stands_down(hub: StrictHub, make_real_box: MakeBox) -> None:
-    hub.refuse_with = "gpu_nonce"
+    # A final refusal (the key or box is refused for good) stands the box down at once.
+    # Refusals that may clear (e.g. gpu_nonce) are redialled with back-off since #36.
+    hub.refuse_with = "key_revoked"
     box = make_real_box(hub)
-    await hub.wait_for(lambda: box.runtime.client.stood_down == "gpu_nonce")
-    assert len(hub.conns) == 1 and hub.refusals == ["gpu_nonce"]
+    await hub.wait_for(lambda: box.runtime.client.stood_down == "key_revoked")
+    assert len(hub.conns) == 1 and hub.refusals == ["key_revoked"]
 
 
 @pytest.mark.frames("order", "evidence", "weights_key", "status", "order_result", "keys")
