@@ -763,8 +763,10 @@ class Platform:
             rec.release_id = None  # a fresh boot: nothing loaded yet
             self._set_state(rec, "hardware_verified", "new_session")
         self._set_connection(rec, "connected", "admitted")
-        if ev is not None:
-            # the attestation id is the admission report_data (hex): receipts name it
+        if ev is not None and not (same_session and rec.attestation_id is not None):
+            # the attestation id is the admission report_data (hex): receipts name it. A box
+            # coming back on its session sends full evidence too (checked above); like the
+            # hub with a fresh proof, its record keeps the proof receipts already name.
             att_id = ev.report_data
             self.attestations[att_id] = AttestationRecord(
                 attestation_id=att_id,

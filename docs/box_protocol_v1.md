@@ -105,7 +105,8 @@ all listed fields are always present unless a default is given.
 | `patch_id?` | str |
 | `agent_version` | str |
 
-**`evidence.evidence`** (`{}` only for a same-session reconnect, see Joining)
+**`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
+same-session reconnect, see Joining)
 
 | Field | Type |
 |---|---|
@@ -148,10 +149,13 @@ box                                   platform
   before it first dials, so this never waits on a tool.
 - `evidence` must answer this challenge's `nonce` before `expires_at`.
 - A box that reconnects with the same session key (no reboot) still gets a `challenge` and
-  answers it with an `evidence` frame for that nonce, signed by its session key. The
-  platform then checks only the nonce and the signature, not the hardware, so the box may
-  send `evidence: {}`. This stops a captured `hello` being replayed. After a reboot the box
-  has a new session key and gets the full check.
+  answers it with an `evidence` frame for that nonce, signed by its session key, carrying the
+  full evidence object. While the server's newest passed proof is fresh (two recheck
+  intervals, 20 minutes) the platform checks only the nonce and the signature; once it is
+  stale (a recheck that timed out, a long outage) the evidence is checked like a recheck,
+  and a box that sends `{}` is refused (`proof_required`). The challenge also stops a
+  captured `hello` being replayed. After a reboot the box has a new session key and gets the
+  full check. Receipts keep naming the proof they named before the reconnect.
 - Then the box sends a `heartbeat` every `heartbeat_s` seconds (15), the first one at once.
   A `heartbeat_s` below 1 counts as 1.
 - On a same-session reconnect the box still refuses a `challenge` that is expired, malformed
@@ -795,7 +799,7 @@ which release it names. The platform must recompute it.
 - The platform sends no `recheck_after_s`; rechecks are `order`s.
 - `declared.max_in_flight` is always sent (64 unless configured), so the "missing counts as 8"
   rule is not needed by this box.
-- The box checks a same-session `{}` evidence against the nonce's expiry and reuse itself.
+- The box checks a same-session challenge against the nonce's expiry and reuse itself.
 - `heartbeat_s` below 1 counts as 1.
 - A receipt `outcome` is `completed` or `interrupted` only.
 - `engine_settings` contains no JSON floats. A fractional setting is a string (`"0.5"`), which

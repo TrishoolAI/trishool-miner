@@ -388,19 +388,22 @@ class LineClient:
         conn.line_key = None
 
     async def _answer_challenge(self, challenge: dict[str, Any]) -> dict[str, Any]:
-        """The evidence object for the challenge; `{}` on a reconnect with the same session key,
-        where the platform checks only the nonce and the signature."""
+        """The full evidence object for the challenge, on a first join and on every reconnect:
+        the hub checks a returning box's evidence again once its newest proof is stale (a
+        recheck that timed out, a long outage) and refuses one that sends none. A hub that
+        doesn't need it ignores it.
+
+        Receipts keep naming the join's or the last recheck's proof after a reconnect: the hub
+        keeps a reconnect's proof only when it checks it, so its id may name nothing kept."""
         nonce, expires_at = challenge["nonce"], challenge["expires_at"]
         try:
-            if self.attestation_id is not None:
-                self._collector.check_nonce(nonce, expires_at)
-                return {}
             evidence = await self._collector.collect(
                 nonce, expires_at, self._handler.current_model_release_id()
             )
         except AttestError as exc:
             raise _HandshakeFailedError(exc.code) from exc
-        self.attestation_id = evidence["report_data"]
+        if self.attestation_id is None:
+            self.attestation_id = evidence["report_data"]
         return evidence
 
     async def _next(
