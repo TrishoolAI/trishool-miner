@@ -367,10 +367,10 @@ def test_committed_templates_in_sync() -> None:
     assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
 
 
-# SHA-256 of render(values()) and of its app-compose.json before CONFIDENTIAL existed.
+# SHA-256 of render(values()) and of its app-compose.json (since the 30 s stop grace, 7 Dec).
 # r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
-CURRENT_COMPOSE_SHA256 = "3cea171d4e3ef02bf44f3e2a2e6afd19dccba82ebc48e12dd406c8d1c88136cd"
-CURRENT_APP_COMPOSE_HASH = "0875bc4fcef332fe16ae656a27ccc7a586dd041f0b816549ffb101418773d6aa"
+CURRENT_COMPOSE_SHA256 = "e1a205aa2939458844f0cc9c17de36b82dd264e93773cc187dbf9ae2a2f6113b"
+CURRENT_APP_COMPOSE_HASH = "79814ef0d0e6256146638f965954f54eeae5553d8b20433c833b81464e2714f0"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
@@ -427,3 +427,12 @@ def test_the_engine_gets_the_cuda_driver_and_nvml() -> None:
     [engine_gpu] = compose["services"]["engine"]["deploy"]["resources"]["reservations"]["devices"]
 
     assert set(engine_gpu["capabilities"]) >= {"gpu", "compute", "utility"}
+
+
+def test_the_agent_gets_time_to_drain_and_stops_before_the_engine() -> None:
+    """A stop (spot preemption gives about 30 s) drains answers for up to 25 s; Docker's
+    default 10 s would kill them, and an engine stopped first would end them."""
+    agent = good_compose()["services"]["trishool-agent"]
+
+    assert agent["stop_grace_period"] == "30s"
+    assert agent["depends_on"] == ["engine"]
