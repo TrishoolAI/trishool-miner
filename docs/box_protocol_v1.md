@@ -63,10 +63,10 @@ other key.
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
 | `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int` |
-| `request` | platform | `request_id: str`, `payload: str` |
-| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
+| `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
+| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
-| `done` | box | `request_id: str`, `receipt: object`, `aci_receipt: object` (optional) |
+| `done` | box | `request_id: str`, `receipt: object`, `aci_receipt?: object` (see [ACI receipt](#aci-receipt-phala-format-next-to-v2)) |
 | `failed` | box | `request_id: str`, `code: str` |
 | `cancel` | platform | `request_id: str` |
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
@@ -304,7 +304,8 @@ request is the exception in [Sealed requests](#sealed-requests).
   answers `failed` with `overloaded`. A payload that is not a chat request with `trishool`
   and a `cache_salt`, or whose `trishool` object contains any other key, gets `failed` with
   `engine_error`.
-- `done` carries `receipt` and nothing else: the usage is on the last event of the stream.
+- `done` carries `receipt` (and `aci_receipt` when the receipt context asks for it), never the
+  usage: the usage is on the last event of the stream.
 - `cancel` stops the answer: the box stops generating for that request and sends nothing
   more for it (a `failed` with `cancelled` is allowed).
 
@@ -935,3 +936,10 @@ which release it names. The platform must recompute it.
 - `aci`: the customer card, the statement, `report_data` and the GPU nonce. The hub copies
   these bytes. `valid` also gains `hello_with_e2e`, `keys`, `attest` and `attest_result`
   after the earlier frames. The draft prefix stays byte-identical.
+- `messages`: the [Messages](#messages) table as data: for each type its sender (`box`,
+  `platform` or `both`), every body field with its type (`int`, `str`, `bool`, `object`,
+  `str_list`) and which fields may be absent. Each side's own message table must equal it.
+- `contract_*` cases at the end of `valid` and `invalid`: for every type, a frame without its
+  optional fields, one with all of them, and frames with a missing field, an unknown field and
+  each field of the wrong type. Each side runs every frame through the code it runs on the line:
+  what it sends must pass its outgoing check, what it receives its incoming one.
