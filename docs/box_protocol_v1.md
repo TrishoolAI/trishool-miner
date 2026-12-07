@@ -267,7 +267,9 @@ running (it restarts once the load ends). A reboot is only for a confirmed local
 3 bad GPU samples in a row (no GPUs seen, or an uncorrected ECC error), the event loop frozen
 twice in an hour, or the agent crashing three times in an hour; never during a load. An engine
 that exits (a new model or new settings that crash) is not a fault: the box reports `failed`
-and waits for the next order. Each nvidia-smi run is killed after 15 s. `load_model` of the
+and waits for the next order. An engine that exits while serving is restarted by the box
+itself, engine only, after 10 s, 60 s and 5 min; if none serves, the box stays `failed` for
+the hub. Each nvidia-smi run is killed after 15 s. `load_model` of the
 loaded release with different `engine_settings` restarts only the engine, in place (status
 step `engine_settings`). A `429` with
 `Retry-After` is a floor on the wait,

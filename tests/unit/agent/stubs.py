@@ -16,6 +16,7 @@ class StubEngine:
         self.started: list[tuple[Path, str, dict[str, Any]]] = []
         self.restarts: list[str] = []
         self.fail_start: Exception | None = None
+        self.fail_restart: Exception | None = None
         self.exit_code: str | None = None
         self.start_gate: asyncio.Event | None = None  # when set, start waits for it
         # A release an engine started by an earlier agent process still serves (model resume).
@@ -47,6 +48,9 @@ class StubEngine:
 
     async def restart(self, reason: str) -> None:
         self.restarts.append(reason)
+        if self.fail_restart is not None:
+            raise self.fail_restart
+        self.exit_code = None
 
     async def wait_ready(self, timeout_s: float) -> None:
         return None

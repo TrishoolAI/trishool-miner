@@ -593,3 +593,40 @@ async def test_a_failing_watcher_is_started_again_and_never_stops_the_agent(
     await box.runtime._contained("test", flaky, retry_s=0)
 
     assert calls == [1, 1]
+
+
+async def test_a_crashed_engine_heals_itself_with_an_engine_restart(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box = make_box(
+        plat, http=release.server.client(), engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: box.engine.restarts == ["self_heal"], timeout=2)
+    await plat.wait_for(lambda: box.runtime.state == "active", timeout=2)
+
+    assert any(s["error_code"] == "engine_crash" for s in statuses(conn))
+    assert statuses(conn)[-1]["step"] == "engine_ready"
+    assert box.exits == [] and len(box.engine.started) == 1  # no agent exit, no reload
+
+
+async def test_an_engine_that_will_not_heal_gets_three_tries_then_waits_for_the_hub(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box = make_box(
+        plat, http=release.server.client(), engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    box.engine.fail_restart = RuntimeError("still broken")
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: len(box.engine.restarts) == 3, timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert box.engine.restarts == ["self_heal"] * 3
+    assert box.runtime.state == "failed" and statuses(conn)[-1]["state"] == "failed"
+    assert box.exits == []

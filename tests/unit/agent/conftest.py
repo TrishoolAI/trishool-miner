@@ -67,13 +67,14 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
         http = kw.pop("http", None)
         gpu_health_fn = kw.pop("gpu_health_fn", None)
         engine_watch_s = kw.pop("engine_watch_s", None)
+        heal_delays_s = kw.pop("heal_delays_s", (60.0,))
         dstack = kw.pop("dstack", None)
         clock_ms = kw.pop("clock_ms", None)
         cfg = make_config(plat, tmp_path, **kw)
         engine, server, gw = StubEngine(), StubServer(), StubGateway()
         exits: list[int] = []
         wd = Watchdog(cfg.state_file, cfg.restart_after_s, cfg.reboot_after_s, exit_fn=exits.append)
-        extra: dict[str, Any] = {}
+        extra: dict[str, Any] = {"heal_delays_s": heal_delays_s}
         if engine_watch_s is not None:
             extra["engine_watch_s"] = engine_watch_s
         rt = AgentRuntime(

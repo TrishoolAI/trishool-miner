@@ -60,6 +60,9 @@ PROGRESS_MIN_INTERVAL_S = 2.0
 # An exit is noticed on the next poll, so this stays well under the 30 s bound.
 ENGINE_WATCH_S = 5.0
 WATCHER_RETRY_S = 5.0
+# After an engine crash outside a load, restart only the engine at these waits, then give up and
+# wait for the hub. The hub doesn't restart a failed engine by itself.
+ENGINE_HEAL_DELAYS_S = (10.0, 60.0, 300.0)
 
 
 def _order_code(weights_code: str) -> str:
@@ -86,6 +89,7 @@ class AgentRuntime:
         gpu_health_fn: Any = None,
         gpu_runner: Any = None,
         engine_watch_s: float = ENGINE_WATCH_S,
+        heal_delays_s: tuple[float, ...] = ENGINE_HEAL_DELAYS_S,
         clock_ms: Callable[[], int] | None = None,
     ) -> None:
         self.config = config
@@ -104,6 +108,7 @@ class AgentRuntime:
         self._lifecycle = asyncio.Lock()
         self._stop = asyncio.Event()
         self._engine_watch_s = engine_watch_s
+        self._heal_delays_s = heal_delays_s
         self._last_progress = 0.0
         self._last_step: str | None = None
         self._step = ""  # the step of the last `starting` status, repeated after a reconnect
@@ -785,6 +790,25 @@ class AgentRuntime:
                 continue
             self.state = FAILED
             await self._status(FAILED, error_code=code)
+            await self._heal_engine()
+
+    async def _heal_engine(self) -> None:
+        """Restart only the engine (never the agent or the box), at each wait in turn. Stops as
+        soon as it serves again, or when anything else acts on the box (an order holds the
+        lifecycle lock or changes the state). After the last try it stays failed for the hub."""
+        for delay in self._heal_delays_s:
+            try:
+                await asyncio.wait_for(self._stop.wait(), delay)
+            except TimeoutError:
+                pass
+            else:
+                return
+            if self.state != FAILED or self._lifecycle.locked():
+                return
+            log_event(log, "engine_heal", delay_s=delay)
+            if await self._restart_engine("self_heal") == OK and self.state == ACTIVE:
+                return
+        log_event(log, "engine_heal_gave_up", level=logging.WARNING)
 
     def _engine_exit_code(self) -> str | None:
         probe = getattr(self.engine, "exit_error", None)
