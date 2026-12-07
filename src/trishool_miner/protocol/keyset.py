@@ -121,6 +121,37 @@ def fingerprint(card_raw: bytes) -> str:
     return "sha256:" + hashlib.sha256(card_raw).hexdigest()
 
 
+CARD_RENEW_MS = HOUR_MS
+
+
+class CardHolder:
+    """The box's one current card, so every proof and receipt names the same keyset digest.
+    It is made again when the subject or the end-to-end key changes, or one hour before
+    `not_after` (each new card lasts 24 hours). ACI receipts must name a digest a client
+    established, and must be served before that keyset's `not_after`."""
+
+    def __init__(self) -> None:
+        self._inputs: tuple[Any, ...] | None = None
+        self._raw = b""
+        self._not_after_ms = 0
+
+    def current(
+        self,
+        subject_obj: dict[str, Any],
+        now_ms: int,
+        session_key: bytes,
+        e2e_key: str,
+        receipt_key: str,
+    ) -> bytes:
+        inputs = (canonical_json(subject_obj), session_key, e2e_key, receipt_key)
+        if inputs != self._inputs or now_ms >= self._not_after_ms - CARD_RENEW_MS:
+            not_after_s = (now_ms + DAY_MS) // 1000
+            self._raw = aci_card_bytes(subject_obj, not_after_s, session_key, e2e_key, receipt_key)
+            self._inputs = inputs
+            self._not_after_ms = not_after_s * 1000
+        return self._raw
+
+
 def statement(keyset_digest: str, nonce: str) -> dict[str, str]:
     return {"keyset_digest": keyset_digest, "nonce": nonce, "purpose": PURPOSE}
 

@@ -6,6 +6,7 @@ from typing import Any
 
 from trishool_miner.agent.interfaces import ChatRequest, ReceiptContext
 from trishool_miner.agent.keys import BoxKeys
+from trishool_miner.protocol.aci_receipt import build_aci_receipt
 from trishool_miner.protocol.receipt import build_receipt
 from trishool_miner.protocol.receipt_v2 import build_receipt_v2
 
@@ -92,4 +93,35 @@ class ReceiptBuilder:
             keyset_digest=None,
             private_key=self._keys.session_private,
             toploc_commitment=toploc_commitment,
+        )
+
+    def build_aci(
+        self,
+        ctx: ReceiptContext,
+        req: ChatRequest,
+        v2: dict[str, Any],
+        *,
+        answer_sha256: str,
+        received_at: int,
+    ) -> dict[str, Any] | None:
+        """The ACI receipt next to `v2`, when the platform asked for one (`aci: true` in the
+        receipt context) and the box has a keyset card to name; otherwise None."""
+        context = req.receipt_context or {}
+        if context.get("aci") is not True or ctx.keyset_digest is None:
+            return None
+        chat_id = context.get("request_id")
+        model = req.params.get("model")
+        gateway_hash = context.get("req_sha256") if req.e2ee_proof is None else None
+        return build_aci_receipt(
+            v2=v2,
+            chat_id=chat_id if isinstance(chat_id, str) and chat_id else None,
+            model=model if isinstance(model, str) and model else None,
+            keyset_digest=ctx.keyset_digest,
+            served_at_s=received_at // 1000,
+            received_sha256=req.received_sha256,
+            gateway_req_sha256=gateway_hash if isinstance(gateway_hash, str) else None,
+            answer_sha256=answer_sha256,
+            server_id=ctx.server_id,
+            attestation_id=ctx.attestation_id,
+            private_key=self._keys.session_private,
         )

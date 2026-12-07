@@ -39,6 +39,17 @@ class CustomerAttestor:
         self._slots = asyncio.Lock()
         self._proof = asyncio.Lock()
         self._waiting = 0
+        self._card = keyset.CardHolder()
+
+    def card(self) -> bytes:
+        """The current card's bytes (see keyset.CardHolder)."""
+        return self._card.current(
+            self._subject(),
+            self._clock_ms(),
+            self._keys.session_pubkey,
+            self._keys.e2e_key,
+            self._keys.receipt_key,
+        )
 
     async def run(self, nonce: str) -> dict[str, Any]:
         if not keyset.valid_nonce(nonce):
@@ -63,14 +74,7 @@ class CustomerAttestor:
                     self._waiting -= 1
 
     async def _prove(self, nonce: str) -> dict[str, str]:
-        now = self._clock_ms()
-        raw = keyset.aci_card_bytes(
-            self._subject(),
-            (now + keyset.DAY_MS) // 1000,
-            self._keys.session_pubkey,
-            self._keys.e2e_key,
-            self._keys.receipt_key,
-        )
+        raw = self.card()
         digest = keyset.fingerprint(raw)
         statement = keyset.statement_bytes(digest, nonce)
         report = keyset.report_data(statement)

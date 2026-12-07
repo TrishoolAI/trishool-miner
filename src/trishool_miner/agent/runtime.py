@@ -282,6 +282,7 @@ class AgentRuntime:
             patch_id=self.config.patch_id,
             model_release_id=self.loaded_release,
             weights_manifest_hash=str(manifest_hash),
+            keyset_digest=keyset.fingerprint(self.attestor.card()),
         )
 
     # ---- line callbacks ---------------------------------------------------------------------

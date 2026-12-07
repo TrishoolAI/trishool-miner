@@ -425,7 +425,13 @@ class RequestServer:
                     "finished_at": finished_at,
                 },
             )
-            await send("done", {"request_id": req.request_id, "receipt": receipt})
+            done: dict[str, Any] = {"request_id": req.request_id, "receipt": receipt}
+            aci = self._receipts.build_aci(
+                ctx, req, receipt, answer_sha256=rs.answer.hexdigest(), received_at=received_at
+            )
+            if aci is not None:
+                done["aci_receipt"] = aci
+            await send("done", done)
             return
         receipt = self._receipts.build(
             ctx,

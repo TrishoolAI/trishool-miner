@@ -680,6 +680,30 @@ response_key_sha256, response_sealed: true}` (hex SHA-256 of `ct`, of the whole 
 customer's `e2e_response_pk`). The box removes `trishool_prefix_key` from an opened body before
 the engine. `tests/vectors/receipt_v2.json` holds a plain and a sealed v2 receipt.
 
+#### ACI receipt (Phala format, next to v2)
+
+When the `receipt` object also has `aci: true` (a platform that reads it sets it), the box adds
+`done.aci_receipt`: the same request in Phala ACI's receipt format (`spec/aci.md` section 7,
+github.com/Dstack-TEE/private-ai-gateway), which `@phala/aci-verifier`'s `verifyReceipt` checks.
+It is sent only with a v2 receipt and only once the box has a keyset card; otherwise `done` is
+as above. Fields: `api_version` `aci/1`, `receipt_id`, `endpoint`, `method` (the v2 receipt's),
+`chat_id` (the context's `request_id`, or null), `model` (the request's `model`, or null),
+`workload_keyset_digest` (the current card's, as in the customer proof), `served_at` (Unix
+seconds, when the box took the request), `event_log`, `key_id` (as v2) and `signature`: hex
+Ed25519 by the session key over the canonical JSON without `signature`.
+
+`event_log`, in order: `request.received` `{body_hash: "sha256:" + hex}` (the body the box
+processed: a plain request's payload, a sealed request's opened plaintext);
+`trishool.gateway_request` `{body_hash, asserted_by: "gateway"}` (plain only, the context's
+`req_sha256`; the box can't check it); `trishool.answer` `{answer_sha256}` (v2's `resp_sha256`);
+`trishool.box` `{server_id, attestation_id}`; `trishool.receipt_v2` `{receipt_id,
+receipt_sha256}` (hex SHA-256 of the signed v2 receipt's canonical JSON). There is no
+`response.returned`: the box never sees the bytes the customer receives.
+
+The keyset card stays the same (so does its digest) until the subject or the end-to-end key
+changes, or one hour before its `not_after`; a new card lasts 24 hours.
+`tests/vectors/aci_receipt.json` holds one; `tests/support/aci_sdk/` checks receipts with the SDK.
+
 ### SSH over the line†
 
 Engineers reach a box through the line; the box has no listening port.

@@ -51,6 +51,8 @@ class ReceiptContext:
     patch_id: str | None
     model_release_id: str
     weights_manifest_hash: str
+    # The current keyset card's digest (sha256:<hex>), named by ACI receipts; None before one.
+    keyset_digest: str | None = None
 
 
 class Engine(Protocol):
