@@ -105,7 +105,8 @@ all listed fields are always present unless a default is given.
 | `patch_id?` | str |
 | `agent_version` | str |
 
-**`evidence.evidence`** (`{}` only for a same-session reconnect, see Joining)
+**`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
+same-session reconnect, see Joining)
 
 | Field | Type |
 |---|---|
@@ -148,14 +149,25 @@ box                                   platform
   before it first dials, so this never waits on a tool.
 - `evidence` must answer this challenge's `nonce` before `expires_at`.
 - A box that reconnects with the same session key (no reboot) still gets a `challenge` and
-  answers it with an `evidence` frame for that nonce, signed by its session key. The
-  platform then checks only the nonce and the signature, not the hardware, so the box may
-  send `evidence: {}`. This stops a captured `hello` being replayed. After a reboot the box
-  has a new session key and gets the full check.
+  answers it with an `evidence` frame for that nonce, signed by its session key, carrying the
+  full evidence object. While the server's newest passed proof is fresh (two recheck
+  intervals, 20 minutes) the platform checks only the nonce and the signature; once it is
+  stale (a recheck that timed out, a long outage) the evidence is checked like a recheck,
+  and a box that sends `{}` is refused (`proof_required`). The challenge also stops a
+  captured `hello` being replayed. After a reboot the box has a new session key and gets the
+  full check. Receipts keep naming the proof they named before the reconnect.
+- Same box after a restart: a box with a new session key (a reboot, a VM stop/start, a
+  preemption, or the agent restarting itself after 5 minutes offline) gets the full check, and
+  when its proof names a machine its miner already has a server for (the same GPUs and CPU
+  platform, or the same dstack VM) it is admitted as that server: `admitted.server_id` is the
+  old id. The platform then sends `load_model` for the release that server had. The weights
+  already on the encrypted data disk are checked, not fetched again, and an engine still
+  serving that release (only the agent restarted) is taken over rather than restarted
+  (`status.step` `engine_adopted`). Keys stay in memory only; nothing is kept across restarts.
 - Then the box sends a `heartbeat` every `heartbeat_s` seconds (15), the first one at once.
   A `heartbeat_s` below 1 counts as 1.
 - On a same-session reconnect the box still refuses a `challenge` that is expired, malformed
-  or whose nonce it already answered, even though it sends no hardware proof.
+  or whose nonce it already answered.
 - After `admitted` the box sends one `status` with its state, so the platform need not guess
   what a reconnected box is doing.
 
@@ -819,7 +831,7 @@ which release it names. The platform must recompute it.
 - The platform sends no `recheck_after_s`; rechecks are `order`s.
 - `declared.max_in_flight` is always sent (64 unless configured), so the "missing counts as 8"
   rule is not needed by this box.
-- The box checks a same-session `{}` evidence against the nonce's expiry and reuse itself.
+- The box checks a same-session challenge against the nonce's expiry and reuse itself.
 - `heartbeat_s` below 1 counts as 1.
 - A receipt `outcome` is `completed` or `interrupted` only.
 - `engine_settings` contains no JSON floats. A fractional setting is a string (`"0.5"`), which

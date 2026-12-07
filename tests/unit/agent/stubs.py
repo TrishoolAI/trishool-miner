@@ -17,6 +17,19 @@ class StubEngine:
         self.fail_start: Exception | None = None
         self.exit_code: str | None = None
         self.start_gate: asyncio.Event | None = None  # when set, start waits for it
+        # A release an engine started by an earlier agent process still serves (model resume).
+        self.running: str | None = None
+        self.adopted: list[str] = []
+
+    async def adopt(
+        self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
+    ) -> bool:
+        if self.running != model_release_id:
+            return False
+        self.adopted.append(model_release_id)
+        self.model_release_id = model_release_id
+        self.ready = True
+        return True
 
     async def start(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
