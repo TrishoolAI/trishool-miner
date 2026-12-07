@@ -113,8 +113,8 @@ same-session reconnect, see Joining)
 | `report_data` | str, hex of the 32-byte [binding](#evidence-binding) |
 | `model_release_id?` | str, the release the binding names; `null` when nothing is loaded |
 | `cpu` | `{quote: str (hex), event_log: str or list, vm_config?: object, tpm?: object, raw?: object}` |
-| `boot_gpu_evidence?` | str, the exact JSON text of `boot_gpu_evidence` inside the dstack Attest body. The box copies that text and does not parse it and write it back. Absent when dstack does not send the field |
-| `gpus` | list of `{index: int, evidence: object}`. `evidence` holds `vendor`, `format`, and `evidence_json`, the parsed attestation object. That parsed object is the only copy of the GPU proof |
+| `boot_gpu_evidence?` | str, the exact JSON text of `boottime_gpu_evidence` inside the dstack Attest body: a list of one bundle `{vendor: "nvidia", format: "nvidia-nvattest-boottime-json-v1", evidence: <hex>}`. The box copies that text and does not parse it and write it back. Absent when dstack sends no record (or an empty list). A box that expects GPUs and has no record does not prove (`no_boot_gpu_evidence`). This is the GPU proof; see [GPU proof](#gpu-proof) |
+| `gpus` | list; always empty from a box built after 7 Dec 2026 (no AttestGpu). An older box sent `{index: int, evidence: {vendor, format, evidence_json}}` per GPU |
 | `gpu_inventory` | list, same shape as `declared.hardware` |
 | `weight_hashes` | `{manifest_hash?: str, files: {path: sha256 hex}}`; `files` is empty until weights are on disk |
 | `served_model?` | str, what the engine says it serves |
@@ -337,6 +337,28 @@ an answer that grows too large, or that nobody is reading any more, by sending `
 `internal_error`, `attest_result` `{"error":"internal_error"}`, or `failed` `engine_error`.
 Silence never stands for a failure.
 
+## GPU proof
+
+The box proves its GPUs the way Phala's ACI does: the check's nonce is bound in the TDX quote
+only, and the GPUs are proven by what dstack's measured boot recorded.
+
+- At boot, dstack's measured OS runs NVIDIA's `nvattest attest --verifier local` with its own
+  random nonce, refuses to boot if any GPU fails its GPU policy (CC on, no DevTools, debug
+  disabled, secure boot), saves the output, and extends RTMR3 with a `gpu-attestation` event:
+  `{"version","provider":"nvidia","devices","cc_mode":"on","devtools","dbgstat","secboot","evidence_sha256"}`.
+- Each proof (joining, `recheck`, `load_model`, customer `attest`) asks `Attest` for
+  `include_boottime_gpu_evidence` and sends dstack's record unchanged in `boot_gpu_evidence`.
+- The platform checks: the quote and its event log (RTMR3 replay) as for any proof; the
+  `gpu-attestation` event's `evidence_sha256` equals SHA-256 of the record's bytes (hex-decoded
+  `evidence`); the event's flags; and one passing claim per GPU in the record.
+- The box never calls `AttestGpu`: it serialises every caller in dstack, stalls under load, and
+  dstack documents that its evidence is not bound to the TD.
+
+What this proves, and what it does not: these GPUs passed NVIDIA's check, under a GPU policy
+that is measured too, when this VM booted, and the VM is the one quoting now. It is not a fresh
+GPU signature over the check's nonce. A GPU fault later is a health matter
+(`status.detail.gpus`), not a proof.
+
 ## Customer attestation†
 
 The hub asks the box to prove itself to one customer. The box writes the card. The caller does
@@ -377,12 +399,12 @@ JSON encoding:
 `report_data` is SHA-256 of the statement bytes followed by 32 zero bytes (64 bytes). The GPU
 nonce is SHA-256 of the statement bytes (32 bytes). dstack `Attest` is sent
 `{"report_data":"<hex>","include_boottime_gpu_evidence":true}` for this proof and for the joining
-proof. `Info` is the existing info call. `AttestGpu` is sent the 32-byte statement hash as
-`nonce`.
+proof. `Info` is the existing info call. The box does not call `AttestGpu`: `gpu` is `""`, and
+the GPU proof is the boot record inside the `attestation` body (`boottime_gpu_evidence`).
 
 `attest_result` returns the three HTTP bodies unchanged, the exact UTF-8 response strings:
 
-`{"attestation":"<raw body>","info":"<raw body>","gpu":"<raw body>","keyset_digest":"sha256:…","card":"<card bytes>"}`
+`{"attestation":"<raw body>","info":"<raw body>","gpu":"","keyset_digest":"sha256:…","card":"<card bytes>"}`
 
 `card` is the card's exact canonical JSON as a string; `keyset_digest` is `sha256:` plus the
 SHA-256 of its UTF-8 bytes. A customer checks the digest, then reads `e2e_key` and
@@ -844,8 +866,8 @@ which release it names. The platform must recompute it.
 - `trishool` holds only `client_nonce`, `cache_salt`, and optional `prefix`. There is no tier
   and no per-tier system message. Customer payload fields are forwarded except the denylist in
   [Request payload](#request-payload).
-- A GPU proof is sent once, as `gpus[].evidence.evidence_json`. The box does not send
-  `evidence_hex` or `gpu_raw`.
+- The GPU proof is dstack's boot record (`boot_gpu_evidence`), never AttestGpu evidence. The box
+  does not send `evidence_hex` or `gpu_raw`.
 - SSH allows 2 sessions. The principal is `trishool-ops`.
 - A receipt's `worker_id` is that box's `server_id`.
 - If the engine exits while the box is `active`, `status` reports state `failed` and

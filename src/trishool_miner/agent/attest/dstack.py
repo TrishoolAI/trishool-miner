@@ -9,12 +9,9 @@ DEFAULT_SOCKET = "/var/run/dstack.sock"
 BASE_URL = "http://dstack"
 ATTEST_PATH = "/v1/Attest"
 ATTEST_FALLBACK_PATH = "/GetQuote"
-ATTEST_GPU_PATH = "/v1/AttestGpu"
-ATTEST_GPU_FALLBACK_PATH = "/AttestGpu"
 INFO_PATH = "/Info"
 EMIT_EVENT_PATH = "/EmitEvent"
 ATTEST_TIMEOUT_S = 30.0
-ATTEST_GPU_TIMEOUT_S = 120.0
 INFO_TIMEOUT_S = 15.0
 
 
@@ -35,15 +32,11 @@ class DstackClient:
         *,
         attest_path: str = ATTEST_PATH,
         attest_fallback_path: str | None = ATTEST_FALLBACK_PATH,
-        attest_gpu_path: str = ATTEST_GPU_PATH,
-        attest_gpu_fallback_path: str | None = ATTEST_GPU_FALLBACK_PATH,
         info_path: str = INFO_PATH,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._attest_path = attest_path
         self._attest_fallback_path = attest_fallback_path
-        self._attest_gpu_path = attest_gpu_path
-        self._attest_gpu_fallback_path = attest_gpu_fallback_path
         self._info_path = info_path
         self._client = httpx.AsyncClient(
             transport=transport or httpx.AsyncHTTPTransport(uds=socket_path),
@@ -95,23 +88,6 @@ class DstackClient:
 
     async def attest(self, report_data64: bytes) -> dict[str, Any]:
         return self._object(await self.attest_body(report_data64))
-
-    async def gpu_body(self, nonce32: bytes) -> str:
-        """Exact UTF-8 body of AttestGpu. `nonce32` is the 32-byte statement hash."""
-        if len(nonce32) != 32:
-            raise ValueError("nonce must be 32 bytes")
-        body = {"nonce": nonce32.hex()}
-        resp = await self._request("POST", self._attest_gpu_path, body, ATTEST_GPU_TIMEOUT_S)
-        if resp.status_code == 404 and self._attest_gpu_fallback_path:
-            resp = await self._request(
-                "POST", self._attest_gpu_fallback_path, body, ATTEST_GPU_TIMEOUT_S
-            )
-        if resp.status_code == 501:
-            raise AttestError("gpu_attestation_unavailable")
-        return self._text(resp)
-
-    async def attest_gpu(self, nonce32: bytes) -> dict[str, Any]:
-        return self._object(await self.gpu_body(nonce32))
 
     async def info_body(self) -> str:
         """Exact UTF-8 body of Info."""
