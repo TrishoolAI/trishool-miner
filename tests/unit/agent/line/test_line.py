@@ -187,10 +187,10 @@ async def test_expired_challenge_box_side_redials(plat: FakePlatform, make_box: 
     assert all(c.of("evidence") == [] for c in plat.conns)
 
 
-async def test_refused_box_stands_down(plat: FakePlatform, make_box: MakeBox) -> None:
-    plat.refuse_with = "gpu_nonce"
+async def test_a_box_refused_for_good_stands_down(plat: FakePlatform, make_box: MakeBox) -> None:
+    plat.refuse_with = "server_revoked"
     box = make_box(plat)
-    await plat.wait_for(lambda: box.runtime.client.stood_down == "gpu_nonce")
+    await plat.wait_for(lambda: box.runtime.client.stood_down == "server_revoked")
     await asyncio.sleep(0.4)  # backoff is 0.02 s: a redial would have happened by now
     assert len(plat.conns) == 1
     assert box.runtime.watchdog.is_down
@@ -205,6 +205,36 @@ async def test_close_4401_4403_stands_down(
     await plat.wait_for(lambda: box.runtime.client.stood_down is not None)
     await asyncio.sleep(0.3)
     assert len(plat.conns) == 1
+
+
+@pytest.mark.parametrize("reason", ["report_data_mismatch", "gpu_proof_invalid", "bad_evidence"])
+async def test_a_refusal_that_may_clear_is_redialled_with_the_same_keys(
+    plat: FakePlatform, make_box: MakeBox, reason: str
+) -> None:
+    """Chaos E1: a hub that lost its state refused a redial (report_data_mismatch) and the boxes
+    stayed silent until the watchdog restarted them 5 minutes later."""
+    plat.refuse_with = reason
+    box = make_box(plat)
+
+    await plat.wait_for(lambda: len(plat.refusals) >= 3)
+
+    assert box.runtime.client.stood_down is None
+    assert plat.refusals[:3] == [reason] * 3
+    assert len({c.hello["session_key"] for c in plat.conns}) == 1  # keys and identity kept
+    assert all(c.of("evidence") for c in plat.conns[:3])  # each try answered a fresh challenge
+
+
+async def test_a_box_comes_back_once_the_refusal_clears(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    plat.refuse_with = "report_data_mismatch"
+    box = make_box(plat)
+    await plat.wait_for(lambda: len(plat.refusals) >= 2)
+
+    plat.refuse_with = None
+
+    await plat.wait_for(lambda: box.runtime.client.connected)
+    assert box.runtime.client.backoff.refusals == 0
 
 
 async def test_other_close_codes_redial(plat: FakePlatform, make_box: MakeBox) -> None:
