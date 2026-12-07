@@ -68,3 +68,25 @@ def test_dropped_resets_and_returns_base() -> None:
         b.failure()
     assert b.dropped() == 1.0
     assert b.failures == 0
+
+
+def test_after_a_refusal_the_longest_waits_are_1_2_5_10_then_30_seconds() -> None:
+    b = Backoff(rng=lambda: 1.0)
+
+    assert [b.refused() for _ in range(7)] == [1.0, 2.0, 5.0, 10.0, 30.0, 30.0, 30.0]
+
+
+def test_a_refusal_wait_is_jittered_down_to_half() -> None:
+    b = Backoff(rng=lambda: 0.0)
+
+    assert [b.refused() for _ in range(3)] == [0.5, 1.0, 2.5]
+
+
+def test_admission_resets_the_refusal_waits() -> None:
+    b = Backoff(rng=lambda: 1.0)
+    b.refused()
+    b.refused()
+
+    b.reset()
+
+    assert b.refused() == 1.0

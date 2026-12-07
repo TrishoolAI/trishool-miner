@@ -259,8 +259,12 @@ A line can drop at any time: network trouble, a platform restart (close `1012`),
 handshake. The box dials again without being told, waiting a random 1 s up to 1, 2, 4, 8,
 then at most 10 s between tries, so that many boxes don't all redial at once. It uses the same
 session key until it reboots, so it comes back as the same server after answering a fresh
-`challenge`. A refusal (`4401`, `4403`, or a `refused` frame) is not retried in a loop: the reason has to
-change first. The box stops dialling and leaves it to the line-down watchdog: it restarts
+`challenge`. A final refusal is not retried in a loop: close `4401`, or a `4403`/`refused` whose
+reason is `server_revoked`, `unknown_miner`, `banned`, `key_revoked`, `bad_key` or `unknown_key`.
+The box stops dialling and leaves it to the line-down watchdog. Any other refusal (for example
+`report_data_mismatch` after the platform lost its state) may clear, so the box redials with a
+fresh `hello` and answers a fresh `challenge`, same keys and identity, waiting 1, 2, 5, 10, then
+30 s (each from half to all of that) until admitted. The line-down watchdog restarts
 the agent process after 5 minutes without a line, but never while a model or engine load is
 running (it restarts once the load ends). A reboot is only for a confirmed local fault or the
 4-hour safety net (the watchdog is the box's own, the platform never sees it). Confirmed means
@@ -828,8 +832,9 @@ which release it names. The platform must recompute it.
 
 - `attestation_id` is the admission `report_data` (hex). The platform stores the nonce and
   release with it; receipts name it. A same-session reconnect keeps it.
-- A refusal (`refused`, close `4401` or `4403`) makes the box stop redialling; the box's
-  watchdog restarts the process after 5 minutes offline. A reboot is only for a local fault
+- A final refusal (close `4401`, or a revoked, banned or bad-key reason) makes the box stop
+  redialling; the box's watchdog restarts the process after 5 minutes offline. Any other
+  refusal is redialled after 1, 2, 5, 10, then 30 s ([Reconnecting](#reconnecting)). A reboot is only for a local fault
   or the 4-hour safety net. Draft: "not retried in a loop".
 - `failed` replaces any "box error" message for a request: `overloaded` when the box is not
   serving or is draining, `engine_error` for a payload that is not a chat request,

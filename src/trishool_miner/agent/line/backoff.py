@@ -1,13 +1,16 @@
 """Reconnect delays and main/backup URL selection.
 
 The wait before try n is a random time from `base` up to min(base * 2^(n-1), cap): 1, 2, 4, 8,
-then at most 10 s by default, so many boxes never redial in step.
+then at most 10 s by default, so many boxes never redial in step. After a refusal that isn't
+final, the waits are 1, 2, 5, 10, then 30 s (times `base`), each from half to all of that.
 """
 
 from __future__ import annotations
 
 import random
 from collections.abc import Callable
+
+REFUSED_STEPS = (1.0, 2.0, 5.0, 10.0, 30.0)
 
 
 class Backoff:
@@ -27,6 +30,7 @@ class Backoff:
         self.backup_url = backup_url
         self._rng = rng
         self.failures = 0  # consecutive, across URLs (drives the delay)
+        self.refusals = 0  # consecutive refusals that were not final
         self._url_failures = 0  # consecutive on the current URL
         self.on_backup = False
 
@@ -50,6 +54,13 @@ class Backoff:
             self._url_failures = 0
         return max(self._delay(ceiling), retry_after_s)
 
+    def refused(self) -> float:
+        """A refusal that may clear (the platform lost its state, a check it can redo): wait
+        1, 2, 5, 10, then 30 s, scaled by `base`, with jitter; never a long silence."""
+        step = REFUSED_STEPS[min(self.refusals, len(REFUSED_STEPS) - 1)] * self.base
+        self.refusals += 1
+        return step * (0.5 + 0.5 * self._rng())
+
     def dropped(self) -> float:
         """An admitted connection ended: counters reset, the first redial comes after `base`."""
         self.reset()
@@ -57,4 +68,5 @@ class Backoff:
 
     def reset(self) -> None:
         self.failures = 0
+        self.refusals = 0
         self._url_failures = 0
