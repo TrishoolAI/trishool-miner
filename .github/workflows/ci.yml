@@ -2,10 +2,10 @@ name: ci
 # Kept lean to save Actions minutes: cached tools, no work on superseded pushes.
 # No image build until the container registry exists (task PL-19 adds build + push).
 # See CODING_STANDARDS §7.
+# Manual only (7 Dec 2026): Actions minutes ran out, so checks run locally before merging.
+# Jobs are kept so CI can come back by restoring the push/pull_request triggers.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 # A newer push to the same pull request or branch cancels the older run.
 concurrency:
