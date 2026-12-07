@@ -512,3 +512,55 @@ async def test_no_aci_receipt_unless_asked_and_a_card_exists(
     await r.server.handle(req, sink)
 
     assert "aci_receipt" not in sink.of("done")[0]
+
+
+class LineSink(Sink):
+    """Checks every message the way the line does before sending: signed, encoded, parsed."""
+
+    def __init__(self, keys: Any) -> None:
+        super().__init__()
+        self.keys = keys
+        self.seq = 0
+
+    async def __call__(self, type: str, body: dict[str, Any]) -> None:
+        from trishool_miner.protocol import messages, signing
+
+        self.seq += 1
+        message = signing.sign(
+            self.keys.session_private,
+            {"v": messages.VERSION, "type": type, "seq": self.seq, "body": body},
+        )
+        messages.parse(messages.encode(message), sender="box")
+        await super().__call__(type, body)
+
+
+async def test_a_done_with_an_aci_receipt_passes_the_lines_own_check(rig: RigFactory) -> None:
+    """The night5 bug: `done` with aci_receipt failed the box's outgoing check -> engine_error."""
+    r = rig(Engine(parts=GOOD), ctx=dataclasses.replace(CTX, keyset_digest="sha256:" + "11" * 32))
+    sink = LineSink(r.keys)
+    req = make_req()
+    req.receipt_context = {"receipt_id": "rcpt-06H4RJS6RT593FK4QV8XV6TBB4", "aci": True}
+
+    await r.server.handle(req, sink)
+
+    assert sink.of("failed") == []
+    assert sink.of("done")[0]["aci_receipt"]["api_version"] == "aci/1"
+
+
+async def test_an_aci_receipt_that_cannot_be_built_never_fails_the_request(
+    rig: RigFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = rig(Engine(parts=GOOD), ctx=dataclasses.replace(CTX, keyset_digest="sha256:" + "11" * 32))
+
+    def broken(*_args: Any, **_kw: Any) -> dict[str, Any]:
+        raise ValueError("bad field")
+
+    monkeypatch.setattr(r.server._receipts, "build_aci", broken)
+    sink = LineSink(r.keys)
+    req = make_req()
+    req.receipt_context = {"receipt_id": "rcpt-06H4RJS6RT593FK4QV8XV6TBB4", "aci": True}
+
+    await r.server.handle(req, sink)
+
+    done = sink.of("done")[0]
+    assert sink.of("failed") == [] and "aci_receipt" not in done and done["receipt"]["v"] == 2

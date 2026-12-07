@@ -37,6 +37,7 @@ from trishool_miner.agent.engine import engine_cmd
 from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext, SendFn
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
+from trishool_miner.protocol.messages import check_body
 from trishool_miner.protocol.receipt_v2 import AnswerHash
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
@@ -426,9 +427,7 @@ class RequestServer:
                 },
             )
             done: dict[str, Any] = {"request_id": req.request_id, "receipt": receipt}
-            aci = self._receipts.build_aci(
-                ctx, req, receipt, answer_sha256=rs.answer.hexdigest(), received_at=received_at
-            )
+            aci = self._aci_receipt(ctx, req, receipt, rs.answer.hexdigest(), received_at)
             if aci is not None:
                 done["aci_receipt"] = aci
             await send("done", done)
@@ -447,6 +446,35 @@ class RequestServer:
             finished_at=finished_at,
         )
         await send("done", {"request_id": req.request_id, "receipt": receipt})
+
+    def _aci_receipt(
+        self,
+        ctx: ReceiptContext,
+        req: ChatRequest,
+        v2: dict[str, Any],
+        answer_sha256: str,
+        received_at: int,
+    ) -> dict[str, Any] | None:
+        """The ACI receipt, or None if it can't be built or isn't a valid done member. The request
+        has already been served: an extra receipt must never fail it."""
+        try:
+            aci = self._receipts.build_aci(
+                ctx, req, v2, answer_sha256=answer_sha256, received_at=received_at
+            )
+            if aci is not None:
+                check_body(
+                    "done", {"request_id": req.request_id, "receipt": v2, "aci_receipt": aci}
+                )
+        except Exception as exc:
+            log_event(
+                log,
+                "aci_receipt_skipped",
+                level=logging.ERROR,
+                request_id=req.request_id,
+                error_type=type(exc).__name__,
+            )
+            return None
+        return aci
 
     async def _add_proof(self, rs: _Req, bundler: ChunkBundler) -> None:
         """Asks the engine container's TOPLOC server for this answer's proof and sends it as one
