@@ -63,10 +63,10 @@ other key.
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
 | `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int` |
-| `request` | platform | `request_id: str`, `payload: str` |
-| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
+| `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
+| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
-| `done` | box | `request_id: str`, `receipt: object`, `aci_receipt: object` (optional) |
+| `done` | box | `request_id: str`, `receipt: object`, `aci_receipt?: object` (see [ACI receipt](#aci-receipt-phala-format-next-to-v2)) |
 | `failed` | box | `request_id: str`, `code: str` |
 | `cancel` | platform | `request_id: str` |
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
@@ -113,8 +113,8 @@ same-session reconnect, see Joining)
 | `report_data` | str, hex of the 32-byte [binding](#evidence-binding) |
 | `model_release_id?` | str, the release the binding names; `null` when nothing is loaded |
 | `cpu` | `{quote: str (hex), event_log: str or list, vm_config?: object, tpm?: object, raw?: object}` |
-| `boot_gpu_evidence?` | str, the exact JSON text of `boot_gpu_evidence` inside the dstack Attest body. The box copies that text and does not parse it and write it back. Absent when dstack does not send the field |
-| `gpus` | list of `{index: int, evidence: object}`. `evidence` holds `vendor`, `format`, and `evidence_json`, the parsed attestation object. That parsed object is the only copy of the GPU proof |
+| `boot_gpu_evidence?` | str, the exact JSON text of `boottime_gpu_evidence` inside the dstack Attest body: a list of one bundle `{vendor: "nvidia", format: "nvidia-nvattest-boottime-json-v1", evidence: <hex>}`. The box copies that text and does not parse it and write it back. Absent when dstack sends no record (or an empty list). A box that expects GPUs and has no record does not prove (`no_boot_gpu_evidence`). This is the GPU proof; see [GPU proof](#gpu-proof) |
+| `gpus` | list; always empty from a box built after 7 Dec 2026 (no AttestGpu). An older box sent `{index: int, evidence: {vendor, format, evidence_json}}` per GPU |
 | `gpu_inventory` | list, same shape as `declared.hardware` |
 | `weight_hashes` | `{manifest_hash?: str, files: {path: sha256 hex}}`; `files` is empty until weights are on disk |
 | `served_model?` | str, what the engine says it serves |
@@ -259,8 +259,12 @@ A line can drop at any time: network trouble, a platform restart (close `1012`),
 handshake. The box dials again without being told, waiting a random 1 s up to 1, 2, 4, 8,
 then at most 10 s between tries, so that many boxes don't all redial at once. It uses the same
 session key until it reboots, so it comes back as the same server after answering a fresh
-`challenge`. A refusal (`4401`, `4403`, or a `refused` frame) is not retried in a loop: the reason has to
-change first. The box stops dialling and leaves it to the line-down watchdog: it restarts
+`challenge`. A final refusal is not retried in a loop: close `4401`, or a `4403`/`refused` whose
+reason is `server_revoked`, `unknown_miner`, `banned`, `key_revoked`, `bad_key` or `unknown_key`.
+The box stops dialling and leaves it to the line-down watchdog. Any other refusal (for example
+`report_data_mismatch` after the platform lost its state) may clear, so the box redials with a
+fresh `hello` and answers a fresh `challenge`, same keys and identity, waiting 1, 2, 5, 10, then
+30 s (each from half to all of that) until admitted. The line-down watchdog restarts
 the agent process after 5 minutes without a line, but never while a model or engine load is
 running (it restarts once the load ends). A reboot is only for a confirmed local fault or the
 4-hour safety net (the watchdog is the box's own, the platform never sees it). Confirmed means
@@ -300,7 +304,8 @@ request is the exception in [Sealed requests](#sealed-requests).
   answers `failed` with `overloaded`. A payload that is not a chat request with `trishool`
   and a `cache_salt`, or whose `trishool` object contains any other key, gets `failed` with
   `engine_error`.
-- `done` carries `receipt` and nothing else: the usage is on the last event of the stream.
+- `done` carries `receipt` (and `aci_receipt` when the receipt context asks for it), never the
+  usage: the usage is on the last event of the stream.
 - `cancel` stops the answer: the box stops generating for that request and sends nothing
   more for it (a `failed` with `cancelled` is allowed).
 
@@ -336,6 +341,28 @@ an answer that grows too large, or that nobody is reading any more, by sending `
 `attest`, `request` or `e2e_request` breaks, the box still sends `order_result` `ok: false`
 `internal_error`, `attest_result` `{"error":"internal_error"}`, or `failed` `engine_error`.
 Silence never stands for a failure.
+
+## GPU proof
+
+The box proves its GPUs the way Phala's ACI does: the check's nonce is bound in the TDX quote
+only, and the GPUs are proven by what dstack's measured boot recorded.
+
+- At boot, dstack's measured OS runs NVIDIA's `nvattest attest --verifier local` with its own
+  random nonce, refuses to boot if any GPU fails its GPU policy (CC on, no DevTools, debug
+  disabled, secure boot), saves the output, and extends RTMR3 with a `gpu-attestation` event:
+  `{"version","provider":"nvidia","devices","cc_mode":"on","devtools","dbgstat","secboot","evidence_sha256"}`.
+- Each proof (joining, `recheck`, `load_model`, customer `attest`) asks `Attest` for
+  `include_boottime_gpu_evidence` and sends dstack's record unchanged in `boot_gpu_evidence`.
+- The platform checks: the quote and its event log (RTMR3 replay) as for any proof; the
+  `gpu-attestation` event's `evidence_sha256` equals SHA-256 of the record's bytes (hex-decoded
+  `evidence`); the event's flags; and one passing claim per GPU in the record.
+- The box never calls `AttestGpu`: it serialises every caller in dstack, stalls under load, and
+  dstack documents that its evidence is not bound to the TD.
+
+What this proves, and what it does not: these GPUs passed NVIDIA's check, under a GPU policy
+that is measured too, when this VM booted, and the VM is the one quoting now. It is not a fresh
+GPU signature over the check's nonce. A GPU fault later is a health matter
+(`status.detail.gpus`), not a proof.
 
 ## Customer attestation†
 
@@ -377,12 +404,12 @@ JSON encoding:
 `report_data` is SHA-256 of the statement bytes followed by 32 zero bytes (64 bytes). The GPU
 nonce is SHA-256 of the statement bytes (32 bytes). dstack `Attest` is sent
 `{"report_data":"<hex>","include_boottime_gpu_evidence":true}` for this proof and for the joining
-proof. `Info` is the existing info call. `AttestGpu` is sent the 32-byte statement hash as
-`nonce`.
+proof. `Info` is the existing info call. The box does not call `AttestGpu`: `gpu` is `""`, and
+the GPU proof is the boot record inside the `attestation` body (`boottime_gpu_evidence`).
 
 `attest_result` returns the three HTTP bodies unchanged, the exact UTF-8 response strings:
 
-`{"attestation":"<raw body>","info":"<raw body>","gpu":"<raw body>","keyset_digest":"sha256:…","card":"<card bytes>"}`
+`{"attestation":"<raw body>","info":"<raw body>","gpu":"","keyset_digest":"sha256:…","card":"<card bytes>"}`
 
 `card` is the card's exact canonical JSON as a string; `keyset_digest` is `sha256:` plus the
 SHA-256 of its UTF-8 bytes. A customer checks the digest, then reads `e2e_key` and
@@ -828,8 +855,9 @@ which release it names. The platform must recompute it.
 
 - `attestation_id` is the admission `report_data` (hex). The platform stores the nonce and
   release with it; receipts name it. A same-session reconnect keeps it.
-- A refusal (`refused`, close `4401` or `4403`) makes the box stop redialling; the box's
-  watchdog restarts the process after 5 minutes offline. A reboot is only for a local fault
+- A final refusal (close `4401`, or a revoked, banned or bad-key reason) makes the box stop
+  redialling; the box's watchdog restarts the process after 5 minutes offline. Any other
+  refusal is redialled after 1, 2, 5, 10, then 30 s ([Reconnecting](#reconnecting)). A reboot is only for a local fault
   or the 4-hour safety net. Draft: "not retried in a loop".
 - `failed` replaces any "box error" message for a request: `overloaded` when the box is not
   serving or is draining, `engine_error` for a payload that is not a chat request,
@@ -844,8 +872,8 @@ which release it names. The platform must recompute it.
 - `trishool` holds only `client_nonce`, `cache_salt`, and optional `prefix`. There is no tier
   and no per-tier system message. Customer payload fields are forwarded except the denylist in
   [Request payload](#request-payload).
-- A GPU proof is sent once, as `gpus[].evidence.evidence_json`. The box does not send
-  `evidence_hex` or `gpu_raw`.
+- The GPU proof is dstack's boot record (`boot_gpu_evidence`), never AttestGpu evidence. The box
+  does not send `evidence_hex` or `gpu_raw`.
 - SSH allows 2 sessions. The principal is `trishool-ops`.
 - A receipt's `worker_id` is that box's `server_id`.
 - If the engine exits while the box is `active`, `status` reports state `failed` and
@@ -908,3 +936,10 @@ which release it names. The platform must recompute it.
 - `aci`: the customer card, the statement, `report_data` and the GPU nonce. The hub copies
   these bytes. `valid` also gains `hello_with_e2e`, `keys`, `attest` and `attest_result`
   after the earlier frames. The draft prefix stays byte-identical.
+- `messages`: the [Messages](#messages) table as data: for each type its sender (`box`,
+  `platform` or `both`), every body field with its type (`int`, `str`, `bool`, `object`,
+  `str_list`) and which fields may be absent. Each side's own message table must equal it.
+- `contract_*` cases at the end of `valid` and `invalid`: for every type, a frame without its
+  optional fields, one with all of them, and frames with a missing field, an unknown field and
+  each field of the wrong type. Each side runs every frame through the code it runs on the line:
+  what it sends must pass its outgoing check, what it receives its incoming one.

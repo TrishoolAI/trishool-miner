@@ -5,7 +5,7 @@ import httpx
 import msgpack
 import pytest
 
-from trishool_miner.agent.attest.collector import _cpu_evidence, _split_gpus
+from trishool_miner.agent.attest.collector import _cpu_evidence
 from trishool_miner.agent.attest.dstack import AttestError, DstackClient
 
 RD = bytes(range(64))
@@ -116,27 +116,7 @@ def test_legacy_shape_unchanged() -> None:
     assert ev.quote == "aa" and ev.raw == resp and ev.vm_config == {"x": 1}
 
 
-def test_split_gpus_bundles() -> None:
-    nv = json.dumps({"k": 1}).encode()
-    gpus = _split_gpus(
-        {
-            "bundles": [
-                {"vendor": "nvidia", "format": "f", "evidence": nv.hex()},
-                {"vendor": "nvidia", "format": "f", "evidence": "ff00"},
-            ]
-        }
-    )
-    assert [g.index for g in gpus] == [0, 1]
-    assert gpus[0].evidence == {
-        "vendor": "nvidia",
-        "format": "f",
-        "evidence_json": {"k": 1},
-    }
-    assert gpus[1].evidence == {"vendor": "nvidia", "format": "f"}
-    assert "evidence_hex" not in gpus[0].evidence and "evidence_hex" not in gpus[1].evidence
-
-
-async def test_client_v1_attest_and_gpu_paths() -> None:
+async def test_client_uses_the_v1_attest_path_and_never_attest_gpu() -> None:
     paths: list[str] = []
 
     def h(req: httpx.Request) -> httpx.Response:
@@ -145,24 +125,5 @@ async def test_client_v1_attest_and_gpu_paths() -> None:
 
     c = DstackClient(transport=httpx.MockTransport(h))
     await c.attest(bytes(64))
-    await c.attest_gpu(bytes(32))
-    assert paths == ["/v1/Attest", "/v1/AttestGpu"]
-
-
-async def test_gpu_404_fallback_and_501() -> None:
-    paths: list[str] = []
-
-    def h(req: httpx.Request) -> httpx.Response:
-        paths.append(req.url.path)
-        if req.url.path == "/v1/AttestGpu":
-            return httpx.Response(404, text="Service not found")
-        return httpx.Response(200, json={"evidence_list": []})
-
-    c = DstackClient(transport=httpx.MockTransport(h))
-    assert await c.attest_gpu(bytes(32)) == {"evidence_list": []}
-    assert paths == ["/v1/AttestGpu", "/AttestGpu"]
-
-    c501 = DstackClient(transport=httpx.MockTransport(lambda r: httpx.Response(501)))
-    with pytest.raises(AttestError) as e:
-        await c501.attest_gpu(bytes(32))
-    assert e.value.code == "gpu_attestation_unavailable"
+    assert paths == ["/v1/Attest"]
+    assert not hasattr(c, "attest_gpu")

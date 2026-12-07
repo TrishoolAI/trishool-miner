@@ -1,4 +1,13 @@
-from trishool_miner.agent.attest.gpu import gpu_health, gpu_inventory
+import asyncio
+
+from trishool_miner.agent.attest.gpu import (
+    EXIT_TIMED_OUT,
+    HEALTH_QUERY,
+    INVENTORY_QUERY,
+    GpuTools,
+    gpu_health,
+    gpu_inventory,
+)
 
 INV = "0, NVIDIA H100 80GB HBM3, GPU-aaa, 81559\n1, NVIDIA H100 80GB HBM3, GPU-bbb, 81559\n"
 HEALTH = (
@@ -54,3 +63,95 @@ async def test_a_hung_nvidia_smi_is_killed_and_fails() -> None:
     code, out = await default_runner(["sleep", "5"], timeout_s=0.05)
 
     assert (code, out) == (EXIT_TIMED_OUT, "")
+
+
+# GpuTools: the box's one owner of nvidia-smi. One run at a time, answers kept.
+
+HEALTH_ARGV = ["nvidia-smi", f"--query-gpu={HEALTH_QUERY}", "--format=csv,noheader,nounits"]
+INVENTORY_ARGV = ["nvidia-smi", f"--query-gpu={INVENTORY_QUERY}", "--format=csv,noheader,nounits"]
+
+
+class _Smi:
+    """A fake nvidia-smi: counts runs, and the next run can be held until released."""
+
+    def __init__(self, code: int = 0) -> None:
+        self.code = code
+        self.runs = 0
+        self.in_flight = 0
+        self.most_in_flight = 0
+        self.hold = asyncio.Event()
+        self.hold.set()
+        self.started = asyncio.Event()
+
+    async def __call__(self, argv: list[str]) -> tuple[int, str]:
+        self.runs += 1
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        self.started.set()
+        await self.hold.wait()
+        self.in_flight -= 1
+        return self.code, f"run {self.runs}"
+
+
+async def test_only_one_nvidia_smi_runs_at_a_time() -> None:
+    smi = _Smi()
+    tools = GpuTools(smi)
+
+    await asyncio.gather(
+        tools(HEALTH_ARGV), tools(INVENTORY_ARGV), tools(["nvidia-smi", "conf-compute", "-f"])
+    )
+
+    assert smi.most_in_flight == 1
+
+
+async def test_inventory_is_asked_once_for_the_life_of_the_box() -> None:
+    smi = _Smi()
+    now = [0.0]
+    tools = GpuTools(smi, monotonic=lambda: now[0])
+
+    first = await tools(INVENTORY_ARGV)
+    now[0] = 10_000.0
+    again = await tools(INVENTORY_ARGV)
+
+    assert first == again == (0, "run 1") and smi.runs == 1
+
+
+async def test_health_is_reused_while_fresh_then_asked_again() -> None:
+    smi = _Smi()
+    now = [0.0]
+    tools = GpuTools(smi, fresh_s=10, monotonic=lambda: now[0])
+
+    await tools(HEALTH_ARGV)
+    now[0] = 5.0
+    assert await tools(HEALTH_ARGV) == (0, "run 1")
+    now[0] = 11.0
+    assert await tools(HEALTH_ARGV) == (0, "run 2")
+
+
+async def test_a_caller_with_an_older_answer_never_waits_behind_a_stuck_run() -> None:
+    smi = _Smi()
+    now = [0.0]
+    tools = GpuTools(smi, fresh_s=10, monotonic=lambda: now[0])
+    await tools(HEALTH_ARGV)
+    now[0] = 60.0
+    smi.hold.clear()
+    smi.started.clear()
+    stuck = asyncio.create_task(tools(HEALTH_ARGV))
+    await smi.started.wait()
+
+    answer = await asyncio.wait_for(tools(HEALTH_ARGV), 1)
+
+    assert answer == (0, "run 1")
+    smi.hold.set()
+    await stuck
+
+
+async def test_a_failed_run_is_returned_not_hidden_behind_an_older_answer() -> None:
+    smi = _Smi()
+    now = [0.0]
+    tools = GpuTools(smi, fresh_s=10, monotonic=lambda: now[0])
+    await tools(HEALTH_ARGV)
+    now[0] = 60.0
+    smi.code = EXIT_TIMED_OUT
+
+    assert await tools(HEALTH_ARGV) == (EXIT_TIMED_OUT, "run 2")

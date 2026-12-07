@@ -33,6 +33,13 @@ from trishool_miner.protocol.orders import OrderGuard
 log = logging.getLogger("trishool_miner.agent.line")
 
 REFUSED_CLOSE_CODES = frozenset({4401, 4403})
+# A refusal is final (stop redialling until the agent restarts) only when the key or the box is
+# refused for good: close 4401, or one of these reasons. Anything else (report_data_mismatch after
+# the platform lost its state, a check it can redo) is redialled with a fresh hello and challenge.
+KEY_REFUSED_CODE = 4401
+FINAL_REASONS = frozenset(
+    {"server_revoked", "unknown_miner", "banned", "key_revoked", "bad_key", "unknown_key"}
+)
 GOING_AWAY = 1001
 CLOSE_WAIT_S = 2.0
 MIN_HEARTBEAT_S = 1
@@ -209,12 +216,14 @@ class LineClient:
             admitted = False
             refusal: str | None = None
             retry_after_s = 0.0
+            final = False
             try:
-                admitted, refusal = await self._dial(url)
+                admitted, refusal, final = await self._dial(url)
             except asyncio.CancelledError:
                 raise
             except _RefusedError as exc:
                 refusal = exc.reason
+                final = exc.reason in FINAL_REASONS
             except _HandshakeFailedError as exc:
                 log_event(log, "handshake_failed", level=logging.WARNING, reason=exc.reason)
             except InvalidStatus as exc:
@@ -239,14 +248,21 @@ class LineClient:
             self._watchdog.mark_down()
             if self._closing:
                 return
-            if refusal is not None:
+            if refusal is not None and final:
                 await self._stand_down(refusal)
-            delay = self.backoff.dropped() if admitted else self.backoff.failure(retry_after_s)
+            if refusal is not None:
+                log_event(log, "refused_redial", level=logging.WARNING, reason=refusal)
+                delay = self.backoff.refused()
+            elif admitted:
+                delay = self.backoff.dropped()
+            else:
+                delay = self.backoff.failure(retry_after_s)
             log_event(log, "redial", delay_s=round(delay, 3), count=self.backoff.failures)
             await asyncio.sleep(delay)
 
-    async def _dial(self, url: str) -> tuple[bool, str | None]:
-        """One connection. Returns (was admitted, reason the platform refused it, if it did)."""
+    async def _dial(self, url: str) -> tuple[bool, str | None, bool]:
+        """One connection. Returns (was admitted, reason the platform refused it if it did,
+        whether that refusal is final)."""
         cfg = self.config
         async with connect(
             url,
@@ -256,11 +272,13 @@ class LineClient:
             open_timeout=cfg.open_timeout_s,
         ) as ws:
             admitted = await self._connection(ws)
-        refused = ws.close_code in REFUSED_CLOSE_CODES
-        return admitted, (ws.close_reason or str(ws.close_code)) if refused else None
+        if ws.close_code not in REFUSED_CLOSE_CODES:
+            return admitted, None, False
+        reason = ws.close_reason or str(ws.close_code)
+        return admitted, reason, ws.close_code == KEY_REFUSED_CODE or reason in FINAL_REASONS
 
     async def _stand_down(self, reason: str) -> None:
-        """A refusal is not retried in a loop: the reason has to change first. The watchdog
+        """A final refusal is not retried in a loop: the reason has to change first. The watchdog
         restarts the agent after 5 minutes offline. A refusal is not a fault, so it does not
         reboot the box."""
         self.stood_down = reason

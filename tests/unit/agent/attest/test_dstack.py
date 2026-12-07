@@ -46,10 +46,10 @@ async def test_http_500() -> None:
     assert e.value.code == "dstack_http_500"
 
 
-async def test_bad_response_and_gpu() -> None:
+async def test_bad_response() -> None:
     c = client(httpx.MockTransport(lambda r: httpx.Response(200, text="nope")))
     with pytest.raises(AttestError) as e:
-        await c.attest_gpu(bytes(32))
+        await c.attest(bytes(64))
     assert e.value.code == "dstack_bad_response"
 
 

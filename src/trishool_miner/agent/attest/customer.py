@@ -32,8 +32,6 @@ class _Bodies(Protocol):
 
     async def info_body(self) -> str: ...
 
-    async def gpu_body(self, nonce32: bytes) -> str: ...
-
 
 class CustomerAttestor:
     def __init__(
@@ -113,11 +111,12 @@ class CustomerAttestor:
         report = keyset.report_data(statement)
         attestation = await self._dstack.attest_body(report)
         info = await self._dstack.info_body()
-        gpu = await self._dstack.gpu_body(keyset.gpu_nonce(statement))
+        # No AttestGpu: the GPUs are proven by the boot record inside `attestation` (dstack's
+        # boottime_gpu_evidence, its sha256 in the RTMR3 `gpu-attestation` event).
         return {
             "attestation": attestation,
             "info": info,
-            "gpu": gpu,
+            "gpu": "",
             "keyset_digest": digest,
             "card": raw.decode(),
         }

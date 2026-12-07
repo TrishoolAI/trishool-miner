@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from typing import Any
 
@@ -16,7 +17,6 @@ from devplatform.admission import (
 from trishool_miner.agent.attest import EvidenceCollector
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.protocol import binding
 from trishool_miner.protocol.objects import EvidenceObject
 
 
@@ -36,7 +36,11 @@ class TdxDstack(FakeDstack):
 
     async def attest(self, report_data64: bytes) -> dict[str, Any]:
         rd = bytes(64) if self.corrupt else report_data64
-        return {"quote": tdx_quote(rd, self.version).hex(), "event_log": "[]"}
+        return {
+            "quote": tdx_quote(rd, self.version).hex(),
+            "event_log": "[]",
+            "boottime_gpu_evidence": [self.boot_gpu_bundle()],
+        }
 
 
 @pytest.mark.parametrize("version", [4, 5])
@@ -82,55 +86,50 @@ async def test_fake_quote_rejected_when_not_allowed() -> None:
     assert _verify(ev, ch, keys).ok
 
 
-async def test_gpu_nonce_must_match_where_present() -> None:
-    ev, ch, keys, _ = await _evidence(FakeDstack())
-    ev.gpus[1].evidence["nonce"] = "00" * 32
-    assert _verify(ev, ch, keys).failed_check == "gpu_nonce"
-    ev.gpus[1].evidence.pop("nonce")
-    assert _verify(ev, ch, keys, require_gpus=False).ok
-
-
-def _nvattest(nonce: str) -> dict[str, Any]:
-    return {
+def _with_boot_record(ev: Any, record: dict[str, Any]) -> None:
+    bundle = {
         "vendor": "nvidia",
-        "evidence_json": [{"arch": "HOPPER", "certificate": "c", "evidence": "e", "nonce": nonce}],
+        "format": "nvidia-nvattest-boottime-json-v1",
+        "evidence": json.dumps(record).encode().hex(),
     }
+    ev.boot_gpu_evidence = json.dumps([bundle])
 
 
-def _expected_nonce(ev: Any, ch: Any, keys: BoxKeys) -> str:
-    rd = binding.report_data(ch.nonce, keys.session_pubkey, None)
-    return binding.gpu_nonce_hex(rd)
-
-
-async def test_nvattest_evidence_json_nonce_accepted() -> None:
+async def test_the_boot_gpu_record_proves_the_gpus() -> None:
     ev, ch, keys, _ = await _evidence(FakeDstack())
-    nonce = _expected_nonce(ev, ch, keys)
-    for g in ev.gpus:
-        g.evidence = _nvattest(nonce)
+
+    assert ev.gpus == [] and ev.boot_gpu_evidence is not None
     assert _verify(ev, ch, keys).ok
 
 
-async def test_nvattest_wrong_nonce_refused() -> None:
+async def test_no_boot_gpu_record_is_refused_when_gpus_are_required() -> None:
     ev, ch, keys, _ = await _evidence(FakeDstack())
-    ev.gpus[0].evidence = _nvattest("00" * 32)
-    v = _verify(ev, ch, keys)
-    assert (v.failed_check, v.reason) == ("gpu_nonce", "mismatch")
+    ev.boot_gpu_evidence = None
 
-
-async def test_gpu_without_any_nonce_refused_when_required() -> None:
-    ev, ch, keys, _ = await _evidence(FakeDstack())
-    ev.gpus[0].evidence = {"vendor": "nvidia", "evidence_json": [{"arch": "HOPPER"}]}
     v = _verify(ev, ch, keys)
-    assert (v.failed_check, v.reason) == ("gpu_nonce", "missing")
+
+    assert (v.failed_check, v.reason) == ("gpu_evidence", "missing")
     assert _verify(ev, ch, keys, require_gpus=False).ok
 
 
-async def test_uppercase_hex_nonce_accepted() -> None:
+async def test_a_boot_record_with_a_failed_gpu_is_refused() -> None:
     ev, ch, keys, _ = await _evidence(FakeDstack())
-    nonce = _expected_nonce(ev, ch, keys).upper()
-    for g in ev.gpus:
-        g.evidence = _nvattest(nonce)
-    assert _verify(ev, ch, keys).ok
+    _with_boot_record(ev, {"claims": [{"measres": "success"}, {"measres": "fail"}]})
+
+    v = _verify(ev, ch, keys)
+
+    assert (v.failed_check, v.reason) == ("gpu_evidence", "gpu_failed")
+
+
+async def test_a_boot_record_of_another_format_is_refused() -> None:
+    ev, ch, keys, _ = await _evidence(FakeDstack())
+    bundle = json.loads(ev.boot_gpu_evidence)[0]
+    bundle["format"] = "nvidia-nvattest-collect-evidence-json-v1"
+    ev.boot_gpu_evidence = json.dumps([bundle])
+
+    v = _verify(ev, ch, keys)
+
+    assert (v.failed_check, v.reason) == ("gpu_evidence", "missing")
 
 
 async def test_challenge_rules() -> None:
