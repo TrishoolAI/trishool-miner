@@ -10,6 +10,7 @@ from trishool_miner.agent.line.watchdog import (
     EXIT_REBOOT_FAILED,
     EXIT_RESTART,
     FAULT_REBOOT_LIMITED,
+    GPU_FAULT_SAMPLES,
     Watchdog,
 )
 
@@ -44,6 +45,12 @@ def make(
         **kw,
     )
     return wd, exits, reboots
+
+
+def bad_samples(wd: Watchdog, health: object, count: int = GPU_FAULT_SAMPLES) -> None:
+    """The same bad GPU sample `count` times in a row: a confirmed fault."""
+    for _ in range(count):
+        wd.note_gpus(health)  # type: ignore[arg-type]
 
 
 def test_line_down_restarts_and_does_not_reboot(tmp_path: Path) -> None:
@@ -132,7 +139,7 @@ def test_reboot_failure_exits_76(tmp_path: Path) -> None:
         boot_id="b",
         expect_gpus=True,
     )
-    wd.note_gpus(None)  # probe failed: a local fault, not an outage
+    bad_samples(wd, None)  # probe failed: a local fault, not an outage
     wd.check()
     assert exits == [EXIT_REBOOT_FAILED] == [76]
 
@@ -218,61 +225,22 @@ def test_hub_refusal_past_fifteen_minutes_restarts_without_reboot(tmp_path: Path
     _past_fifteen_minutes(tmp_path)
 
 
-def test_engine_dead_reboots(tmp_path: Path) -> None:
+def test_an_engine_that_stays_exited_never_reboots(tmp_path: Path) -> None:
+    """A new model or new settings that crash the engine: the agent reports it, the box stays."""
     clock = Clock()
-    path = tmp_path / "s.json"
-    wd, _, reboots = make(path, clock)
-    wd.note_engine("idle", 0)  # never started
-    clock.t += 10_000
-    wd.check()
-    assert reboots == []
-    wd.note_engine("exited", 4)
-    wd.check()  # the clock starts when this generation stays exited
-    clock.t += 599
-    wd.check()
-    assert reboots == []
-    clock.t += 1
-    wd.check()
-    assert reboots == [1]
+    wd, exits, reboots = make(tmp_path / "s.json", clock, expect_gpus=True)
+    for _ in range(10):
+        wd.note_gpus([{"index": 0, "ecc_errors": 0}])
+        clock.t += 600
+        wd.check()
 
-
-def test_engine_dead_clock_survives_process_restart(tmp_path: Path) -> None:
-    clock = Clock()
-    path = tmp_path / "s.json"
-    wd, _, reboots = make(path, clock)
-    wd.note_engine("exited", 4)
-    wd.check()
-    clock.t += 500
-    assert reboots == []
-    wd2, _, reboots2 = make(path, clock)
-    wd2.note_engine("exited", 4)
-    clock.t += 100
-    wd2.check()
-    assert reboots2 == [1]
-
-
-def test_restart_engine_order_is_not_a_fault(tmp_path: Path) -> None:
-    clock = Clock()
-    wd, _, reboots = make(tmp_path / "s.json", clock)
-    wd.note_engine("exited", 2)
-    wd.check()
-    clock.t += 500
-    wd.note_engine("starting", 3)  # hub restart_engine: a new generation, not a fault
-    wd.check()
-    clock.t += 600
-    wd.check()
-    assert reboots == []
-    wd.note_engine("exited", 3)
-    wd.check()
-    clock.t += 600
-    wd.check()
-    assert reboots == [1]
+    assert reboots == [] and exits == []
 
 
 def test_gpu_gone_reboots_when_gpus_are_expected(tmp_path: Path) -> None:
     clock = Clock()
     wd, _, reboots = make(tmp_path / "s.json", clock, expect_gpus=True)
-    wd.note_gpus(None)  # nvidia-smi failed
+    bad_samples(wd, None)  # nvidia-smi failed
     wd.check()
     assert reboots == [1]
 
@@ -280,7 +248,8 @@ def test_gpu_gone_reboots_when_gpus_are_expected(tmp_path: Path) -> None:
 def test_gpu_broken_reboots_on_uncorrected_ecc(tmp_path: Path) -> None:
     clock = Clock()
     wd, _, reboots = make(tmp_path / "s.json", clock, expect_gpus=True)
-    wd.note_gpus(
+    bad_samples(
+        wd,
         [
             {
                 "index": 0,
@@ -289,7 +258,7 @@ def test_gpu_broken_reboots_on_uncorrected_ecc(tmp_path: Path) -> None:
                 "temp_c": 95,
                 "throttle_reasons": ["hw_thermal_slowdown"],
             }
-        ]
+        ],
     )
     wd.check()
     assert reboots == [1]
@@ -317,7 +286,7 @@ def test_cpu_box_and_temperature_do_not_reboot(tmp_path: Path) -> None:
     hot.check()
     assert reboots_hot == []
     empty, _, reboots_empty = make(tmp_path / "empty.json", clock, expect_gpus=True)
-    empty.note_gpus([])  # probe returned no GPUs
+    bad_samples(empty, [])  # probe returned no GPUs
     empty.check()
     assert reboots_empty == [1]
 
@@ -418,7 +387,7 @@ def test_second_fault_inside_the_hour_does_not_reboot_and_reports_failed(tmp_pat
     path = tmp_path / "s.json"
     reports: list[str] = []
     first, _, reboots = make(path, clock, expect_gpus=True, report_fn=reports.append)
-    first.note_gpus([{"ecc_errors": 1}])
+    bad_samples(first, [{"ecc_errors": 1}])
     first.check()
     assert reboots == [1] and reports == []
     clock.t += 30
@@ -426,7 +395,7 @@ def test_second_fault_inside_the_hour_does_not_reboot_and_reports_failed(tmp_pat
         path, clock, boot_id="boot-b", expect_gpus=True, report_fn=reports.append
     )
     assert second._last_fault_reboot_wall is not None  # the quota survived the reboot
-    second.note_engine("exited", 7)
+    bad_samples(second, None)
     second.check()
     clock.t += 600
     second.check()
@@ -464,7 +433,7 @@ def test_safety_net_fires_once_at_the_stored_moment(tmp_path: Path) -> None:
     wd2.check()
     assert reboots == [1]
     wd2.expect_gpus = True
-    wd2.note_gpus([{"ecc_errors": 1}])
+    bad_samples(wd2, [{"ecc_errors": 1}])
     wd2.check()
     assert reboots == [1, 1]  # the safety net does not use the fault-reboot quota
 
@@ -493,7 +462,7 @@ async def test_limited_fault_is_held_until_the_line_is_up(plat, make_box) -> Non
     wd.expect_gpus = True
     await plat.stop()
     await plat.wait_for(lambda: wd.is_down)
-    wd.note_gpus([{"index": 0, "ecc_errors": 2}])
+    bad_samples(wd, [{"index": 0, "ecc_errors": 2}])
     wd.check()
     assert box.runtime.state == "failed"
     assert box.runtime._held_fault == "reboot_limited"
@@ -505,3 +474,73 @@ async def test_limited_fault_is_held_until_the_line_is_up(plat, make_box) -> Non
         return body["state"] == "failed" and body["error_code"] == "reboot_limited"
 
     await plat.wait_for(lambda: any(failed(s) for s in conn2.of("status")))
+
+
+def test_fewer_bad_gpu_samples_than_the_limit_do_not_reboot(tmp_path: Path) -> None:
+    clock = Clock()
+    wd, _, reboots = make(tmp_path / "s.json", clock, expect_gpus=True)
+    bad_samples(wd, None, GPU_FAULT_SAMPLES - 1)
+    wd.note_gpus([{"index": 0, "ecc_errors": 0}])  # a good sample resets the run
+    bad_samples(wd, None, GPU_FAULT_SAMPLES - 1)
+
+    wd.check()
+
+    assert reboots == []
+
+
+def test_bad_gpu_samples_during_a_load_never_count(tmp_path: Path) -> None:
+    clock = Clock()
+    busy = [True]
+    wd, _, reboots = make(tmp_path / "s.json", clock, expect_gpus=True, busy_probe=lambda: busy[0])
+    bad_samples(wd, None, GPU_FAULT_SAMPLES * 4)
+    wd.check()
+    assert reboots == []
+    busy[0] = False
+
+    bad_samples(wd, None)
+    wd.check()
+
+    assert reboots == [1]  # confirmed again after the load, from zero
+
+
+def test_line_down_during_a_load_waits_for_the_load_to_end(tmp_path: Path) -> None:
+    clock = Clock()
+    busy = [True]
+    wd, exits, _ = make(tmp_path / "s.json", clock, busy_probe=lambda: busy[0])
+    wd.mark_down()
+    clock.t += 3000
+    wd.check()
+    assert exits == []
+    busy[0] = False
+
+    wd.check()
+
+    assert exits == [EXIT_RESTART]
+
+
+def test_a_frozen_loop_during_a_load_is_not_counted(tmp_path: Path) -> None:
+    clock = Clock()
+    wd, _, reboots = make(tmp_path / "s.json", clock, busy_probe=lambda: True)
+    for _ in range(3):
+        wd.beat()
+        clock.t += 200
+        wd.check_freeze()
+
+    assert reboots == []
+
+
+async def test_a_hung_gpu_probe_is_a_failed_sample_not_a_stall(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from trishool_miner.agent.line import watchdog as module
+
+    monkeypatch.setattr(module, "GPU_PROBE_TIMEOUT_S", 0.01)
+
+    async def hangs() -> list[dict[str, object]]:
+        await asyncio.sleep(60)
+        return []
+
+    clock = Clock()
+    wd, _, _ = make(tmp_path / "s.json", clock, expect_gpus=True, gpu_probe=hangs)
+
+    await wd._sample()
+
+    assert wd._gpu_bad == "gpu_gone" and wd._gpu_bad_samples == 1

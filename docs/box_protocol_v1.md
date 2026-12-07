@@ -261,8 +261,15 @@ then at most 10 s between tries, so that many boxes don't all redial at once. It
 session key until it reboots, so it comes back as the same server after answering a fresh
 `challenge`. A refusal (`4401`, `4403`, or a `refused` frame) is not retried in a loop: the reason has to
 change first. The box stops dialling and leaves it to the line-down watchdog: it restarts
-the agent process after 5 minutes without a line. A reboot is only for a local fault or the
-4-hour safety net (the watchdog is the box's own, the platform never sees it). A `429` with
+the agent process after 5 minutes without a line, but never while a model or engine load is
+running (it restarts once the load ends). A reboot is only for a confirmed local fault or the
+4-hour safety net (the watchdog is the box's own, the platform never sees it). Confirmed means
+3 bad GPU samples in a row (no GPUs seen, or an uncorrected ECC error), the event loop frozen
+twice in an hour, or the agent crashing three times in an hour; never during a load. An engine
+that exits (a new model or new settings that crash) is not a fault: the box reports `failed`
+and waits for the next order. Each nvidia-smi run is killed after 15 s. `load_model` of the
+loaded release with different `engine_settings` restarts only the engine, in place (status
+step `engine_settings`). A `429` with
 `Retry-After` is a floor on the wait,
 as above; any other close code (including `4409` and `4408`) is redialled with the normal wait.
 

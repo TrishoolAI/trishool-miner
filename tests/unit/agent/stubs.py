@@ -11,6 +11,7 @@ from trishool_miner.agent.interfaces import ChatRequest, SendFn
 class StubEngine:
     def __init__(self) -> None:
         self.model_release_id: str | None = None
+        self.engine_settings: dict[str, Any] = {}
         self.ready = False
         self.started: list[tuple[Path, str, dict[str, Any]]] = []
         self.restarts: list[str] = []
@@ -28,6 +29,7 @@ class StubEngine:
             return False
         self.adopted.append(model_release_id)
         self.model_release_id = model_release_id
+        self.engine_settings = dict(engine_settings)
         self.ready = True
         return True
 
@@ -40,6 +42,7 @@ class StubEngine:
             await self.start_gate.wait()
         self.started.append((model_dir, model_release_id, engine_settings))
         self.model_release_id = model_release_id
+        self.engine_settings = dict(engine_settings)
         self.ready = True
 
     async def restart(self, reason: str) -> None:

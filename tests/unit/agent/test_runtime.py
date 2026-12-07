@@ -542,3 +542,54 @@ async def test_stopping_the_agent_cancels_a_running_load(
     await asyncio.wait_for(box.task, timeout=5)
     assert task is not None and task.cancelled()
     assert box.runtime.state == "hardware_verified"
+
+
+# A model change never reboots the box or restarts the agent: only the engine reloads, in place.
+
+
+async def test_new_engine_settings_for_the_loaded_release_restart_only_the_engine(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    await do_load(plat, conn, release)
+    release.manifest["engine_settings"] = {"max_num_seqs": 8}
+
+    result = await do_load(plat, conn, release)
+
+    assert result["ok"]
+    assert [started[2] for started in box.engine.started] == [{}, {"max_num_seqs": 8}]
+    assert box.runtime.state == "active" and box.server.drains == [900.0]
+    assert "engine_settings" in [s["step"] for s in statuses(conn)]
+
+
+async def test_settings_that_fail_report_failed_and_a_restart_serves_again(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    await do_load(plat, conn, release)
+    box.engine.fail_start = RuntimeError("bad settings")
+    release.manifest["engine_settings"] = {"max_num_seqs": 8}
+
+    result = await do_load(plat, conn, release)
+
+    assert result["code"] == "engine_error"
+    assert box.runtime.state == "failed" and statuses(conn)[-1]["error_code"] == "engine_failed"
+    assert not box.runtime._stop.is_set()  # the agent stays up
+    assert (await order_and_wait(plat, conn, "restart_engine", {"reason": "ops"}))["ok"]
+    assert box.runtime.state == "active"
+
+
+async def test_a_failing_watcher_is_started_again_and_never_stops_the_agent(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, _ = await start_box(plat, make_box, release)
+    calls: list[int] = []
+
+    async def flaky() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("bug in a side task")
+
+    await box.runtime._contained("test", flaky, retry_s=0)
+
+    assert calls == [1, 1]

@@ -1,6 +1,9 @@
+"""GPU inventory and health from nvidia-smi. Every run is bounded by a timeout."""
+
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -26,14 +29,29 @@ _THROTTLE_BITS = (
 )
 
 
-async def default_runner(argv: list[str]) -> tuple[int, str]:
+NVIDIA_SMI_TIMEOUT_S = 15.0
+EXIT_TIMED_OUT = 124
+
+
+async def default_runner(
+    argv: list[str], timeout_s: float = NVIDIA_SMI_TIMEOUT_S
+) -> tuple[int, str]:
+    """Run nvidia-smi. A run past timeout_s is killed and fails (124): a wedged GPU driver can
+    hang it for minutes, and the heartbeat and watchdog both wait on it."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
         )
-        out, _ = await proc.communicate()
     except OSError:
         return 127, ""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout_s)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(proc.wait(), 5.0)
+        return EXIT_TIMED_OUT, ""
     return proc.returncode or 0, out.decode(errors="replace")
 
 

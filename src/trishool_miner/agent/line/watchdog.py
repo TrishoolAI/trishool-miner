@@ -4,8 +4,12 @@ A hub outage, a refusal, a network cut, or dstack-kms being unreachable is not a
 still restart the process (exit 75). The down-since time and boot id are persisted, so a
 process restart does not clear the outage and a new boot does not reboot-loop on it.
 
-A reboot is one of four local faults, or the 4-hour offline safety net. At most one fault
-reboot in a wall-clock hour. The safety net does not use that quota.
+A reboot is a confirmed local fault (GPUs gone or broken over GPU_FAULT_SAMPLES samples in a
+row, the event loop frozen twice in an hour, the agent crashing three times in an hour) or the
+4-hour offline safety net. At most one fault reboot in a wall-clock hour; the safety net does
+not use that quota. An engine that exits is never a reboot: the agent reports it and stays up,
+so a bad model or bad settings can't take the box down. While a model or engine load is in
+progress (busy_probe) nothing reboots or restarts except the safety net.
 """
 
 from __future__ import annotations
@@ -31,8 +35,9 @@ log = logging.getLogger("trishool_miner.agent.watchdog")
 
 EXIT_RESTART = 75
 EXIT_REBOOT_FAILED = 76
-ENGINE_DEAD_AFTER_S = 600.0
 CRASH_LIMIT = 3
+GPU_FAULT_SAMPLES = 3
+GPU_PROBE_TIMEOUT_S = 30.0
 HOUR_S = 3600.0
 FREEZE_AFTER_S = 120.0
 FREEZE_LIMIT = 2
@@ -41,7 +46,6 @@ SAFETY_SPAN_S = HOUR_S
 _BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 _PROCESS_BOOT_ID = secrets.token_hex(16)
 
-FAULT_ENGINE_DEAD = "engine_dead"
 FAULT_GPU_BROKEN = "gpu_broken"
 FAULT_GPU_GONE = "gpu_gone"
 FAULT_CRASH_LOOP = "crash_loop"
@@ -49,7 +53,6 @@ FAULT_LOOP_FROZEN = "loop_frozen"
 FAULT_REBOOT_LIMITED = "reboot_limited"
 _FAULTS = frozenset(
     {
-        FAULT_ENGINE_DEAD,
         FAULT_GPU_BROKEN,
         FAULT_GPU_GONE,
         FAULT_CRASH_LOOP,
@@ -58,7 +61,7 @@ _FAULTS = frozenset(
 )
 
 ReportFn = Callable[[str], None]
-EngineProbe = Callable[[], tuple[str | None, int | None]]
+BusyProbe = Callable[[], bool]
 GpuProbe = Callable[[], Awaitable[list[dict[str, Any]] | None]]
 
 
@@ -136,7 +139,7 @@ class Watchdog:
         boot_id: str | None = None,
         expect_gpus: bool = False,
         report_fn: ReportFn | None = None,
-        engine_probe: EngineProbe | None = None,
+        busy_probe: BusyProbe | None = None,
         gpu_probe: GpuProbe | None = None,
         safety_offset_s: Callable[[], int] | None = None,
         freeze_poll_s: float = 1.0,
@@ -153,7 +156,7 @@ class Watchdog:
         self.boot_id = boot_id or read_boot_id()
         self.expect_gpus = expect_gpus
         self._report = report_fn
-        self._engine_probe = engine_probe
+        self._busy_probe = busy_probe
         self._gpu_probe = gpu_probe
         self._safety_offset_s = safety_offset_s or _default_safety_offset_s
         self._freeze_poll_s = freeze_poll_s
@@ -167,11 +170,8 @@ class Watchdog:
         self._last_fault_reboot_wall: float | None = None
         self._proc_open = False
         self._exit_kind = ""
-        self._engine_dead_since: float | None = None
-        self._engine_gen: int | None = None
-        self._engine_obs: tuple[str | None, int | None] | None = None
-        self._gpu_sample: list[dict[str, Any]] | None = None
-        self._gpu_seen = False
+        self._gpu_bad: str | None = None
+        self._gpu_bad_samples = 0
         self._reported: str | None = None
         self._loop_beat: float | None = None
         self._freeze_open = False
@@ -213,11 +213,6 @@ class Watchdog:
         if isinstance(safety, int | float):
             self._safety_at = float(safety)
         self._safety_used = bool(state.get("safety_used", False))
-        since = state.get("engine_dead_since_wall")
-        gen = state.get("engine_generation")
-        if isinstance(since, int | float) and isinstance(gen, int) and not isinstance(gen, bool):
-            self._engine_dead_since = float(since)
-            self._engine_gen = gen
 
     def _snapshot(self) -> dict[str, Any]:
         state: dict[str, Any] = {
@@ -234,9 +229,6 @@ class Watchdog:
         if self._safety_at is not None:
             state["safety_at_wall"] = self._safety_at
             state["safety_used"] = self._safety_used
-        if self._engine_dead_since is not None and self._engine_gen is not None:
-            state["engine_dead_since_wall"] = self._engine_dead_since
-            state["engine_generation"] = self._engine_gen
         return state
 
     def _persist(self) -> None:
@@ -327,24 +319,26 @@ class Watchdog:
         if fault:
             self._fault(FAULT_CRASH_LOOP)
 
-    def note_engine(self, state: str | None, generation: int | None) -> None:
-        """Latest supervisor state. Idle, or a generation that was never started, is not a fault.
-
-        A hub ``restart_engine`` moves the generation to ``starting`` and clears the clock.
-        The clock starts only once that generation stays ``exited``.
-        """
-        if isinstance(generation, bool) or not isinstance(generation, int):
-            gen: int | None = None
-        else:
-            gen = generation
-        with self._lock:
-            self._engine_obs = (state, gen)
-
     def note_gpus(self, health: list[dict[str, Any]] | None) -> None:
-        """Latest gpu_health sample. None or an empty list means the probe failed or saw none."""
+        """One gpu_health sample. None or an empty list means the probe failed or saw none.
+        A fault needs GPU_FAULT_SAMPLES bad samples in a row, none of them during a load."""
+        bad = _gpu_fault(health) if self.expect_gpus else None
+        busy = self._is_busy()
         with self._lock:
-            self._gpu_seen = True
-            self._gpu_sample = health
+            if bad is None or busy:
+                self._gpu_bad, self._gpu_bad_samples = None, 0
+                return
+            self._gpu_bad_samples = self._gpu_bad_samples + 1 if self._gpu_bad == bad else 1
+            self._gpu_bad = bad
+
+    def _is_busy(self) -> bool:
+        probe = self._busy_probe
+        if probe is None:
+            return False
+        try:
+            return bool(probe())
+        except Exception:
+            return False
 
     def beat(self) -> None:
         """The asyncio loop is moving. The freeze thread reads this stamp."""
@@ -353,8 +347,10 @@ class Watchdog:
             self._freeze_open = False
 
     def check_freeze(self) -> None:
-        """One continuous stall is one episode. The loop must move before another counts."""
+        """One continuous stall is one episode. The loop must move before another counts.
+        A stall during a load is not counted."""
         fault = False
+        busy = self._is_busy()
         with self._lock:
             if self._loop_beat is None:
                 return
@@ -362,7 +358,7 @@ class Watchdog:
             if not stalled:
                 self._freeze_open = False
                 return
-            if self._freeze_open:
+            if self._freeze_open or busy:
                 return
             self._freeze_open = True
             now = self._wall()
@@ -376,13 +372,15 @@ class Watchdog:
         fault: str | None = None
         restart = False
         safety = False
+        busy = self._is_busy()
         with self._lock:
-            fault = self._observe_locked()
+            fault = self._gpu_fault_locked()
             if fault is None:
                 self._reported = None
             if fault is None and self._down_mono is not None:
                 elapsed = self._clock() - self._down_mono
-                if elapsed >= self.restart_after and not self._restarted:
+                # A load keeps the process: exiting would lose it. Restart once it ends.
+                if elapsed >= self.restart_after and not self._restarted and not busy:
                     self._restarted = True
                     self._proc_open = False
                     self._exit_kind = "restart"
@@ -408,43 +406,9 @@ class Watchdog:
         if safety:
             self._reboot_now("safety_net")
 
-    def _observe_locked(self) -> str | None:
-        engine = self._engine_fault_locked()
-        if engine is not None:
-            return engine
-        return self._gpu_fault_locked()
-
-    def _engine_fault_locked(self) -> str | None:
-        if self._engine_obs is None:
-            return None
-        state, gen = self._engine_obs
-        exited = state == "exited" and gen is not None and gen >= 1
-        if not exited:
-            if self._engine_dead_since is not None:
-                self._engine_dead_since = None
-                self._engine_gen = None
-                self._persist()
-            return None
-        if self._engine_gen != gen or self._engine_dead_since is None:
-            self._engine_gen = gen
-            self._engine_dead_since = self._wall()
-            self._persist()
-        if self._wall() - self._engine_dead_since >= ENGINE_DEAD_AFTER_S:
-            return FAULT_ENGINE_DEAD
-        return None
-
     def _gpu_fault_locked(self) -> str | None:
-        if not self.expect_gpus or not self._gpu_seen:
-            return None
-        health = self._gpu_sample
-        if not health:
-            return FAULT_GPU_GONE
-        for item in health:
-            ecc = item.get("ecc_errors") or 0
-            if isinstance(ecc, bool) or not isinstance(ecc, int | float):
-                continue
-            if ecc > 0:
-                return FAULT_GPU_BROKEN
+        if self._gpu_bad is not None and self._gpu_bad_samples >= GPU_FAULT_SAMPLES:
+            return self._gpu_bad
         return None
 
     def _fault(self, code: str) -> None:
@@ -528,15 +492,24 @@ class Watchdog:
             self.stop_freeze_thread()
 
     async def _sample(self) -> None:
-        if self._engine_probe is not None:
-            try:
-                state, gen = self._engine_probe()
-            except Exception:
-                state, gen = None, None
-            self.note_engine(state, gen)
         if self.expect_gpus and self._gpu_probe is not None:
+            # Bounded, so a hung nvidia-smi is a failed sample, never a frozen-loop reboot.
             try:
-                health = await self._gpu_probe()
+                health = await asyncio.wait_for(self._gpu_probe(), GPU_PROBE_TIMEOUT_S)
             except Exception:
                 health = None
             self.note_gpus(health)
+
+
+def _gpu_fault(health: list[dict[str, Any]] | None) -> str | None:
+    """What one sample shows: no GPUs (the probe failed or saw none) or an uncorrected ECC
+    error. Temperature, throttling and XIDs are reported, never a reboot."""
+    if not health:
+        return FAULT_GPU_GONE
+    for item in health:
+        ecc = item.get("ecc_errors") or 0
+        if isinstance(ecc, bool) or not isinstance(ecc, int | float):
+            continue
+        if ecc > 0:
+            return FAULT_GPU_BROKEN
+    return None

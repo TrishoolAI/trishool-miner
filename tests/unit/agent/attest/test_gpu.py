@@ -46,3 +46,11 @@ async def test_health_na() -> None:
     from trishool_miner.protocol.objects import GpuHealth
 
     GpuHealth.model_validate(h[1])
+
+
+async def test_a_hung_nvidia_smi_is_killed_and_fails() -> None:
+    from trishool_miner.agent.attest.gpu import EXIT_TIMED_OUT, default_runner
+
+    code, out = await default_runner(["sleep", "5"], timeout_s=0.05)
+
+    assert (code, out) == (EXIT_TIMED_OUT, "")
