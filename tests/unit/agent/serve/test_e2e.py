@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import JsonFormatter
-from trishool_miner.agent.serve.sealed import accept_e2e
+from trishool_miner.agent.serve.sealed import accept_e2e, mix_salt
 from trishool_miner.protocol import signing
 from trishool_miner.protocol.e2e import E2EError, Opener, OpenerError, open_request
 from trishool_miner.protocol.keyset import DAY_MS, HOUR_MS
@@ -275,3 +275,28 @@ async def test_a_sealed_request_with_a_receipt_context_proves_its_seal_in_a_v2_r
     assert rc["e2ee"]["request_blob_sha256"] == hashlib.sha256(raw).hexdigest()
     assert rc["e2ee"]["kem_ct_sha256"] == hashlib.sha256(raw[:1088]).hexdigest()
     assert rc["req_sha256"] == opened.plain_sha256
+
+
+async def _sealed_receipt(rig: Any, **body: Any) -> tuple[Rig, dict[str, Any]]:
+    r: Rig = rig(Engine(parts=GOOD))
+    opener = Opener(signing.from_text(r.keys.e2e_key))
+    blob, nbytes = opener.seal_blob(_body(**body))
+    req = accept_e2e("r1", open_request(r.keys, blob, 0), _headers(nbytes), _trishool(), "served-m")
+    req.receipt_context = {"receipt_id": "rcpt-SEALED", "endpoint": "/v1/e2e/chat/completions"}
+    sink = Sink()
+    await r.server.handle(req, sink)
+    return r, sink.of("done")[0]["receipt"]
+
+
+async def test_a_sealed_request_with_its_own_salt_signs_account_and_customer(rig: Any) -> None:
+    r, rc = await _sealed_receipt(rig, cache_salt=CUSTOMER)
+
+    assert r.engine.seen[0]["cache_salt"] == mix_salt(PLATFORM, CUSTOMER)
+    assert rc["cache"] == {"salted": True, "scope": "account_and_customer"}
+
+
+async def test_a_sealed_request_without_its_own_salt_signs_account(rig: Any) -> None:
+    r, rc = await _sealed_receipt(rig)
+
+    assert r.engine.seen[0]["cache_salt"] == PLATFORM
+    assert rc["cache"] == {"salted": True, "scope": "account"}

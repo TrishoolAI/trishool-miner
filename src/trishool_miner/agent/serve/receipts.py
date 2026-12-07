@@ -71,6 +71,7 @@ class ReceiptBuilder:
         tokens: tuple[int, int, int],
         times: dict[str, int | None],
         toploc_commitment: str | None = None,
+        cache: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """A v2 receipt for a request that carried a receipt context (receipt_versions 2)."""
         return build_receipt_v2(
@@ -93,6 +94,7 @@ class ReceiptBuilder:
             keyset_digest=None,
             private_key=self._keys.session_private,
             toploc_commitment=toploc_commitment,
+            cache=cache,
         )
 
     def build_aci(

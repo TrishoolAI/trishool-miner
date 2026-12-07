@@ -90,6 +90,7 @@ def accept_e2e(
     except ValidationError:
         raise BadRequestError("bad_payload") from None
     salt = mix_salt(extension.cache_salt, opened.customer_salt)
+    scope = "account" if opened.customer_salt is None else "account_and_customer"
     opened.customer_salt = None
     block: dict[str, Any] = {"client_nonce": extension.client_nonce, "cache_salt": salt}
     if extension.prefix:
@@ -102,6 +103,7 @@ def accept_e2e(
     request.e2e_stream = opened.stream
     request.received_sha256 = opened.plain_sha256
     request.e2ee_proof = opened.proof
+    request.cache_scope = scope
     return request
 
 

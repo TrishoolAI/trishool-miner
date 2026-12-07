@@ -31,6 +31,10 @@ class ChatRequest:
     messages: list[dict[str, Any]]
     cache_salt: str
     client_nonce: str | None = None
+    # Whose salt `cache_salt` is: "account" (the platform's per-account salt alone) or
+    # "account_and_customer" (mixed with a sealed request's own salt). The receipt's `cache`
+    # block is made from this and the salt actually put on the engine request.
+    cache_scope: str = "account"
     prefix: tuple[PrefixCut, ...] = ()
     e2e_response_pk: bytes | None = None
     e2e_stream: bool = False
