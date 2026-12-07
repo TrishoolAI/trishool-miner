@@ -54,6 +54,7 @@ _SSH_TYPES = frozenset({"ssh_open", "ssh_data", "ssh_close"})
 # Order results for an order that is refused before it runs.
 REFUSED = "refused"
 OK = "ok"
+INTERNAL_ERROR = "internal_error"
 
 
 class LineHandler(Protocol):
@@ -533,15 +534,15 @@ class LineClient:
 
     def _dispatch(self, env: messages.Envelope) -> None:
         if env.type == "order":
-            self._spawn(self._guarded(env.type, self._run_order(env)))
+            self._spawn(self._guarded(env, self._run_order(env)))
         elif env.type in _SSH_TYPES:
             sid: str = env.body["session_id"]
-            task = self._spawn(self._guarded(env.type, self._after(self._ssh_tail.get(sid), env)))
+            task = self._spawn(self._guarded(env, self._after(self._ssh_tail.get(sid), env)))
             self._ssh_tail[sid] = task
             if env.type == "ssh_close":
                 task.add_done_callback(lambda t, s=sid: self._drop_tail(s, t))  # type: ignore[misc]
         else:
-            self._spawn(self._guarded(env.type, self._handler.handle(env.type, env.body)))
+            self._spawn(self._guarded(env, self._handler.handle(env.type, env.body)))
 
     def _drop_tail(self, sid: str, task: asyncio.Task[None]) -> None:
         if self._ssh_tail.get(sid) is task:
@@ -553,7 +554,7 @@ class LineClient:
                 await prev
         await self._handler.handle(env.type, env.body)
 
-    async def _guarded(self, mtype: str, coro: Coroutine[Any, Any, None]) -> None:
+    async def _guarded(self, env: messages.Envelope, coro: Coroutine[Any, Any, None]) -> None:
         try:
             await coro
         except asyncio.CancelledError:
@@ -562,8 +563,26 @@ class LineClient:
             pass
         except Exception as exc:
             log_event(
-                log, "handler_error", level=logging.ERROR, type=mtype, error_type=type(exc).__name__
+                log,
+                "handler_error",
+                level=logging.ERROR,
+                type=env.type,
+                error_type=type(exc).__name__,
             )
+            with contextlib.suppress(LineDownError):
+                await self._answer_failure(env)
+
+    async def _answer_failure(self, env: messages.Envelope) -> None:
+        """A message the platform waits on is always answered, even when its handler broke:
+        silence would leave the hub waiting out its own timeout."""
+        body = env.body
+        if env.type == "order":
+            reply = {"order_id": body["order_id"], "ok": False, "code": INTERNAL_ERROR}
+            await self.send("order_result", reply)
+        elif env.type == "attest":
+            await self.send("attest_result", {"error": INTERNAL_ERROR})
+        elif env.type in ("request", "e2e_request"):
+            await self.send("failed", {"request_id": body["request_id"], "code": "engine_error"})
 
     async def _run_order(self, env: messages.Envelope) -> None:
         """Obey an order only if it passes every check; the result says what happened."""
