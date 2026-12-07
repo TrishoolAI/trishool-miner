@@ -1,10 +1,13 @@
-"""GPU inventory and health from nvidia-smi. Every run is bounded by a timeout."""
+"""GPU inventory and health from nvidia-smi. Every run is bounded by a timeout, and GpuTools
+is the box's one owner of it: one run at a time, results kept, so a GPU busy serving never
+makes a proof or a heartbeat wait on the driver."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import re
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -31,6 +34,11 @@ _THROTTLE_BITS = (
 
 NVIDIA_SMI_TIMEOUT_S = 15.0
 EXIT_TIMED_OUT = 124
+# GpuTools: each run is killed after 20 s (NVML init can stall for that long on a busy GPU);
+# a health sample younger than 10 s is reused. Inventory and CC mode are fixed for the VM's
+# life (GPUs are assigned when it starts), so one good answer is kept for good.
+GPU_TOOL_TIMEOUT_S = 20.0
+HEALTH_FRESH_S = 10.0
 
 
 async def default_runner(
@@ -53,6 +61,50 @@ async def default_runner(
             await asyncio.wait_for(proc.wait(), 5.0)
         return EXIT_TIMED_OUT, ""
     return proc.returncode or 0, out.decode(errors="replace")
+
+
+class GpuTools:
+    """A Runner that owns nvidia-smi for the whole box: at most one run in flight, each killed
+    after GPU_TOOL_TIMEOUT_S. A good answer is kept: inventory and CC mode for good, anything
+    else for HEALTH_FRESH_S. While a run is in flight, a caller that has an older answer gets
+    it at once instead of queueing; only a caller with nothing yet waits. A failed run is
+    returned as it is (never hidden behind an older good answer), so the watchdog still sees a
+    GPU that stopped answering."""
+
+    def __init__(
+        self,
+        runner: Runner | None = None,
+        *,
+        timeout_s: float = GPU_TOOL_TIMEOUT_S,
+        fresh_s: float = HEALTH_FRESH_S,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._run = runner or (lambda argv: default_runner(argv, timeout_s))
+        self._fresh_s = fresh_s
+        self._monotonic = monotonic
+        self._lock = asyncio.Lock()
+        self._kept: dict[tuple[str, ...], tuple[float, tuple[int, str]]] = {}
+
+    async def __call__(self, argv: list[str]) -> tuple[int, str]:
+        key = tuple(argv)
+        kept = self._kept.get(key)
+        if kept is not None and (self._fresh(key, kept[0]) or self._lock.locked()):
+            return kept[1]
+        async with self._lock:
+            kept = self._kept.get(key)
+            if kept is not None and self._fresh(key, kept[0]):
+                return kept[1]
+            result = await self._run(argv)
+            if result[0] == 0:
+                self._kept[key] = (self._monotonic(), result)
+            return result
+
+    def _fresh(self, key: tuple[str, ...], at: float) -> bool:
+        return _is_fixed(key) or self._monotonic() - at < self._fresh_s
+
+
+def _is_fixed(argv: tuple[str, ...]) -> bool:
+    return f"--query-gpu={INVENTORY_QUERY}" in argv or "conf-compute" in argv
 
 
 def _na(value: str) -> bool:

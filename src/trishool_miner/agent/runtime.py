@@ -16,7 +16,7 @@ from trishool_miner.agent.attest import AttestError, EvidenceCollector
 from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
-from trishool_miner.agent.attest.gpu import gpu_health
+from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
 from trishool_miner.agent.keys import BoxKeys
@@ -132,10 +132,12 @@ class AgentRuntime:
                 FakeDstack() if config.tee_mode == "fake" else DstackClient(config.dstack_socket)
             )
         self.dstack = dstack
+        # The one owner of nvidia-smi: proofs, heartbeats and the watchdog all go through it.
+        self.gpu_tools = GpuTools(gpu_runner)
         self.collector = EvidenceCollector(
             self.keys,
             dstack,
-            gpu_runner=gpu_runner,
+            gpu_runner=self.gpu_tools,
             weight_report=self._report,
             served_model=self.engine.served_model,
             expect_gpus=config.expect_gpus,
@@ -173,7 +175,7 @@ class AgentRuntime:
             self,
             self.watchdog,
             host_key=getattr(self.gateway, "host_public_key", None),
-            gpu_health_fn=gpu_health_fn,
+            gpu_health_fn=gpu_health_fn or self._gpu_health,
             clock_ms=self._clock_ms,
         )
 
@@ -738,9 +740,12 @@ class AgentRuntime:
         self.state = FAILED
         await self._status(FAILED, error_code=code)
 
+    async def _gpu_health(self) -> list[dict[str, Any]]:
+        return await gpu_health(self.gpu_tools)
+
     async def _gpu_probe(self) -> list[dict[str, Any]] | None:
         try:
-            return await gpu_health()
+            return await gpu_health(self.gpu_tools)
         except Exception:
             return None
 
