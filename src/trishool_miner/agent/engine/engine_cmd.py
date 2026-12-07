@@ -62,6 +62,7 @@ VLLM_KEYS = frozenset(
         "kv_cache_dtype",
         "enable_prefix_caching",
         "max_num_seqs",
+        "max_num_batched_tokens",
         "enable_chunked_prefill",
         "tool_call_parser",
         "enable_auto_tool_choice",
@@ -190,6 +191,8 @@ def build_argv(
             args.append(flag if _bool(settings[key]) else "--no-" + flag[2:])
     if "max_num_seqs" in settings:
         put("--max-num-seqs", _int(settings["max_num_seqs"], 1, 4096))
+    if "max_num_batched_tokens" in settings:
+        put("--max-num-batched-tokens", _int(settings["max_num_batched_tokens"], 128, 4_000_000))
     if "tool_call_parser" in settings:
         put("--tool-call-parser", _enum(settings["tool_call_parser"], TOOL_CALL_PARSERS))
     if "enable_auto_tool_choice" in settings and _bool(settings["enable_auto_tool_choice"]):
@@ -205,6 +208,15 @@ def build_argv(
             args.append("--no-enable-chunked-prefill")
         put("--speculative-config", _compact(toploc_speculative_config(layer)))
         put("--kv-transfer-config", _compact(TOPLOC_KV_TRANSFER))
+    # Chunked prefill off: vLLM schedules each prompt in one step, so a step must hold a whole
+    # max_model_len prompt or long prompts never run (I5, 7 Dec: 3,300-3,800-token prompts failed
+    # on a 4,096 release). A release that names no max_num_batched_tokens gets max_model_len.
+    if (
+        "--no-enable-chunked-prefill" in args
+        and "max_model_len" in settings
+        and "max_num_batched_tokens" not in settings
+    ):
+        put("--max-num-batched-tokens", settings["max_model_len"])
 
     argv = [
         "vllm",
