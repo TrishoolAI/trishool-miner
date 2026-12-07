@@ -189,3 +189,34 @@ def test_toploc_refuses_chunked_prefill_and_bad_layers() -> None:
     ):
         with _pytest.raises(ec.SettingsError):
             ec.build_argv("/w", settings)
+
+
+def _flag(argv: list[str], flag: str) -> str | None:
+    return argv[argv.index(flag) + 1] if flag in argv else None
+
+
+def test_chunked_prefill_off_schedules_a_whole_max_model_len_prompt() -> None:
+    """I5, 7 Dec: with chunked prefill off, a step must hold a whole prompt. A release that names
+    no max_num_batched_tokens gets max_model_len; TOPLOC (which turns it off) too."""
+    off = {"served_model_name": "m", "max_model_len": 4096, "enable_chunked_prefill": False}
+    toploc = {"served_model_name": "m", "max_model_len": 8192, "toploc_layer": 24}
+
+    assert _flag(engine_cmd.build_argv("/w", off), "--max-num-batched-tokens") == "4096"
+    assert _flag(engine_cmd.build_argv("/w", toploc), "--max-num-batched-tokens") == "8192"
+    on = {"served_model_name": "m", "max_model_len": 4096}
+    assert "--max-num-batched-tokens" not in engine_cmd.build_argv("/w", on)
+
+
+def test_max_num_batched_tokens_is_allowed_in_range_and_named_once() -> None:
+    named = {
+        "served_model_name": "m",
+        "max_model_len": 4096,
+        "enable_chunked_prefill": False,
+        "max_num_batched_tokens": 16384,
+    }
+    argv = engine_cmd.build_argv("/w", named)
+    assert argv.count("--max-num-batched-tokens") == 1
+    assert _flag(argv, "--max-num-batched-tokens") == "16384"
+    for bad in (127, 4_000_001, "4096", True):
+        with pytest.raises(engine_cmd.SettingsError):
+            engine_cmd.build_argv("/w", {"served_model_name": "m", "max_num_batched_tokens": bad})
