@@ -667,6 +667,11 @@ class AgentRuntime:
         self, args: LoadModelArgs, manifest: dict[str, Any], wk: dict[str, Any]
     ) -> str:
         release = args.model_release_id
+        if self.loaded_release != release:
+            # The old model is being replaced and the platform has moved this box to the new
+            # release: a proof in this window (a recheck) names no model, never the old one,
+            # which the platform would refuse for good.
+            self.loaded_release = None
         key: bytes | None = None
         try:
             wrapped = {name: wk[name] for name in ("epk", "nonce", "ct")}
