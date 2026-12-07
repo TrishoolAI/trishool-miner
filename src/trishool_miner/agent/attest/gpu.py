@@ -8,7 +8,7 @@ import asyncio
 import contextlib
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 Runner = Callable[[list[str]], Awaitable[tuple[int, str]]]
@@ -98,6 +98,13 @@ class GpuTools:
             if result[0] == 0:
                 self._kept[key] = (self._monotonic(), result)
             return result
+
+    @contextlib.asynccontextmanager
+    async def exclusive(self) -> AsyncIterator[None]:
+        """Hold the GPU tools for something else that talks to the driver (AttestGpu): no
+        nvidia-smi runs meanwhile; callers with an older answer still get it at once."""
+        async with self._lock:
+            yield
 
     def _fresh(self, key: tuple[str, ...], at: float) -> bool:
         return _is_fixed(key) or self._monotonic() - at < self._fresh_s

@@ -83,6 +83,11 @@ class WeightHashes(Shape):
     files: dict[str, str] = Field(default_factory=dict)
 
 
+class GpuCacheRef(Shape):
+    nonce: str  # the hub's gpu_refresh nonce
+    evidence_sha256: str  # hex, of the AttestGpu body's exact bytes
+
+
 class EvidenceObject(Shape):
     report_data: str  # hex, see binding
     model_release_id: str | None = None  # the release the report_data is bound to
@@ -90,6 +95,9 @@ class EvidenceObject(Shape):
     # Exact JSON text of Attest's boot_gpu_evidence, copied without re-encoding. Absent when
     # dstack does not send the field.
     boot_gpu_evidence: str | None = None
+    # The current GPU evidence (a hub-asked refresh) the quote's upper report_data binds:
+    # {nonce, evidence_sha256}. Absent before the first refresh (the upper half is zeros).
+    gpu_cache: GpuCacheRef | None = None
     gpus: list[GpuEvidence]
     gpu_inventory: list[Hardware]
     weight_hashes: WeightHashes
@@ -103,7 +111,7 @@ class EvidenceObject(Shape):
     @model_serializer(mode="wrap")
     def _omit_absent_boot_gpu(self, handler: Any, _info: SerializationInfo) -> dict[str, Any]:
         dumped = handler(self)
-        for name in ("boot_gpu_evidence", "app_compose"):
+        for name in ("boot_gpu_evidence", "app_compose", "gpu_cache"):
             if dumped.get(name) is None:
                 dumped.pop(name, None)
         return dumped
@@ -153,6 +161,10 @@ class RecheckArgs(Shape):
     nonce: str
 
 
+class GpuRefreshArgs(Shape):
+    nonce: str  # 64 lowercase hex, chosen by the hub; the AttestGpu nonce, as it is
+
+
 class LoadModelArgs(Shape):
     model_release_id: str
     manifest: Manifest
@@ -165,6 +177,7 @@ ARGS: dict[str, type[Shape]] = {
     "restart_engine": RestartEngineArgs,
     "recheck": RecheckArgs,
     "load_model": LoadModelArgs,
+    "gpu_refresh": GpuRefreshArgs,
 }
 
 # ---- request.payload extension ---------------------------------------------------------------

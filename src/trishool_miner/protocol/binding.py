@@ -5,6 +5,7 @@ import hashlib
 
 REPORT_DATA_DOMAIN = b"trishool-report-data-v1"
 GPU_NONCE_DOMAIN = b"trishool-gpu-nonce-v1"
+GPU_BINDING_DOMAIN = b"trishool-gpu-binding-v1"
 NO_MODEL = "none"
 MAX_NONCE_BYTES = 256
 
@@ -29,11 +30,21 @@ def report_data(nonce: str, session_key: bytes, model_release_id: str | None) ->
     return hashlib.sha256(b"".join(_field(part) for part in parts)).digest()
 
 
-def tdx_report_data(digest: bytes) -> bytes:
-    """64-byte TDX report_data field: the digest, zero-padded."""
+def tdx_report_data(digest: bytes, gpu: bytes | None = None) -> bytes:
+    """64-byte TDX report_data field: the digest, then the GPU binding (zeros without one)."""
     if len(digest) != 32:
         raise ValueError("report_data must be 32 bytes")
-    return digest + bytes(32)
+    if gpu is not None and len(gpu) != 32:
+        raise ValueError("gpu binding must be 32 bytes")
+    return digest + (gpu or bytes(32))
+
+
+def gpu_binding(evidence_sha256: bytes) -> bytes:
+    """32 bytes that tie the box's current GPU evidence (a hub-asked AttestGpu body, by its
+    SHA-256) to a quote: the upper half of report_data (spec: GPU proof, refresh)."""
+    if len(evidence_sha256) != 32:
+        raise ValueError("evidence_sha256 must be 32 bytes")
+    return hashlib.sha256(_field(GPU_BINDING_DOMAIN) + _field(evidence_sha256)).digest()
 
 
 def gpu_nonce(digest: bytes) -> bytes:

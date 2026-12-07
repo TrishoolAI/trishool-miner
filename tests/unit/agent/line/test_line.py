@@ -4,6 +4,7 @@ reconnects and the cases where the box must not redial."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -356,3 +357,25 @@ async def test_a_request_whose_handler_breaks_is_answered_failed(
 
     await plat.wait_for(lambda: conn.of("failed") != [])
     assert conn.of("failed") == [{"request_id": "r1", "code": "engine_error"}]
+
+
+async def test_a_gpu_refresh_sends_the_evidence_and_the_next_recheck_binds_it(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    box, conn = await admitted(plat, make_box)
+    nonce = "ab" * 32
+
+    order = await plat.order(conn, "gpu_refresh", {"nonce": nonce})
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+
+    assert plat.result_of(conn, order["order_id"])["code"] == "ok"  # type: ignore[index]
+    (sent,) = conn.of("gpu_evidence")
+    assert sent["nonce"] == nonce
+    sha = hashlib.sha256(sent["evidence"].encode()).hexdigest()
+
+    _ch, recheck = await plat.recheck(conn)
+    await plat.wait_for(lambda: plat.result_of(conn, recheck["order_id"]) is not None)
+
+    evidence = conn.of("evidence")[-1]["evidence"]
+    assert evidence["gpu_cache"] == {"nonce": nonce, "evidence_sha256": sha}
+    assert box.runtime.gpu_cache.current is not None

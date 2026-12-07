@@ -13,12 +13,14 @@ from typing import Any, Protocol
 from trishool_miner.agent.attest import versioned
 from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.attest.gpu import Runner, gpu_inventory
+from trishool_miner.agent.attest.gpu_cache import CurrentGpu
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.protocol import binding, orders
 from trishool_miner.protocol.messages import without_floats
 from trishool_miner.protocol.objects import (
     CpuEvidence,
     EvidenceObject,
+    GpuCacheRef,
     GpuEvidence,
     Hardware,
     WeightHashes,
@@ -218,8 +220,10 @@ class EvidenceCollector:
         served_model: Callable[[], Awaitable[str | None]] | None = None,
         expect_gpus: bool = True,
         clock_ms: Callable[[], int] | None = None,
+        gpu_evidence: Callable[[], CurrentGpu | None] | None = None,
     ) -> None:
         self._keys = keys
+        self._gpu_evidence = gpu_evidence or (lambda: None)
         self._dstack = dstack
         self._gpu_runner = gpu_runner
         self._weight_report = weight_report
@@ -247,7 +251,9 @@ class EvidenceCollector:
         """The evidence object for `nonce`, bound to `model_release_id` (None: nothing loaded)."""
         self.check_nonce(nonce, expires_at)
         digest = binding.report_data(nonce, self._keys.session_pubkey, model_release_id)
-        tdx_digest = binding.tdx_report_data(digest)
+        # The upper half binds the current GPU evidence (a hub-asked refresh), when there is one.
+        gpu_now = self._gpu_evidence()
+        tdx_digest = binding.tdx_report_data(digest, gpu_now.binding if gpu_now else None)
         cpu_resp, attest_text = await self._attest(tdx_digest)
         cpu = _cpu_evidence(cpu_resp, tdx_digest)
         # The GPUs are proven by the record dstack's measured boot wrote (its sha256 is the
@@ -268,6 +274,7 @@ class EvidenceCollector:
             model_release_id=model_release_id,
             cpu=cpu,
             boot_gpu_evidence=boot_gpu,
+            gpu_cache=GpuCacheRef.model_validate(gpu_now.ref()) if gpu_now else None,
             gpus=gpus,
             gpu_inventory=await self.hardware(),
             weight_hashes=weights,
@@ -275,8 +282,9 @@ class EvidenceCollector:
             app_compose=await self._app_compose(),
         )
         dumped = without_floats(evidence.model_dump(mode="json"))
-        if boot_gpu is None:
-            dumped.pop("boot_gpu_evidence", None)
+        for absent in ("boot_gpu_evidence", "gpu_cache"):
+            if dumped.get(absent) is None:
+                dumped.pop(absent, None)
         return dumped
 
     async def _app_compose(self) -> str | None:

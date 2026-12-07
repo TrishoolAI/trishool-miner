@@ -17,6 +17,7 @@ from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
+from trishool_miner.agent.attest.gpu_cache import GpuEvidenceCache
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
 from trishool_miner.agent.keys import BoxKeys
@@ -36,6 +37,7 @@ from trishool_miner.protocol import keyset, signing
 from trishool_miner.protocol.e2e import E2EError, open_request
 from trishool_miner.protocol.objects import (
     DrainArgs,
+    GpuRefreshArgs,
     LoadModelArgs,
     RecheckArgs,
     RestartEngineArgs,
@@ -134,10 +136,12 @@ class AgentRuntime:
         self.dstack = dstack
         # The one owner of nvidia-smi: proofs, heartbeats and the watchdog all go through it.
         self.gpu_tools = GpuTools(gpu_runner)
+        self.gpu_cache = GpuEvidenceCache(dstack, self.gpu_tools)
         self.collector = EvidenceCollector(
             self.keys,
             dstack,
             gpu_runner=self.gpu_tools,
+            gpu_evidence=lambda: self.gpu_cache.current,
             weight_report=self._report,
             served_model=self.engine.served_model,
             expect_gpus=config.expect_gpus,
@@ -167,7 +171,13 @@ class AgentRuntime:
                 self._send,
             )
         self.watchdog.set_report(self._on_watchdog_fault)
-        self.attestor = CustomerAttestor(dstack, self.keys, self._clock_ms, self._attest_subject)
+        self.attestor = CustomerAttestor(
+            dstack,
+            self.keys,
+            self._clock_ms,
+            self._attest_subject,
+            gpu_evidence=lambda: self.gpu_cache.current,
+        )
         self.client = LineClient(
             config,
             self.keys,
@@ -407,6 +417,8 @@ class AgentRuntime:
                 return await self._restart_engine(args.reason)
             if isinstance(args, RecheckArgs):
                 return await self._recheck(args.nonce, expires_at)
+            if isinstance(args, GpuRefreshArgs):
+                return await self._gpu_refresh(args.nonce)
             if isinstance(args, LoadModelArgs):
                 return await self._load_model(args, expires_at)
         except asyncio.CancelledError:
@@ -501,6 +513,15 @@ class AgentRuntime:
         await self._status(DRAINING)
         await self.server.drain(min(float(args.deadline_s), MAX_DRAIN_S))
         return OK
+
+    async def _gpu_refresh(self, nonce: str) -> str:
+        """The hub's GPU refresh: AttestGpu for its nonce, in the background of serving; the
+        evidence goes to the hub, then every proof binds it (spec: GPU proof, refresh)."""
+        code = await self.gpu_cache.refresh(nonce)
+        current = self.gpu_cache.current
+        if code == OK and current is not None:
+            await self._send("gpu_evidence", {"nonce": current.nonce, "evidence": current.body})
+        return code
 
     async def _recheck(self, nonce: str, expires_at: int) -> str:
         try:

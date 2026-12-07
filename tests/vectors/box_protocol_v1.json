@@ -308,6 +308,20 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":63,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"gpu\":\"{}\",\"keyset_digest\":\"sha256:d6fa041893609814c51f3922e50819da8bee922c527bfa248c7abe3ec717e833\"},\"sig\":\"VhAxOkqF-LOMqoFgJqEFPilFOkjpYdwmpUhsCv-5BeHxv0CDnNAgk3XYDTp8AbCk0hf3aCT2S5Tkq_O-_ADQCA\"}",
       "canonical": "{\"body\":{\"attestation\":\"{}\",\"gpu\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6fa041893609814c51f3922e50819da8bee922c527bfa248c7abe3ec717e833\"},\"seq\":63,\"type\":\"attest_result\",\"v\":1}"
+    },
+    {
+      "name": "order_gpu_refresh",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"order\",\"seq\":12,\"body\":{\"order_id\":\"o-6\",\"action\":\"gpu_refresh\",\"args\":{\"nonce\":\"abababababababababababababababababababababababababababababababab\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"9rXKL8Mo4NuetEWXG81M9VDKBLJCEWjd_wzihj3AOCHXAXwWlDICs8mMLENF7TLSzwbJgXhKcwJjd3RHU5_YCA\"}",
+      "canonical": "{\"body\":{\"action\":\"gpu_refresh\",\"args\":{\"nonce\":\"abababababababababababababababababababababababababababababababab\"},\"expires_at\":1800000060000,\"order_id\":\"o-6\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":12,\"type\":\"order\",\"v\":1}"
+    },
+    {
+      "name": "gpu_evidence",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"gpu_evidence\",\"seq\":13,\"body\":{\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"evidence\":\"{\\\"bundles\\\":[{\\\"vendor\\\":\\\"nvidia\\\",\\\"format\\\":\\\"nvidia-nvattest-collect-evidence-json-v1\\\",\\\"evidence\\\":\\\"5b5d\\\"}]}\"},\"sig\":\"9C5pxPzT9oWSbQotUjPj8DgAtq8H8oXRrBx7ZCTG7f__qCWQd3zCZANoaT5r3W--GB_2ckOueARUVNKnx-05Ag\"}",
+      "canonical": "{\"body\":{\"evidence\":\"{\\\"bundles\\\":[{\\\"vendor\\\":\\\"nvidia\\\",\\\"format\\\":\\\"nvidia-nvattest-collect-evidence-json-v1\\\",\\\"evidence\\\":\\\"5b5d\\\"}]}\",\"nonce\":\"abababababababababababababababababababababababababababababababab\"},\"seq\":13,\"type\":\"gpu_evidence\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -786,5 +800,13 @@
     "keyset_digest": "sha256:d6fa041893609814c51f3922e50819da8bee922c527bfa248c7abe3ec717e833",
     "report_data": "b843d8602d58d97644f4f5747a41ee1a6ad1bbecf680da3ab08b7fc6db162aae0000000000000000000000000000000000000000000000000000000000000000",
     "gpu_nonce": "b843d8602d58d97644f4f5747a41ee1a6ad1bbecf680da3ab08b7fc6db162aae"
+  },
+  "gpu_binding": {
+    "about": "GPU proof, refresh: gpu_binding = SHA-256(field('trishool-gpu-binding-v1') || field(evidence_sha256)); a hub check's tdx_report_data is the v1 digest || gpu_binding",
+    "evidence": "{\"bundles\":[{\"vendor\":\"nvidia\",\"format\":\"nvidia-nvattest-collect-evidence-json-v1\",\"evidence\":\"5b5d\"}]}",
+    "evidence_sha256": "def744ac096056ce949f58e3d1e259991fa7065d623d2c53308b6551016427d0",
+    "gpu_binding": "f0223e732bed80fafb9296096b02cb27437cad10a74e42db033f522caae959a5",
+    "report_data": "b75968741e93f77ebe5488a9ba4f6090780a55490e454bbba151e971c1e796c4",
+    "tdx_report_data": "b75968741e93f77ebe5488a9ba4f6090780a55490e454bbba151e971c1e796c4f0223e732bed80fafb9296096b02cb27437cad10a74e42db033f522caae959a5"
   }
 }

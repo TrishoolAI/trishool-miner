@@ -330,3 +330,16 @@ def test_evidence_vectors_have_the_documented_shape(name: str) -> None:
     evidence = json.loads(VALID[name]["frame"])["body"]["evidence"]
 
     assert objects.EvidenceObject.model_validate(evidence).model_dump(mode="json") == evidence
+
+
+def test_the_gpu_binding_matches_the_vector() -> None:
+    case = VECTORS["gpu_binding"]
+    sha = hashlib.sha256(case["evidence"].encode()).digest()
+
+    gpu = binding.gpu_binding(sha)
+
+    assert sha.hex() == case["evidence_sha256"] and gpu.hex() == case["gpu_binding"]
+    assert (
+        binding.tdx_report_data(bytes.fromhex(case["report_data"]), gpu).hex()
+        == (case["tdx_report_data"])
+    )

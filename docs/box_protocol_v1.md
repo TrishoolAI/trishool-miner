@@ -60,6 +60,7 @@ other key.
 | `hello` | box | `miner_key: str`, `release: str`, `session_key: str`, `declared: object` |
 | `challenge` | platform | `nonce: str`, `expires_at: int` (ms since the Unix epoch, UTC) |
 | `evidence` | box | `nonce: str`, `evidence: object` |
+| `gpu_evidence` | box | `nonce: str` (the hub's `gpu_refresh` nonce), `evidence: str` (AttestGpu's exact body); see [GPU proof](#gpu-proof) |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
 | `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int` |
@@ -80,7 +81,7 @@ other key.
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
 | `attest`† | platform | `nonce: str`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
-| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, or `error: str` alone |
+| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, and (all three or none, after the first GPU refresh) `gpu_attestation: str`, `gpu_evidence_sha256: str`, `gpu_refresh_nonce: str`; or `error: str` alone |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
 by the line key. Everything else follows the key table above.
@@ -114,6 +115,7 @@ same-session reconnect, see Joining)
 | `model_release_id?` | str, the release the binding names; `null` when nothing is loaded |
 | `cpu` | `{quote: str (hex), event_log: str or list, vm_config?: object, tpm?: object, raw?: object}` |
 | `boot_gpu_evidence?` | str, the exact JSON text of `boottime_gpu_evidence` inside the dstack Attest body: a list of one bundle `{vendor: "nvidia", format: "nvidia-nvattest-boottime-json-v1", evidence: <hex>}`. The box copies that text and does not parse it and write it back. Absent when dstack sends no record (or an empty list). A box that expects GPUs and has no record does not prove (`no_boot_gpu_evidence`). This is the GPU proof; see [GPU proof](#gpu-proof) |
+| `gpu_cache?` | `{nonce: str, evidence_sha256: str}`: the current GPU evidence (a hub-asked refresh) whose binding is the upper half of this quote's `report_data`. Absent before the first refresh, when the upper half is zeros |
 | `gpus` | list; always empty from a box built after 7 Dec 2026 (no AttestGpu). An older box sent `{index: int, evidence: {vendor, format, evidence_json}}` per GPU |
 | `gpu_inventory` | list, same shape as `declared.hardware` |
 | `weight_hashes` | `{manifest_hash?: str, files: {path: sha256 hex}}`; `files` is empty until weights are on disk |
@@ -315,7 +317,8 @@ request is the exception in [Sealed requests](#sealed-requests).
   `e2e_not_confidential`, and it does not count them against the box. The box only sends the code.
 - `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
   `engine_error`, `refused`, `timeout` (a `recheck` whose evidence took over 140 s),
-  `internal_error` (the box's handler broke; it still answers).
+  `internal_error` (the box's handler broke; it still answers), `gpu_attest_failed` (a
+  `gpu_refresh` whose AttestGpu failed).
 
 ## Limits after joining
 
@@ -355,11 +358,34 @@ only, and the GPUs are proven by what dstack's measured boot recorded.
   dstack documents that its evidence is not bound to the TD.
 
 What this proves, and what it does not: these GPUs passed NVIDIA's check, under a GPU policy
-that is measured too, when this VM booted, and the VM is the one quoting now. It is not a fresh
-GPU signature over the check's nonce. A GPU fault later is a health matter
-(`status.detail.gpus`), not a proof.
+that is measured too, when this VM booted, and the VM is the one quoting now. The boot record
+alone is not a fresh GPU signature; the [GPU refresh](#gpu-refresh-re-proven-under-a-hub-nonce-bound-into-every-quote)
+adds one under a hub nonce at most about 10 minutes old, bound into each quote. A GPU fault
+between refreshes is a health matter (`status.detail.gpus`).
 
-## Customer attestation†
+### GPU refresh: re-proven under a hub nonce, bound into every quote
+
+On top of the boot record, the hub re-proves the GPUs at random times, about every 5 to 10
+minutes per box, so a box can neither prepare nor replay a refresh:
+
+- The hub sends `order` `gpu_refresh` `{nonce}`. The box runs AttestGpu for exactly that nonce,
+  off the request path: one at a time, holding the GPU tools (no `nvidia-smi` meanwhile), within
+  120 s, and never while an abandoned AttestGpu may still hold dstack's lock (300 s after a
+  timeout). It sends `gpu_evidence` `{nonce, evidence}` with AttestGpu's exact body, then
+  `order_result`. It keeps that body as its current GPU evidence; a failed refresh keeps the older
+  one, and the platform judges how fresh it is.
+- `gpu_binding` = SHA-256 of `field("trishool-gpu-binding-v1") ‖ field(evidence_sha256)`, with
+  `field` as in [Evidence binding](#evidence-binding) and `evidence_sha256` the SHA-256 of the
+  evidence body's UTF-8 bytes. Vector: `gpu_binding` in `tests/vectors/box_protocol_v1.json`.
+- After the first refresh, every hub proof (`evidence`) has TDX `report_data` = the binding digest
+  ‖ `gpu_binding`, and names it in `gpu_cache`. A customer `attest_result` keeps its quote exactly
+  as Phala's ACI defines it (upper half zero) and adds a second Attest body, `gpu_attestation`,
+  whose `report_data` is the same SHA-256 of the statement ‖ `gpu_binding`.
+- The platform checks each refresh once (NRAS for its nonce; the GPUs it names must be the ones in
+  this VM's boot record) and keeps its hash and time. A proof passes only when its upper half is
+  `gpu_binding` of evidence it checked for this same box within its freshness window. A box with no
+  fresh refresh is "GPU proof stale" and leaves sealed rotation.
+
 
 The hub asks the box to prove itself to one customer. The box writes the card. The caller does
 not. The hub copies these bytes. It does not rebuild them.
@@ -478,6 +504,7 @@ after the next `admitted` says where the box is (`starting` with the current `st
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
 | `recheck` | `nonce: str` | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result | `ok`, `refused` if the nonce is expired, malformed or already answered, or `timeout` if the evidence took over 140 s (no `evidence` is sent) |
 | `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str` | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `gpu_refresh` | `nonce: str` (64 lowercase hex, chosen by the hub) | runs AttestGpu for exactly that nonce in the background, sends `gpu_evidence`, keeps it as the current GPU evidence; see [GPU proof](#gpu-proof) | `ok`, `busy` (one is running, or an abandoned one may still hold dstack's lock), `refused` (bad nonce), `timeout` (over 120 s), `gpu_attest_failed` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
 `manifest_sig` is the control key's signature over the [manifest](#manifest) (else `refused`);

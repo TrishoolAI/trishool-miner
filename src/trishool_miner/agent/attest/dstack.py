@@ -9,9 +9,13 @@ DEFAULT_SOCKET = "/var/run/dstack.sock"
 BASE_URL = "http://dstack"
 ATTEST_PATH = "/v1/Attest"
 ATTEST_FALLBACK_PATH = "/GetQuote"
+ATTEST_GPU_PATH = "/v1/AttestGpu"
 INFO_PATH = "/Info"
 EMIT_EVENT_PATH = "/EmitEvent"
 ATTEST_TIMEOUT_S = 30.0
+# dstack keeps an AttestGpu going for up to 300 s and serialises every caller behind it; only
+# the background GPU refresh (gpu_cache.py) calls it, never a proof.
+ATTEST_GPU_TIMEOUT_S = 120.0
 INFO_TIMEOUT_S = 15.0
 
 
@@ -88,6 +92,16 @@ class DstackClient:
 
     async def attest(self, report_data64: bytes) -> dict[str, Any]:
         return self._object(await self.attest_body(report_data64))
+
+    async def gpu_body(self, nonce32: bytes) -> str:
+        """Exact UTF-8 body of AttestGpu for the hub's 32-byte nonce."""
+        if len(nonce32) != 32:
+            raise ValueError("nonce must be 32 bytes")
+        body = {"nonce": nonce32.hex()}
+        resp = await self._request("POST", ATTEST_GPU_PATH, body, ATTEST_GPU_TIMEOUT_S)
+        if resp.status_code == 501:
+            raise AttestError("gpu_attestation_unavailable")
+        return self._text(resp)
 
     async def info_body(self) -> str:
         """Exact UTF-8 body of Info."""

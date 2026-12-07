@@ -40,6 +40,8 @@ MESSAGES: dict[str, MessageSpec] = {
         {"miner_key": "str", "release": "str", "session_key": "str", "declared": "object"},
     ),
     "evidence": MessageSpec("box", {"nonce": "str", "evidence": "object"}),
+    # The answer to order gpu_refresh: AttestGpu's exact body for the hub's nonce.
+    "gpu_evidence": MessageSpec("box", {"nonce": "str", "evidence": "str"}),
     "heartbeat": MessageSpec(
         "box",
         {
@@ -129,13 +131,30 @@ MESSAGES: dict[str, MessageSpec] = {
             "keyset_digest": "str",
             "card": "str",
             "error": "str",
+            "gpu_attestation": "str",
+            "gpu_evidence_sha256": "str",
+            "gpu_refresh_nonce": "str",
         },
-        optional=frozenset({"attestation", "info", "gpu", "keyset_digest", "card", "error"}),
+        optional=frozenset(
+            {
+                "attestation",
+                "info",
+                "gpu",
+                "keyset_digest",
+                "card",
+                "error",
+                "gpu_attestation",
+                "gpu_evidence_sha256",
+                "gpu_refresh_nonce",
+            }
+        ),
     ),
 }
 
 _KEYSET_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
+# The second quote that binds the current GPU evidence; all three or none.
+_ATTEST_GPU_BOUND = frozenset({"gpu_attestation", "gpu_evidence_sha256", "gpu_refresh_nonce"})
 
 # Platform messages signed by the control key; every other platform message by the line key.
 CONTROL_SIGNED = frozenset({"challenge", "admitted", "refused", "order", "weights_key"})
@@ -290,7 +309,11 @@ def _check_attest_result(body: dict[str, Any]) -> None:
             raise ProtocolError("bad_field", "error")
         return
     # `card` is optional so boxes from before it still parse; a box built now always sends it.
-    if keys - {"card"} == _ATTEST_OK and _KEYSET_DIGEST.fullmatch(body["keyset_digest"]):
+    bound = keys & _ATTEST_GPU_BOUND
+    if bound and bound != _ATTEST_GPU_BOUND:
+        raise ProtocolError("bad_field", "gpu_attestation")
+    plain = keys - {"card"} - _ATTEST_GPU_BOUND
+    if plain == _ATTEST_OK and _KEYSET_DIGEST.fullmatch(body["keyset_digest"]):
         return
     raise ProtocolError("bad_field", "body keys")
 

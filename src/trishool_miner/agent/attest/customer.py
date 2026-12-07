@@ -15,6 +15,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from trishool_miner.agent.attest.dstack import AttestError
+from trishool_miner.agent.attest.gpu_cache import CurrentGpu
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
 from trishool_miner.protocol import keyset
@@ -44,8 +45,10 @@ class CustomerAttestor:
         budget_s: float = PROOF_BUDGET_S,
         stall_s: float = STALL_S,
         monotonic: Callable[[], float] = time.monotonic,
+        gpu_evidence: Callable[[], CurrentGpu | None] | None = None,
     ) -> None:
         self._dstack = dstack
+        self._gpu_evidence = gpu_evidence or (lambda: None)
         self._budget_s = budget_s
         self._stall_s = stall_s
         self._monotonic = monotonic
@@ -112,11 +115,20 @@ class CustomerAttestor:
         attestation = await self._dstack.attest_body(report)
         info = await self._dstack.info_body()
         # No AttestGpu: the GPUs are proven by the boot record inside `attestation` (dstack's
-        # boottime_gpu_evidence, its sha256 in the RTMR3 `gpu-attestation` event).
-        return {
+        # boottime_gpu_evidence, its sha256 in the RTMR3 `gpu-attestation` event), and by the
+        # current hub-asked evidence, bound by a second quote. The first quote stays exactly
+        # Phala's (upper report_data zero), so Phala's SDK still checks it.
+        answer = {
             "attestation": attestation,
             "info": info,
             "gpu": "",
             "keyset_digest": digest,
             "card": raw.decode(),
         }
+        gpu_now = self._gpu_evidence()
+        if gpu_now is not None:
+            bound = report[:32] + gpu_now.binding
+            answer["gpu_attestation"] = await self._dstack.attest_body(bound)
+            answer["gpu_evidence_sha256"] = gpu_now.sha256.hex()
+            answer["gpu_refresh_nonce"] = gpu_now.nonce
+        return answer

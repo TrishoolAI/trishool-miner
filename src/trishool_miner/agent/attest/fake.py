@@ -19,6 +19,7 @@ class FakeDstack:
     def __init__(self, n_gpus: int = 2) -> None:
         self.n_gpus = n_gpus
         self.attest_calls: list[bytes] = []
+        self.gpu_calls: list[bytes] = []
         self.events: list[tuple[str, bytes]] = []
         self.app_compose = '{"fake":true}'
 
@@ -46,6 +47,17 @@ class FakeDstack:
     async def attest_body(self, report_data64: bytes) -> str:
         """Raw body for the customer proof. Join code that overrides `attest` still runs."""
         return _compact(await self.attest(report_data64))
+
+    async def gpu_body(self, nonce32: bytes) -> str:
+        """AttestGpu's body: one bundle whose evidence names the nonce (hex, as dstack writes)."""
+        self.gpu_calls.append(nonce32)
+        evidence = json.dumps([{"nonce": nonce32.hex(), "gpu": i} for i in range(self.n_gpus)])
+        bundle = {
+            "vendor": "nvidia",
+            "format": "nvidia-nvattest-collect-evidence-json-v1",
+            "evidence": evidence.encode().hex(),
+        }
+        return _compact({"bundles": [bundle]})
 
     async def info(self) -> dict[str, Any]:
         return {"fake": True, "tcb_info": _compact({"app_compose": self.app_compose})}
