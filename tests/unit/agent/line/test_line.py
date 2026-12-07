@@ -207,7 +207,19 @@ async def test_close_4401_4403_stands_down(
     assert len(plat.conns) == 1
 
 
-@pytest.mark.parametrize("reason", ["report_data_mismatch", "gpu_proof_invalid", "bad_evidence"])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "report_data_mismatch",
+        "gpu_proof_invalid",  # seen on dev: the platform's GPU keys were stale, not the box
+        "bad_evidence",
+        "nras_unavailable",
+        "dstack_verifier_unavailable",
+        "not_registered",
+        "server_failed",
+        "a_code_this_box_has_never_heard_of",
+    ],
+)
 async def test_a_refusal_that_may_clear_is_redialled_with_the_same_keys(
     plat: FakePlatform, make_box: MakeBox, reason: str
 ) -> None:
@@ -235,6 +247,44 @@ async def test_a_box_comes_back_once_the_refusal_clears(
 
     await plat.wait_for(lambda: box.runtime.client.connected)
     assert box.runtime.client.backoff.refusals == 0
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "wrong_compose",
+        "wrong_app_id",
+        "wrong_os_image",
+        "wrong_tee",
+        "server_deleted",
+        "server_revoked",
+        "unknown_miner",
+    ],
+)
+async def test_a_permanent_refusal_stands_down(
+    plat: FakePlatform, make_box: MakeBox, reason: str
+) -> None:
+    plat.refuse_with = reason
+    box = make_box(plat)
+
+    await plat.wait_for(lambda: box.runtime.client.stood_down == reason)
+    await asyncio.sleep(0.3)  # refusal waits are 0.02 to 0.1 s here: a redial would show
+
+    assert len(plat.conns) == 1
+    assert box.runtime.watchdog.is_down  # the down clock runs, so the watchdog restart comes
+
+
+async def test_a_refusal_that_may_clear_is_not_redialled_in_a_tight_loop(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    plat.refuse_with = "gpu_proof_invalid"
+    box = make_box(plat, refusal_backoff_s=5.0, refusal_backoff_cap_s=900.0)
+    await plat.wait_for(lambda: len(plat.refusals) >= 1)
+
+    await asyncio.sleep(1.0)  # the normal redial wait here is 0.02 s
+
+    assert len(plat.conns) == 1
+    assert box.runtime.client.stood_down is None
 
 
 async def test_other_close_codes_redial(plat: FakePlatform, make_box: MakeBox) -> None:

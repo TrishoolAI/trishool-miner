@@ -2,7 +2,9 @@
 
 The wait before try n is a random time from `base` up to min(base * 2^(n-1), cap): 1, 2, 4, 8,
 then at most 10 s by default, so many boxes never redial in step. After a refusal that isn't
-final, the waits are 1, 2, 5, 10, then 30 s (times `base`), each from half to all of that.
+final, the waits double from 30 s to at most 15 minutes, each from half to all of that: every
+try is a full proof the platform checks again, so a box whose proof keeps failing must not
+redial in a tight loop, and it still comes back on its own once the cause clears.
 """
 
 from __future__ import annotations
@@ -10,7 +12,8 @@ from __future__ import annotations
 import random
 from collections.abc import Callable
 
-REFUSED_STEPS = (1.0, 2.0, 5.0, 10.0, 30.0)
+REFUSED_FIRST_S = 30.0
+REFUSED_CAP_S = 900.0
 
 
 class Backoff:
@@ -22,6 +25,8 @@ class Backoff:
         main_url: str = "",
         backup_url: str | None = None,
         rng: Callable[[], float] = random.random,
+        refused_first: float = REFUSED_FIRST_S,
+        refused_cap: float = REFUSED_CAP_S,
     ) -> None:
         self.base = base
         self.cap = cap
@@ -29,6 +34,8 @@ class Backoff:
         self.main_url = main_url
         self.backup_url = backup_url
         self._rng = rng
+        self.refused_first = refused_first
+        self.refused_cap = max(refused_cap, refused_first)
         self.failures = 0  # consecutive, across URLs (drives the delay)
         self.refusals = 0  # consecutive refusals that were not final
         self._url_failures = 0  # consecutive on the current URL
@@ -55,9 +62,9 @@ class Backoff:
         return max(self._delay(ceiling), retry_after_s)
 
     def refused(self) -> float:
-        """A refusal that may clear (the platform lost its state, a check it can redo): wait
-        1, 2, 5, 10, then 30 s, scaled by `base`, with jitter; never a long silence."""
-        step = REFUSED_STEPS[min(self.refusals, len(REFUSED_STEPS) - 1)] * self.base
+        """A refusal that may clear (a check the platform can redo, a verifier that was down):
+        wait `refused_first` doubling to `refused_cap`, each from half to all of that."""
+        step = min(self.refused_first * 2 ** min(self.refusals, 32), self.refused_cap)
         self.refusals += 1
         return step * (0.5 + 0.5 * self._rng())
 

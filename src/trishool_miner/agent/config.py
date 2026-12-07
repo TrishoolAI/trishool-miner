@@ -75,6 +75,8 @@ class AgentConfig:
     gpu_every: int = 4
     backoff_base_s: float = 1.0
     backoff_cap_s: float = 10.0
+    refusal_backoff_s: float = 30.0  # first wait after a refusal that may clear; doubles
+    refusal_backoff_cap_s: float = 900.0
     backup_after: int = 3
     restart_after_s: float = 300.0
     reboot_after_s: float = 900.0
@@ -169,6 +171,8 @@ class AgentConfig:
             gpu_every=int(num("TRISHOOL_GPU_EVERY", 4)),
             backoff_base_s=num("TRISHOOL_BACKOFF_BASE_S", 1.0),
             backoff_cap_s=num("TRISHOOL_BACKOFF_CAP_S", 10.0),
+            refusal_backoff_s=num("TRISHOOL_REFUSAL_BACKOFF_S", 30.0),
+            refusal_backoff_cap_s=num("TRISHOOL_REFUSAL_BACKOFF_CAP_S", 900.0),
             max_in_flight=int(num("TRISHOOL_MAX_IN_FLIGHT", 64)),
             backup_after=int(num("TRISHOOL_BACKUP_AFTER", 3)),
             restart_after_s=num("TRISHOOL_RESTART_AFTER_S", 300.0),

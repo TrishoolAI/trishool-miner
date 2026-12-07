@@ -70,16 +70,22 @@ def test_dropped_resets_and_returns_base() -> None:
     assert b.failures == 0
 
 
-def test_after_a_refusal_the_longest_waits_are_1_2_5_10_then_30_seconds() -> None:
+def test_after_a_refusal_the_longest_waits_double_from_30_s_to_a_15_minute_cap() -> None:
     b = Backoff(rng=lambda: 1.0)
 
-    assert [b.refused() for _ in range(7)] == [1.0, 2.0, 5.0, 10.0, 30.0, 30.0, 30.0]
+    assert [b.refused() for _ in range(8)] == [30, 60, 120, 240, 480, 900, 900, 900]
 
 
-def test_a_refusal_wait_is_jittered_down_to_half() -> None:
+def test_a_refusal_wait_is_jittered_down_to_half_and_never_a_tight_loop() -> None:
     b = Backoff(rng=lambda: 0.0)
 
-    assert [b.refused() for _ in range(3)] == [0.5, 1.0, 2.5]
+    assert [b.refused() for _ in range(3)] == [15, 30, 60]
+
+
+def test_refusal_waits_follow_their_own_first_wait_and_cap() -> None:
+    b = Backoff(refused_first=2.0, refused_cap=5.0, rng=lambda: 1.0)
+
+    assert [b.refused() for _ in range(4)] == [2.0, 4.0, 5.0, 5.0]
 
 
 def test_admission_resets_the_refusal_waits() -> None:
@@ -89,4 +95,4 @@ def test_admission_resets_the_refusal_waits() -> None:
 
     b.reset()
 
-    assert b.refused() == 1.0
+    assert b.refused() == 30
