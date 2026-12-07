@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 import logging
 from collections.abc import Callable
@@ -13,7 +14,7 @@ import pytest
 from trishool_miner.agent.interfaces import PrefixCut
 from trishool_miner.protocol.receipt import verify_receipt
 
-from .conftest import ROLE, Engine, Rig, Sink, delta, finish, make_req, sse, usage
+from .conftest import CTX, ROLE, Engine, Rig, Sink, delta, finish, make_req, sse, usage
 
 RigFactory = Callable[..., Rig]
 
@@ -464,3 +465,50 @@ async def test_a_request_without_a_receipt_context_still_gets_v1(rig: RigFactory
     await r.server.handle(make_req(), sink)
 
     assert sink.of("done")[0]["receipt"]["v"] == "trishool-receipt-v1"
+
+
+async def test_an_aci_receipt_rides_with_v2_when_the_platform_asks(rig: RigFactory) -> None:
+    from trishool_miner.protocol.aci_receipt import receipt_sha256, signature_ok
+
+    ctx = dataclasses.replace(CTX, keyset_digest="sha256:" + "11" * 32)
+    r = rig(Engine(parts=GOOD), ctx=ctx)
+    sink = Sink()
+    req = make_req()
+    req.receipt_context = {
+        "receipt_id": "rcpt-06H4RJS6RT593FK4QV8XV6TBB4",
+        "request_id": "chatcmpl-" + "0" * 32,
+        "endpoint": "/v1/chat/completions",
+        "req_sha256": "ab" * 32,
+        "aci": True,
+    }
+
+    await r.server.handle(req, sink)
+
+    done = sink.of("done")[0]
+    aci = done["aci_receipt"]
+    assert signature_ok(aci, r.keys.session_pubkey)
+    assert (aci["api_version"], aci["receipt_id"], aci["chat_id"]) == (
+        "aci/1",
+        "rcpt-06H4RJS6RT593FK4QV8XV6TBB4",
+        "chatcmpl-" + "0" * 32,
+    )
+    assert aci["workload_keyset_digest"] == "sha256:" + "11" * 32
+    assert aci["event_log"][0] == {
+        "type": "request.received",
+        "body_hash": "sha256:" + req.received_sha256,
+    }
+    assert aci["event_log"][-1]["receipt_sha256"] == receipt_sha256(done["receipt"])
+
+
+@pytest.mark.parametrize(("asks", "digest"), [(False, "sha256:" + "11" * 32), (True, None)])
+async def test_no_aci_receipt_unless_asked_and_a_card_exists(
+    rig: RigFactory, asks: bool, digest: str | None
+) -> None:
+    r = rig(Engine(parts=GOOD), ctx=dataclasses.replace(CTX, keyset_digest=digest))
+    sink = Sink()
+    req = make_req()
+    req.receipt_context = {"receipt_id": "rcpt-06H4RJS6RT593FK4QV8XV6TBB4", "aci": asks}
+
+    await r.server.handle(req, sink)
+
+    assert "aci_receipt" not in sink.of("done")[0]
