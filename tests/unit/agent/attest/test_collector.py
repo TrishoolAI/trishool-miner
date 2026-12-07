@@ -10,7 +10,6 @@ import httpx
 import pytest
 
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
-from trishool_miner.agent.attest.collector import _bundle_evidence
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack, fake_quote_report_data
 from trishool_miner.agent.keys import BoxKeys
@@ -18,7 +17,6 @@ from trishool_miner.protocol import binding, messages, signing
 from trishool_miner.protocol.objects import (
     CpuEvidence,
     EvidenceObject,
-    GpuEvidence,
     Hardware,
     WeightHashes,
 )
@@ -60,10 +58,9 @@ async def test_binding_and_gpus() -> None:
     assert ev["report_data"] == rd.hex() and ev["model_release_id"] == "mr-1"
     obj = EvidenceObject.model_validate(ev)
     assert fake_quote_report_data(obj.cpu.quote) == binding.tdx_report_data(rd)
-    assert [g.index for g in obj.gpus] == [0, 1, 2]
-    assert all(g.evidence["nonce"] == binding.gpu_nonce(rd).hex() for g in obj.gpus)
+    assert obj.gpus == []  # no AttestGpu: the boot record proves the GPUs
+    assert json.loads(obj.boot_gpu_evidence or "") == [FakeDstack(n_gpus=3).boot_gpu_bundle()]
     assert "gpu_raw" not in ev and obj.cpu.raw is not None
-    assert all("evidence_hex" not in g.evidence for g in obj.gpus)
     assert obj.gpu_inventory[0].cc_mode == "on"
     assert not has_float(ev)
 
@@ -111,8 +108,8 @@ async def test_reuse_refused() -> None:
 
 async def test_join_attest_asks_for_boot_gpu_and_copies_the_raw_field() -> None:
     raw = (
-        '{"event_log":"[]","quote":"aa","boot_gpu_evidence":'
-        '{"note":"boot_gpu_evidence","z":1, "a":[true]}}'
+        '{"event_log":"[]","quote":"aa","boottime_gpu_evidence":'
+        '[{"vendor":"nvidia", "z":1, "a":[true]}]}'
     )
     seen: list[dict[str, Any]] = []
 
@@ -128,7 +125,24 @@ async def test_join_attest_asks_for_boot_gpu_and_copies_the_raw_field() -> None:
 
     assert seen[0]["include_boottime_gpu_evidence"] is True
     assert "report_data" in seen[0]
-    assert ev["boot_gpu_evidence"] == '{"note":"boot_gpu_evidence","z":1, "a":[true]}'
+    assert ev["boot_gpu_evidence"] == '[{"vendor":"nvidia", "z":1, "a":[true]}]'
+
+
+@pytest.mark.parametrize("answer", [{}, {"boottime_gpu_evidence": []}])
+async def test_a_box_with_gpus_and_no_boot_record_refuses_to_prove(answer: dict[str, Any]) -> None:
+    class NoBootRecord(FakeDstack):
+        async def attest(self, report_data64: bytes) -> dict[str, Any]:
+            base = await super().attest(report_data64)
+            base.pop("boottime_gpu_evidence")
+            return base | answer
+
+    col, _, _ = setup()
+    col._dstack = NoBootRecord()
+
+    with pytest.raises(AttestError) as refused:
+        await col.collect(nonce(), expires(), None)
+
+    assert refused.value.code == "no_boot_gpu_evidence"
 
 
 async def test_no_gpus_and_optionals() -> None:
@@ -138,35 +152,29 @@ async def test_no_gpus_and_optionals() -> None:
     async def sm() -> str | None:
         return "model-x"
 
-    col, _, fake = setup(expect_gpus=False, weight_report=wr, served_model=sm)
+    col, _, _ = setup(expect_gpus=False, weight_report=wr, served_model=sm)
     ev = EvidenceObject.model_validate(await col.collect(nonce(), expires(), None))
-    assert ev.gpus == [] and fake.gpu_calls == []
+    assert ev.gpus == []
     assert ev.weight_hashes.manifest_hash == "h" and ev.served_model == "model-x"
 
 
-# No captured NVIDIA nvattest bundle is in this repository. This is the parsed object
-# `_bundle_evidence` stores as evidence_json: vendor, format, and this JSON. It is not an
-# 8-GPU field measurement.
-_PARSED_GPU_PROOF = {"nonce": "ab" * 32, "arch": "HOPPER"}
+# One claim in dstack's own H100 boot-record fixture (dstack-util/tests/fixtures) is 2,039
+# bytes of JSON; this stands in for it, padded to that size, one per GPU.
+_CLAIM = {"x-nvidia-device-type": "gpu", "measres": "success", "pad": "x" * 1950}
 
 
-def test_eight_parsed_gpu_proofs_fit_in_one_frame() -> None:
-    proof = _bundle_evidence(
-        {
-            "vendor": "nvidia",
-            "format": "nvidia-nvattest-collect-evidence-json-v1",
-            "evidence": json.dumps(_PARSED_GPU_PROOF).encode().hex(),
-        }
-    )
-    assert proof == {
+def test_an_eight_gpu_boot_record_fits_in_one_frame() -> None:
+    record = {"result_code": 0, "claims": [_CLAIM] * 8, "detached_eat": ["y" * 3400]}
+    bundle = {
         "vendor": "nvidia",
-        "format": "nvidia-nvattest-collect-evidence-json-v1",
-        "evidence_json": _PARSED_GPU_PROOF,
+        "format": "nvidia-nvattest-boottime-json-v1",
+        "evidence": json.dumps(record).encode().hex(),
     }
     evidence = EvidenceObject(
         report_data="cd" * 32,
         cpu=CpuEvidence(quote="00", event_log=[]),
-        gpus=[GpuEvidence(index=i, evidence=dict(proof)) for i in range(8)],
+        boot_gpu_evidence=json.dumps([bundle]),
+        gpus=[],
         gpu_inventory=[
             Hardware(
                 index=i,
@@ -180,8 +188,6 @@ def test_eight_parsed_gpu_proofs_fit_in_one_frame() -> None:
         weight_hashes=WeightHashes(),
     )
     dumped = evidence.model_dump(mode="json")
-    assert "gpu_raw" not in dumped
-    assert all("evidence_hex" not in gpu["evidence"] for gpu in dumped["gpus"])
     message = {
         "v": 1,
         "type": "evidence",

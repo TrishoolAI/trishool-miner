@@ -24,14 +24,11 @@ from trishool_miner.protocol.objects import (
     WeightHashes,
 )
 
-_GPU_LIST_KEYS = ("evidence_list", "evidences", "gpus")
 _TPM_KEYS = ("tpm", "vtpm")
 
 
 class DstackLike(Protocol):
     async def attest(self, report_data64: bytes) -> dict[str, Any]: ...
-
-    async def attest_gpu(self, nonce32: bytes) -> dict[str, Any]: ...
 
 
 def _skip_string(text: str, index: int) -> int:
@@ -144,47 +141,6 @@ def _loads_object(text: str) -> dict[str, Any]:
     return data
 
 
-def _bundle_evidence(bundle: Any) -> dict[str, Any]:
-    """One copy of a GPU proof: vendor, format, and the parsed evidence object.
-
-    The hex form is not sent. A bundle that is not UTF-8 JSON keeps vendor and format only.
-    """
-    if not isinstance(bundle, dict):
-        return {"value": bundle}
-    out: dict[str, Any] = {k: bundle.get(k) for k in ("vendor", "format")}
-    try:
-        data = versioned.to_bytes(bundle.get("evidence"))
-        parsed = json.loads(data.decode("utf-8"))
-    except (AttestError, ValueError):
-        return out
-    out["evidence_json"] = parsed
-    return out
-
-
-def _split_gpus(raw: dict[str, Any]) -> list[GpuEvidence]:
-    bundles = raw.get("bundles")
-    if isinstance(bundles, list):
-        return [GpuEvidence(index=i, evidence=_bundle_evidence(b)) for i, b in enumerate(bundles)]
-    for key in _GPU_LIST_KEYS:
-        entries = raw.get(key)
-        if isinstance(entries, list):
-            out: list[GpuEvidence] = []
-            for pos, entry in enumerate(entries):
-                if not isinstance(entry, dict):
-                    entry = {"value": entry}
-                idx = next(
-                    (
-                        entry[k]
-                        for k in ("index", "gpu")
-                        if isinstance(entry.get(k), int) and not isinstance(entry.get(k), bool)
-                    ),
-                    pos,
-                )
-                out.append(GpuEvidence(index=idx, evidence=entry))
-            return out
-    return [GpuEvidence(index=0, evidence=raw)]
-
-
 def _attestation_bytes(value: Any) -> bytes:
     if not isinstance(value, str) or not value:
         raise AttestError("dstack_bad_response")
@@ -246,6 +202,7 @@ def _cpu_evidence(resp: dict[str, Any], expected_report_data: bytes | None = Non
 
 
 WEIGHTS_EVENT = "trishool.model-weights"
+BOOT_GPU_FIELD = "boottime_gpu_evidence"
 
 
 class EvidenceCollector:
@@ -293,11 +250,13 @@ class EvidenceCollector:
         tdx_digest = binding.tdx_report_data(digest)
         cpu_resp, attest_text = await self._attest(tdx_digest)
         cpu = _cpu_evidence(cpu_resp, tdx_digest)
+        # The GPUs are proven by the record dstack's measured boot wrote (its sha256 is the
+        # RTMR3 `gpu-attestation` event), not by AttestGpu: that stalls under load and its
+        # evidence is not bound to the TD (dstack's own docs). Fail closed without it.
         boot_gpu = self._boot_gpu(attest_text)
-
+        if self._expect_gpus and boot_gpu is None:
+            raise AttestError("no_boot_gpu_evidence")
         gpus: list[GpuEvidence] = []
-        if self._expect_gpus:
-            gpus = _split_gpus(await self._dstack.attest_gpu(binding.gpu_nonce(digest)))
 
         weights = (
             WeightHashes.model_validate(await self._weight_report())
@@ -357,9 +316,14 @@ class EvidenceCollector:
 
     @staticmethod
     def _boot_gpu(attest_text: str | None) -> str | None:
+        """Exact JSON text of Attest's `boottime_gpu_evidence` (dstack's name for it); None when
+        dstack sent none, or the empty list (no GPU, or no record from boot)."""
         if attest_text is None:
             return None
         try:
-            return raw_json_field(attest_text, "boot_gpu_evidence")
+            text = raw_json_field(attest_text, BOOT_GPU_FIELD)
         except ValueError as exc:
             raise AttestError("dstack_bad_response") from exc
+        if text is None or not json.loads(text):
+            return None
+        return text

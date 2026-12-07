@@ -33,12 +33,20 @@ def runtime_event(name: str, payload: bytes, version: int = 1) -> dict[str, Any]
     return ev
 
 
+def gpu_attestation_event() -> dict[str, Any]:
+    """dstack's boot-time event: sha256 of the record FakeDstack returns as boot evidence."""
+    record = bytes.fromhex(FakeDstack().boot_gpu_bundle()["evidence"])
+    payload = {"version": 3, "devices": 2, "evidence_sha256": hashlib.sha256(record).hexdigest()}
+    return runtime_event("gpu-attestation", json.dumps(payload).encode())
+
+
 def events() -> list[dict[str, Any]]:
     return [
         runtime_event("app-id", b"\x11" * 20),
         runtime_event("compose-hash", COMPOSE, version=2),
         runtime_event("instance-id", b"\x22" * 20),
         runtime_event("os-image-hash", b"\x33" * 32),
+        gpu_attestation_event(),
         runtime_event("key-provider", json.dumps({"name": "none"}).encode()),
         runtime_event("system-ready", b""),
     ]
@@ -61,7 +69,11 @@ class MeasuredDstack(FakeDstack):
         body = 48 + (6 if self.version == 5 else 0)
         quote[body + 136 : body + 184] = b"\xaa" * 48
         quote[body + 472 : body + 520] = replay(self.evs)
-        return {"quote": bytes(quote).hex(), "event_log": self.evs}
+        return {
+            "quote": bytes(quote).hex(),
+            "event_log": self.evs,
+            "boottime_gpu_evidence": [self.boot_gpu_bundle()],
+        }
 
 
 @pytest.mark.parametrize("version", [4, 5])
@@ -140,3 +152,13 @@ async def test_fake_quote_skips_measurement_checks() -> None:
     ev, ch, keys, _ = await _evidence(FakeDstack())
     v = _verify(ev, ch, keys, expected_compose_hashes=["00" * 32])
     assert v.ok and v.measurements is None
+
+
+async def test_a_boot_gpu_record_that_is_not_the_measured_one_is_refused() -> None:
+    evs = events()
+    evs[4] = runtime_event("gpu-attestation", json.dumps({"evidence_sha256": "00" * 32}).encode())
+    ev, ch, keys, _ = await _evidence(MeasuredDstack(evs))
+
+    v = _verify(ev, ch, keys, allow_fake_quotes=False, expected_compose_hashes=[COMPOSE.hex()])
+
+    assert (v.failed_check, v.reason) == ("gpu_evidence", "not_measured")

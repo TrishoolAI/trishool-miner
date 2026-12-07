@@ -33,10 +33,6 @@ class _Gate(FakeDstack):
     async def info_body(self) -> str:
         return "{}"
 
-    async def gpu_body(self, nonce32: bytes) -> str:
-        self.gpu_calls.append(nonce32)
-        return "{}"
-
 
 def attestor(dstack: FakeDstack, now: int = 1_700_000_000_000, **timing: float) -> CustomerAttestor:
     keys = BoxKeys.generate(now)
@@ -54,7 +50,7 @@ async def test_bad_and_zero_nonces_do_not_call_dstack() -> None:
     box = attestor(dstack)
     for bad in ("", "ab" * 31, "ab" * 33, "AB" * 32, "g" * 64, "0" * 64):
         assert await box.run(bad) == {"error": "bad_nonce"}
-    assert dstack.bodies == 0 and dstack.gpu_calls == []
+    assert dstack.bodies == 0
 
 
 async def test_the_second_attest_waits_for_the_first() -> None:
@@ -69,7 +65,7 @@ async def test_the_second_attest_waits_for_the_first() -> None:
     results = await asyncio.gather(first, second)
     assert dstack.bodies == 2
     assert all("keyset_digest" in item for item in results)
-    assert [len(call) for call in dstack.gpu_calls] == [32, 32]
+    assert all(item["gpu"] == "" for item in results)  # no AttestGpu: boot record instead
 
 
 async def test_a_fifth_while_four_are_waiting_is_busy() -> None:
