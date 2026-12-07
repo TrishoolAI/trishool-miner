@@ -589,6 +589,18 @@ class AgentRuntime:
 
             return await self._load_weights_and_start(args, manifest, wk)
 
+    async def _adopt_engine(self, model_dir: Any, release: str, settings: dict[str, Any]) -> bool:
+        """Model resume (D62): this agent restarted, but the engine container still serves this
+        release from these weights (just checked against the manifest), so it is taken over
+        rather than restarted. Only when nothing is loaded in this process yet."""
+        adopt = getattr(self.engine, "adopt", None)
+        if adopt is None or self.loaded_release is not None:
+            return False
+        try:
+            return bool(await adopt(model_dir, release, settings))
+        except Exception:
+            return False
+
     async def _engine_ready(self) -> bool:
         try:
             return await self.engine.is_ready()
@@ -627,9 +639,12 @@ class AgentRuntime:
         reset = getattr(self.server, "cache_reset", None)
         if reset is not None:
             reset()
-        await self._status(STARTING, step="engine_starting")
+        model_dir = self.loader.model_dir(release)
+        adopted = await self._adopt_engine(model_dir, release, settings)
+        await self._status(STARTING, step="engine_adopted" if adopted else "engine_starting")
         try:
-            await self.engine.start(self.loader.model_dir(release), release, settings)
+            if not adopted:
+                await self.engine.start(model_dir, release, settings)
             await self.engine.wait_ready(timeout)
         except asyncio.CancelledError:
             raise

@@ -138,6 +138,35 @@ async def test_load_model_flow(
     assert last["evidence"]["app_compose"] == box.runtime.dstack.app_compose
 
 
+async def test_a_restarted_agent_takes_over_the_engine_still_serving_its_release(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Model resume (D62): the agent restarted but the engine container kept serving this
+    release. The load checks the weights on disk and takes the engine over, no restart."""
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.running = RID
+
+    result = await do_load(plat, conn, release)
+
+    assert result["code"] == "ok"
+    assert box.engine.adopted == [RID] and box.engine.started == []
+    steps = [s["step"] for s in statuses(conn)[1:]]
+    assert "engine_adopted" in steps and "engine_starting" not in steps
+    assert box.runtime.state == ACTIVE and box.runtime.loaded_release == RID
+
+
+async def test_an_engine_serving_another_release_is_started_as_usual(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.running = "another-release"
+
+    result = await do_load(plat, conn, release)
+
+    assert result["code"] == "ok"
+    assert box.engine.adopted == [] and [rid for _, rid, _ in box.engine.started] == [RID]
+
+
 async def test_a_load_still_serves_when_dstack_refuses_the_weights_event(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

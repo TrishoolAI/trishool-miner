@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from pathlib import Path
@@ -78,6 +79,42 @@ class EngineController:
         self.engine_settings = dict(engine_settings)
         self.model_release_id = model_release_id
         log_event(log, "engine_start_requested", count=gen)
+
+    async def adopt(
+        self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
+    ) -> bool:
+        """Take over an engine already serving exactly this load: the agent restarted (it
+        restarts itself after a long time offline) while the engine container kept running.
+        True only when the last start request names this model dir, release and checked
+        settings, the supervisor reports that generation ready, and the engine answers with
+        the served model. After a reboot the supervisor reports idle, so nothing is adopted."""
+        model_dir = Path(model_dir)
+        try:
+            parsed = parse_settings(engine_settings, model_dir, model_release_id)
+        except EngineError:
+            return False
+        start = cf.read_start(self.control_dir)
+        state = cf.read_state(self.control_dir)
+        if (
+            start is None
+            or state is None
+            or not _same_start(start, model_dir, model_release_id, parsed)
+        ):
+            return False
+        generation = start.get("generation")
+        if not isinstance(generation, int) or state.get("generation") != generation:
+            return False
+        if state.get("state") != cf.READY:
+            return False
+        before = (self._generation, self.parsed)
+        self._generation, self.parsed = generation, parsed
+        if not await self._probe():
+            self._generation, self.parsed = before
+            return False
+        self.engine_settings = dict(engine_settings)
+        self.model_release_id = model_release_id
+        log_event(log, "engine_adopted", count=generation)
+        return True
 
     async def restart(self, reason: str) -> None:
         try:
@@ -199,3 +236,16 @@ class EngineController:
         except httpx.HTTPError:
             return False
         return await self.served_model() is not None
+
+
+def _same_start(
+    start: dict[str, Any], model_dir: Path, model_release_id: str, parsed: EngineSettings
+) -> bool:
+    """The start request is for this load: same dir, release and checked settings."""
+    wanted = json.loads(json.dumps(parsed.engine_settings))
+    return (
+        start.get("model_dir") == str(model_dir)
+        and start.get("model_release_id") == model_release_id
+        and start.get("settings") == wanted
+        and bool(start.get("cache_events")) == parsed.cache_events
+    )

@@ -138,3 +138,65 @@ async def test_models_id_mismatch_is_not_ready(tmp_path: Path) -> None:
     with pytest.raises(EngineError) as ei:
         await c.wait_ready(0.1)
     assert ei.value.code == "engine_start_timeout"
+
+
+# Model resume (D62): an engine an earlier agent process started.
+
+
+async def started_and_ready(tmp_path: Path) -> Path:
+    """What an earlier agent left: generation 3 of this load, ready."""
+    earlier = make(tmp_path)
+    md = tmp_path / "data" / "models" / "rel"
+    await earlier.start(md, "rel", SETTINGS)
+    for _ in range(2):
+        await earlier.restart("test")
+    cf.write_state(earlier.control_dir, 3, cf.READY, pid=5)
+    return md
+
+
+async def test_a_new_agent_adopts_the_engine_serving_the_same_load(tmp_path: Path) -> None:
+    md = await started_and_ready(tmp_path)
+    c = make(tmp_path)
+
+    assert await c.adopt(md, "rel", SETTINGS) is True
+
+    assert await c.is_ready() and c.model_release_id == "rel" and c.engine_settings == SETTINGS
+    assert cf.read_start(c.control_dir)["generation"] == 3  # nothing restarted
+    assert c.exit_error() is None
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        ("rel", {"served_model_name": "m", "max_model_len": 8192}),  # other settings
+        ("other", SETTINGS),  # another release
+    ],
+)
+async def test_another_load_is_not_adopted(tmp_path: Path, load: tuple) -> None:
+    md = await started_and_ready(tmp_path)
+    c = make(tmp_path)
+
+    assert await c.adopt(md, *load) is False
+    assert not await c.is_ready()
+
+
+async def test_after_a_reboot_nothing_is_adopted(tmp_path: Path) -> None:
+    """The supervisor reports a stale start.json as idle at boot."""
+    md = await started_and_ready(tmp_path)
+    cf.write_state(tmp_path / "data" / "engine" / "control", 3, cf.IDLE)
+
+    assert await make(tmp_path).adopt(md, "rel", SETTINGS) is False
+
+
+async def test_an_engine_that_does_not_answer_is_not_adopted(tmp_path: Path) -> None:
+    md = await started_and_ready(tmp_path)
+    c = make(tmp_path, healthy=False)
+
+    assert await c.adopt(md, "rel", SETTINGS) is False
+    assert c.exit_error() is None and c.model_release_id is None
+
+
+async def test_nothing_to_adopt_before_any_start(tmp_path: Path) -> None:
+    c = make(tmp_path)
+
+    assert await c.adopt(tmp_path / "data" / "models" / "rel", "rel", SETTINGS) is False
