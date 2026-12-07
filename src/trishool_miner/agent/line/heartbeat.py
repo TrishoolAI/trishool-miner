@@ -7,6 +7,7 @@ metrics cannot be read. The other fields are sent only when a reading exists.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -17,6 +18,7 @@ import httpx
 
 from trishool_miner.agent.attest.gpu import gpu_health
 from trishool_miner.agent.engine.metrics import parse_metrics
+from trishool_miner.agent.health import MachineReader, NvmlReader
 from trishool_miner.agent.interfaces import LineDownError, SendFn
 from trishool_miner.agent.logs import log_event
 
@@ -58,6 +60,8 @@ class HeartbeatSender:
         *,
         clock: Callable[[], float] | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None,
+        nvml: NvmlReader | None = None,
+        machine: MachineReader | None = None,
     ) -> None:
         self._send = send
         self._in_flight = in_flight
@@ -74,6 +78,12 @@ class HeartbeatSender:
         self._pending_errors = 0
         self._pending_slowdown: dict[int, int] = {}
         self._saw_gpu = False
+        # Whole-box health (night7): NVML for the GPU, /proc for the machine; the engine's
+        # generated-token counter becomes tokens/s between two heartbeats.
+        # None (tests, tools): no health fields. The agent passes real readers (line client).
+        self._nvml = nvml
+        self._machine = machine
+        self._last_gen: tuple[float, int] | None = None
 
     async def run(self) -> None:
         last_sent: float | None = None
@@ -117,7 +127,36 @@ class HeartbeatSender:
         if parsed is not None and parsed.queued is not None:
             fields["queued"] = parsed.queued
         await self._note_gpu()
+        fields.update(await self._health(parsed))
         return fields
+
+    async def _health(self, parsed: Any) -> dict[str, int]:
+        """Whole-box health fields; each one only when it was read (never blocks the beat)."""
+        out: dict[str, int] = {}
+        if self._nvml is not None:
+            with contextlib.suppress(Exception):
+                out.update(await self._nvml.read())
+        if self._machine is not None:
+            with contextlib.suppress(Exception):
+                out.update(self._machine.read())
+        if parsed is not None:
+            if getattr(parsed, "running", None) is not None:
+                out["engine_running"] = parsed.running
+            if getattr(parsed, "preemptions_total", None) is not None:
+                out["engine_preemptions"] = parsed.preemptions_total
+            tokens = getattr(parsed, "generation_tokens_total", None)
+            if tokens is not None:
+                now = self._clock()
+                if (
+                    self._last_gen is not None
+                    and now > self._last_gen[0]
+                    and tokens >= self._last_gen[1]
+                ):
+                    out["engine_gen_tps"] = round(
+                        (tokens - self._last_gen[1]) / (now - self._last_gen[0])
+                    )
+                self._last_gen = (now, tokens)
+        return {k: v for k, v in out.items() if isinstance(v, int) and v >= 0}
 
     async def _note_gpu(self) -> None:
         try:

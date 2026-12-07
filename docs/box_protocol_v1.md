@@ -62,7 +62,7 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int` |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int` |
 | `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
@@ -165,6 +165,7 @@ box                                   platform
   serving that release (only the agent restarted) is taken over rather than restarted
   (`status.step` `engine_adopted`). Keys stay in memory only; nothing is kept across restarts.
 - Then the box sends a `heartbeat` every `heartbeat_s` seconds (15), the first one at once.
+  A heartbeat may also carry whole-box health (from 7 Dec; the hub accepts it before boxes send it): GPU read through NVML (`gpu_*`: use and memory, temperature, power, throttle flags 0/1, uncorrected ECC and XID counts; use is the mean, memory and power sums, temperature the max over the box's GPUs), engine (`engine_running`, `engine_preemptions` as a counter, `engine_gen_tps`) and machine (`box_cpu_pct`, `box_ram_used_mib`, `box_disk_free_gib`). All optional ints ≥ 0, never request or customer data; a box sends only what it could read.
   A `heartbeat_s` below 1 counts as 1.
 - On a same-session reconnect the box still refuses a `challenge` that is expired, malformed
   or whose nonce it already answered.

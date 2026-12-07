@@ -18,6 +18,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from trishool_miner import __version__
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
 from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.health import MachineReader, NvmlReader
 from trishool_miner.agent.interfaces import LineDownError
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.backoff import Backoff
@@ -314,6 +315,9 @@ class LineClient:
         self.backoff.reset()
         self._watchdog.mark_up()
         log_event(log, "admitted", server_id=self.server_id)
+        if getattr(self, "_health_readers", None) is None:
+            # Once per agent: NVML handles and the CPU baseline survive reconnects.
+            self._health_readers = (NvmlReader(), MachineReader(str(self.config.data_dir)))
         hb = HeartbeatSender(
             self.send,
             self._handler.in_flight,
@@ -322,6 +326,8 @@ class LineClient:
             self._gpu_health_fn,
             self._handler.report_status,
             MetricReader(self.config.engine_url),
+            nvml=self._health_readers[0],
+            machine=self._health_readers[1],
         )
         hb_task = asyncio.create_task(hb.run())
         try:

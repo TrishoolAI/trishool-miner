@@ -366,6 +366,13 @@
       "canonical": "{\"body\":{\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0},\"seq\":134,\"type\":\"heartbeat\",\"v\":1}"
     },
     {
+      "name": "contract_heartbeat_health",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":135,\"body\":{\"in_flight\":12,\"kv_cache_pct\":73,\"queued\":2,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_util_pct\":87,\"gpu_mem_used_mib\":61440,\"gpu_mem_total_mib\":81559,\"gpu_temp_c\":64,\"gpu_power_w\":512,\"gpu_throttle_thermal\":0,\"gpu_throttle_power\":1,\"gpu_ecc_errors\":0,\"gpu_xid_errors\":0,\"engine_running\":12,\"engine_preemptions\":3,\"engine_gen_tps\":1450,\"box_cpu_pct\":35,\"box_ram_used_mib\":24576,\"box_disk_free_gib\":120},\"sig\":\"a-wLguRE_G5UnC92Lga2eDvwi7vAi3wPD0_wuQKhO-4WtjWpmP5uAcjC_JpZ7JAPBlNqXCw3GiZVJ2zBjm4CBA\"}",
+      "canonical": "{\"body\":{\"box_cpu_pct\":35,\"box_disk_free_gib\":120,\"box_ram_used_mib\":24576,\"engine_gen_tps\":1450,\"engine_preemptions\":3,\"engine_running\":12,\"gpu_ecc_errors\":0,\"gpu_errors\":0,\"gpu_mem_total_mib\":81559,\"gpu_mem_used_mib\":61440,\"gpu_power_w\":512,\"gpu_slowdown_ms\":0,\"gpu_temp_c\":64,\"gpu_throttle_power\":1,\"gpu_throttle_thermal\":0,\"gpu_util_pct\":87,\"gpu_xid_errors\":0,\"in_flight\":12,\"kv_cache_pct\":73,\"queued\":2},\"seq\":135,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
       "name": "contract_request_minimal",
       "sender": "platform",
       "signed_by": "line",
@@ -1579,6 +1586,125 @@
       "code": "bad_field"
     },
     {
+      "name": "contract_heartbeat_gpu_util_pct_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":300,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_util_pct\":\"1\"},\"sig\":\"8FJftCsLHMvvkDI_iEA_yqZ03U1kFozQDJaEj7Nb7dBY90w9vrhQOkDnx1dR6_xSKc4fnF0iu2LPtwxj8w0WAQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_mem_used_mib_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":301,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_mem_used_mib\":\"1\"},\"sig\":\"iHgvblOwTftLSwGHZL7X8Ve30xikLdAkJ8xJLMR0WOxhe8tcjXsmqqZig85q7_HCkaO8JWtdFik_uE47tWLEBw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_mem_total_mib_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":302,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_mem_total_mib\":\"1\"},\"sig\":\"DoWwTCBgf9AWxQWahpFhhcomwwRdRDlvnH5ZYm1EmgSxvqZOn3Y88nARfPF2ZGu4vVapeHt1OvMbR9BuutirBw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_temp_c_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":303,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_temp_c\":\"1\"},\"sig\":\"aXB7UiRthFlu-W4GufG2RazZLWgJigFDHX3fCbYCkG3xXFlmbUC0agigy-dqX4XvozLxwxJgxT8pOaxCA-HqBg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_power_w_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":304,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_power_w\":\"1\"},\"sig\":\"hDEu-eizFO_mxGKbbLaBDzrS7pf29mU588A2EFp3iNmaJtPM6OIqzMLsJBQbiBz95OnCc8O81MuJ_jrsbqmeDg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_throttle_thermal_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":305,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_throttle_thermal\":\"1\"},\"sig\":\"g0lxSmlrtJ3EwVMHYctzzPK6-hnSWr0Cj0SkKTMAyDqSm6-UC8b3B5zaRy7G0VOuyVIuHRJvmoGKVdXbaPeZDg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_throttle_power_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":306,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_throttle_power\":\"1\"},\"sig\":\"MNtJNLZafAQjxJMLE7h8CzmmvaDThdBT7Xxco65RfH9QcPZp_53kKCvW-H9nOfjzmxYxYopF6YKNnD7yVFPFDw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_ecc_errors_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":307,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_ecc_errors\":\"1\"},\"sig\":\"WS7zQQLtoLK9C4vgRyGEK90eYC3sBgjX2d5gwp9If1krMVnjjDg24wVbnUMBQ5MS9i9BprYop38fImKX14SqAw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_xid_errors_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":308,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_xid_errors\":\"1\"},\"sig\":\"IwKzozTWy4BmU6Iu5_jNPsA-RMKmWLK795J99QYlCfmX0c9l642sjzi1qxX-h6FIEKRC8KIY4_z9y3mvqt2OAg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_engine_running_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":309,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"engine_running\":\"1\"},\"sig\":\"WSaLsM88W64t5ihdtOi9PKMNKgU2NLL0MT14pq_qGSEeRJleyPSPLJELqgdQgHyTxf_mkPAPjTuPvraU5Ow4Aw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_engine_preemptions_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":310,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"engine_preemptions\":\"1\"},\"sig\":\"ypM6xC0CPKZbfSOW-tN891t7IvbHOnU_CF6Wp06YmNHaBK0SoimU8hrxiQOsesjqI9eByrGvLW9MtwOWby9vDQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_engine_gen_tps_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":311,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"engine_gen_tps\":\"1\"},\"sig\":\"GfzQDrnLx290TpC_STXy4VhNg6--9oH-POxUlVlSpUY8Q8MvdGZ-6aIa1EekxRIaDbdlWerZ_yWCUXIsSsvXBA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_box_cpu_pct_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":312,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"box_cpu_pct\":\"1\"},\"sig\":\"SHNmP_pNWUYr-WMGclVwpsGleYRvb8lsPvbBBI63Nhh0NnPgwlkOCBDQCJEDFR9vNtjXsv1Z1Cf_7xj6q2hSBQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_box_ram_used_mib_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":313,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"box_ram_used_mib\":\"1\"},\"sig\":\"dirtallBpx3aZwnPltGYbGhDeMlkZIgWy4meOa6Z16lpbYqGR8-o-E776hYFzHzZSh-9Ctk9BeJA-jWk1d0FDQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_box_disk_free_gib_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":314,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"box_disk_free_gib\":\"1\"},\"sig\":\"hRHUUs-5egwAFlNiQ3L0cOUbTXyyFvMNDMVD0cXwIXAA_-QFlbEzRR6WUntajM01DUInhrqp0vwtaYMbZtEtCg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_util_pct_over_100",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":320,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"gpu_util_pct\":101},\"sig\":\"CzFRAassabrO8KZj1MBIV_DDdYcOns7fV3xhHi0PQ4zOPr--mr8-qC2iIQmgFxHfP-3YxexvshSYboqDK5VvCw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_box_cpu_pct_over_100",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":321,\"body\":{\"in_flight\":0,\"kv_cache_pct\":100,\"queued\":0,\"gpu_errors\":0,\"gpu_slowdown_ms\":0,\"box_cpu_pct\":101},\"sig\":\"_Sq7t0LRx7JJpVtMLHW8wX9Ou8jAz3jUGsqPP0ZpwIdKTn-sa9rGmLKHq_Th-Ynkb1SPVDA4C2zAC2-HEjx6Aw\"}",
+      "code": "bad_field"
+    },
+    {
       "name": "contract_cache_report_held_not_strings",
       "sender": "box",
       "signed_by": "box_session",
@@ -1981,11 +2107,41 @@
         "kv_cache_pct": "int",
         "queued": "int",
         "gpu_errors": "int",
-        "gpu_slowdown_ms": "int"
+        "gpu_slowdown_ms": "int",
+        "gpu_util_pct": "int",
+        "gpu_mem_used_mib": "int",
+        "gpu_mem_total_mib": "int",
+        "gpu_temp_c": "int",
+        "gpu_power_w": "int",
+        "gpu_throttle_thermal": "int",
+        "gpu_throttle_power": "int",
+        "gpu_ecc_errors": "int",
+        "gpu_xid_errors": "int",
+        "engine_running": "int",
+        "engine_preemptions": "int",
+        "engine_gen_tps": "int",
+        "box_cpu_pct": "int",
+        "box_ram_used_mib": "int",
+        "box_disk_free_gib": "int"
       },
       "optional": [
+        "box_cpu_pct",
+        "box_disk_free_gib",
+        "box_ram_used_mib",
+        "engine_gen_tps",
+        "engine_preemptions",
+        "engine_running",
+        "gpu_ecc_errors",
         "gpu_errors",
+        "gpu_mem_total_mib",
+        "gpu_mem_used_mib",
+        "gpu_power_w",
         "gpu_slowdown_ms",
+        "gpu_temp_c",
+        "gpu_throttle_power",
+        "gpu_throttle_thermal",
+        "gpu_util_pct",
+        "gpu_xid_errors",
         "kv_cache_pct",
         "queued"
       ]
