@@ -35,8 +35,12 @@ is `/data/engine/cache` (`VLLM_CACHE_ROOT` in the engine image), so a later run 
 `vllm/vllm-openai` image already carries the CUDA runtime, so the Dockerfile installs no second toolkit.
 Every engine command includes `--enable-prompt-tokens-details` (vLLM 0.34.0, default off). That flag
 lives in the engine image, and the measured compose pins that image by digest, so a release cannot
-turn the cached-token count off. vLLM 0.34.0 accepts a request field `cache_salt` of 1 to 1024
-characters; the agent sets it from `trishool.cache_salt`.
+turn the cached-token count off. vLLM 0.34.0 always accepts a request field `cache_salt` (no
+server flag turns it on or off): 1 to 128 characters, none of `@ / \` or NUL, mixed into the
+hash of the prompt's first cache block, so prompts with different salts never share cached
+blocks. The agent sets it from `trishool.cache_salt` (the gateway's per-account salt: 64 hex), or
+for a sealed request with its own salt, SHA-256 hex of both (64 hex). The salt lives in the agent
+image, which the measured compose pins by digest. Each v2 receipt signs it as `cache`.
 
 When a release sets `engine_settings.cache_events` to true, the command also passes
 `--kv-events-config` with the publisher bound at `tcp://*:5557` inside the engine container.

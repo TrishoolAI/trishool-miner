@@ -228,7 +228,8 @@ def build_argv(
         str(VLLM_PORT),
         # Always on: usage then includes prompt_tokens_details.cached_tokens. Not a signed
         # setting, so a release cannot turn billing's cached-token count off. vLLM 0.34.0
-        # registers this flag (default false) and accepts request field cache_salt.
+        # registers this flag (default false). The request field cache_salt needs no flag:
+        # vLLM always accepts it (1-128 characters) and keys the prompt's first cache block on it.
         "--enable-prompt-tokens-details",
         *args,
         *REQUEST_LOG_FLAGS,

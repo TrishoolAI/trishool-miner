@@ -725,8 +725,14 @@ caller signature) when present. A box that did not declare it never gets one. Fo
 `caller` (copied, or null), `served` `{zdr: true, tee, trust: "hardware", sealed}`, `box`
 `{server_id, box_release_id, attestation_id}`, `session_id` (`sha256:` + attestation_id),
 `workload_keyset_digest` (or null), `key_id` (as `session_key_id`), `e2ee`, `toploc_commitment`
-(null) and `signature`: Ed25519 by the session key over the canonical JSON of the receipt without
-`signature` (no prefix line).
+(null), `cache` and `signature`: Ed25519 by the session key over the canonical JSON of the receipt
+without `signature` (no prefix line).
+
+`cache` (boxes from 7 Dec; the platform accepts a receipt with or without it) is how the box salted
+vLLM's prefix cache, made from the salt actually put on the engine request: `{salted: true, scope:
+"account"}` for `trishool.cache_salt` alone, `{salted: true, scope: "account_and_customer"}` when a
+sealed request's own `cache_salt` was mixed in, and `{salted: false, scope: "none"}` when no salt
+reached the engine. Any other shape is refused by the hub as `format`.
 
 `req_sha256` is the context's for a plain request and, for a sealed one, the SHA-256 of the
 plaintext JSON the box opened (after gunzip). `resp_sha256` is SHA-256 over choice 0's answer

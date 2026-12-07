@@ -173,3 +173,21 @@ def test_the_answer_hash_joins_text_and_tool_calls_however_the_stream_was_cut() 
         ],
     )
     assert answer.hexdigest() == whole
+
+
+def test_the_cache_block_follows_the_engine_salt() -> None:
+    from trishool_miner.protocol.receipt_v2 import cache_block
+
+    assert cache_block("salt", "account") == {"salted": True, "scope": "account"}
+    assert cache_block("salt", "account_and_customer") == {
+        "salted": True,
+        "scope": "account_and_customer",
+    }
+    assert cache_block("", "account") == {"salted": False, "scope": "none"}
+    assert cache_block(None, "account_and_customer") == {"salted": False, "scope": "none"}
+    for bad in ("none", "global"):
+        try:
+            cache_block("salt", bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"scope {bad} with a salt was accepted")

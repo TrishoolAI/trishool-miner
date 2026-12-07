@@ -104,6 +104,19 @@ def sealed_proof(
     }
 
 
+CACHE_SCOPES = ("account", "account_and_customer", "none")
+
+
+def cache_block(engine_salt: str | None, scope: str) -> dict[str, Any]:
+    """The receipt's `cache` block from the salt actually put on the engine request: no salt
+    is scope "none" (never claimed salted), whatever the request said its scope was."""
+    if not engine_salt:
+        return {"salted": False, "scope": "none"}
+    if scope not in CACHE_SCOPES or scope == "none":
+        raise ValueError(f"unknown cache scope {scope!r}")
+    return {"salted": True, "scope": scope}
+
+
 def _text(context: dict[str, Any], name: str, otherwise: str) -> str:
     value = context.get(name)
     return value if isinstance(value, str) and value else otherwise
@@ -130,10 +143,12 @@ def build_receipt_v2(
     keyset_digest: str | None,
     private_key: Ed25519PrivateKey,
     toploc_commitment: str | None = None,
+    cache: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """`context` is what the platform passed with the request (receipt_id, request_id,
     endpoint, req_sha256 for a plain request, caller); `req_sha256` is the box's own hash, used
-    for a sealed request and when the context has none."""
+    for a sealed request and when the context has none. `cache` is how the box salted the
+    engine's prefix cache (cache_block); left out of the receipt when None."""
     manifest = weights_manifest_hash
     if not manifest.startswith("sha256:"):
         manifest = "sha256:" + manifest
@@ -173,6 +188,8 @@ def build_receipt_v2(
         "e2ee": e2ee,
         "toploc_commitment": toploc_commitment,
     }
+    if cache is not None:
+        receipt["cache"] = dict(cache)
     receipt["signature"] = signing.to_text(private_key.sign(canonical_json(_unsigned(receipt))))
     return receipt
 

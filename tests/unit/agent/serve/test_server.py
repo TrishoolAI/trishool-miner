@@ -564,3 +564,43 @@ async def test_an_aci_receipt_that_cannot_be_built_never_fails_the_request(
 
     done = sink.of("done")[0]
     assert sink.of("failed") == [] and "aci_receipt" not in done and done["receipt"]["v"] == 2
+
+
+def _v2_req(cache_salt: str = "salt-1") -> Any:
+    req = make_req(cache_salt=cache_salt)
+    req.receipt_context = {"receipt_id": "rcpt-CACHE", "endpoint": "/v1/chat/completions"}
+    return req
+
+
+async def test_a_v2_receipt_signs_the_account_salt_the_engine_got(rig: RigFactory) -> None:
+    from trishool_miner.protocol.receipt_v2 import signature_ok
+
+    r = rig(Engine(parts=GOOD))
+    sink = Sink()
+
+    await r.server.handle(_v2_req(), sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert r.engine.seen[0]["cache_salt"] == "salt-1"
+    assert rc["cache"] == {"salted": True, "scope": "account"}
+    assert signature_ok(rc, r.keys.session_pubkey)
+
+
+async def test_a_request_without_an_account_salt_signs_scope_none(rig: RigFactory) -> None:
+    """The block follows the salt actually put on the engine request, never a constant: no
+    salt is scope none, never salted."""
+    r = rig(Engine(parts=GOOD))
+    sink = Sink()
+
+    await r.server.handle(_v2_req(cache_salt=""), sink)
+
+    assert sink.of("done")[0]["receipt"]["cache"] == {"salted": False, "scope": "none"}
+
+
+async def test_a_v1_receipt_carries_no_cache_block(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD))
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+
+    assert "cache" not in sink.of("done")[0]["receipt"]

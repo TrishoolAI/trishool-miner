@@ -38,7 +38,7 @@ from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptC
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
 from trishool_miner.protocol.messages import check_body
-from trishool_miner.protocol.receipt_v2 import AnswerHash
+from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
@@ -103,6 +103,8 @@ class _Req:
     model: str = ""
     # TOPLOC: the hidden-state file vLLM writes for this request, and the proof's commitment.
     toploc_name: str | None = None
+    # Receipt v2's `cache` block: set from the salt this request's engine payload carried.
+    cache: dict[str, Any] | None = None
     toploc_commitment: str | None = None
     chunk_id: str | None = None
     created: int | None = None
@@ -269,6 +271,7 @@ class RequestServer:
             "stream_options": engine_stream_options(req.params),
             "cache_salt": req.cache_salt,
         }
+        rs.cache = cache_block(payload["cache_salt"], req.cache_scope)
         if (
             engine_cmd.toploc_enabled(settings)
             and req.e2e_response_pk is None
@@ -420,6 +423,7 @@ class RequestServer:
                 finish_reason=finish_reason,
                 tokens=tokens,
                 toploc_commitment=rs.toploc_commitment,
+                cache=rs.cache or cache_block(None, req.cache_scope),
                 times={
                     "received_at": received_at,
                     "first_token_at": first,
