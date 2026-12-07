@@ -12,6 +12,7 @@ import pytest
 from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.serve import RequestServer
+from trishool_miner.protocol import messages
 
 CTX = ReceiptContext("srv-1", "wrk-1", "att-1", "box-1", None, "rel-1", "mh-1")
 
@@ -106,6 +107,10 @@ class Sink:
             and body["index"] >= self.fail_on_chunk
         ):
             raise LineDownError
+        # The real line client refuses to send a frame the platform wouldn't accept
+        # (client.send → messages.parse); the sink does the same, so a body the protocol
+        # doesn't allow fails here and not first on a live box.
+        messages.check_body(type, body)
         self.msgs.append((type, body))
 
     def of(self, type: str) -> list[dict[str, Any]]:

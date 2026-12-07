@@ -52,7 +52,13 @@ MESSAGES: dict[str, MessageSpec] = {
         optional=frozenset({"kv_cache_pct", "queued", "gpu_errors", "gpu_slowdown_ms"}),
     ),
     "chunk": MessageSpec("box", {"request_id": "str", "index": "int", "data": "str"}),
-    "done": MessageSpec("box", {"request_id": "str", "receipt": "object"}),
+    # aci_receipt: the same request in Phala ACI's format, sent when the receipt context said
+    # aci: true (the platform's hub lists it as optional too).
+    "done": MessageSpec(
+        "box",
+        {"request_id": "str", "receipt": "object", "aci_receipt": "object"},
+        optional=frozenset({"aci_receipt"}),
+    ),
     "failed": MessageSpec("box", {"request_id": "str", "code": "str"}),
     "order_result": MessageSpec("box", {"order_id": "str", "ok": "bool", "code": "str"}),
     # Platform → box. challenge, admitted, refused and order are signed by the control key.
