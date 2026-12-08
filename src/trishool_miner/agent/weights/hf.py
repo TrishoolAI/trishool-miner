@@ -53,23 +53,25 @@ async def exchange_ticket(
     base_url: str = HF_BASE_URL,
     clock: Callable[[], float] = time.monotonic,
 ) -> HfToken:
-    """Swap the OIDC ticket for a short read-only token for `repo` (RFC 8693 token exchange)."""
-    form = {
+    """Swap the OIDC ticket for a read-only token for `repo` (RFC 8693 token exchange, sent as
+    JSON as Hugging Face's trusted-publisher endpoint takes it). The token lasts 60 minutes and
+    has no refresh: a longer download swaps a new ticket."""
+    body = {
         "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
         "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
         "subject_token": ticket,
         "resource": repo,
     }
     try:
-        resp = await client.post(base_url + TOKEN_EXCHANGE_PATH, data=form)
+        resp = await client.post(base_url + TOKEN_EXCHANGE_PATH, json=body)
     except httpx.TransportError as exc:
         raise WeightsError("hf_exchange_failed") from exc
     if resp.status_code != 200:
         raise WeightsError("hf_exchange_failed", str(resp.status_code))
     try:
-        body = resp.json()
-        value = body["access_token"]
-        expires_in = int(body.get("expires_in", 3600))
+        answer = resp.json()
+        value = answer["access_token"]
+        expires_in = int(answer.get("expires_in", 3600))
     except (ValueError, KeyError, TypeError) as exc:
         raise WeightsError("hf_exchange_failed") from exc
     if not isinstance(value, str) or not value:

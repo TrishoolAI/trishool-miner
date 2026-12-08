@@ -550,10 +550,12 @@ in each `heartbeat` while active, and a v2 receipt carries `weights_root`.
 `private_needs_tee`). After it accepts the `evidence`, the platform answers with `hf_ticket`
 instead of `weights_key`. `ticket` is the OIDC ticket (a JWT, about 5 minutes) wrapped exactly like
 `weights_key` but with `info = "trishool-hf-ticket-v1|" || model_release_id`; its plaintext is the
-ASCII JWT. The box swaps it at once at `POST https://huggingface.co/oauth/token` (form:
-`grant_type=urn:ietf:params:oauth:grant-type:token-exchange`,
-`subject_token_type=urn:ietf:params:oauth:token-type:id_token`, `subject_token=<ticket>`,
-`resource=<repo>`) for a read-only token for that repo (about 60 minutes), and downloads with it.
+ASCII JWT. The box swaps it at once at `POST https://huggingface.co/oauth/token` (a JSON body,
+`Content-Type: application/json`:
+`grant_type: "urn:ietf:params:oauth:grant-type:token-exchange"`,
+`subject_token_type: "urn:ietf:params:oauth:token-type:id_token"`, `subject_token: <ticket>`,
+`resource: <repo>`) for a read-only token for that repo (60 minutes, no refresh), and downloads
+with it.
 When the token is about to run out, or Hugging Face refuses it, the box sends `hf_ticket_request`
 for the release and waits up to 120 s for a new `hf_ticket` (else `status.error_code`
 `hf_ticket_timeout`, `order_result.code` `unknown_model`). Three refused tokens in a row fail the

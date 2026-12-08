@@ -116,7 +116,7 @@ async def test_a_private_release_swaps_tickets_and_asks_again_when_the_token_end
 
     assert (result["ok"], result["code"]) == (True, "ok")
     assert conn.of("hf_ticket_request") == [{"model_release_id": RID}]
-    assert [f["subject_token"] for f in hf.exchanges] == [[tickets[0]], [tickets[1]]]
+    assert [f["subject_token"] for f in hf.exchanges] == tickets
     assert box.engine.started[-1][0].name == hf.spec().merkle_root
 
 

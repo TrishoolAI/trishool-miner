@@ -4,10 +4,10 @@ the OIDC token exchange. No network: it is an httpx MockTransport handler."""
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs
 
 import httpx
 
@@ -37,7 +37,7 @@ class FakeHf:
     fail: Callable[[str, int, int], Any] | None = None
     ignore_range: bool = False
     requests: list[tuple[str, int, str | None]] = field(default_factory=list)  # path, start, auth
-    exchanges: list[dict[str, list[str]]] = field(default_factory=list)
+    exchanges: list[dict[str, Any]] = field(default_factory=list)
     n: int = 0
 
     def spec(self, source: str | None = None) -> WeightsSpec:
@@ -100,19 +100,21 @@ class FakeHf:
         return httpx.Response(status, content=body)
 
     def _exchange(self, request: httpx.Request) -> httpx.Response:
-        form = parse_qs(request.content.decode())
+        if request.headers.get("content-type") != "application/json":
+            return httpx.Response(400, json={"error": "invalid_request"})
+        form = json.loads(request.content)
         self.exchanges.append(form)
         if self.exchange_status != 200:
             return httpx.Response(self.exchange_status, json={"error": "invalid_grant"})
         ok = (
-            form.get("grant_type") == ["urn:ietf:params:oauth:grant-type:token-exchange"]
-            and form.get("subject_token_type") == ["urn:ietf:params:oauth:token-type:id_token"]
-            and form.get("resource") == [self.repo]
-            and form.get("subject_token", [""])[0] in self.tickets
+            form.get("grant_type") == "urn:ietf:params:oauth:grant-type:token-exchange"
+            and form.get("subject_token_type") == "urn:ietf:params:oauth:token-type:id_token"
+            and form.get("resource") == self.repo
+            and form.get("subject_token") in self.tickets
         )
         if not ok:
             return httpx.Response(400, json={"error": "invalid_grant"})
-        self.tickets.discard(form["subject_token"][0])  # a ticket swaps once
+        self.tickets.discard(form["subject_token"])  # a ticket swaps once
         token = f"hf_tok_{len(self.tokens)}_secretvalue"
         self.tokens.append(token)
         return httpx.Response(

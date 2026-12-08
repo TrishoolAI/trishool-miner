@@ -332,7 +332,12 @@ async def test_a_private_repo_downloads_with_the_swapped_token(
     assert on_disk(tmp_path, spec.merkle_root) == private_hf.files
     assert {r[2] for r in private_hf.requests} == {"Bearer hf_tok_0_secretvalue"}
     [form] = private_hf.exchanges
-    assert form["resource"] == [REPO] and form["subject_token"] == ["eyJ.ticket-0.sig"]
+    assert form == {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+        "subject_token": "eyJ.ticket-0.sig",
+        "resource": REPO,
+    }
     assert len(tickets.issued) == 1
 
 
