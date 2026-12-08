@@ -23,7 +23,7 @@ from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContex
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.client import LineClient
 from trishool_miner.agent.line.watchdog import Watchdog, make_reboot_fn, read_boot_id
-from trishool_miner.agent.logs import log_event, register_secret
+from trishool_miner.agent.logs import event_extra, log_event, register_secret
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.weights import (
@@ -333,6 +333,7 @@ class AgentRuntime:
         try:
             info = await describe()
         except Exception:
+            log.debug("engine_describe_failed", exc_info=True)
             return {}
         if not isinstance(info, dict):
             return {}
@@ -494,13 +495,12 @@ class AgentRuntime:
             raise
         except LineDownError:
             return "engine_error"
-        except Exception as exc:
-            log_event(
-                log,
+        except Exception:
+            log.log(
+                logging.ERROR,
                 "order_error",
-                level=logging.ERROR,
-                action=action,
-                error_type=type(exc).__name__,
+                exc_info=True,
+                extra=event_extra("order_error", action=action),
             )
             self.state = FAILED
             await self._status(FAILED, error_code="internal_error")
@@ -525,13 +525,12 @@ class AgentRuntime:
             log_event(log, "request_aborted", request_id=rid, reason="line_down")
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            log_event(
-                log,
+        except Exception:
+            log.log(
+                logging.ERROR,
                 "request_failed",
-                level=logging.ERROR,
-                request_id=rid,
-                error_type=type(exc).__name__,
+                exc_info=True,
+                extra=event_extra("request_failed", request_id=rid),
             )
             await self._failed(rid, "engine_error")
 
@@ -566,13 +565,12 @@ class AgentRuntime:
             log_event(log, "request_aborted", request_id=rid, reason="line_down")
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            log_event(
-                log,
+        except Exception:
+            log.log(
+                logging.ERROR,
                 "request_failed",
-                level=logging.ERROR,
-                request_id=rid,
-                error_type=type(exc).__name__,
+                exc_info=True,
+                extra=event_extra("request_failed", request_id=rid),
             )
             await self._failed(rid, "engine_error")
 
@@ -615,6 +613,7 @@ class AgentRuntime:
                 await self.engine.restart(reason)
                 await self.engine.wait_ready(DEFAULT_ENGINE_READY_S)
             except Exception as exc:
+                log.warning("engine_restart_failed", exc_info=True)
                 self.state = FAILED
                 await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
                 return "engine_error"
@@ -761,6 +760,7 @@ class AgentRuntime:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            log.warning("engine_start_failed", exc_info=True)
             self.state = FAILED
             await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
             return "engine_error"
@@ -780,12 +780,14 @@ class AgentRuntime:
         try:
             return bool(await adopt(model_dir, release, settings))
         except Exception:
+            log.warning("engine_adopt_failed", exc_info=True)
             return False
 
     async def _engine_ready(self) -> bool:
         try:
             return await self.engine.is_ready()
         except Exception:
+            log.debug("engine_ready_probe_failed", exc_info=True)
             return False
 
     async def _load_weights_and_start(
@@ -1005,6 +1007,7 @@ class AgentRuntime:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            log.warning("engine_start_failed", exc_info=True)
             self.state = FAILED
             await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
             return "engine_error"
@@ -1047,6 +1050,7 @@ class AgentRuntime:
         try:
             return await gpu_health(self.gpu_tools)
         except Exception:
+            log.debug("gpu_probe_failed", exc_info=True)
             return None
 
     async def run(self) -> None:
@@ -1082,13 +1086,12 @@ class AgentRuntime:
                 await watcher()
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                log_event(
-                    log,
+            except Exception:
+                log.log(
+                    logging.ERROR,
                     "watcher_failed",
-                    level=logging.ERROR,
-                    watcher=name,
-                    error_type=type(exc).__name__,
+                    exc_info=True,
+                    extra=event_extra("watcher_failed", watcher=name),
                 )
             else:
                 return
@@ -1145,6 +1148,7 @@ class AgentRuntime:
         try:
             code = probe()
         except Exception:
+            log.debug("engine_exit_probe_failed", exc_info=True)
             return None
         return code if isinstance(code, str) and code else None
 

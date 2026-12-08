@@ -219,6 +219,16 @@ class FakePlatform:
     async def send_bytes(self, conn: PlatConn, data: bytes) -> None:
         await conn.ws.send(data)
 
+    async def send_payload(self, conn: PlatConn, raw: bytes) -> None:
+        """Any bytes as one message: sealed on an encrypted line (so they pass the line crypto
+        and reach the parser), else one text frame."""
+        if conn.encrypted and conn.line_keys is not None:
+            conn.out_msg += 1
+            frame = linecrypt.seal(conn.line_keys.hub_to_box(), conn.out_msg, raw, compress=False)
+            await conn.ws.send(frame)
+            return
+        await conn.ws.send(raw.decode("utf-8", "replace"))
+
     async def send_env(self, conn: PlatConn, env: dict[str, Any]) -> None:
         await conn.ws.send(json.dumps(env))
 

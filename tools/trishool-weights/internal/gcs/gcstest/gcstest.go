@@ -57,14 +57,17 @@ func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		cr := r.Header.Get("Content-Range")
 		body := new(bytes.Buffer)
-		body.ReadFrom(r.Body)
+		if _, err := body.ReadFrom(r.Body); err != nil {
+			w.WriteHeader(400)
+			return
+		}
 		var total int64
 		if strings.HasPrefix(cr, "bytes */") {
 			total, _ = strconv.ParseInt(strings.TrimPrefix(cr, "bytes */"), 10, 64)
 		} else {
 			var a, b int64
-			fmt.Sscanf(cr, "bytes %d-%d/%d", &a, &b, &total)
-			if a != int64(len(have)) {
+			n, err := fmt.Sscanf(cr, "bytes %d-%d/%d", &a, &b, &total)
+			if err != nil || n != 3 || a != int64(len(have)) {
 				w.WriteHeader(400)
 				return
 			}

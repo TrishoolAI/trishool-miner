@@ -305,7 +305,7 @@ def _listen(stop: threading.Event, url: str, on_batch: Callable[[Any], None]) ->
             except (ValueError, msgpack.ExtraData, msgpack.UnpackException):
                 continue
     except Exception:
-        log_event(log, "cache_events_stopped")
+        log.warning("cache_events_stopped", exc_info=True)
     finally:
         socket.close(linger=0)
         context.term()

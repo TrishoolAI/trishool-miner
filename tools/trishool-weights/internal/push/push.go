@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/gcs"
+	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/guard"
 	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/keywrap"
 	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/merkle"
 	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/platform"
@@ -210,15 +211,15 @@ func Push(ctx context.Context, o Options, src source.Source, plat *platform.Clie
 	var wg sync.WaitGroup
 	for w := 0; w < max(1, o.Parallel); w++ {
 		wg.Add(1)
-		go func() {
+		guard.Go(func() error {
 			defer wg.Done()
 			for e := range work {
 				if err := pushFile(ctx, e, st, dataKey, urls[e.Path], renew, src, up, p); err != nil {
-					cancel(fmt.Errorf("%s: %w", e.Path, err))
-					return
+					return fmt.Errorf("%s: %w", e.Path, err)
 				}
 			}
-		}()
+			return nil
+		}, func(err error) { cancel(err) })
 	}
 	for _, e := range entries {
 		if st.Files[e.Path].Done {
@@ -333,13 +334,19 @@ func streamFile(ctx context.Context, e source.Entry, st *state, dataKey, salt []
 	defer rc.Close()
 	pr, pw := io.Pipe()
 	sums := make(chan []byte, 1)
-	go func() {
+	guard.Go(func() error {
 		sum, err := wenc.Encrypt(pw, rc, e.Size, dataKey, salt, st.ReleaseID, e.Path, st.ChunkSize)
 		sums <- sum
-		pw.CloseWithError(err)
-	}()
+		return pw.CloseWithError(err)
+	}, func(err error) {
+		select {
+		case sums <- nil: // a panic: no sum, and the upload side sees the pipe fail
+		default:
+		}
+		_ = pw.CloseWithError(err) // always nil for a pipe
+	})
 	err = up.Upload(ctx, session, pr, encSize, p.Add)
-	pr.CloseWithError(errors.New("upload stopped"))
+	_ = pr.CloseWithError(errors.New("upload stopped")) // always nil for a pipe
 	sum := <-sums
 	if err != nil {
 		return "", err
@@ -375,25 +382,24 @@ func Fingerprint(ctx context.Context, src source.Source, parallel int, p *progre
 			continue
 		}
 		wg.Add(1)
-		go func(i int, e source.Entry) {
+		guard.Go(func() error {
 			defer wg.Done()
 			limit <- struct{}{}
 			defer func() { <-limit }()
 			rc, err := src.Open(ctx, e.Path)
 			if err != nil {
-				errs <- err
-				return
+				return err
 			}
-			defer rc.Close()
+			defer rc.Close() //nolint:errcheck // read path
 			h := sha256.New()
 			n, err := io.Copy(h, io.TeeReader(rc, counter{p}))
 			if err != nil || n != e.Size {
-				errs <- fmt.Errorf("%s: read %d of %d bytes", e.Path, n, e.Size)
-				return
+				return fmt.Errorf("%s: read %d of %d bytes", e.Path, n, e.Size)
 			}
 			files[i].SHA256 = hex.EncodeToString(h.Sum(nil))
 			p.FileDone()
-		}(i, e)
+			return nil
+		}, func(err error) { errs <- err })
 	}
 	wg.Wait()
 	close(errs)

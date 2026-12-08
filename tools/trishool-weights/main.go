@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/gcs"
+	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/guard"
 	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/platform"
 	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/progress"
 	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/push"
@@ -35,17 +36,18 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	var err error
-	switch os.Args[1] {
-	case "push":
-		err = runPush(ctx, os.Args[2:])
-	case "fingerprint":
-		err = runFingerprint(ctx, os.Args[2:])
-	case "bench":
-		err = runBench(os.Args[2:])
-	default:
+	err := guard.Run(func() error {
+		switch os.Args[1] {
+		case "push":
+			return runPush(ctx, os.Args[2:])
+		case "fingerprint":
+			return runFingerprint(ctx, os.Args[2:])
+		case "bench":
+			return runBench(os.Args[2:])
+		}
 		usage()
-	}
+		return nil
+	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
@@ -195,13 +197,17 @@ func runBench(args []string) error {
 	defer f.Close()
 	info, _ := f.Stat()
 	key, salt := make([]byte, 32), make([]byte, 16)
-	rand.Read(key)
-	rand.Read(salt)
+	if _, err := rand.Read(key); err != nil {
+		return err
+	}
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
 	start := time.Now()
 	if _, err := wenc.Encrypt(io.Discard, f, info.Size(), key, salt, "bench", "bench.bin", *chunkMiB<<20); err != nil {
 		return err
 	}
 	secs := time.Since(start).Seconds()
-	fmt.Printf("{\"bytes\": %d, \"seconds\": %.3f, \"mb_per_s\": %.0f}\n", info.Size(), secs, float64(info.Size())/secs/1e6)
-	return nil
+	_, err = fmt.Printf("{\"bytes\": %d, \"seconds\": %.3f, \"mb_per_s\": %.0f}\n", info.Size(), secs, float64(info.Size())/secs/1e6)
+	return err
 }

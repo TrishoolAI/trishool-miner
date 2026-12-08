@@ -13,6 +13,7 @@ this in any image and it costs nothing until a release turns TOPLOC on.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -26,6 +27,7 @@ try:  # flat next to supervisor.py in the engine image, a package module in the 
 except ImportError:  # pragma: no cover - the package path
     from trishool_miner.agent.engine import engine_cmd
 
+log = logging.getLogger("toploc_server")
 TOPLOC_DIR = Path(engine_cmd.TOPLOC_DIR)
 NAME = re.compile(r"^[A-Za-z0-9_-]{8,80}\.safetensors\Z")
 TOPK = 128
@@ -124,6 +126,8 @@ class Handler(BaseHTTPRequestHandler):
         except ProofError as error:
             self._answer(error.status, {"error": error.code})
         except Exception:
+            # Only a file name and a token count reach here, never prompt text.
+            log.warning("proof_failed", exc_info=True)
             self._answer(500, {"error": "proof_failed"})
 
     def _answer(self, status: int, body: dict[str, Any]) -> None:

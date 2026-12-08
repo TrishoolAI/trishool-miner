@@ -82,8 +82,8 @@ class _Session:
             )
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            log.info("ssh auth did not complete session=%s err=%s", self.id, type(exc).__name__)
+        except Exception:
+            log.info("ssh auth did not complete session=%s", self.id, exc_info=True)
             await self.gw._finish(self, "auth_failed", notify=True)
 
     async def _pump_out(self) -> None:
@@ -223,4 +223,4 @@ class SshGateway:
             try:
                 await self._send("ssh_close", {"session_id": sess.id, "reason": reason})
             except Exception:
-                log.warning("ssh_close send failed session=%s", sess.id)
+                log.warning("ssh_close send failed session=%s", sess.id, exc_info=True)

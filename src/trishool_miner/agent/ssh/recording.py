@@ -115,7 +115,9 @@ class Recorder:
                 },
             )
         except Exception:
-            log.warning("recording upload failed session=%s part=%d", self.session_id, part)
+            log.warning(
+                "recording upload failed session=%s part=%d", self.session_id, part, exc_info=True
+            )
             self._buf[:0] = data
             return False
         self._part += 1

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/guard"
 )
 
 type Reporter struct {
@@ -36,7 +38,7 @@ func (r *Reporter) Start(every time.Duration) {
 	r.start = time.Now()
 	r.stop = make(chan struct{})
 	r.wg.Add(1)
-	go func() {
+	guard.Go(func() error {
 		defer r.wg.Done()
 		t := time.NewTicker(every)
 		defer t.Stop()
@@ -45,10 +47,10 @@ func (r *Reporter) Start(every time.Duration) {
 			case <-t.C:
 				r.line()
 			case <-r.stop:
-				return
+				return nil
 			}
 		}
-	}()
+	}, nil) // a broken progress line must not stop a push
 }
 
 func (r *Reporter) Stop() {

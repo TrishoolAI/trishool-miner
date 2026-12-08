@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from trishool_miner.agent.config import AgentConfig, ConfigError, split_keys
-from trishool_miner.agent.logs import JsonFormatter, log_event, register_secret
+from trishool_miner.agent.logs import JsonFormatter, event_extra, log_event, register_secret
 from trishool_miner.agent.ssh.config import SshConfig
 from trishool_miner.protocol.signing import to_text
 
@@ -123,6 +123,37 @@ def test_log_event_whitelist_and_secret_scrub() -> None:
     assert not {"prompt", "messages", "key"} & set(first)
     assert "sekrit-value-123" not in buf.getvalue()
     assert set(second) == {"ts", "level", "logger", "event"}
+
+
+def _raise_with_prompt_text() -> None:
+    raise ValueError("the user asked: what is the launch code")
+
+
+def test_a_logged_exception_keeps_its_type_and_code_locations_never_its_message() -> None:
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    handler.setFormatter(JsonFormatter())
+    lg = logging.getLogger("trishool_test_exc")
+    lg.addHandler(handler)
+    lg.setLevel(logging.DEBUG)
+    lg.propagate = False
+
+    try:
+        _raise_with_prompt_text()
+    except ValueError:
+        lg.warning(
+            "request_failed", exc_info=True, extra=event_extra("request_failed", request_id="r1")
+        )
+
+    line = json.loads(buf.getvalue())
+    assert (line["event"], line["request_id"], line["error_type"]) == (
+        "request_failed",
+        "r1",
+        "ValueError",
+    )
+    assert line["stack"][-1].startswith("test_config_logs.py:")
+    assert line["stack"][-1].endswith(" _raise_with_prompt_text")
+    assert "launch code" not in buf.getvalue() and "raise ValueError" not in buf.getvalue()
 
 
 def test_boot_id_file_overrides_kernel_boot_id(tmp_path: Any) -> None:
