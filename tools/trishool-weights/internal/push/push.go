@@ -132,9 +132,15 @@ func list(ctx context.Context, src source.Source) ([]source.Entry, error) {
 
 // Push uploads the release and registers it. See the package comment.
 func Push(ctx context.Context, o Options, src source.Source, plat *platform.Client, up *gcs.Uploader) (Result, error) {
+	if o.ChunkSize < platform.MinChunkSize || o.ChunkSize > platform.MaxChunkSize {
+		return Result{}, errors.New("chunk size must be 1 MiB to 1 GiB")
+	}
 	entries, err := list(ctx, src)
 	if err != nil {
 		return Result{}, err
+	}
+	if len(entries) > platform.MaxFiles {
+		return Result{}, fmt.Errorf("%d files: the platform takes at most %d per release", len(entries), platform.MaxFiles)
 	}
 	ks, err := plat.KeystoreKey(ctx)
 	if err != nil {
@@ -251,6 +257,11 @@ func Push(ctx context.Context, o Options, src source.Source, plat *platform.Clie
 		return Result{}, err
 	}
 	out, err := plat.Register(ctx, st.ReleaseID, reg)
+	var refused *platform.Error
+	if errors.As(err, &refused) && refused.Code == "upload_registered" {
+		// An earlier run registered this release and stopped before removing its state.
+		out, err = platform.Registered{ReleaseID: st.ReleaseID, FingerprintState: "already_registered"}, nil
+	}
 	if err != nil {
 		return Result{}, err
 	}

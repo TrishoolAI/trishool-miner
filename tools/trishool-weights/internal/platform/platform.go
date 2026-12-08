@@ -16,6 +16,23 @@ import (
 	"github.com/TrishoolAI/trishool-miner/tools/trishool-weights/internal/merkle"
 )
 
+// Error is a refusal from the platform: its HTTP status and machine code (e.g. objects_missing).
+type Error struct {
+	Method, Path, Code string
+	Status             int
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("platform %s %s: HTTP %d %s", e.Method, e.Path, e.Status, e.Code)
+}
+
+// Limits the platform's upload endpoint enforces; the tool checks them before reading a byte.
+const (
+	MinChunkSize = 1 << 20
+	MaxChunkSize = 1 << 30
+	MaxFiles     = 10_000
+)
+
 type Client struct {
 	Base string
 	Key  string
@@ -99,7 +116,7 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 			} `json:"error"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&e)
-		return fmt.Errorf("platform %s %s: HTTP %d %s", method, path, resp.StatusCode, e.Error.Code)
+		return &Error{Method: method, Path: path, Code: e.Error.Code, Status: resp.StatusCode}
 	}
 	if out == nil {
 		return nil

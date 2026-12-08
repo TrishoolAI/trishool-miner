@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,7 @@ type fakePlatform struct {
 	expire     string
 	registered []platform.Registration
 	renewed    []string
+	alreadyReg bool // answer register with 409 upload_registered
 	srv        *httptest.Server
 }
 
@@ -86,6 +88,9 @@ func (p *fakePlatform) handle(w http.ResponseWriter, r *http.Request) {
 			out.Uploads = append(out.Uploads, platform.Upload{Path: path, URL: p.link(path, false)})
 		}
 		json.NewEncoder(w).Encode(out)
+	case strings.HasSuffix(r.URL.Path, "/register") && p.alreadyReg:
+		w.WriteHeader(409)
+		io.WriteString(w, `{"error":{"code":"upload_registered","message":"x"}}`)
 	case strings.HasSuffix(r.URL.Path, "/register"):
 		var reg platform.Registration
 		json.NewDecoder(r.Body).Decode(&reg)
@@ -135,7 +140,7 @@ func newRig(t *testing.T) *rig {
 		plat:  newPlatform(t, g),
 		out:   out,
 		state: state,
-		opts:  Options{ModelID: "m-1", ChunkSize: 64 * 1024, Parallel: 3, StateDir: state, Progress: &progress.Reporter{Out: out, Label: "push"}},
+		opts:  Options{ModelID: "m-1", ChunkSize: 1 << 20, Parallel: 3, StateDir: state, Progress: &progress.Reporter{Out: out, Label: "push"}},
 		up:    &gcs.Uploader{HTTP: http.DefaultClient, ChunkBytes: gcs.Quantum, Retries: 4, Backoff: time.Millisecond, Sleep: func(time.Duration) {}},
 	}
 }
@@ -175,7 +180,7 @@ func TestPushEncryptsUploadsAndRegistersARelease(t *testing.T) {
 			t.Fatalf("%s does not decrypt to the source", f.Path)
 		}
 		sum := sha256.Sum256(files[f.Path])
-		if f.SHA256 != hex.EncodeToString(sum[:]) || f.Chunks != wenc.NumChunks(f.Size, 64*1024) {
+		if f.SHA256 != hex.EncodeToString(sum[:]) || f.Chunks != wenc.NumChunks(f.Size, 1<<20) {
 			t.Fatalf("%s manifest entry wrong", f.Path)
 		}
 		leaves = append(leaves, merkle.File{Path: f.Path, Size: f.Size, SHA256: f.SHA256})
@@ -411,3 +416,54 @@ func (b *benchSource) List(context.Context) ([]source.Entry, error) {
 	return []source.Entry{{Path: "model.bin", Size: info.Size()}}, nil
 }
 func (b *benchSource) Open(context.Context, string) (io.ReadCloser, error) { return os.Open(b.path) }
+
+func TestARegistrationThatAlreadyHappenedFinishesTheRun(t *testing.T) {
+	r := newRig(t)
+	r.plat.alreadyReg = true
+	dir, _ := modelDir(t)
+
+	res, err := Push(context.Background(), r.opts, &source.Local{Root: dir}, r.client(), r.up)
+
+	if err != nil || res.FingerprintState != "already_registered" {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	if entries, _ := os.ReadDir(r.state); len(entries) != 0 {
+		t.Fatal("the state file (it holds the data key) was left behind")
+	}
+}
+
+func TestAnotherPlatformRefusalNamesItsCode(t *testing.T) {
+	r := newRig(t)
+	dir, _ := modelDir(t)
+	c := r.client()
+	c.Key = "wrong"
+
+	_, err := Push(context.Background(), r.opts, &source.Local{Root: dir}, c, r.up)
+
+	var refused *platform.Error
+	if !errors.As(err, &refused) || refused.Status != 401 {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestChunkSizeAndFileCountAreCheckedBeforeReading(t *testing.T) {
+	r := newRig(t)
+	dir, _ := modelDir(t)
+	for _, size := range []int{1<<20 - 1, 1<<30 + 1} {
+		r.opts.ChunkSize = size
+		if _, err := Push(context.Background(), r.opts, &source.Local{Root: dir}, r.client(), r.up); err == nil {
+			t.Fatalf("chunk size %d was accepted", size)
+		}
+	}
+	r.opts.ChunkSize = 1 << 20
+	many := make([]source.Entry, platform.MaxFiles+1)
+	for i := range many {
+		many[i] = source.Entry{Path: fmt.Sprintf("f%05d", i), Size: 1}
+	}
+
+	_, err := Push(context.Background(), r.opts, &countingSource{entries: many}, r.client(), r.up)
+
+	if err == nil || !strings.Contains(err.Error(), "at most 10000") || r.gcs.Puts != 0 {
+		t.Fatalf("got %v", err)
+	}
+}
