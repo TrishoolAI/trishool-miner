@@ -137,9 +137,25 @@ MESSAGES: dict[str, MessageSpec] = {
     "status": MessageSpec(
         "box", {"state": "str", "step": "str", "error_code": "str", "detail": "object"}
     ),
+    # `urls` / `urls_expires_at`: short-lived signed links to the release's ciphertext, wrapped to
+    # the box (then `ciphertext_base_url` is not used); `weights_urls` renews them when the box
+    # asks with `weights_urls_request`.
     "weights_key": MessageSpec(
-        "platform", {"model_release_id": "str", "epk": "str", "nonce": "str", "ct": "str"}
+        "platform",
+        {
+            "model_release_id": "str",
+            "epk": "str",
+            "nonce": "str",
+            "ct": "str",
+            "urls": "object",
+            "urls_expires_at": "int",
+        },
+        optional=frozenset({"urls", "urls_expires_at"}),
     ),
+    "weights_urls": MessageSpec(
+        "platform", {"model_release_id": "str", "urls": "object", "expires_at": "int"}
+    ),
+    "weights_urls_request": MessageSpec("box", {"model_release_id": "str"}),
     # Private Hugging Face weights: the OIDC ticket, wrapped to the box's kex key like
     # `weights_key` (`ticket` holds epk, nonce, ct). The box asks again with
     # `hf_ticket_request` when its Hugging Face token runs out mid-download.
@@ -177,7 +193,7 @@ _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
 
 # Platform messages signed by the control key; every other platform message by the line key.
 CONTROL_SIGNED = frozenset(
-    {"challenge", "admitted", "refused", "order", "weights_key", "hf_ticket"}
+    {"challenge", "admitted", "refused", "order", "weights_key", "hf_ticket", "weights_urls"}
 )
 
 ENVELOPE_KEYS = frozenset({"v", "type", "seq", "body", "sig"})

@@ -47,7 +47,7 @@ draft, unchanged.
 | Session key | the box, made at boot, in memory only | every box message, starting with `hello`, which carries its public key |
 | End-to-end key† | the box, in memory only | nothing on this line. Customers seal to the public key. It is replaced every 24 hours and on every successful model load. The previous private key still opens for one hour |
 | Receipt key† | the box, made at boot, in memory only | nothing in this version. It stays for the life of the boot |
-| Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`†, `hf_ticket`† |
+| Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`†, `hf_ticket`†, `weights_urls`† |
 | Line key | the platform, one per line | `request`, `e2e_request`†, `cancel`, `attest`†, `ssh_open`†, `ssh_data`†, `ssh_close`† on a plaintext line (`enc: none`); its public key arrives in `admitted` (signed by the control key). An encrypted line does not use it. On that line `request.sig`, `e2e_request.sig` and `attest.sig` are `""` and are not checked † |
 
 The box knows the control key's public key from its release. It obeys nothing signed by any
@@ -72,7 +72,9 @@ other key.
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
 | `order_result` | box | `order_id: str`, `ok: bool`, `code: str` |
 | `status`† | box | `state: str`, `step: str`, `error_code: str`, `detail: object` |
-| `weights_key`† | platform | `model_release_id: str`, `epk: str`, `nonce: str`, `ct: str` |
+| `weights_key`† | platform | `model_release_id: str`, `epk: str`, `nonce: str`, `ct: str`, `urls?: object` (`epk`, `nonce`, `ct`), `urls_expires_at?: int` (unix milliseconds) |
+| `weights_urls`† | platform | `model_release_id: str`, `urls: object` (`epk`, `nonce`, `ct`), `expires_at: int` (unix milliseconds) |
+| `weights_urls_request`† | box | `model_release_id: str` |
 | `hf_ticket`† | platform | `model_release_id: str`, `ticket: object` (`epk`, `nonce`, `ct`), `expires_at: int` (unix milliseconds) |
 | `hf_ticket_request`† | box | `model_release_id: str` |
 | `ssh_open`† | platform | `session_id: str` |
@@ -500,7 +502,7 @@ after the next `admitted` says where the box is (`starting` with the current `st
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
 | `recheck` | `nonce: str` | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result | `ok`, `refused` if the nonce is expired, malformed or already answered, or `timeout` if the evidence took over 140 s (no `evidence` is sent) |
-| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`† | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`† | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
 `manifest_sig` is the control key's signature over the [manifest](#manifest) (else `refused`);
@@ -512,6 +514,30 @@ it to be ready (`engine_error` if it fails); then `status` `active` and the resu
 the box not serving (fail closed), with a `status` whose `error_code` says why.
 
 A `weights_key` nobody is waiting for is ignored.
+
+### Signed ciphertext links†
+
+When the platform's storage is private, `weights_key` also carries `urls`: one short-lived signed
+link (GET, about 60 minutes) per manifest file, to that file's `.wenc` ciphertext, and
+`urls_expires_at`. `urls` is wrapped exactly like the data key but with `info =
+"trishool-weights-urls-v1" || "|" || model_release_id`; its plaintext is the canonical JSON
+`{path: link}`, every link `https://`. The box then downloads from those links and does not use
+`ciphertext_base_url`; without `urls` it uses `ciphertext_base_url` as before. When storage refuses
+a link (HTTP 400, 401 or 403) or the set is within 2 minutes of `urls_expires_at`, the box sends
+`weights_urls_request` for the release and waits up to 120 s for `weights_urls` (control key, the
+same `urls` wrap) and resumes where it stopped (else `status.error_code` `weights_urls_timeout`,
+`order_result.code` `unknown_model`). Three refused sets in a row fail the load
+(`weights_links_refused`). A link is a credential: never logged. A `weights_urls` nobody is
+waiting for is ignored.
+
+### Settings-only wenc release†
+
+`load_model.args.weights_release_id` (wenc only) names the release whose ciphertext the manifest's
+files are: a settings-only release names its parent, and its signed manifest lists the parent's
+files. The box keeps the plaintext under that id and decrypts with it, so files already on the box
+are re-checked, not downloaded. `weights_key` is still wrapped to the load's own
+`model_release_id`. Absent: `model_release_id`. An id that is not a valid release id is refused
+(`bad_load_model`).
 
 ### Hugging Face weights†
 
@@ -992,7 +1018,9 @@ which release it names. The platform must recompute it.
   `enc: none` remains only for a box whose insecure-line flag is on.
 - Hugging Face weights (8 Dec 2026): `load_model.args.weights` is optional, `hf_ticket` and
   `hf_ticket_request` are new messages, `heartbeat` may carry `weights_root`, and an active
-  `status` may carry `detail.weights_root`.
+  `status` may carry `detail.weights_root`. wenc: `weights_key` may carry signed links (`urls`,
+  `urls_expires_at`), renewed through the new `weights_urls_request` / `weights_urls`, and
+  `load_model.args.weights_release_id` lets a settings-only release reuse its parent's files.
   The hub accepts all of them before any box sends them. See
   [Hugging Face weights](#hugging-face-weights).
 

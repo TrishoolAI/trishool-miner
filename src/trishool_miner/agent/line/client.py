@@ -118,6 +118,7 @@ DISPATCHED = frozenset(
         "cancel",
         "weights_key",
         "hf_ticket",
+        "weights_urls",
         "ssh_open",
         "ssh_data",
         "ssh_close",

@@ -22,6 +22,8 @@ _COMMIT = re.compile(r"[0-9a-f]{40}")
 # Hugging Face repo ids: "org/name", letters, digits, '-', '_', '.'.
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 HF_SOURCES = frozenset({"hf_public", "hf_private"})
+# Never in a manifest (shared vectors `excluded_paths`).
+EXCLUDED_PATHS = frozenset({".gitattributes"})
 
 
 def leaf_hash(path: str, sha256_hex: str) -> bytes:
@@ -63,7 +65,12 @@ def validate_weights(spec: WeightsSpec) -> None:
     if paths != sorted(paths, key=str.encode) or len(set(paths)) != len(paths):
         raise WeightsError("bad_weights")
     for f in spec.manifest:
-        if not safe_path(f.path) or f.size < 0 or not _HEX64.fullmatch(f.sha256):
+        if (
+            not safe_path(f.path)
+            or f.path in EXCLUDED_PATHS
+            or f.size < 0
+            or not _HEX64.fullmatch(f.sha256)
+        ):
             raise WeightsError("bad_weights", f.path)
     if manifest_root(spec.manifest) != spec.merkle_root:
         raise WeightsError("bad_weights", "merkle_root")

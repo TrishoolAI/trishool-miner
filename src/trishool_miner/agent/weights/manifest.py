@@ -38,12 +38,17 @@ def safe_path(path: str) -> bool:
     return all(p not in ("", ".", "..") for p in parts)
 
 
+def valid_release_id(release_id: str) -> bool:
+    """A release id is also a folder name on the data disk."""
+    return bool(_RELEASE_ID.fullmatch(release_id))
+
+
 def validate_manifest(manifest: dict[str, Any]) -> Manifest:
     try:
         m = Manifest.model_validate(manifest)
     except ValidationError as exc:
         raise WeightsError("bad_manifest") from exc
-    if not _RELEASE_ID.fullmatch(m.model_release_id) or not 0 < m.chunk_size < 2**32:
+    if not valid_release_id(m.model_release_id) or not 0 < m.chunk_size < 2**32:
         raise WeightsError("bad_manifest")
     seen: set[str] = set()
     for f in m.files:

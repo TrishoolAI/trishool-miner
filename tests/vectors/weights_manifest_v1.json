@@ -1,0 +1,333 @@
+{
+  "version": "trishool-weights-v1",
+  "about": "Weights manifest + Merkle root. See weights_manifest_v1.md.",
+  "leaf_prefix_hex": "74726973686f6f6c2d776569676874732d763100",
+  "excluded_paths": [
+    ".gitattributes"
+  ],
+  "cases": [
+    {
+      "name": "one_file",
+      "files": [
+        {
+          "path": "config.json",
+          "content": "{\"model_type\":\"llama\"}"
+        }
+      ],
+      "manifest": [
+        {
+          "path": "config.json",
+          "size": 22,
+          "sha256": "fd11fd11fceeb9df51a63f347cec3af4051d086fccb030e78777a83a4d3289e8"
+        }
+      ],
+      "leaves": [
+        "05c02c7cec4686a87dc1ab40d972cf0063db8b37c1c9a3cfd5a7ff20908d9964"
+      ],
+      "merkle_root": "05c02c7cec4686a87dc1ab40d972cf0063db8b37c1c9a3cfd5a7ff20908d9964"
+    },
+    {
+      "name": "two_files",
+      "files": [
+        {
+          "path": "tokenizer.json",
+          "content": "{}"
+        },
+        {
+          "path": "config.json",
+          "content": "{\"model_type\":\"llama\"}"
+        }
+      ],
+      "manifest": [
+        {
+          "path": "config.json",
+          "size": 22,
+          "sha256": "fd11fd11fceeb9df51a63f347cec3af4051d086fccb030e78777a83a4d3289e8"
+        },
+        {
+          "path": "tokenizer.json",
+          "size": 2,
+          "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        }
+      ],
+      "leaves": [
+        "05c02c7cec4686a87dc1ab40d972cf0063db8b37c1c9a3cfd5a7ff20908d9964",
+        "f65866e12fa3c0509a032567fdcfed50af790399e797017676b6889b3de1d0cb"
+      ],
+      "merkle_root": "84ab254f706bb9036a53f6ffbd8a19dd064075ba46a7c96ea1fe51d432ca12d3"
+    },
+    {
+      "name": "three_files_odd_node_promoted",
+      "files": [
+        {
+          "path": "a.bin",
+          "content": "a"
+        },
+        {
+          "path": "c.bin",
+          "content": "c"
+        },
+        {
+          "path": "b.bin",
+          "content": "b"
+        }
+      ],
+      "manifest": [
+        {
+          "path": "a.bin",
+          "size": 1,
+          "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+        },
+        {
+          "path": "b.bin",
+          "size": 1,
+          "sha256": "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d"
+        },
+        {
+          "path": "c.bin",
+          "size": 1,
+          "sha256": "2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6"
+        }
+      ],
+      "leaves": [
+        "c05a08317880cbf1db9f1b12904a32935ae84ab5144928b29c6b300a5aa71115",
+        "46c5df2ff8c1dfb54afc3748eebebfe176db392073216b8301f4f2059d419c87",
+        "d928942672b54caa9103a43476acb26cdd5bd47fd95f02b7bcb4d4aa70689de6"
+      ],
+      "merkle_root": "b085135a0e32736e635defe1cdc0a6ba3672f83d250e982bed0770f6a67d5dd9"
+    },
+    {
+      "name": "seven_files",
+      "files": [
+        {
+          "path": "model-00007-of-00007.safetensors",
+          "content": "shard 7"
+        },
+        {
+          "path": "model-00006-of-00007.safetensors",
+          "content": "shard 6"
+        },
+        {
+          "path": "model-00005-of-00007.safetensors",
+          "content": "shard 5"
+        },
+        {
+          "path": "model-00004-of-00007.safetensors",
+          "content": "shard 4"
+        },
+        {
+          "path": "model-00003-of-00007.safetensors",
+          "content": "shard 3"
+        },
+        {
+          "path": "model-00002-of-00007.safetensors",
+          "content": "shard 2"
+        },
+        {
+          "path": "model-00001-of-00007.safetensors",
+          "content": "shard 1"
+        }
+      ],
+      "manifest": [
+        {
+          "path": "model-00001-of-00007.safetensors",
+          "size": 7,
+          "sha256": "bcc6bb562b1f8ed22cb90a4c93d9b9d4de1d08bbdf1120d225d684c259336446"
+        },
+        {
+          "path": "model-00002-of-00007.safetensors",
+          "size": 7,
+          "sha256": "0dff2fc134682cd07b0fa9604b7866a36094ea95d1e0f67f221ec7c3b9b433ff"
+        },
+        {
+          "path": "model-00003-of-00007.safetensors",
+          "size": 7,
+          "sha256": "789539d59475c37b644f5ced3a6345285ab42413773ff12e23bd876bcf37b197"
+        },
+        {
+          "path": "model-00004-of-00007.safetensors",
+          "size": 7,
+          "sha256": "8cb1309e85cb639eb14723c945450c5bcc3cfe976902e89b271f877ca88534ce"
+        },
+        {
+          "path": "model-00005-of-00007.safetensors",
+          "size": 7,
+          "sha256": "fb3766bfaf0098e4de8a4173de2b83c05bc77008a01c17501a002c5655a17a30"
+        },
+        {
+          "path": "model-00006-of-00007.safetensors",
+          "size": 7,
+          "sha256": "3473c730aa034a0054ff6b112f1a414e3f6528d30b069d56b5dfd2d5bb96f846"
+        },
+        {
+          "path": "model-00007-of-00007.safetensors",
+          "size": 7,
+          "sha256": "7c370705e27d334abb5f50ef7fb7cc1ac3b190290e44e5f7940911889a6705a5"
+        }
+      ],
+      "leaves": [
+        "0acdcf87eed6e70f35f97cae0ecc74f46b1fd5d79eb6911ee1e954be21d1a6ff",
+        "4b1a60e2b310f375fb554463adbb537c181196f1ffd406a57b2b985225409d1c",
+        "0401d890e8418ace17d8b1d9d7e98f7cacd2cb4c163836239e801b6d774be4c0",
+        "80dc3c1fe40418a5713f6ee5659c6e6deabb4ea253692e0289f35db3263fa6d3",
+        "aa040e152102d86cac445ef24353418be4e815d1105b5b8b36ea57f532dabc2d",
+        "6733ccec72973b100ab26bae9831db4c10cfa785fc4d172973fdb80aa9834894",
+        "5fe000dda209113128804561c5ca301a1e11e7be9c4c0d1702686a6b3407b0a2"
+      ],
+      "merkle_root": "6329ea6ce8911e0464de0799df1850f714436acc04f471067eac076bcbdcda09"
+    },
+    {
+      "name": "unicode_and_nested_paths",
+      "files": [
+        {
+          "path": "modèle/权重.safetensors",
+          "content": "weights"
+        },
+        {
+          "path": "Z.json",
+          "content": "upper first"
+        },
+        {
+          "path": "a/b/c.txt",
+          "content": "deep"
+        }
+      ],
+      "manifest": [
+        {
+          "path": "Z.json",
+          "size": 11,
+          "sha256": "f91778a8e9491ae85b4e325189df4b1fefe6925ff6b2d42100d49a08f06dac5e"
+        },
+        {
+          "path": "a/b/c.txt",
+          "size": 4,
+          "sha256": "74611c1d6455b534323a21f8133a6f43dc3a8188e7b946f96dcc28dde932fcb2"
+        },
+        {
+          "path": "modèle/权重.safetensors",
+          "size": 7,
+          "sha256": "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c"
+        }
+      ],
+      "leaves": [
+        "03ea0eb2915991d05c85b1d036d356e4cf0b5cd3a0fa4c794ad79d0e63aa00ce",
+        "5828d3a0ed0c0b6b81837b4c01d482d5fadddb9c9e9fa6944736f22f066bd699",
+        "abb716e6c1dcfe1b2c15a1aa145b1c79a0953be0cedc33ba232f301c3d9a274a"
+      ],
+      "merkle_root": "137b0d874432ed1bbaf472ad5a47759e76c93b11b0bd31f483d46b79f1c6a1a4"
+    }
+  ],
+  "tamper": {
+    "name": "tamper_one_file_changes_the_root",
+    "manifest": [
+      {
+        "path": "config.json",
+        "size": 2,
+        "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      },
+      {
+        "path": "model.safetensors",
+        "size": 4,
+        "sha256": "770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c"
+      }
+    ],
+    "merkle_root": "24a919c0a9306aa4a9c9a036d595402844123d3c9c4ed6ae6f709fe12337b7a4",
+    "tampered_manifest": [
+      {
+        "path": "config.json",
+        "size": 2,
+        "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      },
+      {
+        "path": "model.safetensors",
+        "size": 4,
+        "sha256": "b5c1fb2efc6d6b4674c2fdcc48ce01b43a3b7c03763c0c3355de0099ee0f8c73"
+      }
+    ],
+    "tampered_merkle_root": "8293b2a23419813f6c3a1ebb04072aaef34676e864314ecbed03a05a7554b6bf"
+  },
+  "invalid": [
+    {
+      "name": "empty",
+      "manifest": [],
+      "code": "manifest_invalid"
+    },
+    {
+      "name": "unsorted",
+      "manifest": [
+        {
+          "path": "tokenizer.json",
+          "size": 2,
+          "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        },
+        {
+          "path": "config.json",
+          "size": 22,
+          "sha256": "fd11fd11fceeb9df51a63f347cec3af4051d086fccb030e78777a83a4d3289e8"
+        }
+      ],
+      "code": "manifest_invalid"
+    },
+    {
+      "name": "duplicate_path",
+      "manifest": [
+        {
+          "path": "config.json",
+          "size": 22,
+          "sha256": "fd11fd11fceeb9df51a63f347cec3af4051d086fccb030e78777a83a4d3289e8"
+        },
+        {
+          "path": "config.json",
+          "size": 22,
+          "sha256": "fd11fd11fceeb9df51a63f347cec3af4051d086fccb030e78777a83a4d3289e8"
+        }
+      ],
+      "code": "manifest_invalid"
+    },
+    {
+      "name": "dot_dot_path",
+      "manifest": [
+        {
+          "path": "../x",
+          "size": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "code": "manifest_invalid"
+    },
+    {
+      "name": "uppercase_hex",
+      "manifest": [
+        {
+          "path": "x",
+          "size": 1,
+          "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "code": "manifest_invalid"
+    },
+    {
+      "name": "gitattributes_listed",
+      "manifest": [
+        {
+          "path": ".gitattributes",
+          "size": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "code": "manifest_invalid"
+    },
+    {
+      "name": "extra_field",
+      "manifest": [
+        {
+          "path": "x",
+          "size": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "lfs": true
+        }
+      ],
+      "code": "manifest_invalid"
+    }
+  ]
+}

@@ -1,13 +1,20 @@
 """Weights pipeline. wenc v1: format.py (file format), keywrap.py (key and ticket unwrap),
-manifest.py (signed manifest), loader.py (resumable verified loader). Hugging Face:
+manifest.py (signed manifest), loader.py (resumable verified loader), links.py (public or
+signed ciphertext links). Hugging Face:
 merkle.py (weights manifest v1 and its root), hf.py (download, verify, reuse, token exchange)."""
 
 from .errors import WeightsError
 from .format import DEFAULT_CHUNK_SIZE, decrypt_chunk, encrypt_file
 from .hf import HfLoader, HfReport, TicketTokens, exchange_ticket
-from .keywrap import unwrap_key, unwrap_ticket, wrap_key, wrap_ticket
+from .keywrap import unwrap_key, unwrap_ticket, unwrap_urls, wrap_key, wrap_ticket, wrap_urls
 from .loader import ProgressEvent, WeightReport, WeightsLoader
-from .manifest import manifest_hash, sign_manifest, validate_manifest, verify_manifest
+from .manifest import (
+    manifest_hash,
+    sign_manifest,
+    valid_release_id,
+    validate_manifest,
+    verify_manifest,
+)
 from .merkle import manifest_root, merkle_root, validate_weights
 
 __all__ = [
@@ -28,9 +35,12 @@ __all__ = [
     "sign_manifest",
     "unwrap_key",
     "unwrap_ticket",
+    "unwrap_urls",
+    "valid_release_id",
     "validate_manifest",
     "validate_weights",
     "verify_manifest",
     "wrap_key",
     "wrap_ticket",
+    "wrap_urls",
 ]

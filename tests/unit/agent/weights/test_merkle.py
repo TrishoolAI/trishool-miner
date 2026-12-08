@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from trishool_miner.agent.weights import WeightsError, merkle_root, validate_weights
-from trishool_miner.agent.weights.merkle import leaf_hash
+from trishool_miner.agent.weights.merkle import EXCLUDED_PATHS, LEAF_PREFIX, leaf_hash
 from trishool_miner.protocol.objects import WeightsSpec
 
 from .hf_fake import COMMIT, REPO
@@ -134,15 +134,49 @@ def test_a_malformed_block_is_refused(over: dict[str, Any]) -> None:
     assert err.value.code == "bad_weights"
 
 
-def _vector_cases() -> list[dict[str, Any]]:
-    if not VECTORS.exists():
-        return []
-    return list(json.loads(VECTORS.read_text())["cases"])
+def _vectors() -> dict[str, Any]:
+    return json.loads(VECTORS.read_text()) if VECTORS.exists() else {"cases": [], "invalid": []}
 
 
-@pytest.mark.skipif(not VECTORS.exists(), reason="platform vectors not copied in yet")
-@pytest.mark.parametrize("case", _vector_cases(), ids=lambda c: c.get("name", "case"))
-def test_platform_vectors(case: dict[str, Any]) -> None:
+def _spec(manifest: list[dict[str, Any]], root: str) -> WeightsSpec:
+    return WeightsSpec.model_validate(
+        {
+            "source": "hf_public",
+            "repo": REPO,
+            "commit": COMMIT,
+            "merkle_root": root,
+            "manifest": manifest,
+        }
+    )
+
+
+@pytest.mark.parametrize("case", _vectors()["cases"], ids=lambda c: c["name"])
+def test_platform_vectors_give_the_same_leaves_and_root(case: dict[str, Any]) -> None:
     pairs = [(f["path"], f["sha256"]) for f in case["manifest"]]
 
-    assert (merkle_root(pairs) == case["merkle_root"]) is case.get("valid", True)
+    assert [leaf_hash(p, d).hex() for p, d in pairs] == case["leaves"]
+    assert merkle_root(pairs) == case["merkle_root"]
+    validate_weights(_spec(case["manifest"], case["merkle_root"]))
+
+
+def test_platform_vector_leaf_prefix_and_exclusions_are_ours() -> None:
+    assert bytes.fromhex(_vectors()["leaf_prefix_hex"]) == LEAF_PREFIX
+    assert set(_vectors()["excluded_paths"]) == EXCLUDED_PATHS
+
+
+def test_platform_tamper_vector_changes_the_root() -> None:
+    tamper = _vectors()["tamper"]
+    root = merkle_root([(f["path"], f["sha256"]) for f in tamper["manifest"]])
+    changed = merkle_root([(f["path"], f["sha256"]) for f in tamper["tampered_manifest"]])
+
+    assert (root, changed) == (tamper["merkle_root"], tamper["tampered_merkle_root"])
+    with pytest.raises(WeightsError):
+        validate_weights(_spec(tamper["tampered_manifest"], tamper["merkle_root"]))
+
+
+@pytest.mark.parametrize("case", _vectors()["invalid"], ids=lambda c: c["name"])
+def test_platform_invalid_manifests_are_refused(case: dict[str, Any]) -> None:
+    # The root is the manifest's own, so only the manifest's fault can refuse it.
+    with pytest.raises((WeightsError, ValueError)):
+        root = merkle_root([(f["path"], f["sha256"]) for f in case["manifest"]])
+        validate_weights(_spec(case["manifest"], root))

@@ -24,7 +24,7 @@ from devplatform.admission import (
     check_challenge,
     verify_evidence,
 )
-from trishool_miner.agent.weights import wrap_key, wrap_ticket
+from trishool_miner.agent.weights import wrap_key, wrap_ticket, wrap_urls
 from trishool_miner.protocol import linecrypt, messages, orders, signing
 from trishool_miner.protocol.errors import ProtocolError
 from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
@@ -93,6 +93,9 @@ class FakePlatform:
         # Private Hugging Face releases: release id -> the OIDC tickets to hand out, in order
         # (the first after the load's evidence, the next on each `hf_ticket_request`).
         self.hf_tickets: dict[str, list[str]] = {}
+        # Signed ciphertext links: release id -> a function giving a fresh {path: url} set, sent
+        # with `weights_key` and again on each `weights_urls_request`.
+        self.signed_links: dict[str, Callable[[], dict[str, str]]] = {}
         self.verdicts: list[Verdict] = []
         self.auto_admit = True
         self.refuse_with: str | None = None  # refuse every admission with this code
@@ -292,6 +295,8 @@ class FakePlatform:
                     await self._on_evidence(conn, env.body)
                 elif env.type == "hf_ticket_request":
                     await self._send_ticket(conn, env.body["model_release_id"])
+                elif env.type == "weights_urls_request":
+                    await self._send_links(conn, env.body["model_release_id"])
         except ConnectionClosed:
             pass
         finally:
@@ -322,13 +327,27 @@ class FakePlatform:
             rid = ev.model_release_id
             assert rid is not None
             kex = signing.from_text(conn.declared["kex_key"])
-            await self.send(
-                conn,
-                "weights_key",
-                {"model_release_id": rid, **wrap_key(self.weights_keys[rid], kex, rid)},
-            )
+            body = {"model_release_id": rid, **wrap_key(self.weights_keys[rid], kex, rid)}
+            if rid in self.signed_links:
+                body["urls"] = wrap_urls(self.signed_links[rid](), kex, rid)
+                body["urls_expires_at"] = now_ms() + 3_600_000
+            await self.send(conn, "weights_key", body)
         elif not verdict.ok:
             self.refusals.append(verdict.failed_check or "")
+
+    async def _send_links(self, conn: PlatConn, rid: str) -> None:
+        if rid not in self.signed_links:
+            return
+        kex = signing.from_text(conn.declared["kex_key"])
+        await self.send(
+            conn,
+            "weights_urls",
+            {
+                "model_release_id": rid,
+                "urls": wrap_urls(self.signed_links[rid](), kex, rid),
+                "expires_at": now_ms() + 3_600_000,
+            },
+        )
 
     async def _send_ticket(self, conn: PlatConn, rid: str) -> None:
         queue = self.hf_tickets.get(rid)

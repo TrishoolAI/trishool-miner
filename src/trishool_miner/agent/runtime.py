@@ -36,9 +36,12 @@ from trishool_miner.agent.weights import (
     manifest_hash,
     unwrap_key,
     unwrap_ticket,
+    unwrap_urls,
+    valid_release_id,
     validate_weights,
     verify_manifest,
 )
+from trishool_miner.agent.weights.links import SignedLinks
 from trishool_miner.protocol import keyset, signing
 from trishool_miner.protocol.e2e import E2EError, open_request
 from trishool_miner.protocol.objects import (
@@ -93,6 +96,7 @@ _REFUSED_CODES = frozenset(
         "ticket_unwrap_failed",
         "private_needs_tee",
         "hf_access_denied",
+        "urls_unwrap_failed",
     }
 )
 
@@ -103,7 +107,7 @@ def _order_code(weights_code: str) -> str:
         return "weights_hash_mismatch"
     if weights_code in _REFUSED_CODES:
         return "refused"
-    if weights_code == "hf_ticket_timeout":
+    if weights_code in ("hf_ticket_timeout", "weights_urls_timeout"):
         return "unknown_model"
     return "engine_error"
 
@@ -141,6 +145,7 @@ class AgentRuntime:
         self.weights_event_recorded: bool | None = None
         self._key_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._ticket_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._url_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # The Merkle root of the Hugging Face weights being served; None for wenc releases.
         self.weights_root: str | None = None
         self._model_dir: Path | None = None
@@ -391,12 +396,13 @@ class AgentRuntime:
                 fut.set_result(body)
             else:
                 log_event(log, "weights_key_unexpected", release_id=body["model_release_id"])
-        elif type == "hf_ticket":
-            fut = self._ticket_waiters.get(body["model_release_id"])
+        elif type in ("hf_ticket", "weights_urls"):
+            waiters = self._ticket_waiters if type == "hf_ticket" else self._url_waiters
+            fut = waiters.get(body["model_release_id"])
             if fut is not None and not fut.done():
                 fut.set_result(body)
             else:
-                log_event(log, "hf_ticket_unexpected", release_id=body["model_release_id"])
+                log_event(log, f"{type}_unexpected", release_id=body["model_release_id"])
         elif type == "ssh_open":
             if self.gateway is None:
                 await self._send(
@@ -609,7 +615,10 @@ class AgentRuntime:
             return "busy"
         async with self._lifecycle:
             manifest = args.manifest.model_dump(mode="json")
-            if args.manifest.model_release_id != release:
+            files_id = args.weights_release_id
+            if args.manifest.model_release_id != release or (
+                files_id is not None and not valid_release_id(files_id)
+            ):
                 await self._status(error_code="bad_load_model")
                 return "refused"
             try:
@@ -733,12 +742,18 @@ class AgentRuntime:
             # release: a proof in this window (a recheck) names no model, never the old one,
             # which the platform would refuse for good.
             self.loaded_release = None
+        files_id = args.weights_release_id or release
         key: bytes | None = None
         try:
             wrapped = {name: wk[name] for name in ("epk", "nonce", "ct")}
             key = unwrap_key(wrapped, self.keys.exchange, self.keys.kex_pubkey, release)
+            links = None
+            if "urls" in wk:
+                urls = unwrap_urls(wk["urls"], self.keys.exchange, self.keys.kex_pubkey, release)
+                expires_at = int(wk.get("urls_expires_at", 0))
+                links = SignedLinks(urls, expires_at, self._links_source(release), self._clock_ms)
             self._last_step = None
-            report = await self.loader.load(manifest, key)
+            report = await self.loader.load(manifest, key, links=links, files_id=files_id)
         except WeightsError as exc:
             self.state = FAILED
             await self._status(FAILED, error_code=exc.code)
@@ -746,7 +761,7 @@ class AgentRuntime:
         finally:
             key = None  # drop the data key reference as soon as the load is over
         return await self._start_loaded(
-            args, report.to_message(), self.loader.model_dir(release), None
+            args, report.to_message(), self.loader.model_dir(files_id), None
         )
 
     async def _load_hf_and_start(
@@ -783,33 +798,64 @@ class AgentRuntime:
 
         async def next_ticket() -> str:
             nonlocal first
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + self.config.weights_key_timeout_s
             fut = self._ticket_waiters.get(release)
-            if fut is None or not first:
-                fut = loop.create_future()
-                self._ticket_waiters[release] = fut
-                while True:
-                    try:
-                        await self._send("hf_ticket_request", {"model_release_id": release})
-                        break
-                    except LineDownError:
-                        if loop.time() + TICKET_RESEND_S > deadline:
-                            raise WeightsError("hf_ticket_timeout") from None
-                        await asyncio.sleep(TICKET_RESEND_S)
+            if first and fut is not None:
+                body = await self._await_answer(release, self._ticket_waiters, fut, "hf_ticket")
+            else:
+                body = await self._ask_again(release, self._ticket_waiters, "hf_ticket")
             first = False
-            try:
-                body = await asyncio.wait_for(fut, max(deadline - loop.time(), 0.0))
-            except TimeoutError:
-                raise WeightsError("hf_ticket_timeout") from None
-            finally:
-                self._ticket_waiters.pop(release, None)
             wrapped = body["ticket"]
             if not isinstance(wrapped, dict):
                 raise WeightsError("ticket_unwrap_failed")
             return unwrap_ticket(wrapped, self.keys.exchange, self.keys.kex_pubkey, release)
 
         return next_ticket
+
+    def _links_source(self, release: str) -> Callable[[], Awaitable[tuple[dict[str, str], int]]]:
+        async def new_links() -> tuple[dict[str, str], int]:
+            body = await self._ask_again(release, self._url_waiters, "weights_urls")
+            urls = unwrap_urls(body["urls"], self.keys.exchange, self.keys.kex_pubkey, release)
+            return urls, int(body["expires_at"])
+
+        return new_links
+
+    async def _ask_again(
+        self, release: str, waiters: dict[str, asyncio.Future[dict[str, Any]]], answer: str
+    ) -> dict[str, Any]:
+        """Send `{answer}_request` for the release and wait for the platform's `{answer}`."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.config.weights_key_timeout_s
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        waiters[release] = fut
+        while True:
+            try:
+                await self._send(f"{answer}_request", {"model_release_id": release})
+                break
+            except LineDownError:
+                if loop.time() + TICKET_RESEND_S > deadline:
+                    waiters.pop(release, None)
+                    raise WeightsError(f"{answer}_timeout") from None
+                await asyncio.sleep(TICKET_RESEND_S)
+        return await self._await_answer(
+            release, waiters, fut, answer, max(deadline - loop.time(), 0.0)
+        )
+
+    async def _await_answer(
+        self,
+        release: str,
+        waiters: dict[str, asyncio.Future[dict[str, Any]]],
+        fut: asyncio.Future[dict[str, Any]],
+        answer: str,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        try:
+            return await asyncio.wait_for(
+                fut, self.config.weights_key_timeout_s if timeout_s is None else timeout_s
+            )
+        except TimeoutError:
+            raise WeightsError(f"{answer}_timeout") from None
+        finally:
+            waiters.pop(release, None)
 
     async def _exchange(self, ticket: str, repo: str) -> Any:
         if self._http is not None:

@@ -178,6 +178,9 @@ class LoadModelArgs(Shape):
     # Present: the weights come from Hugging Face and the manifest's files are not used.
     # Absent: the wenc flow.
     weights: WeightsSpec | None = None
+    # wenc settings-only release: the release whose files (and ciphertext) these are. The box
+    # keeps and decrypts them under this id. Absent: model_release_id.
+    weights_release_id: str | None = None
 
 
 ARGS: dict[str, type[Shape]] = {

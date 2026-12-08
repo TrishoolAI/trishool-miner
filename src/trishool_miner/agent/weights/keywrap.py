@@ -6,11 +6,14 @@ aad=release_id) of the 32-byte data key.
 
 A private Hugging Face release's OIDC ticket (`hf_ticket`) uses the same wrap with
 info=b'trishool-hf-ticket-v1|' + release_id, so a wrapped key and a wrapped ticket never
-open as each other.
+open as each other. The signed ciphertext links (`weights_key.urls`, `weights_urls`) use
+info=b'trishool-weights-urls-v1|' + release_id; their plaintext is the canonical JSON
+{path: url}.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -26,6 +29,7 @@ from .errors import WeightsError
 
 KEY_INFO = b"trishool-weights-key-v1|"
 TICKET_INFO = b"trishool-hf-ticket-v1|"
+URLS_INFO = b"trishool-weights-urls-v1|"
 
 
 def _kek(shared: bytes, epk: bytes, box_pub: bytes, release_id: str, info: bytes) -> bytes:
@@ -102,3 +106,28 @@ def unwrap_ticket(
         return _unwrap(wrapped, exchange, kex_pubkey, release_id, TICKET_INFO).decode("ascii")
     except Exception as exc:
         raise WeightsError("ticket_unwrap_failed") from exc
+
+
+def wrap_urls(urls: dict[str, str], box_kex_pub: bytes, release_id: str) -> dict[str, Any]:
+    """Platform/test side. The `urls` object of a `weights_key` or `weights_urls` body."""
+    plain = json.dumps(urls, sort_keys=True, separators=(",", ":")).encode()
+    return _wrap(plain, box_kex_pub, release_id, URLS_INFO)
+
+
+def unwrap_urls(
+    wrapped: Mapping[str, Any],
+    exchange: Callable[[bytes], bytes],
+    kex_pubkey: bytes,
+    release_id: str,
+) -> dict[str, str]:
+    """Box side: {path: signed url}. Held in memory only, never logged."""
+    try:
+        urls = json.loads(_unwrap(wrapped, exchange, kex_pubkey, release_id, URLS_INFO))
+    except Exception as exc:
+        raise WeightsError("urls_unwrap_failed") from exc
+    if not isinstance(urls, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and v.startswith("https://")
+        for k, v in urls.items()
+    ):
+        raise WeightsError("urls_unwrap_failed")
+    return urls
