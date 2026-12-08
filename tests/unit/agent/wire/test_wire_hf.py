@@ -1,0 +1,138 @@
+"""Hugging Face weights end to end over the real line: a public load, a settings-only release
+that reuses the files, a tampered file, a private load whose token is replaced mid-download
+through `hf_ticket_request`, and a non-TEE box refusing a private model."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from trishool_miner.agent.attest.fake import FakeDstack
+
+from ..weights.conftest import RID
+from .conftest import MakeBox, Release
+from .hub import StrictHub
+
+RID2 = "rel-2"
+
+
+def statuses(conn: Any) -> list[dict[str, Any]]:
+    return conn.of("status")
+
+
+def steps(conn: Any) -> list[str]:
+    return [s["step"] for s in statuses(conn)]
+
+
+@pytest.mark.frames("order", "evidence", "status", "order_result", "heartbeat")
+@pytest.mark.orders("load_model")
+async def test_a_public_release_downloads_checks_and_reports_its_root(
+    hub: StrictHub, make_real_box: MakeBox, release: Release, tmp_path: Any
+) -> None:
+    box = make_real_box(hub)
+    conn = await hub.wait_admitted()
+    root = release.hf.spec().merkle_root
+
+    result = await hub.order_wait(conn, "load_model", release.hf_load_args(conn, RID))
+    await hub.wait_for(lambda: any(h.get("weights_root") for h in conn.of("heartbeat")))
+
+    assert (result["ok"], result["code"]) == (True, "ok")
+    verified = next(s for s in statuses(conn) if s["step"] == "weights_verified")
+    assert verified["detail"]["files_done"] == verified["detail"]["files_total"] == 2
+    active = statuses(conn)[-1]
+    assert (active["state"], active["weights_root"]) == ("active", root)
+    assert all("weights_root" not in s for s in statuses(conn) if s["state"] != "active")
+    assert box.engine.started[-1][0] == box.runtime.config.data_dir / "weights" / root
+    assert box.runtime.receipt_context().weights_root == root  # type: ignore[union-attr]
+    assert release.cdn.requests == []  # no wenc download
+    assert {r[0] for r in release.hf.requests} == {"config.json", "model.bin"}
+
+
+@pytest.mark.frames("order", "evidence", "status", "order_result")
+@pytest.mark.orders("load_model")
+async def test_a_settings_only_release_reuses_the_files(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    box = make_real_box(hub)
+    conn = await hub.wait_admitted()
+    await hub.order_wait(conn, "load_model", release.hf_load_args(conn, RID))
+    downloads = len(release.hf.requests)
+
+    result = await hub.order_wait(
+        conn,
+        "load_model",
+        release.hf_load_args(conn, RID2, settings={"toploc_layer": 64, "max_num_seqs": 8}),
+    )
+
+    assert (result["ok"], result["code"]) == (True, "ok")
+    assert len(release.hf.requests) == downloads
+    assert "weights_reused" in steps(conn)
+    assert box.engine.started[-1][1:] == (RID2, {"toploc_layer": 64, "max_num_seqs": 8})
+    assert statuses(conn)[-1]["weights_root"] == release.hf.spec().merkle_root
+
+
+@pytest.mark.frames("order", "evidence", "status", "order_result")
+@pytest.mark.orders("load_model")
+async def test_a_tampered_file_fails_the_load_and_the_box_never_serves(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    box = make_real_box(hub)
+    conn = await hub.wait_admitted()
+    release.hf.tamper["model.bin"] = b"x" * 5000
+
+    result = await hub.order_wait(conn, "load_model", release.hf_load_args(conn, RID))
+
+    assert (result["ok"], result["code"]) == (False, "weights_hash_mismatch")
+    last = statuses(conn)[-1]
+    assert (last["state"], last["error_code"]) == ("failed", "weights_mismatch")
+    assert box.engine.started == [] and box.runtime.receipt_context() is None
+    assert len(release.hf.downloads("model.bin")) == 2
+
+
+@pytest.mark.frames("order", "evidence", "hf_ticket", "hf_ticket_request", "order_result")
+@pytest.mark.orders("load_model")
+async def test_a_private_release_swaps_tickets_and_asks_again_when_the_token_ends(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    hf = release.hf
+    hf.private = True
+    tickets = ["eyJ.first.sig", "eyJ.second.sig"]
+    hf.tickets.update(tickets)
+    hub.hf_tickets[RID] = list(tickets)
+
+    def fail(path: str, start: int, n: int) -> Any:
+        if n == 1:  # the first token stops working after the first download
+            hf.revoked.add(hf.tokens[0])
+        return None
+
+    hf.fail = fail
+    box = make_real_box(hub, tee_mode="dstack", dstack=FakeDstack())
+    conn = await hub.wait_admitted()
+
+    result = await hub.order_wait(
+        conn, "load_model", release.hf_load_args(conn, RID, source="hf_private")
+    )
+
+    assert (result["ok"], result["code"]) == (True, "ok")
+    assert conn.of("hf_ticket_request") == [{"model_release_id": RID}]
+    assert [f["subject_token"] for f in hf.exchanges] == [[tickets[0]], [tickets[1]]]
+    assert box.engine.started[-1][0].name == hf.spec().merkle_root
+
+
+@pytest.mark.frames("order", "status", "order_result")
+@pytest.mark.orders("load_model")
+async def test_a_box_without_a_tee_refuses_a_private_model(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    box = make_real_box(hub)  # tee_mode "fake"
+    conn = await hub.wait_admitted()
+
+    result = await hub.order_wait(
+        conn, "load_model", release.hf_load_args(conn, RID, source="hf_private")
+    )
+
+    assert (result["ok"], result["code"]) == (False, "refused")
+    assert statuses(conn)[-1]["error_code"] == "private_needs_tee"
+    assert len(conn.of("evidence")) == 1 and release.hf.requests == []
+    assert box.engine.started == []

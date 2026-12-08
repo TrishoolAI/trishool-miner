@@ -24,7 +24,7 @@ from devplatform.admission import (
     check_challenge,
     verify_evidence,
 )
-from trishool_miner.agent.weights import wrap_key
+from trishool_miner.agent.weights import wrap_key, wrap_ticket
 from trishool_miner.protocol import linecrypt, messages, orders, signing
 from trishool_miner.protocol.errors import ProtocolError
 from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
@@ -90,6 +90,9 @@ class FakePlatform:
         self.hello_rejects: list[str] = []
         self.sessions: set[bytes] = set()  # sessions that proved themselves once
         self.weights_keys: dict[str, bytes] = {}  # release id -> data key
+        # Private Hugging Face releases: release id -> the OIDC tickets to hand out, in order
+        # (the first after the load's evidence, the next on each `hf_ticket_request`).
+        self.hf_tickets: dict[str, list[str]] = {}
         self.verdicts: list[Verdict] = []
         self.auto_admit = True
         self.refuse_with: str | None = None  # refuse every admission with this code
@@ -287,6 +290,8 @@ class FakePlatform:
                     conn.wire_flags.append((env.type, flags))
                 if env.type == "evidence":
                     await self._on_evidence(conn, env.body)
+                elif env.type == "hf_ticket_request":
+                    await self._send_ticket(conn, env.body["model_release_id"])
         except ConnectionClosed:
             pass
         finally:
@@ -311,7 +316,9 @@ class FakePlatform:
         verdict = verify_evidence(ev, ch, session_pubkey=conn.session_pubkey, require_gpus=False)
         self.verdicts.append(verdict)
         ch.used = True
-        if verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.weights_keys:
+        if verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.hf_tickets:
+            await self._send_ticket(conn, ev.model_release_id)
+        elif verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.weights_keys:
             rid = ev.model_release_id
             assert rid is not None
             kex = signing.from_text(conn.declared["kex_key"])
@@ -322,6 +329,21 @@ class FakePlatform:
             )
         elif not verdict.ok:
             self.refusals.append(verdict.failed_check or "")
+
+    async def _send_ticket(self, conn: PlatConn, rid: str) -> None:
+        queue = self.hf_tickets.get(rid)
+        if not queue:
+            return
+        kex = signing.from_text(conn.declared["kex_key"])
+        await self.send(
+            conn,
+            "hf_ticket",
+            {
+                "model_release_id": rid,
+                "ticket": wrap_ticket(queue.pop(0), kex, rid),
+                "expires_at": now_ms() + 300_000,
+            },
+        )
 
     async def _admit(
         self, conn: PlatConn, nonce: str, raw: dict[str, Any], ch: IssuedChallenge | None

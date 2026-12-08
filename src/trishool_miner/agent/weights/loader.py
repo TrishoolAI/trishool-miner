@@ -39,7 +39,15 @@ from .manifest import manifest_hash, validate_manifest
 
 log = logging.getLogger(__name__)
 
-Step = Literal["downloading", "download_resuming", "checking", "ready", "retrying_file"]
+Step = Literal[
+    "downloading",
+    "download_resuming",
+    "checking",
+    "ready",
+    "retrying_file",
+    "weights_verified",
+    "weights_reused",
+]
 _READ_BUF = 4 * 1024 * 1024
 _MAX_BACKOFF_S = 60.0
 T = TypeVar("T")
@@ -51,6 +59,9 @@ class ProgressEvent:
     bytes_done: int
     bytes_total: int
     path: str | None = None
+    # Hugging Face loads: files whose hash matched so far, of how many.
+    files_done: int | None = None
+    files_total: int | None = None
 
 
 @dataclass

@@ -144,11 +144,13 @@ def build_receipt_v2(
     private_key: Ed25519PrivateKey,
     toploc_commitment: str | None = None,
     cache: dict[str, Any] | None = None,
+    weights_root: str | None = None,
 ) -> dict[str, Any]:
     """`context` is what the platform passed with the request (receipt_id, request_id,
     endpoint, req_sha256 for a plain request, caller); `req_sha256` is the box's own hash, used
     for a sealed request and when the context has none. `cache` is how the box salted the
-    engine's prefix cache (cache_block); left out of the receipt when None."""
+    engine's prefix cache (cache_block); left out of the receipt when None. `weights_root` is
+    the Merkle root of Hugging Face weights; left out for a wenc release."""
     manifest = weights_manifest_hash
     if not manifest.startswith("sha256:"):
         manifest = "sha256:" + manifest
@@ -190,6 +192,8 @@ def build_receipt_v2(
     }
     if cache is not None:
         receipt["cache"] = dict(cache)
+    if weights_root is not None:
+        receipt["weights_root"] = weights_root
     receipt["signature"] = signing.to_text(private_key.sign(canonical_json(_unsigned(receipt))))
     return receipt
 

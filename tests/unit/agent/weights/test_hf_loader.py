@@ -1,0 +1,454 @@
+"""Hugging Face weights on the box: download at the pinned commit, per-file hash and root,
+tamper, resume, reuse by root, private tokens from tickets (expiry, refusal) and that no
+ticket or token is ever logged. Hugging Face is faked (hf_fake); no live calls."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+from collections import namedtuple
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from trishool_miner.agent.weights import (
+    HfLoader,
+    ProgressEvent,
+    TicketTokens,
+    WeightsError,
+    exchange_ticket,
+)
+
+from .hf_fake import REPO, FakeHf
+
+BIG = os.urandom(300_000)
+
+
+@pytest.fixture
+def hf() -> FakeHf:
+    return FakeHf(
+        {
+            "config.json": b'{"model_type": "tiny"}',
+            "model-00001.safetensors": BIG,
+            "sub/tokenizer.json": b'{"v": 1}',
+            "empty.txt": b"",
+        }
+    )
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.events: list[ProgressEvent] = []
+
+    async def __call__(self, event: ProgressEvent) -> None:
+        self.events.append(event)
+
+    def steps(self) -> list[str]:
+        return [e.step for e in self.events]
+
+
+def make_loader(tmp_path: Path, hf: FakeHf, **kw: Any) -> HfLoader:
+    kw.setdefault("retry_backoff_s", 0.0)
+    return HfLoader(tmp_path / "data", http=hf.client(), **kw)
+
+
+def on_disk(tmp_path: Path, root: str) -> dict[str, bytes]:
+    base = tmp_path / "data" / "weights" / root
+    return {str(p.relative_to(base)): p.read_bytes() for p in base.rglob("*") if p.is_file()}
+
+
+# ---- public -----------------------------------------------------------------------------------
+
+
+async def test_downloads_every_file_at_the_commit_and_checks_the_root(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    rec = Recorder()
+    spec = hf.spec()
+
+    report = await make_loader(tmp_path, hf, progress=rec).load(spec)
+
+    assert on_disk(tmp_path, spec.merkle_root) == hf.files
+    assert report.merkle_root == spec.merkle_root and report.reused is False
+    assert report.files == {f.path: f.sha256 for f in spec.manifest}
+    assert {r[2] for r in hf.requests} == {None}  # public: no Authorization header
+    last = rec.events[-1]
+    assert last.step == "weights_verified"
+    assert (last.files_done, last.files_total) == (4, 4)
+    assert last.bytes_done == last.bytes_total == sum(len(v) for v in hf.files.values())
+
+
+async def test_a_tampered_file_is_downloaded_once_more(tmp_path: Path, hf: FakeHf) -> None:
+    hf.tamper["config.json"] = b'{"model_type": "evil"}'
+    hf.tamper_times = 1
+    rec = Recorder()
+    spec = hf.spec()
+
+    await make_loader(tmp_path, hf, progress=rec).load(spec)
+
+    assert len(hf.downloads("config.json")) == 2
+    assert on_disk(tmp_path, spec.merkle_root)["config.json"] == hf.files["config.json"]
+    assert "retrying_file" in rec.steps()
+
+
+async def test_a_second_mismatch_fails_and_leaves_no_file(tmp_path: Path, hf: FakeHf) -> None:
+    hf.tamper["config.json"] = b'{"model_type": "evil"}'
+    spec = hf.spec()
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, hf).load(spec)
+
+    assert (err.value.code, err.value.path) == ("weights_mismatch", "config.json")
+    assert "config.json" not in on_disk(tmp_path, spec.merkle_root)
+    assert "config.json.partial" not in on_disk(tmp_path, spec.merkle_root)
+
+
+async def test_a_file_longer_than_the_manifest_is_a_mismatch(tmp_path: Path, hf: FakeHf) -> None:
+    hf.tamper["sub/tokenizer.json"] = b'{"v": 1}' + b" " * 50
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, hf).load(hf.spec())
+
+    assert err.value.code == "weights_mismatch"
+
+
+async def test_a_dropped_body_resumes_from_where_it_stopped(tmp_path: Path, hf: FakeHf) -> None:
+    def fail(path: str, start: int, n: int) -> Any:
+        return ("short", 100_000) if path == "model-00001.safetensors" and start == 0 else None
+
+    hf.fail = fail
+    rec = Recorder()
+    spec = hf.spec()
+
+    await make_loader(tmp_path, hf, progress=rec).load(spec)
+
+    starts = [start for _, start, _ in hf.downloads("model-00001.safetensors")]
+    assert starts == [0, 100_000]
+    assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == BIG
+    assert "download_resuming" in rec.steps()
+
+
+async def test_a_partial_file_from_an_earlier_run_is_resumed(tmp_path: Path, hf: FakeHf) -> None:
+    spec = hf.spec()
+    folder = tmp_path / "data" / "weights" / spec.merkle_root
+    folder.mkdir(parents=True)
+    (folder / "model-00001.safetensors.partial").write_bytes(BIG[:123_456])
+
+    await make_loader(tmp_path, hf).load(spec)
+
+    assert [s for _, s, _ in hf.downloads("model-00001.safetensors")] == [123_456]
+    assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == BIG
+
+
+async def test_a_server_that_ignores_the_range_restarts_the_file(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    spec = hf.spec()
+    folder = tmp_path / "data" / "weights" / spec.merkle_root
+    folder.mkdir(parents=True)
+    (folder / "model-00001.safetensors.partial").write_bytes(BIG[:1000])
+    hf.ignore_range = True
+
+    await make_loader(tmp_path, hf).load(spec)
+
+    assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == BIG
+
+
+async def test_server_errors_are_retried_with_back_off(tmp_path: Path, hf: FakeHf) -> None:
+    waits: list[float] = []
+
+    async def sleep(s: float) -> None:
+        waits.append(s)
+
+    def fail(path: str, start: int, n: int) -> Any:
+        return "503" if path == "config.json" and n <= 3 else None
+
+    hf.fail = fail
+    spec = hf.spec()
+
+    await make_loader(tmp_path, hf, retry_backoff_s=1.0, concurrency=1, sleep=sleep).load(spec)
+
+    assert waits == [1.0, 2.0, 4.0]
+    assert on_disk(tmp_path, spec.merkle_root)["config.json"] == hf.files["config.json"]
+
+
+async def test_too_many_network_errors_fail_the_load(tmp_path: Path, hf: FakeHf) -> None:
+    hf.fail = lambda path, start, n: "drop" if path == "config.json" else None
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, hf, max_network_retries=2).load(hf.spec())
+
+    assert (err.value.code, err.value.path) == ("weights_download_failed", "config.json")
+
+
+async def test_a_missing_file_fails_the_load(tmp_path: Path, hf: FakeHf) -> None:
+    spec = hf.spec()
+    del hf.files["config.json"]
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, hf).load(spec)
+
+    assert err.value.code == "weights_download_failed"
+
+
+async def test_downloads_at_most_the_concurrency_limit_at_once(tmp_path: Path) -> None:
+    hf = FakeHf({f"f{i}.bin": os.urandom(1000) for i in range(8)})
+    active = {"now": 0, "max": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        active["now"] += 1
+        active["max"] = max(active["max"], active["now"])
+        for _ in range(5):
+            await __import__("asyncio").sleep(0)
+        active["now"] -= 1
+        return hf.handler(request)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    await HfLoader(tmp_path / "data", http=http, concurrency=3).load(hf.spec())
+
+    assert active["max"] == 3
+
+
+async def test_not_enough_disk_fails_before_downloading(
+    tmp_path: Path, hf: FakeHf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr("shutil.disk_usage", lambda _: usage(10, 10, 0))
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, hf).load(hf.spec())
+
+    assert err.value.code == "disk_full" and hf.requests == []
+
+
+# ---- reuse ------------------------------------------------------------------------------------
+
+
+async def test_the_same_root_again_downloads_nothing(tmp_path: Path, hf: FakeHf) -> None:
+    rec = Recorder()
+    loader = make_loader(tmp_path, hf, progress=rec)
+    await loader.load(hf.spec())
+    before = len(hf.requests)
+
+    report = await loader.load(hf.spec())
+
+    assert report.reused is True and len(hf.requests) == before
+    assert rec.events[-1].step == "weights_reused"
+    assert (rec.events[-1].files_done, rec.events[-1].files_total) == (4, 4)
+
+
+async def test_after_a_restart_the_files_are_rehashed_not_downloaded(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    await make_loader(tmp_path, hf).load(hf.spec())
+    before = len(hf.requests)
+    rec = Recorder()
+
+    report = await make_loader(tmp_path, hf, progress=rec).load(hf.spec())
+
+    assert report.reused is True and len(hf.requests) == before
+    assert rec.steps()[0] == "checking" and rec.steps()[-1] == "weights_reused"
+
+
+async def test_a_corrupted_cached_file_is_replaced(tmp_path: Path, hf: FakeHf) -> None:
+    spec = hf.spec()
+    await make_loader(tmp_path, hf).load(spec)
+    target = tmp_path / "data" / "weights" / spec.merkle_root / "config.json"
+    target.write_bytes(b'{"model_type": "xxxx"}')  # same size, other bytes
+    before = len(hf.downloads("config.json"))
+
+    report = await make_loader(tmp_path, hf).load(spec)
+
+    assert len(hf.downloads("config.json")) == before + 1
+    assert target.read_bytes() == hf.files["config.json"] and report.reused is False
+
+
+async def test_another_root_gets_its_own_folder(tmp_path: Path, hf: FakeHf) -> None:
+    first = hf.spec()
+    await make_loader(tmp_path, hf).load(first)
+    hf.files["config.json"] = b'{"model_type": "tiny2"}'
+    second = hf.spec()
+
+    await make_loader(tmp_path, hf).load(second)
+
+    assert first.merkle_root != second.merkle_root
+    assert on_disk(tmp_path, first.merkle_root)["config.json"] == b'{"model_type": "tiny"}'
+    assert on_disk(tmp_path, second.merkle_root)["config.json"] == b'{"model_type": "tiny2"}'
+
+
+# ---- private: tickets and tokens ---------------------------------------------------------------
+
+
+class Tickets:
+    """The platform side: a fresh ticket each time the box asks."""
+
+    def __init__(self, hf: FakeHf) -> None:
+        self.hf = hf
+        self.issued: list[str] = []
+
+    async def __call__(self) -> str:
+        ticket = f"eyJ.ticket-{len(self.issued)}.sig"
+        self.issued.append(ticket)
+        self.hf.tickets.add(ticket)
+        return ticket
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def private_tokens(hf: FakeHf, tickets: Tickets, clock: Clock | None = None) -> TicketTokens:
+    clock = clock or Clock()
+    http = hf.client()
+
+    async def exchange(ticket: str, repo: str) -> Any:
+        return await exchange_ticket(http, ticket, repo, clock=clock)
+
+    return TicketTokens(REPO, tickets, exchange, clock=clock)
+
+
+@pytest.fixture
+def private_hf(hf: FakeHf) -> FakeHf:
+    hf.private = True
+    return hf
+
+
+async def test_a_private_repo_downloads_with_the_swapped_token(
+    tmp_path: Path, private_hf: FakeHf
+) -> None:
+    tickets = Tickets(private_hf)
+    spec = private_hf.spec()
+
+    await make_loader(tmp_path, private_hf).load(spec, private_tokens(private_hf, tickets))
+
+    assert on_disk(tmp_path, spec.merkle_root) == private_hf.files
+    assert {r[2] for r in private_hf.requests} == {"Bearer hf_tok_0_secretvalue"}
+    [form] = private_hf.exchanges
+    assert form["resource"] == [REPO] and form["subject_token"] == ["eyJ.ticket-0.sig"]
+    assert len(tickets.issued) == 1
+
+
+async def test_a_private_repo_without_a_token_is_refused(
+    tmp_path: Path, private_hf: FakeHf
+) -> None:
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, private_hf).load(private_hf.spec())
+
+    assert err.value.code == "hf_access_denied"
+
+
+async def test_a_token_that_expires_mid_download_is_replaced_from_a_new_ticket(
+    tmp_path: Path, private_hf: FakeHf
+) -> None:
+    tickets = Tickets(private_hf)
+
+    def fail(path: str, start: int, n: int) -> Any:
+        # The first token stops working after the first file.
+        if n == 2:
+            private_hf.revoked.add("hf_tok_0_secretvalue")
+        return None
+
+    private_hf.fail = fail
+    spec = private_hf.spec()
+
+    await make_loader(tmp_path, private_hf, concurrency=1).load(
+        spec, private_tokens(private_hf, tickets)
+    )
+
+    assert on_disk(tmp_path, spec.merkle_root) == private_hf.files
+    assert len(tickets.issued) == 2 and len(private_hf.tokens) == 2
+
+
+async def test_a_token_near_its_end_is_renewed_before_the_next_file(
+    tmp_path: Path, private_hf: FakeHf
+) -> None:
+    tickets = Tickets(private_hf)
+    clock = Clock()
+
+    def fail(path: str, start: int, n: int) -> Any:
+        clock.now += 3000  # each file takes 50 minutes
+        return None
+
+    private_hf.fail = fail
+
+    await make_loader(tmp_path, private_hf, concurrency=1).load(
+        private_hf.spec(), private_tokens(private_hf, tickets, clock)
+    )
+
+    assert len(tickets.issued) >= 2
+    assert all(
+        r[2] is not None and r[2] not in {f"Bearer {t}" for t in private_hf.revoked}
+        for r in private_hf.requests
+    )
+
+
+async def test_tokens_refused_again_and_again_fail_the_load(
+    tmp_path: Path, private_hf: FakeHf
+) -> None:
+    tickets = Tickets(private_hf)
+    private_hf.refuse_all = True
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, private_hf, concurrency=1).load(
+            private_hf.spec(), private_tokens(private_hf, tickets)
+        )
+
+    assert err.value.code == "hf_access_denied"
+    assert len(tickets.issued) == 4  # the first, then three fresh ones
+
+
+@pytest.mark.parametrize("status", [400, 401, 500])
+async def test_a_failed_exchange_is_named_without_the_ticket(status: int, hf: FakeHf) -> None:
+    hf.exchange_status = status
+
+    with pytest.raises(WeightsError) as err:
+        await exchange_ticket(hf.client(), "eyJ.secret-ticket.sig", REPO)
+
+    assert err.value.code == "hf_exchange_failed"
+    assert "secret-ticket" not in str(err.value) and "secret-ticket" not in repr(err.value)
+
+
+async def test_the_token_never_shows_in_its_repr(hf: FakeHf) -> None:
+    hf.tickets.add("t")
+
+    token = await exchange_ticket(hf.client(), "t", REPO)
+
+    assert "secretvalue" not in repr(token)
+
+
+async def test_no_ticket_or_token_reaches_the_logs(
+    tmp_path: Path, private_hf: FakeHf, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    tickets = Tickets(private_hf)
+
+    def fail(path: str, start: int, n: int) -> Any:
+        if n == 2:
+            private_hf.revoked.add("hf_tok_0_secretvalue")
+        return "503" if n == 3 else None
+
+    private_hf.fail = fail
+    private_hf.tamper["config.json"] = b'{"model_type": "evil"}'
+    private_hf.tamper_times = 1
+
+    await make_loader(tmp_path, private_hf, concurrency=1).load(
+        private_hf.spec(), private_tokens(private_hf, tickets)
+    )
+
+    text = caplog.text + "".join(repr(r.args) for r in caplog.records)
+    assert caplog.records  # the retry and the re-download were logged
+    assert "secretvalue" not in text and "ticket-" not in text and "eyJ" not in text
+
+
+def test_the_root_of_the_fake_is_the_box_root(hf: FakeHf) -> None:
+    spec = hf.spec()
+
+    assert all(f.sha256 == hashlib.sha256(hf.files[f.path]).hexdigest() for f in spec.manifest)

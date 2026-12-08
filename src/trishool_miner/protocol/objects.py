@@ -153,11 +153,31 @@ class RecheckArgs(Shape):
     nonce: str
 
 
+class WeightsFile(Shape):
+    path: str
+    size: int
+    sha256: str
+
+
+class WeightsSpec(Shape):
+    """Hugging Face weights at a pinned commit (weights manifest v1). The order's control-key
+    signature covers it; the box checks the manifest gives `merkle_root`."""
+
+    source: str  # hf_public | hf_private
+    repo: str
+    commit: str
+    merkle_root: str
+    manifest: list[WeightsFile]
+
+
 class LoadModelArgs(Shape):
     model_release_id: str
     manifest: Manifest
     manifest_sig: str  # b64url, control key over the manifest
     nonce: str
+    # Present: the weights come from Hugging Face and the manifest's files are not used.
+    # Absent: the wenc flow.
+    weights: WeightsSpec | None = None
 
 
 ARGS: dict[str, type[Shape]] = {

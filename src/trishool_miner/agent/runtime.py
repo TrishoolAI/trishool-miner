@@ -7,6 +7,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -26,10 +27,16 @@ from trishool_miner.agent.logs import log_event, register_secret
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.weights import (
+    HfLoader,
     ProgressEvent,
+    TicketTokens,
     WeightsError,
     WeightsLoader,
+    exchange_ticket,
+    manifest_hash,
     unwrap_key,
+    unwrap_ticket,
+    validate_weights,
     verify_manifest,
 )
 from trishool_miner.protocol import keyset, signing
@@ -40,6 +47,8 @@ from trishool_miner.protocol.objects import (
     RecheckArgs,
     RestartEngineArgs,
     Shape,
+    WeightHashes,
+    WeightsSpec,
 )
 from trishool_miner.protocol.receipt_v2 import plain_sha256
 
@@ -73,12 +82,29 @@ RECHECK_BUDGET_S = 140.0
 TIMEOUT = "timeout"
 
 
+# Why a hub ticket re-ask that could not be sent is tried again after this long.
+TICKET_RESEND_S = 5.0
+_REFUSED_CODES = frozenset(
+    {
+        "bad_manifest",
+        "bad_manifest_sig",
+        "key_unwrap_failed",
+        "bad_weights",
+        "ticket_unwrap_failed",
+        "private_needs_tee",
+        "hf_access_denied",
+    }
+)
+
+
 def _order_code(weights_code: str) -> str:
     """The `order_result.code` for a weights failure (the status keeps the detailed code)."""
-    if weights_code == "weights_hash_mismatch":
-        return weights_code
-    if weights_code in ("bad_manifest", "bad_manifest_sig", "key_unwrap_failed"):
+    if weights_code in ("weights_hash_mismatch", "weights_mismatch"):
+        return "weights_hash_mismatch"
+    if weights_code in _REFUSED_CODES:
         return "refused"
+    if weights_code == "hf_ticket_timeout":
+        return "unknown_model"
     return "engine_error"
 
 
@@ -114,6 +140,11 @@ class AgentRuntime:
         # Whether dstack took the weights RTMR3 event (dstack 0.6.x refuses it: EmitEvent removed).
         self.weights_event_recorded: bool | None = None
         self._key_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._ticket_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        # The Merkle root of the Hugging Face weights being served; None for wenc releases.
+        self.weights_root: str | None = None
+        self._model_dir: Path | None = None
+        self._http = http
         self._lifecycle = asyncio.Lock()
         self._stop = asyncio.Event()
         self._engine_watch_s = engine_watch_s
@@ -143,6 +174,7 @@ class AgentRuntime:
             expect_gpus=config.expect_gpus,
         )
         self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)
+        self.hf_loader = HfLoader(config.data_dir, http=http, progress=self._on_progress)
         self.watchdog = watchdog or Watchdog(
             config.state_file,
             config.restart_after_s,
@@ -189,6 +221,9 @@ class AgentRuntime:
 
     def current_model_release_id(self) -> str | None:
         return self.loaded_release
+
+    def current_weights_root(self) -> str | None:
+        return self.weights_root if self.state == ACTIVE else None
 
     def _attest_subject(self) -> dict[str, str]:
         """Card subject. Model fields are absent while loading or until every weight file passed."""
@@ -245,6 +280,8 @@ class AgentRuntime:
             "error_code": error_code,
             "detail": detail or {},
         }
+        if body["state"] == ACTIVE and self.weights_root:
+            body["weights_root"] = self.weights_root
         if body["state"] == STARTING and step:
             self._step = step
         log_event(log, "status", state=body["state"], step=step, code=error_code)
@@ -300,6 +337,7 @@ class AgentRuntime:
             model_release_id=self.loaded_release,
             weights_manifest_hash=str(manifest_hash),
             keyset_digest=keyset.fingerprint(self.attestor.card()),
+            weights_root=self.weights_root,
         )
 
     # ---- line callbacks ---------------------------------------------------------------------
@@ -353,6 +391,12 @@ class AgentRuntime:
                 fut.set_result(body)
             else:
                 log_event(log, "weights_key_unexpected", release_id=body["model_release_id"])
+        elif type == "hf_ticket":
+            fut = self._ticket_waiters.get(body["model_release_id"])
+            if fut is not None and not fut.done():
+                fut.set_result(body)
+            else:
+                log_event(log, "hf_ticket_unexpected", release_id=body["model_release_id"])
         elif type == "ssh_open":
             if self.gateway is None:
                 await self._send(
@@ -553,11 +597,11 @@ class AgentRuntime:
         if ev.step == self._last_step and now - self._last_progress < PROGRESS_MIN_INTERVAL_S:
             return
         self._last_step, self._last_progress = ev.step, now
-        await self._status(
-            STARTING,
-            step=ev.step,
-            detail={"bytes_done": ev.bytes_done, "bytes_total": ev.bytes_total},
-        )
+        detail = {"bytes_done": ev.bytes_done, "bytes_total": ev.bytes_total}
+        if ev.files_total is not None:
+            detail["files_done"] = ev.files_done or 0
+            detail["files_total"] = ev.files_total
+        await self._status(STARTING, step=ev.step, detail=detail)
 
     async def _load_model(self, args: LoadModelArgs, expires_at: int) -> str:
         release = args.model_release_id
@@ -570,9 +614,12 @@ class AgentRuntime:
                 return "refused"
             try:
                 verify_manifest(manifest, args.manifest_sig, self.config.control_key)
+                if args.weights is not None:
+                    self._check_weights(args.weights)
             except WeightsError as exc:
                 await self._status(error_code=exc.code)
                 return _order_code(exc.code)
+            private = args.weights is not None and args.weights.source == "hf_private"
 
             same = self.loaded_release == release and await self._engine_ready()
             settings = dict(args.manifest.engine_settings)
@@ -588,6 +635,9 @@ class AgentRuntime:
             loop = asyncio.get_running_loop()
             waiter: asyncio.Future[dict[str, Any]] = loop.create_future()
             self._key_waiters[release] = waiter
+            if private:
+                # Registered before the evidence goes out: the ticket may beat the next line.
+                self._ticket_waiters[release] = loop.create_future()
             try:
                 try:
                     ev = await self.collector.collect(args.nonce, expires_at, release)
@@ -611,6 +661,8 @@ class AgentRuntime:
                     await self._rotate_e2e()
                     return OK
 
+                if args.weights is not None:
+                    return await self._load_hf_and_start(args, manifest, args.weights)
                 try:
                     wk = await asyncio.wait_for(waiter, self.config.weights_key_timeout_s)
                 except TimeoutError:
@@ -619,8 +671,15 @@ class AgentRuntime:
                     return "unknown_model"
             finally:
                 self._key_waiters.pop(release, None)
+                self._ticket_waiters.pop(release, None)
 
             return await self._load_weights_and_start(args, manifest, wk)
+
+    def _check_weights(self, spec: WeightsSpec) -> None:
+        validate_weights(spec)
+        # Without a TEE nothing keeps a private model's files or its token from the host.
+        if spec.source == "hf_private" and self.config.tee_mode == "fake":
+            raise WeightsError("private_needs_tee")
 
     async def _restart_with_settings(self, release: str, settings: dict[str, Any]) -> str:
         """The loaded weights, a new engine generation with these settings. No weights reload,
@@ -631,7 +690,9 @@ class AgentRuntime:
             reset()
         await self._status(STARTING, step="engine_settings")
         try:
-            await self.engine.start(self.loader.model_dir(release), release, settings)
+            await self.engine.start(
+                self._model_dir or self.loader.model_dir(release), release, settings
+            )
             await self.engine.wait_ready(timeout)
         except asyncio.CancelledError:
             raise
@@ -684,8 +745,90 @@ class AgentRuntime:
             return _order_code(exc.code)
         finally:
             key = None  # drop the data key reference as soon as the load is over
+        return await self._start_loaded(
+            args, report.to_message(), self.loader.model_dir(release), None
+        )
 
-        self._weight_report = report.to_message().model_dump(mode="json")
+    async def _load_hf_and_start(
+        self, args: LoadModelArgs, manifest: dict[str, Any], spec: WeightsSpec
+    ) -> str:
+        """Hugging Face weights at the pinned commit (or the copy already on disk for this
+        root). A private repo's token comes from the platform's ticket, in memory only."""
+        release = args.model_release_id
+        if self.loaded_release != release:
+            self.loaded_release = None  # as in _load_weights_and_start: never name the old model
+        tokens = None
+        if spec.source == "hf_private":
+            tokens = TicketTokens(spec.repo, self._ticket_source(release), self._exchange)
+        try:
+            self._last_step = None
+            if tokens is not None:
+                # Swap the first ticket now: it lives ~5 minutes, a cache check can take longer.
+                await tokens.header()
+            report = await self.hf_loader.load(spec, tokens)
+        except WeightsError as exc:
+            self.state = FAILED
+            await self._status(FAILED, error_code=exc.code)
+            return _order_code(exc.code)
+        finally:
+            tokens = None
+        hashes = WeightHashes(manifest_hash=manifest_hash(manifest), files=report.files)
+        return await self._start_loaded(
+            args, hashes, self.hf_loader.model_dir(spec.merkle_root), spec.merkle_root
+        )
+
+    def _ticket_source(self, release: str) -> Callable[[], Awaitable[str]]:
+        """The first ticket is the one the load's proof brought; later ones are asked for."""
+        first = True
+
+        async def next_ticket() -> str:
+            nonlocal first
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self.config.weights_key_timeout_s
+            fut = self._ticket_waiters.get(release)
+            if fut is None or not first:
+                fut = loop.create_future()
+                self._ticket_waiters[release] = fut
+                while True:
+                    try:
+                        await self._send("hf_ticket_request", {"model_release_id": release})
+                        break
+                    except LineDownError:
+                        if loop.time() + TICKET_RESEND_S > deadline:
+                            raise WeightsError("hf_ticket_timeout") from None
+                        await asyncio.sleep(TICKET_RESEND_S)
+            first = False
+            try:
+                body = await asyncio.wait_for(fut, max(deadline - loop.time(), 0.0))
+            except TimeoutError:
+                raise WeightsError("hf_ticket_timeout") from None
+            finally:
+                self._ticket_waiters.pop(release, None)
+            wrapped = body["ticket"]
+            if not isinstance(wrapped, dict):
+                raise WeightsError("ticket_unwrap_failed")
+            return unwrap_ticket(wrapped, self.keys.exchange, self.keys.kex_pubkey, release)
+
+        return next_ticket
+
+    async def _exchange(self, ticket: str, repo: str) -> Any:
+        if self._http is not None:
+            return await exchange_ticket(self._http, ticket, repo)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=15.0)) as client:
+            return await exchange_ticket(client, ticket, repo)
+
+    async def _start_loaded(
+        self,
+        args: LoadModelArgs,
+        hashes: WeightHashes,
+        model_dir: Path,
+        weights_root: str | None,
+    ) -> str:
+        """Weights checked and on disk: record them, then start (or adopt) the engine."""
+        release = args.model_release_id
+        self._weight_report = hashes.model_dump(mode="json")
+        self.weights_root = weights_root
+        self._model_dir = model_dir
         # dstack 0.6.0 removed EmitEvent (apps can no longer extend RTMR3), so on today's images
         # the event is refused. The weights stay bound by the signed manifest and every receipt;
         # the event is extra evidence where dstack allows it, never a reason to stop serving.
@@ -700,7 +843,6 @@ class AgentRuntime:
         reset = getattr(self.server, "cache_reset", None)
         if reset is not None:
             reset()
-        model_dir = self.loader.model_dir(release)
         adopted = await self._adopt_engine(model_dir, release, settings)
         await self._status(STARTING, step="engine_adopted" if adopted else "engine_starting")
         try:

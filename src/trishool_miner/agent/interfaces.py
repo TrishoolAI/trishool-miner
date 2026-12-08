@@ -57,6 +57,8 @@ class ReceiptContext:
     weights_manifest_hash: str
     # The current keyset card's digest (sha256:<hex>), named by ACI receipts; None before one.
     keyset_digest: str | None = None
+    # Merkle root (hex) of the Hugging Face weights served; None for a wenc release.
+    weights_root: str | None = None
 
 
 class Engine(Protocol):

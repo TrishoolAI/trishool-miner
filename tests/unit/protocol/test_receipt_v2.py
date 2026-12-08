@@ -191,3 +191,15 @@ def test_the_cache_block_follows_the_engine_salt() -> None:
         except ValueError:
             continue
         raise AssertionError(f"scope {bad} with a salt was accepted")
+
+
+def test_a_hugging_face_release_signs_its_weights_root() -> None:
+    signed = receipt(weights_root="ab" * 32)
+
+    assert signed["weights_root"] == "ab" * 32
+    assert signature_ok(signed, PUBLIC)
+    assert not signature_ok({**signed, "weights_root": "cd" * 32}, PUBLIC)
+
+
+def test_a_wenc_release_has_no_weights_root() -> None:
+    assert "weights_root" not in receipt()

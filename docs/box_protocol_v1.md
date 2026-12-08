@@ -47,7 +47,7 @@ draft, unchanged.
 | Session key | the box, made at boot, in memory only | every box message, starting with `hello`, which carries its public key |
 | End-to-end key† | the box, in memory only | nothing on this line. Customers seal to the public key. It is replaced every 24 hours and on every successful model load. The previous private key still opens for one hour |
 | Receipt key† | the box, made at boot, in memory only | nothing in this version. It stays for the life of the boot |
-| Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`† |
+| Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`†, `hf_ticket`† |
 | Line key | the platform, one per line | `request`, `e2e_request`†, `cancel`, `attest`†, `ssh_open`†, `ssh_data`†, `ssh_close`† on a plaintext line (`enc: none`); its public key arrives in `admitted` (signed by the control key). An encrypted line does not use it. On that line `request.sig`, `e2e_request.sig` and `attest.sig` are `""` and are not checked † |
 
 The box knows the control key's public key from its release. It obeys nothing signed by any
@@ -62,7 +62,7 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int` |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `weights_root?: str`† |
 | `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
@@ -71,8 +71,10 @@ other key.
 | `cancel` | platform | `request_id: str` |
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
 | `order_result` | box | `order_id: str`, `ok: bool`, `code: str` |
-| `status`† | box | `state: str`, `step: str`, `error_code: str`, `detail: object` |
+| `status`† | box | `state: str`, `step: str`, `error_code: str`, `detail: object`, `weights_root?: str`† |
 | `weights_key`† | platform | `model_release_id: str`, `epk: str`, `nonce: str`, `ct: str` |
+| `hf_ticket`† | platform | `model_release_id: str`, `ticket: object` (`epk`, `nonce`, `ct`), `expires_at: int` (unix milliseconds) |
+| `hf_ticket_request`† | box | `model_release_id: str` |
 | `ssh_open`† | platform | `session_id: str` |
 | `ssh_data`† | both ways | `session_id: str`, `data: str` (unpadded URL-safe base64 of the bytes) |
 | `ssh_close`† | both ways | `session_id: str`, `reason: str` (`""` for none) |
@@ -498,7 +500,7 @@ after the next `admitted` says where the box is (`starting` with the current `st
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
 | `recheck` | `nonce: str` | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result | `ok`, `refused` if the nonce is expired, malformed or already answered, or `timeout` if the evidence took over 140 s (no `evidence` is sent) |
-| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str` | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`† | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
 `manifest_sig` is the control key's signature over the [manifest](#manifest) (else `refused`);
@@ -510,6 +512,53 @@ it to be ready (`engine_error` if it fails); then `status` `active` and the resu
 the box not serving (fail closed), with a `status` whose `error_code` says why.
 
 A `weights_key` nobody is waiting for is ignored.
+
+### Hugging Face weights†
+
+When `load_model.args` carries `weights`, the weights come from Hugging Face at a pinned commit and
+the signed manifest's `files`, `chunk_size` and `ciphertext_base_url` are not used (the platform
+sends `files: []`); `engine_settings` still comes from the signed manifest, and the order's
+control-key signature covers `weights`. Without `weights`, `load_model` is the wenc flow above,
+unchanged.
+
+`weights` = `{source: "hf_public" | "hf_private", repo: "org/name", commit: 40 lowercase hex,
+merkle_root: 64 lowercase hex, manifest: [{path, size, sha256}]}`, `manifest` sorted by `path`
+(bytewise) with at least one file. The Merkle root:
+
+```
+leaf_i = SHA-256( "trishool-weights-v1" || 0x00 || path (UTF-8) || 0x00 || sha256 (32 raw bytes) )
+parent = SHA-256( left || right ); an odd node at any level is promoted unchanged
+root   = the last node; with one file, root = that leaf
+```
+
+The box refuses (`refused`, `status.error_code` `bad_weights`) a block that is malformed, has an
+unsafe path, or whose manifest does not give `merkle_root`. After the `evidence`, it downloads each
+file it does not already hold from `https://huggingface.co/{repo}/resolve/{commit}/{path}`
+(resumable, retried with back-off, a few files at a time) onto its encrypted disk, in a folder
+named by `merkle_root`, and checks each SHA-256. A file with a wrong hash is deleted and
+downloaded once more; a second mismatch fails the load (`status.error_code` `weights_mismatch`,
+`order_result.code` `weights_hash_mismatch`) and the box does not serve. The root is recomputed
+from the hashes read. A release with the same `merkle_root` as files already on the box (a
+settings-only release) downloads nothing. Progress `status` steps: `checking`, `downloading`,
+`download_resuming`, `retrying_file`, then `weights_verified` (N/N files and the root match) or
+`weights_reused`; their `detail` carries `bytes_done`, `bytes_total`, `files_done`, `files_total`.
+
+The box then reports `weights_root` (the root, hex) in every `status` whose state is `active` and
+in each `heartbeat` while active, and a v2 receipt carries `weights_root`.
+
+`hf_private` only: a box without a TEE refuses (`refused`, `status.error_code`
+`private_needs_tee`). After it accepts the `evidence`, the platform answers with `hf_ticket`
+instead of `weights_key`. `ticket` is the OIDC ticket (a JWT, about 5 minutes) wrapped exactly like
+`weights_key` but with `info = "trishool-hf-ticket-v1|" || model_release_id`; its plaintext is the
+ASCII JWT. The box swaps it at once at `POST https://huggingface.co/oauth/token` (form:
+`grant_type=urn:ietf:params:oauth:grant-type:token-exchange`,
+`subject_token_type=urn:ietf:params:oauth:token-type:id_token`, `subject_token=<ticket>`,
+`resource=<repo>`) for a read-only token for that repo (about 60 minutes), and downloads with it.
+When the token is about to run out, or Hugging Face refuses it, the box sends `hf_ticket_request`
+for the release and waits up to 120 s for a new `hf_ticket` (else `status.error_code`
+`hf_ticket_timeout`, `order_result.code` `unknown_model`). Three refused tokens in a row fail the
+load (`hf_access_denied`). The ticket and the token stay in memory only and are never logged.
+An `hf_ticket` nobody is waiting for is ignored.
 
 ### Manifest†
 
@@ -744,6 +793,9 @@ caller signature) when present. A box that did not declare it never gets one. Fo
 (null), `cache` and `signature`: Ed25519 by the session key over the canonical JSON of the receipt
 without `signature` (no prefix line).
 
+`weights_root`† (Hugging Face releases only; absent for wenc) is the Merkle root (hex) of the
+weights the box serves, see [Hugging Face weights](#hugging-face-weights).
+
 `cache` (boxes from 7 Dec; the platform accepts a receipt with or without it) is how the box salted
 vLLM's prefix cache, made from the salt actually put on the engine request: `{salted: true, scope:
 "account"}` for `trishool.cache_salt` alone, `{salted: true, scope: "account_and_customer"}` when a
@@ -935,6 +987,10 @@ which release it names. The platform must recompute it.
 - After `admitted`, `aes-256-gcm` is the line. The binary frame, the HKDF inputs, and the two
   direction keys are [Encrypted line](#encrypted-line). The hub copies the `line_crypt` vectors.
   `enc: none` remains only for a box whose insecure-line flag is on.
+- Hugging Face weights (8 Dec 2026): `load_model.args.weights` is optional, `hf_ticket` and
+  `hf_ticket_request` are new messages, and `status` and `heartbeat` may carry `weights_root`.
+  The hub accepts all of them before any box sends them. See
+  [Hugging Face weights](#hugging-face-weights).
 
 ## Test vectors
 

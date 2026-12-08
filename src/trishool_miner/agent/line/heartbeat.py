@@ -62,6 +62,7 @@ class HeartbeatSender:
         sleep: Callable[[float], Awaitable[None]] | None = None,
         nvml: NvmlReader | None = None,
         machine: MachineReader | None = None,
+        weights_root: Callable[[], str | None] | None = None,
     ) -> None:
         self._send = send
         self._in_flight = in_flight
@@ -84,6 +85,7 @@ class HeartbeatSender:
         self._nvml = nvml
         self._machine = machine
         self._last_gen: tuple[float, int] | None = None
+        self._weights_root = weights_root
 
     async def run(self) -> None:
         last_sent: float | None = None
@@ -101,6 +103,9 @@ class HeartbeatSender:
                         fields["gpu_slowdown_ms"] = max(self._pending_slowdown.values(), default=0)
                         self._pending_errors = 0
                         self._pending_slowdown = {}
+                    root = self._weights_root() if self._weights_root is not None else None
+                    if root:
+                        fields["weights_root"] = root
                     await self._send("heartbeat", {"in_flight": self._in_flight(), **fields})
                     last_sent = now
                     last_pct = current

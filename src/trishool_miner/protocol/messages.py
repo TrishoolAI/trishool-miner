@@ -69,9 +69,17 @@ MESSAGES: dict[str, MessageSpec] = {
             "gpu_errors": "int",
             "gpu_slowdown_ms": "int",
             **dict.fromkeys(HEALTH_FIELDS, "int"),
+            "weights_root": "str",
         },
         optional=frozenset(
-            {"kv_cache_pct", "queued", "gpu_errors", "gpu_slowdown_ms", *HEALTH_FIELDS}
+            {
+                "kv_cache_pct",
+                "queued",
+                "gpu_errors",
+                "gpu_slowdown_ms",
+                "weights_root",
+                *HEALTH_FIELDS,
+            }
         ),
     ),
     "chunk": MessageSpec("box", {"request_id": "str", "index": "int", "data": "str"}),
@@ -126,12 +134,29 @@ MESSAGES: dict[str, MessageSpec] = {
         {"order_id": "str", "action": "str", "args": "object", "to": "str", "expires_at": "int"},
     ),
     # Additions to the tested draft (see "Changes from the tested draft" in the spec).
+    # weights_root: the Merkle root of the Hugging Face weights a box serves (sent only by a
+    # box that loaded a release with `weights`).
     "status": MessageSpec(
-        "box", {"state": "str", "step": "str", "error_code": "str", "detail": "object"}
+        "box",
+        {
+            "state": "str",
+            "step": "str",
+            "error_code": "str",
+            "detail": "object",
+            "weights_root": "str",
+        },
+        optional=frozenset({"weights_root"}),
     ),
     "weights_key": MessageSpec(
         "platform", {"model_release_id": "str", "epk": "str", "nonce": "str", "ct": "str"}
     ),
+    # Private Hugging Face weights: the OIDC ticket, wrapped to the box's kex key like
+    # `weights_key` (`ticket` holds epk, nonce, ct). The box asks again with
+    # `hf_ticket_request` when its Hugging Face token runs out mid-download.
+    "hf_ticket": MessageSpec(
+        "platform", {"model_release_id": "str", "ticket": "object", "expires_at": "int"}
+    ),
+    "hf_ticket_request": MessageSpec("box", {"model_release_id": "str"}),
     "ssh_open": MessageSpec("platform", {"session_id": "str"}),
     "ssh_data": MessageSpec("both", {"session_id": "str", "data": "str"}),
     "ssh_close": MessageSpec("both", {"session_id": "str", "reason": "str"}),
@@ -161,7 +186,9 @@ _KEYSET_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
 
 # Platform messages signed by the control key; every other platform message by the line key.
-CONTROL_SIGNED = frozenset({"challenge", "admitted", "refused", "order", "weights_key"})
+CONTROL_SIGNED = frozenset(
+    {"challenge", "admitted", "refused", "order", "weights_key", "hf_ticket"}
+)
 
 ENVELOPE_KEYS = frozenset({"v", "type", "seq", "body", "sig"})
 
