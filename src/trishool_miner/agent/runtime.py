@@ -90,6 +90,11 @@ TIMEOUT = "timeout"
 
 # Why a hub ticket re-ask that could not be sent is tried again after this long.
 TICKET_RESEND_S = 5.0
+# The hub answers at most one re-ask per 10 s per box, and during its own outage answers none:
+# asks are spaced at least REASK_MIN_S apart and repeated after ASK_RETRY_S of silence, until
+# the 120 s `weights_key_timeout_s` is up.
+REASK_MIN_S = 10.0
+ASK_RETRY_S = 30.0
 _REFUSED_CODES = frozenset(
     {
         "bad_manifest",
@@ -173,6 +178,9 @@ class AgentRuntime:
         self._monotonic: Callable[[], float] = time.monotonic
         # Per release being loaded: a grant challenge or refusal for a pending re-ask.
         self._grant_events: dict[str, asyncio.Queue[tuple[str, dict[str, Any]]]] = {}
+        self._last_ask: dict[str, float] = {}
+        self._reask_min_s = REASK_MIN_S
+        self._ask_retry_s = ASK_RETRY_S
         self._step = ""  # the step of the last `starting` status, repeated after a reconnect
         self._order_task: asyncio.Task[str] | None = None
         self._held_fault: str | None = None
@@ -795,8 +803,10 @@ class AgentRuntime:
             key = unwrap_key(wrapped, self.keys.exchange, self.keys.kex_pubkey, release)
             links = None
             if "urls" in wk:
+                if "urls_expires_at" not in wk:
+                    raise WeightsError("urls_unwrap_failed")  # links always come with their end
                 urls = unwrap_urls(wk["urls"], self.keys.exchange, self.keys.kex_pubkey, release)
-                expires_at = int(wk.get("urls_expires_at", 0))
+                expires_at = int(wk["urls_expires_at"])
                 links = SignedLinks(urls, expires_at, self._links_source(release), self._clock_ms)
             report = await self._with_progress(
                 self.loader.load(manifest, key, links=links, files_id=files_id)
@@ -878,26 +888,25 @@ class AgentRuntime:
         events: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
         self._grant_events[release] = events
         try:
-            while True:
-                try:
-                    await self._send(f"{answer}_request", {"model_release_id": release})
-                    break
-                except LineDownError:
-                    if loop.time() + TICKET_RESEND_S > deadline:
-                        raise WeightsError(f"{answer}_timeout") from None
-                    await asyncio.sleep(TICKET_RESEND_S)
+            await self._send_ask(release, answer, deadline)
+            next_ask = loop.time() + self._ask_retry_s
             while not fut.done():
                 event = asyncio.ensure_future(events.get())
                 await asyncio.wait(
                     {fut, event},
-                    timeout=max(deadline - loop.time(), 0.0),
+                    timeout=max(min(deadline, next_ask) - loop.time(), 0.0),
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if not event.done():
                     event.cancel()
-                    if not fut.done():
+                    if fut.done():
+                        break
+                    if loop.time() >= deadline:
                         raise WeightsError(f"{answer}_timeout")
-                    break
+                    # Silence: the platform may be in an outage; it expects the box to ask again.
+                    await self._send_ask(release, answer, deadline)
+                    next_ask = loop.time() + self._ask_retry_s
+                    continue
                 kind, body = event.result()
                 if kind == "grant_refused":
                     raise WeightsError("weights_grant_refused", str(body["code"]))
@@ -906,6 +915,23 @@ class AgentRuntime:
         finally:
             waiters.pop(release, None)
             self._grant_events.pop(release, None)
+
+    async def _send_ask(self, release: str, answer: str, deadline: float) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            wait = self._last_ask.get(release, float("-inf")) + self._reask_min_s - loop.time()
+            if wait > 0:
+                if loop.time() + wait > deadline:
+                    raise WeightsError(f"{answer}_timeout")
+                await asyncio.sleep(wait)
+            try:
+                await self._send(f"{answer}_request", {"model_release_id": release})
+                self._last_ask[release] = loop.time()
+                return
+            except LineDownError:
+                if loop.time() + TICKET_RESEND_S > deadline:
+                    raise WeightsError(f"{answer}_timeout") from None
+                await asyncio.sleep(TICKET_RESEND_S)
 
     async def _prove_for_grant(self, release: str, challenge: dict[str, Any]) -> None:
         try:

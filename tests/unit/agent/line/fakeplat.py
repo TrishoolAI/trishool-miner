@@ -101,6 +101,9 @@ class FakePlatform:
         self.grant_proof = False
         self.grant_refusal: str | None = None
         self.grant_proofs: list[str] = []  # nonces of the grant proofs that passed
+        self.ignore_reasks = 0  # an outage: this many re-asks get no answer at all
+        self.reask_times: list[float] = []  # monotonic time of each re-ask
+        self.links_without_expiry = False  # a broken platform: urls without urls_expires_at
         self.verdicts: list[Verdict] = []
         self.auto_admit = True
         self.refuse_with: str | None = None  # refuse every admission with this code
@@ -336,13 +339,17 @@ class FakePlatform:
             body = {"model_release_id": rid, **wrap_key(self.weights_keys[rid], kex, rid)}
             if rid in self.signed_links:
                 body["urls"] = wrap_urls(self.signed_links[rid](), kex, rid)
-                body["urls_expires_at"] = now_ms() + 3_600_000
+                if not self.links_without_expiry:
+                    body["urls_expires_at"] = now_ms() + 3_600_000
             await self.send(conn, "weights_key", body)
         elif not verdict.ok:
             self.refusals.append(verdict.failed_check or "")
 
     async def _on_reask(self, conn: PlatConn, rid: str) -> None:
-        if self.grant_refusal is not None:
+        self.reask_times.append(time.monotonic())
+        if self.ignore_reasks > 0:
+            self.ignore_reasks -= 1
+        elif self.grant_refusal is not None:
             body = {"model_release_id": rid, "code": self.grant_refusal}
             await self.send(conn, "grant_refused", body)
         elif self.grant_proof:
