@@ -602,6 +602,13 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":363,\"body\":{\"in_flight\":0,\"gpu_xid_errors\":3,\"gpu_xid_last\":79,\"engine_started_at\":1765180800,\"box_booted_at\":1765177200},\"sig\":\"-jZ721ls9oh7Mu1ofk_iInXnyXUV9CLd7PNTP4vkNUAeourvkcw_-HZgaX6tP0MbVxrMcQqjXvfFT6sI0ttrAg\"}",
       "canonical": "{\"body\":{\"box_booted_at\":1765177200,\"engine_started_at\":1765180800,\"gpu_xid_errors\":3,\"gpu_xid_last\":79,\"in_flight\":0},\"seq\":363,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_heartbeat_gpu_xid_source",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":368,\"body\":{\"in_flight\":0,\"gpu_xid_source\":\"kmsg\"},\"sig\":\"vxeE7qNJdF63EjmU5jDWSTG5CTfG6NBY8FXIn42UeK_8rzJf0a5UVViOUb3FHupsV29gcYM2axl3CqdpoiIQAA\"}",
+      "canonical": "{\"body\":{\"gpu_xid_source\":\"kmsg\",\"in_flight\":0},\"seq\":368,\"type\":\"heartbeat\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -2032,6 +2039,20 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":367,\"body\":{\"in_flight\":0,\"gpu_xid_last\":-1},\"sig\":\"lbD7DBb2bJgYzj9lZvpcY35jJT_GMAI4lunInuaSBh3lPZ-AcURJsGnOQs4BeG-2fRfdXZGnCsRCCdViK7JRBA\"}",
       "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_xid_source_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":369,\"body\":{\"in_flight\":0,\"gpu_xid_source\":1},\"sig\":\"W6upPUknf6_8nAB9dNu_W9Rs8cDd5VZXdbujR-7I6WMDQ0k9RuKbnVKEv3K1ftJRncX17jwEXBGEO6iLcNhzBg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_xid_source_unknown",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":370,\"body\":{\"in_flight\":0,\"gpu_xid_source\":\"gpu\"},\"sig\":\"halKDwTC4ELSHQUq3PZ-TVzrA1UwjVSWg-BoHxzhhKwHI9jd0CKH96h-KXC_fbeAPtDT2UDwaHQwrY_xtEIhBA\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -2434,7 +2455,8 @@
         "weights_root": "str",
         "gpu_xid_last": "int",
         "engine_started_at": "int",
-        "box_booted_at": "int"
+        "box_booted_at": "int",
+        "gpu_xid_source": "str"
       },
       "optional": [
         "box_booted_at",
@@ -2457,6 +2479,7 @@
         "gpu_util_pct",
         "gpu_xid_errors",
         "gpu_xid_last",
+        "gpu_xid_source",
         "kv_cache_pct",
         "queued",
         "weights_root"
