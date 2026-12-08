@@ -198,8 +198,11 @@ MESSAGES: dict[str, MessageSpec] = {
             "keyset_digest": "str",
             "card": "str",
             "error": "str",
+            "nonce": "str",
         },
-        optional=frozenset({"attestation", "info", "gpu", "keyset_digest", "card", "error"}),
+        optional=frozenset(
+            {"attestation", "info", "gpu", "keyset_digest", "card", "error", "nonce"}
+        ),
     ),
 }
 
@@ -372,7 +375,11 @@ def _check_admitted(body: dict[str, Any]) -> None:
 
 
 def _check_attest_result(body: dict[str, Any]) -> None:
-    keys = set(body)
+    # `nonce` echoes the attest's nonce, with a proof or an error, so the hub matches the answer
+    # to its request exactly (night9, 8 Dec), not by order.
+    if "nonce" in body and body["nonce"] == "":
+        raise ProtocolError("bad_field", "nonce")
+    keys = set(body) - {"nonce"}
     if keys == {"error"}:
         if body["error"] == "":
             raise ProtocolError("bad_field", "error")

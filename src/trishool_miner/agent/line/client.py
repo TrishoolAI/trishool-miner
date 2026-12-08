@@ -713,7 +713,9 @@ class LineClient:
             reply = {"order_id": body["order_id"], "ok": False, "code": INTERNAL_ERROR}
             await self.send("order_result", reply)
         elif env.type == "attest":
-            await self.send("attest_result", {"error": INTERNAL_ERROR})
+            nonce = body.get("nonce")
+            echo = {"nonce": nonce} if isinstance(nonce, str) and nonce else {}
+            await self.send("attest_result", {"error": INTERNAL_ERROR, **echo})
         elif env.type in ("request", "e2e_request"):
             await self.send("failed", {"request_id": body["request_id"], "code": "engine_error"})
 

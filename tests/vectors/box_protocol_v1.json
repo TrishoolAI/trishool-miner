@@ -609,6 +609,20 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":368,\"body\":{\"in_flight\":0,\"gpu_xid_source\":\"kmsg\"},\"sig\":\"vxeE7qNJdF63EjmU5jDWSTG5CTfG6NBY8FXIn42UeK_8rzJf0a5UVViOUb3FHupsV29gcYM2axl3CqdpoiIQAA\"}",
       "canonical": "{\"body\":{\"gpu_xid_source\":\"kmsg\",\"in_flight\":0},\"seq\":368,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_proof_with_nonce",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":371,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"gpu\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"pbQYsFyozDNbTMN27Xg8lJMw4uR-EXPbSlZhJY4KLHAPSkNIXU5Kh-_jeSo3rd-ofsgl30WusFPkhZBlL7oFDA\"}",
+      "canonical": "{\"body\":{\"attestation\":\"{}\",\"card\":\"{}\",\"gpu\":\"\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":371,\"type\":\"attest_result\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_error_with_nonce",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":372,\"body\":{\"error\":\"timeout\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"F9ukZc24w1A4HCkNE6jkpbnakSHtBUHV4dq5x-N49nDp_CSve7AVWTerMuj6MBQe192AH4O1oqdUmiLzHCCwAQ\"}",
+      "canonical": "{\"body\":{\"error\":\"timeout\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":372,\"type\":\"attest_result\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -2053,6 +2067,20 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":370,\"body\":{\"in_flight\":0,\"gpu_xid_source\":\"gpu\"},\"sig\":\"halKDwTC4ELSHQUq3PZ-TVzrA1UwjVSWg-BoHxzhhKwHI9jd0CKH96h-KXC_fbeAPtDT2UDwaHQwrY_xtEIhBA\"}",
       "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_nonce_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":373,\"body\":{\"error\":\"timeout\",\"nonce\":1},\"sig\":\"XnKVRel5dmeY3jqEhNoZ0TJhz7k1PnDvBmC1BhVoxy6kkru4QQkUOWtB7N5ji3jFNQuYou1xeGa18J5_yOCuAg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_nonce_empty",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":374,\"body\":{\"error\":\"timeout\",\"nonce\":\"\"},\"sig\":\"q-bnaSH2hSr25hUEjA18RZKY40tv_K09etLbVaf0i14vXohjLCdyERRQdJBH4SuUtDM_NdmXXkQ70vy8a-c1DA\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -2702,7 +2730,8 @@
         "gpu": "str",
         "keyset_digest": "str",
         "card": "str",
-        "error": "str"
+        "error": "str",
+        "nonce": "str"
       },
       "optional": [
         "attestation",
@@ -2710,7 +2739,8 @@
         "error",
         "gpu",
         "info",
-        "keyset_digest"
+        "keyset_digest",
+        "nonce"
       ]
     }
   }

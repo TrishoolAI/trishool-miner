@@ -421,7 +421,7 @@ async def test_an_attest_whose_handler_breaks_is_answered_internal_error(
     await plat.send(conn, "attest", {"nonce": "ab" * 32})
 
     await plat.wait_for(lambda: conn.of("attest_result") != [])
-    assert conn.of("attest_result") == [{"error": "internal_error"}]
+    assert conn.of("attest_result") == [{"error": "internal_error", "nonce": "ab" * 32}]
 
 
 async def test_a_request_whose_handler_breaks_is_answered_failed(

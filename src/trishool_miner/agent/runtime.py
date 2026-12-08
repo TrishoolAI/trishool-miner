@@ -112,6 +112,11 @@ _REFUSED_CODES = frozenset(
 )
 
 
+def _echo(nonce: Any) -> dict[str, str]:
+    """The attest's nonce for its answer, so the hub matches the answer to its request."""
+    return {"nonce": nonce} if isinstance(nonce, str) and nonce else {}
+
+
 def _weights_detail(exc: WeightsError) -> dict[str, Any] | None:
     """A refused grant says why (window_over, not_proven, release_retired)."""
     if exc.code == "weights_grant_refused" and exc.path:
@@ -418,7 +423,7 @@ class AgentRuntime:
         if type == "attest":
             result = await self.attestor.run(body["nonce"])
             with contextlib.suppress(LineDownError):
-                await self._send("attest_result", result)
+                await self._send("attest_result", {**result, **_echo(body["nonce"])})
         elif type == "request":
             await self._request(body)
         elif type == "e2e_request":

@@ -86,7 +86,7 @@ other key.
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
 | `attest`† | platform | `nonce: str`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
-| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, or `error: str` alone |
+| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
 by the line key. Everything else follows the key table above.
@@ -396,10 +396,15 @@ not. The hub copies these bytes. It does not rebuild them.
 is `attest_result` `{"error":"bad_nonce"}` and dstack is not called. The box runs one proof at
 a time, on its own task, and up to four more wait. A fifth while four are waiting is
 `attest_result` `{"error":"busy"}` and dstack is not called. Heartbeats are not held behind a
-proof. Each `attest` is answered within 50 s of arriving, waiting included (the platform gives up
-at 60 s): one that runs out of time is `{"error":"timeout"}`. A proof that times out marks dstack
-as stalled for 30 s: every `attest` still waiting, and every new one in that time, is answered
-`timeout` at once without calling dstack.
+proof. Each `attest` is answered within 12 s of arriving, waiting included (under the customer
+path's 15 s cap, so the platform gets the box's answer or error rather than silence): one that runs
+out of time is `{"error":"timeout"}`. One waiting more than 4 s for the proof ahead of it is
+`{"error":"busy"}`. A proof that times out marks dstack as stalled for 30 s: every `attest` still
+waiting, and every new one in that time, is answered `timeout` at once without calling dstack.
+
+Every `attest_result` (a proof or an error) echoes the attest's `nonce`, so the hub matches each
+answer to its request exactly rather than by order (8 Dec). A hub must accept `nonce` before boxes
+send it.
 
 The card is sorted compact UTF-8 JSON, the same encoding as a signed envelope. For this object
 that is JSON Canonicalization Scheme. No floats.
