@@ -41,8 +41,8 @@ async def test_a_public_release_downloads_checks_and_reports_its_root(
     verified = next(s for s in statuses(conn) if s["step"] == "weights_verified")
     assert verified["detail"]["files_done"] == verified["detail"]["files_total"] == 2
     active = statuses(conn)[-1]
-    assert (active["state"], active["weights_root"]) == ("active", root)
-    assert all("weights_root" not in s for s in statuses(conn) if s["state"] != "active")
+    assert (active["state"], active["detail"]["weights_root"]) == ("active", root)
+    assert all("weights_root" not in s["detail"] for s in statuses(conn) if s["state"] != "active")
     assert box.engine.started[-1][0] == box.runtime.config.data_dir / "weights" / root
     assert box.runtime.receipt_context().weights_root == root  # type: ignore[union-attr]
     assert release.cdn.requests == []  # no wenc download
@@ -69,7 +69,7 @@ async def test_a_settings_only_release_reuses_the_files(
     assert len(release.hf.requests) == downloads
     assert "weights_reused" in steps(conn)
     assert box.engine.started[-1][1:] == (RID2, {"toploc_layer": 64, "max_num_seqs": 8})
-    assert statuses(conn)[-1]["weights_root"] == release.hf.spec().merkle_root
+    assert statuses(conn)[-1]["detail"]["weights_root"] == release.hf.spec().merkle_root
 
 
 @pytest.mark.frames("order", "evidence", "status", "order_result")

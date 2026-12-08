@@ -134,18 +134,8 @@ MESSAGES: dict[str, MessageSpec] = {
         {"order_id": "str", "action": "str", "args": "object", "to": "str", "expires_at": "int"},
     ),
     # Additions to the tested draft (see "Changes from the tested draft" in the spec).
-    # weights_root: the Merkle root of the Hugging Face weights a box serves (sent only by a
-    # box that loaded a release with `weights`).
     "status": MessageSpec(
-        "box",
-        {
-            "state": "str",
-            "step": "str",
-            "error_code": "str",
-            "detail": "object",
-            "weights_root": "str",
-        },
-        optional=frozenset({"weights_root"}),
+        "box", {"state": "str", "step": "str", "error_code": "str", "detail": "object"}
     ),
     "weights_key": MessageSpec(
         "platform", {"model_release_id": "str", "epk": "str", "nonce": "str", "ct": "str"}

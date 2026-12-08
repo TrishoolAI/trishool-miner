@@ -71,7 +71,7 @@ other key.
 | `cancel` | platform | `request_id: str` |
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
 | `order_result` | box | `order_id: str`, `ok: bool`, `code: str` |
-| `status`† | box | `state: str`, `step: str`, `error_code: str`, `detail: object`, `weights_root?: str`† |
+| `status`† | box | `state: str`, `step: str`, `error_code: str`, `detail: object` |
 | `weights_key`† | platform | `model_release_id: str`, `epk: str`, `nonce: str`, `ct: str` |
 | `hf_ticket`† | platform | `model_release_id: str`, `ticket: object` (`epk`, `nonce`, `ct`), `expires_at: int` (unix milliseconds) |
 | `hf_ticket_request`† | box | `model_release_id: str` |
@@ -543,8 +543,9 @@ settings-only release) downloads nothing. Progress `status` steps: `checking`, `
 `download_resuming`, `retrying_file`, then `weights_verified` (N/N files and the root match) or
 `weights_reused`; their `detail` carries `bytes_done`, `bytes_total`, `files_done`, `files_total`.
 
-The box then reports `weights_root` (the root, hex) in every `status` whose state is `active` and
-in each `heartbeat` while active, and a v2 receipt carries `weights_root`.
+The box then reports the root (hex) as `detail.weights_root` in every `status` whose state is
+`active`, as the top-level `weights_root` of each `heartbeat` while active, and as `weights_root`
+in a v2 receipt.
 
 `hf_private` only: a box without a TEE refuses (`refused`, `status.error_code`
 `private_needs_tee`). After it accepts the `evidence`, the platform answers with `hf_ticket`
@@ -990,7 +991,8 @@ which release it names. The platform must recompute it.
   direction keys are [Encrypted line](#encrypted-line). The hub copies the `line_crypt` vectors.
   `enc: none` remains only for a box whose insecure-line flag is on.
 - Hugging Face weights (8 Dec 2026): `load_model.args.weights` is optional, `hf_ticket` and
-  `hf_ticket_request` are new messages, and `status` and `heartbeat` may carry `weights_root`.
+  `hf_ticket_request` are new messages, `heartbeat` may carry `weights_root`, and an active
+  `status` may carry `detail.weights_root`.
   The hub accepts all of them before any box sends them. See
   [Hugging Face weights](#hugging-face-weights).
 

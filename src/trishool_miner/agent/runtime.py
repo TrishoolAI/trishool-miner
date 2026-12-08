@@ -281,7 +281,7 @@ class AgentRuntime:
             "detail": detail or {},
         }
         if body["state"] == ACTIVE and self.weights_root:
-            body["weights_root"] = self.weights_root
+            body["detail"] = {**body["detail"], "weights_root": self.weights_root}
         if body["state"] == STARTING and step:
             self._step = step
         log_event(log, "status", state=body["state"], step=step, code=error_code)
