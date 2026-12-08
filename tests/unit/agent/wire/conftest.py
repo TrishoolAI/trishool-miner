@@ -36,6 +36,7 @@ from ..line.fakeplat import PlatConn
 from ..serve.conftest import ROLE, delta, finish, sse, usage
 from ..stubs import StubEngine, StubGateway
 from ..weights.conftest import BASE, CHUNK, RID, Server
+from ..weights.hf_fake import FakeHf
 from .hub import StrictHub
 
 SERVED = "served-m"
@@ -123,6 +124,43 @@ class Release:
         self.cdn = Server(out)
         self.hub = hub
         hub.weights_keys[RID] = self.key
+        # Hugging Face, for releases whose load_model carries `weights`.
+        self.hf = FakeHf({"config.json": b'{"model_type": "tiny"}', "model.bin": os.urandom(5000)})
+
+    def http(self) -> httpx.AsyncClient:
+        """The box's one HTTP client: Hugging Face by host, the wenc CDN otherwise."""
+
+        def route(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "huggingface.co":
+                return self.hf.handler(request)
+            return self.cdn.handler(request)
+
+        return httpx.AsyncClient(transport=httpx.MockTransport(route))
+
+    def hf_load_args(
+        self,
+        conn: PlatConn,
+        rid: str,
+        *,
+        source: str = "hf_public",
+        settings: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """A Hugging Face release: the signed manifest carries no files, only settings."""
+        manifest = {
+            "model_release_id": rid,
+            "files": [],
+            "chunk_size": CHUNK,
+            "ciphertext_base_url": "",
+            "engine_settings": settings or {"toploc_layer": 64},
+        }
+        ch = self.hub.issue(conn, "load_model", model_release_id=rid)
+        return {
+            "model_release_id": rid,
+            "manifest": manifest,
+            "manifest_sig": sign_manifest(manifest, self.hub.control_key),
+            "nonce": ch.nonce,
+            "weights": self.hf.spec(source).model_dump(mode="json"),
+        }
 
     def load_args(self, conn: PlatConn, sign_key: Any = None) -> dict[str, Any]:
         ch = self.hub.issue(conn, "load_model", model_release_id=RID)
@@ -185,7 +223,12 @@ async def make_real_box(tmp_path: Path, release: Release) -> AsyncIterator[MakeB
     boxes: list[RealBox] = []
 
     def factory(
-        hub: StrictHub, *, llm: LLM | None = None, real_ssh: bool = False, **kw: Any
+        hub: StrictHub,
+        *,
+        llm: LLM | None = None,
+        real_ssh: bool = False,
+        dstack: Any = None,
+        **kw: Any,
     ) -> RealBox:
         home = tmp_path / f"box{len(boxes)}"
         home.mkdir()
@@ -211,7 +254,8 @@ async def make_real_box(tmp_path: Path, release: Release) -> AsyncIterator[MakeB
             keys=keys,
             ssh_gateway=None if real_ssh or cfg.confidential else StubGateway(),
             watchdog=wd,
-            http=release.cdn.client(),
+            http=release.http(),
+            dstack=dstack,
         )
         holder["rt"] = rt
         box = RealBox(rt, engine, server, llm, asyncio.create_task(rt.run()), exits)

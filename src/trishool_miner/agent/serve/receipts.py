@@ -95,6 +95,7 @@ class ReceiptBuilder:
             private_key=self._keys.session_private,
             toploc_commitment=toploc_commitment,
             cache=cache,
+            weights_root=ctx.weights_root,
         )
 
     def build_aci(

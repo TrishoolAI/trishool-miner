@@ -117,6 +117,8 @@ DISPATCHED = frozenset(
         "e2e_request",
         "cancel",
         "weights_key",
+        "hf_ticket",
+        "weights_urls",
         "ssh_open",
         "ssh_data",
         "ssh_close",
@@ -428,6 +430,7 @@ class LineClient:
             MetricReader(self.config.engine_url),
             nvml=self._health_readers[0],
             machine=self._health_readers[1],
+            weights_root=getattr(self._handler, "current_weights_root", None),
         )
         hb_task = asyncio.create_task(hb.run())
         try:

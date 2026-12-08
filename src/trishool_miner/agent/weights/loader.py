@@ -1,10 +1,13 @@
 """Resumable, streaming download + decrypt of wenc v1 weights onto the encrypted data disk.
 
-Plaintext goes to `data_dir/models/{release_id}/{path}`. Per file: cache hit (sha256 matches) ->
-skip; else chunk-by-chunk HTTP Range download into `{path}.partial` with a `{path}.partial.json`
-sidecar (chunks done, salt, size) so an interrupted download resumes at the next chunk. A corrupt
-file (GCM failure / hash mismatch) is deleted and fetched once more; a second failure raises
-WeightsError('weights_hash_mismatch'). Never logs key material.
+Plaintext goes to `data_dir/models/{files_id}/{path}`, where `files_id` is the release whose
+ciphertext this is (a settings-only release names its parent, so the files are reused).
+Ciphertext comes from the public base URL or from signed links (links.py), never logged.
+Per file: cache hit (sha256 matches) -> skip; else chunk-by-chunk HTTP Range download into
+`{path}.partial` with a `{path}.partial.json` sidecar (chunks done, salt, size), so an
+interrupted download resumes at the next chunk. A corrupt file (GCM failure / hash mismatch) is
+deleted and fetched once more; a second failure raises WeightsError('weights_hash_mismatch').
+Never logs key material.
 """
 
 from __future__ import annotations
@@ -35,11 +38,20 @@ from .format import (
     derive_file_key,
     unpack_header,
 )
+from .links import BaseUrlLinks, Links
 from .manifest import manifest_hash, validate_manifest
 
 log = logging.getLogger(__name__)
 
-Step = Literal["downloading", "download_resuming", "checking", "ready", "retrying_file"]
+Step = Literal[
+    "downloading",
+    "download_resuming",
+    "checking",
+    "ready",
+    "retrying_file",
+    "weights_verified",
+    "weights_reused",
+]
 _READ_BUF = 4 * 1024 * 1024
 _MAX_BACKOFF_S = 60.0
 T = TypeVar("T")
@@ -51,6 +63,9 @@ class ProgressEvent:
     bytes_done: int
     bytes_total: int
     path: str | None = None
+    # Hugging Face loads: files whose hash matched so far, of how many.
+    files_done: int | None = None
+    files_total: int | None = None
 
 
 @dataclass
@@ -68,6 +83,10 @@ class _CorruptError(Exception):
 
 class _RetryError(Exception):
     """Transient failure (5xx, truncated body)."""
+
+
+class _RefusedError(Exception):
+    """Storage refused the link (400/401/403): expired or revoked."""
 
 
 def _hash_file(path: Path) -> str:
@@ -123,11 +142,18 @@ class WeightsLoader:
         if self._progress is not None:
             await self._progress(ProgressEvent(step, self._done, self._total, path))
 
-    async def _retrying(self, op: Callable[[], Awaitable[T]], path: str) -> T:
+    async def _retrying(self, op: Callable[[str], Awaitable[T]], path: str, links: Links) -> T:
+        """`op(url)` with the file's current link: a refused link is renewed, network errors
+        back off and retry."""
         failures = 0
         while True:
+            url = await links.url(path)
             try:
-                return await op()
+                result = await op(url)
+                links.succeeded()
+                return result
+            except _RefusedError:
+                await links.refused(path, url)
             except (httpx.TransportError, _RetryError) as exc:
                 failures += 1
                 if failures > self.max_network_retries:
@@ -137,13 +163,17 @@ class WeightsLoader:
                 delay = min(self.retry_backoff_s * 2 ** (failures - 1), _MAX_BACKOFF_S)
                 await asyncio.sleep(delay)
 
-    async def _get_range(self, client: httpx.AsyncClient, url: str, start: int, n: int) -> bytes:
+    async def _get_range(
+        self, client: httpx.AsyncClient, path: str, start: int, n: int, url: str
+    ) -> bytes:
         headers = {"Range": f"bytes={start}-{start + n - 1}"}
         async with client.stream("GET", url, headers=headers) as resp:
             if resp.status_code >= 500:
                 raise _RetryError(str(resp.status_code))
+            if resp.status_code in (400, 401, 403):
+                raise _RefusedError
             if resp.status_code != 206:
-                raise WeightsError("weights_download_failed", url.rsplit("/", 1)[-1])
+                raise WeightsError("weights_download_failed", path)
             buf = bytearray()
             async for part in resp.aiter_bytes():
                 buf += part
@@ -166,11 +196,19 @@ class WeightsLoader:
                 report.files[f.path] = await asyncio.to_thread(_hash_file, p)
         return report
 
-    async def load(self, manifest: dict[str, Any], data_key: bytes) -> WeightReport:
+    async def load(
+        self,
+        manifest: dict[str, Any],
+        data_key: bytes,
+        *,
+        links: Links | None = None,
+        files_id: str | None = None,
+    ) -> WeightReport:
+        """`links` default to the manifest's public base URL; `files_id` to its release id."""
         m = validate_manifest(manifest)
         if len(data_key) != 32:
             raise WeightsError("key_unwrap_failed")
-        rid = m.model_release_id
+        rid = files_id or m.model_release_id
         root = self.model_dir(rid)
         root.mkdir(parents=True, exist_ok=True)
         self._total = sum(f.size for f in m.files)
@@ -202,10 +240,10 @@ class WeightsLoader:
         own = self._http is None
         client = self._http or httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0))
         try:
-            base = m.ciphertext_base_url.rstrip("/")
+            links = links or BaseUrlLinks(m.ciphertext_base_url)
             for f in todo:
                 report.files[f.path] = await self._fetch_file(
-                    client, base, rid, f, m.chunk_size, data_key, root
+                    client, links, rid, f, m.chunk_size, data_key, root
                 )
         finally:
             if own:
@@ -218,7 +256,7 @@ class WeightsLoader:
     async def _fetch_file(
         self,
         client: httpx.AsyncClient,
-        base: str,
+        links: Links,
         rid: str,
         f: ManifestFile,
         chunk_size: int,
@@ -230,7 +268,7 @@ class WeightsLoader:
         before = self._done
         for attempt in (1, 2):
             try:
-                await self._download(client, base, rid, f, chunk_size, data_key, final)
+                await self._download(client, links, rid, f, chunk_size, data_key, final)
                 return f.sha256
             except _CorruptError:
                 self._cleanup(final)
@@ -254,16 +292,17 @@ class WeightsLoader:
     async def _download(
         self,
         client: httpx.AsyncClient,
-        base: str,
+        links: Links,
         rid: str,
         f: ManifestFile,
         chunk_size: int,
         data_key: bytes,
         final: Path,
     ) -> None:
-        url = f"{base}/{f.path}.wenc"
         partial, sidecar = self._paths(final)
-        raw = await self._retrying(lambda: self._get_range(client, url, 0, HEADER_SIZE), f.path)
+        raw = await self._retrying(
+            partial_fn(self._get_range, client, f.path, 0, HEADER_SIZE), f.path, links
+        )
         try:
             header = unpack_header(raw)
         except WeightsError:
@@ -286,7 +325,7 @@ class WeightsLoader:
                 n = chunk_wire_len(header, i)
                 off = chunk_offset(i, chunk_size)
                 blob = await self._retrying(
-                    partial_fn(self._get_range, client, url, off, n), f.path
+                    partial_fn(self._get_range, client, f.path, off, n), f.path, links
                 )
                 is_last = i == header.num_chunks - 1
                 try:
