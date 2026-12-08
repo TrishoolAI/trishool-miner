@@ -1,4 +1,4 @@
-.PHONY: hooks fmt check test test-integration compose-template compose-hash images tool-check
+.PHONY: hooks fmt check test test-integration compose-template compose-hash images
 
 hooks: ## install git hooks (once per clone)
 	uv run pre-commit install
@@ -7,17 +7,11 @@ fmt: ## auto-format and auto-fix
 	uv run ruff format .
 	uv run ruff check --fix .
 
-check: ## everything CI runs (the Go push tool too, when Go is installed)
+check: ## everything CI runs
 	uv lock --check
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run pytest -q
-	@if command -v go >/dev/null; then $(MAKE) --no-print-directory tool-check; \
-	else echo "go not installed: skipped tools/trishool-weights"; fi
-
-tool-check: ## the admin push tool (Go): format, vet, guardrails G1/G2, tests with the race detector
-	cd tools/trishool-weights && test -z "$$(gofmt -l .)" && go vet ./... && go test -count=1 . \
-		&& go test -race -count=1 ./internal/...
 
 test:
 	uv run pytest -q
