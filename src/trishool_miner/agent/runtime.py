@@ -166,6 +166,9 @@ class AgentRuntime:
         self._url_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # The Merkle root of the Hugging Face weights being served; None for wenc releases.
         self.weights_root: str | None = None
+        # When this agent last started (or restarted) the engine, unix seconds; None if it never
+        # did (nothing loaded, or an engine adopted from before an agent restart).
+        self.engine_started_at: int | None = None
         self._model_dir: Path | None = None
         self._http = http
         self._lifecycle = asyncio.Lock()
@@ -251,6 +254,12 @@ class AgentRuntime:
 
     def current_model_release_id(self) -> str | None:
         return self.loaded_release
+
+    def _now_s(self) -> int:
+        return self._clock_ms() // 1000
+
+    def current_engine_started_at(self) -> int | None:
+        return self.engine_started_at
 
     def current_weights_root(self) -> str | None:
         return self.weights_root if self.state == ACTIVE else None
@@ -609,6 +618,7 @@ class AgentRuntime:
             if reset is not None:
                 reset()
             await self._status(STARTING, step="engine_restart")
+            started = self._now_s()
             try:
                 await self.engine.restart(reason)
                 await self.engine.wait_ready(DEFAULT_ENGINE_READY_S)
@@ -617,6 +627,7 @@ class AgentRuntime:
                 self.state = FAILED
                 await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
                 return "engine_error"
+            self.engine_started_at = started
             # A good restart of a loaded engine serves again, also after an engine crash (FAILED).
             serving = prev in (ACTIVE, STARTING) or (
                 prev == FAILED and self.loaded_release is not None and not self._held_fault
@@ -752,6 +763,7 @@ class AgentRuntime:
         if reset is not None:
             reset()
         await self._status(STARTING, step="engine_settings")
+        started = self._now_s()
         try:
             await self.engine.start(
                 self._model_dir or self.loader.model_dir(release), release, settings
@@ -764,6 +776,7 @@ class AgentRuntime:
             self.state = FAILED
             await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
             return "engine_error"
+        self.engine_started_at = started
         self.state = ACTIVE
         self.server.resume()
         await self._status(ACTIVE, step="engine_ready", detail=await self._engine_detail())
@@ -1000,6 +1013,7 @@ class AgentRuntime:
             reset()
         adopted = await self._adopt_engine(model_dir, release, settings)
         await self._status(STARTING, step="engine_adopted" if adopted else "engine_starting")
+        started = self._now_s()
         try:
             if not adopted:
                 await self.engine.start(model_dir, release, settings)
@@ -1011,6 +1025,8 @@ class AgentRuntime:
             self.state = FAILED
             await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
             return "engine_error"
+        # An adopted engine started before this agent: its start time comes from its metrics.
+        self.engine_started_at = None if adopted else started
         self.loaded_release = release
         self.state = ACTIVE
         self.server.resume()

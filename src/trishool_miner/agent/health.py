@@ -103,7 +103,8 @@ class NvmlReader:
 
 
 class MachineReader:
-    """Box CPU % (since the last read), RAM used and free disk, from /proc and statvfs."""
+    """Box CPU % (since the last read), RAM used, free disk and boot time (`box_booted_at`,
+    unix seconds, /proc/stat btime: a fixed time, not a ticking uptime), from /proc and statvfs."""
 
     def __init__(self, disk_path: str = "/", read_file: Callable[[str], str] | None = None) -> None:
         self._disk = disk_path
@@ -112,8 +113,15 @@ class MachineReader:
 
     def read(self) -> dict[str, int]:
         out: dict[str, int] = {}
+        stat = ""
         with contextlib.suppress(Exception):
-            cpu = [int(x) for x in self._read_file("/proc/stat").splitlines()[0].split()[1:]]
+            stat = self._read_file("/proc/stat")
+        with contextlib.suppress(Exception):
+            for line in stat.splitlines():
+                if line.startswith("btime "):
+                    out["box_booted_at"] = int(line.split()[1])
+        with contextlib.suppress(Exception):
+            cpu = [int(x) for x in stat.splitlines()[0].split()[1:]]
             idle, total = cpu[3] + (cpu[4] if len(cpu) > 4 else 0), sum(cpu)
             if self._last is not None and total > self._last[1]:
                 busy = 1 - (idle - self._last[0]) / (total - self._last[1])

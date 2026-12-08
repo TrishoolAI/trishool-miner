@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from trishool_miner.agent import health
+from trishool_miner.agent import health, xid
 
 from .conftest import MakeBox, Release, active_box
 from .hub import StrictHub
@@ -91,9 +91,11 @@ async def test_failing_tools_never_drop_the_line(
     release: Release,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """NVML, nvidia-smi (GPU health), the engine's metrics and description, and the TOPLOC
-    proof server all fail; the box still loads, serves, heartbeats and keeps one line."""
+    """NVML, the XID watcher, nvidia-smi (GPU health), the engine's metrics and description, and
+    the TOPLOC proof server all fail; the box still loads, serves, heartbeats and keeps one line."""
     monkeypatch.setattr(health.NvmlReader, "_read", _raise)
+    monkeypatch.setattr(xid.XidWatcher, "run", _raise)
+    monkeypatch.setattr(xid.XidWatcher, "snapshot", _raise)
     box, conn = await active_box(hub, make_real_box, release, gpu_health_fn=_raise_async)
     box.engine.describe = _raise_async  # type: ignore[attr-defined]
     box.llm.proof_status = 500
@@ -106,3 +108,6 @@ async def test_failing_tools_never_drop_the_line(
     assert mtype == "done", done
     assert len(hub.conns) == 1 and not box.task.done()
     assert box.runtime.state == "active"
+    latest = conn.of("heartbeat")[-1]
+    assert latest["engine_started_at"] == box.runtime.engine_started_at
+    assert "gpu_xid_last" not in latest  # no XID source: left out, not zero
