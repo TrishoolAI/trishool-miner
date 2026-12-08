@@ -68,8 +68,14 @@ VLLM_KEYS = frozenset(
         "enable_auto_tool_choice",
         "chat_template",
         "toploc_layer",
+        "tokenizer_mode",
+        "language_model_only",
     }
 )
+# Only "hf": a checkpoint whose own tokenizer mode needs its Python encoder (vLLM's "qwen4",
+# chosen automatically for Qwen4MoeForConditionalGeneration, even from "auto") is served with
+# the plain Hugging Face tokenizer and a Jinja template from the model's own files instead.
+TOKENIZER_MODES = ("hf",)
 _TEMPLATE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$")
 
@@ -97,11 +103,19 @@ def _bool(value: Any) -> bool:
 
 
 def _chat_template(name: Any, model_dir: Path) -> str:
-    """A bare filename inside the model dir; no separators, no traversal."""
-    if not isinstance(name, str) or not _TEMPLATE_RE.fullmatch(name) or name in (".", ".."):
+    """A file of the model's own: `name` or `folder/name` inside the model dir. Each part is a
+    plain name (no `.`/`..`, no separators beyond the one `/`, never absolute); after symlinks
+    the file must still sit at that exact place inside the model dir."""
+    if not isinstance(name, str):
         raise SettingsError("bad_setting")
+    parts = name.split("/")
+    if not 1 <= len(parts) <= 2 or any(
+        not _TEMPLATE_RE.fullmatch(part) or part in (".", "..") for part in parts
+    ):
+        raise SettingsError("bad_setting")
+    root = model_dir.resolve()
     path = (model_dir / name).resolve()
-    if path.parent != model_dir.resolve():
+    if path != root.joinpath(*parts):
         raise SettingsError("bad_setting")
     return str(path)
 
@@ -199,6 +213,14 @@ def build_argv(
         args.append("--enable-auto-tool-choice")
     if "chat_template" in settings:
         put("--chat-template", _chat_template(settings["chat_template"], directory))
+    if "tokenizer_mode" in settings:
+        put("--tokenizer-mode", _enum(settings["tokenizer_mode"], TOKENIZER_MODES))
+    if "language_model_only" in settings and _bool(settings["language_model_only"]):
+        # Images off (every modality limit 0): no image processor is built, so a checkpoint
+        # whose processor is custom code still loads without remote code.
+        if "limit_mm_per_prompt" in settings or "max_pixels" in settings:
+            raise SettingsError("bad_setting")
+        args.append("--language-model-only")
     if "toploc_layer" in settings:
         # The model's last layer is its num_hidden_layers (vLLM saves that layer's output).
         layer = _int(settings["toploc_layer"], 1, 1024)

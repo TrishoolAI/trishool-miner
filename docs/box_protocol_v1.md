@@ -1032,6 +1032,14 @@ which release it names. The platform must recompute it.
   by `{"max_pixels":N}`. Both values are compact JSON with no spaces. If a key is absent, that
   flag is absent. A customer request that contains `mm_processor_kwargs` still has that field
   removed; it is not an engine setting.
+- `engine_settings` may include `tokenizer_mode`, `language_model_only` and a `chat_template`
+  one folder down. `tokenizer_mode` is only `"hf"` and becomes `--tokenizer-mode hf` (a model
+  whose own tokenizer mode needs its Python code, such as Qwen4, is served with the plain
+  tokenizer). `language_model_only` is a boolean; `true` becomes `--language-model-only`
+  (images off, so no image processor is loaded) and is refused together with
+  `limit_mm_per_prompt` or `max_pixels`. `chat_template` is `name` or `folder/name` among the
+  model's own files: each part a plain name, never `.`, `..` or absolute, and after symlinks
+  the file is still at that place in the model folder. `trust_remote_code` stays refused.
 - `trishool.cache_salt` is required. The box sets the engine request's `cache_salt` from it and
   ignores a customer `cache_salt`. `stream_options` is passed through, with `include_usage: true`
   added when missing. The engine is started with `--enable-prompt-tokens-details`, so usage can
