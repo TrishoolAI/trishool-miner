@@ -573,7 +573,7 @@ sends `files: []`); `engine_settings` still comes from the signed manifest, and 
 control-key signature covers `weights`. Without `weights`, `load_model` is the wenc flow above,
 unchanged.
 
-`weights` = `{source: "hf_public" | "hf_private", repo: "org/name", commit: 40 lowercase hex,
+`weights` = `{source: "hf_public" | "hf_private" | "hf_gated", repo: "org/name", commit: 40 lowercase hex,
 merkle_root: 64 lowercase hex, manifest: [{path, size, sha256}]}`, `manifest` sorted by `path`
 (bytewise) with at least one file. The Merkle root:
 
@@ -599,7 +599,11 @@ The box then reports the root (hex) as `detail.weights_root` in every `status` w
 `active`, as the top-level `weights_root` of each `heartbeat` while active, and as `weights_root`
 in a v2 receipt.
 
-`hf_private` only: a box without a TEE refuses (`refused`, `status.error_code`
+`hf_gated` also carries `resource`: the Hugging Face account name whose gated-repo access the
+token uses; no other source carries it (else `bad_weights`). `hf_gated` follows the `hf_private`
+rules below, except that the token exchange's `resource` is `weights.resource`, not the repo.
+
+`hf_private` and `hf_gated` only: a box without a TEE refuses (`refused`, `status.error_code`
 `private_needs_tee`). After it accepts the `evidence`, the platform answers with `hf_ticket`
 instead of `weights_key`. `ticket` is the OIDC ticket (a JWT, about 5 minutes) wrapped exactly like
 `weights_key` but with `info = "trishool-hf-ticket-v1|" || model_release_id`; its plaintext is the

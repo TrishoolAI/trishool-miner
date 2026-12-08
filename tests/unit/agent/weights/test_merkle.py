@@ -94,6 +94,28 @@ def test_a_well_formed_block_passes() -> None:
     validate_weights(spec())
 
 
+def test_a_gated_block_names_its_account() -> None:
+    validate_weights(spec(source="hf_gated", resource="trishool-hf"))
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"source": "hf_gated"},
+        {"source": "hf_public", "resource": "trishool-hf"},
+        {"source": "hf_private", "resource": "trishool-hf"},
+        {"source": "hf_gated", "resource": "../x"},
+        {"source": "hf_gated", "resource": ""},
+    ],
+    ids=["gated-no-account", "public-with-account", "private-with-account", "bad-account", "empty"],
+)
+def test_resource_goes_only_with_a_gated_source(over: dict[str, Any]) -> None:
+    with pytest.raises(WeightsError) as err:
+        validate_weights(spec(**over))
+
+    assert err.value.code == "bad_weights"
+
+
 @pytest.mark.parametrize(
     "over",
     [

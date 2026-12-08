@@ -15,10 +15,11 @@ from .manifest import (
     validate_manifest,
     verify_manifest,
 )
-from .merkle import manifest_root, merkle_root, validate_weights
+from .merkle import TICKET_SOURCES, manifest_root, merkle_root, validate_weights
 
 __all__ = [
     "DEFAULT_CHUNK_SIZE",
+    "TICKET_SOURCES",
     "HfLoader",
     "HfReport",
     "ProgressEvent",

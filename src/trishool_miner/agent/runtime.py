@@ -27,6 +27,7 @@ from trishool_miner.agent.logs import log_event, register_secret
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.weights import (
+    TICKET_SOURCES,
     HfLoader,
     ProgressEvent,
     TicketTokens,
@@ -682,7 +683,7 @@ class AgentRuntime:
             except WeightsError as exc:
                 await self._status(error_code=exc.code)
                 return _order_code(exc.code)
-            private = args.weights is not None and args.weights.source == "hf_private"
+            private = args.weights is not None and args.weights.source in TICKET_SOURCES
 
             same = self.loaded_release == release and await self._engine_ready()
             settings = dict(args.manifest.engine_settings)
@@ -741,7 +742,7 @@ class AgentRuntime:
     def _check_weights(self, spec: WeightsSpec) -> None:
         validate_weights(spec)
         # Without a TEE nothing keeps a private model's files or its token from the host.
-        if spec.source == "hf_private" and self.config.tee_mode == "fake":
+        if spec.source in TICKET_SOURCES and self.config.tee_mode == "fake":
             raise WeightsError("private_needs_tee")
 
     async def _restart_with_settings(self, release: str, settings: dict[str, Any]) -> str:
@@ -830,8 +831,10 @@ class AgentRuntime:
         if self.loaded_release != release:
             self.loaded_release = None  # as in _load_weights_and_start: never name the old model
         tokens = None
-        if spec.source == "hf_private":
-            tokens = TicketTokens(spec.repo, self._ticket_source(release), self._exchange)
+        if spec.source in TICKET_SOURCES:
+            # A gated repo's token is for the account (resource), a private repo's for the repo.
+            resource = spec.resource or spec.repo
+            tokens = TicketTokens(resource, self._ticket_source(release), self._exchange)
         try:
             if tokens is not None:
                 # Swap the first ticket now: it lives ~5 minutes, a cache check can take longer.

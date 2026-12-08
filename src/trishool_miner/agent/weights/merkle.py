@@ -21,7 +21,11 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 # Hugging Face repo ids: "org/name", letters, digits, '-', '_', '.'.
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
-HF_SOURCES = frozenset({"hf_public", "hf_private"})
+HF_SOURCES = frozenset({"hf_public", "hf_private", "hf_gated"})
+# Sources whose download needs a token swapped from a platform ticket.
+TICKET_SOURCES = frozenset({"hf_private", "hf_gated"})
+# A Hugging Face user or organisation name.
+_ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 # Never in a manifest (shared vectors `excluded_paths`).
 EXCLUDED_PATHS = frozenset({".gitattributes"})
 
@@ -59,6 +63,8 @@ def validate_weights(spec: WeightsSpec) -> None:
         or not _COMMIT.fullmatch(spec.commit)
         or not _HEX64.fullmatch(spec.merkle_root)
         or not spec.manifest
+        or (spec.source == "hf_gated") != (spec.resource is not None)
+        or (spec.resource is not None and not _ACCOUNT.fullmatch(spec.resource))
     ):
         raise WeightsError("bad_weights")
     paths = [f.path for f in spec.manifest]

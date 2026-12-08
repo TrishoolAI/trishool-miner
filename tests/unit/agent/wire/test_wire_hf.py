@@ -194,3 +194,40 @@ async def test_a_refused_grant_stops_the_load_with_its_reason(
     assert (last["state"], last["error_code"]) == ("failed", "weights_grant_refused")
     assert last["detail"] == {"reason": "window_over"}
     assert box.engine.started == []
+
+
+@pytest.mark.frames("order", "evidence", "hf_ticket", "order_result")
+@pytest.mark.orders("load_model")
+async def test_a_gated_repo_swaps_its_ticket_for_the_account_not_the_repo(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    hf = release.hf
+    hf.private = True  # downloads need a token
+    hf.tickets.add("eyJ.gated.sig")
+    hub.hf_tickets[RID] = ["eyJ.gated.sig"]
+    box = make_real_box(hub, tee_mode="dstack", dstack=FakeDstack())
+    conn = await hub.wait_admitted()
+
+    result = await hub.order_wait(
+        conn, "load_model", release.hf_load_args(conn, RID, source="hf_gated")
+    )
+
+    assert (result["ok"], result["code"]) == (True, "ok")
+    assert [f["resource"] for f in hf.exchanges] == ["trishool-hf"]
+    assert box.engine.started[-1][0].name == hf.spec().merkle_root
+
+
+@pytest.mark.frames("order", "status", "order_result")
+@pytest.mark.orders("load_model")
+async def test_a_box_without_a_tee_refuses_a_gated_model(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    make_real_box(hub)  # tee_mode "fake"
+    conn = await hub.wait_admitted()
+
+    result = await hub.order_wait(
+        conn, "load_model", release.hf_load_args(conn, RID, source="hf_gated")
+    )
+
+    assert (result["ok"], result["code"]) == (False, "refused")
+    assert conn.of("status")[-1]["error_code"] == "private_needs_tee"
