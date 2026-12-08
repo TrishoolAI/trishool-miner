@@ -168,3 +168,89 @@ def test_the_source_is_logged_once_when_decided(caplog: pytest.LogCaptureFixture
         "xid_source"
     ]
     assert caplog.records[0].trishool_fields == {"source": "nvml"}  # type: ignore[attr-defined]
+
+
+# ---- the engine supervisor's relay (dstack: only the root engine may read the kernel log) ------
+
+
+def relay_watcher(tmp_path: Any, wait_s: float = 30.0) -> XidWatcher:
+    def no_kmsg() -> list[str]:
+        raise PermissionError("dmesg_restrict")
+
+    return XidWatcher(
+        FakeNvml(2, [], register_fails=True),
+        no_kmsg,
+        control_dir=tmp_path,
+        engine_poll_s=0.01,
+        engine_wait_s=wait_s,
+    )
+
+
+def run_until(w: XidWatcher, done: Any) -> None:
+    import threading
+    import time
+
+    thread = threading.Thread(target=w.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 5
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    w.stop()
+    thread.join(5)
+
+
+def test_the_engines_kernel_log_report_is_used_when_the_agent_cannot_read_it(
+    tmp_path: Any,
+) -> None:
+    from trishool_miner.agent.engine import controlfile as cf
+
+    cf.write_xid(
+        tmp_path,
+        "kmsg",
+        {
+            "0000:3b:00": {"count": 2, "last": 13, "seq": 3},
+            "0000:5e:00": {"count": 1, "last": 79, "seq": 2},
+        },
+    )
+    w = relay_watcher(tmp_path)
+
+    run_until(w, lambda: w.source is not None)
+
+    assert w.source == "kmsg"
+    assert w.snapshot() == {"gpu_xid_errors": 3, "gpu_xid_last": 79}
+
+
+def test_an_engine_that_cannot_read_the_log_either_means_none(tmp_path: Any) -> None:
+    from trishool_miner.agent.engine import controlfile as cf
+
+    cf.write_xid(tmp_path, "none", {})
+    w = relay_watcher(tmp_path)
+
+    run_until(w, lambda: w.source is not None)
+
+    assert w.source == "none" and w.snapshot() == {}
+
+
+def test_an_engine_without_the_relay_means_none_then_a_late_report_still_counts(
+    tmp_path: Any,
+) -> None:
+    from trishool_miner.agent.engine import controlfile as cf
+
+    w = relay_watcher(tmp_path, wait_s=0.05)
+    import threading
+    import time
+
+    thread = threading.Thread(target=w.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 5
+    while w.source is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    first = w.source
+    cf.write_xid(tmp_path, "kmsg", {"0000:3b:00": {"count": 1, "last": 48, "seq": 1}})
+    while w.source != "kmsg" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    w.stop()
+    thread.join(5)
+
+    assert first == "none"
+    assert w.snapshot() == {"gpu_xid_errors": 1, "gpu_xid_last": 48}

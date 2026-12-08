@@ -2,8 +2,10 @@
 and `gpu_xid_last` (the most severe GPU's most recent XID code; 0 = none yet).
 
 Source, in order: NVML XID events (nvmlDeviceRegisterEvents with XidCriticalError, waited on in
-a guarded background thread), else `NVRM: Xid` lines in the kernel log (/dev/kmsg, from boot),
-else nothing: the fields are then left out, never sent as zero. Which source works is logged
+a guarded background thread), else `NVRM: Xid` lines in the kernel log, read here (/dev/kmsg,
+from boot) or, where this non-root agent may not read it (dstack's kernel restricts it to
+CAP_SYSLOG), relayed by the engine supervisor in `xid.json`; else nothing: the fields are then
+left out, never sent as zero. Which source works is logged
 once and reported as `gpu_xid_source` (nvml | kmsg | none). Only the XID code and which GPU are
 kept; the rest of a kernel line (process names, addresses) is never stored or logged.
 """
@@ -11,20 +13,24 @@ kept; the rest of a kernel line (process names, addresses) is never stored or lo
 from __future__ import annotations
 
 import logging
-import re
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from trishool_miner.agent.engine import controlfile as cf
 from trishool_miner.agent.logs import log_event
 
 log = logging.getLogger("trishool_miner.agent.xid")
 
 KMSG_PATH = "/dev/kmsg"
 EVENT_WAIT_MS = 1000
+ENGINE_POLL_S = 2.0
+# An engine image without the XID follower never writes xid.json: say "none" after this long
+# (and keep looking, so a later report still counts).
+ENGINE_WAIT_S = 30.0
 NVML, KMSG, NONE = "nvml", "kmsg", "none"
-_KMSG_XID = re.compile(r"NVRM: Xid \(PCI:(?P<gpu>[0-9A-Fa-f:.]+)\): (?P<code>\d+)")
 
 # Severity (NVIDIA's XID catalogue): the box reports the worst GPU's last XID. 3 = the GPU or its
 # memory is lost or corrupt (a drain); 2 = a hardware fault the driver contained; 1 = usually the
@@ -54,9 +60,16 @@ class XidWatcher:
         self,
         nvml: Any = None,
         open_kmsg: Callable[[], Iterable[str]] | None = None,
+        *,
+        control_dir: Path | None = None,
+        engine_poll_s: float = ENGINE_POLL_S,
+        engine_wait_s: float = ENGINE_WAIT_S,
     ) -> None:
         self._nvml = nvml
         self._open_kmsg = open_kmsg or _open_kmsg
+        self._control_dir = control_dir
+        self._engine_poll_s = engine_poll_s
+        self._engine_wait_s = engine_wait_s
         self._lock = threading.Lock()
         self._gpus: dict[str, _Gpu] = {}
         self._seq = 0
@@ -118,7 +131,12 @@ class XidWatcher:
         else:
             self._wait_events(event_set)
             return
-        self._follow_kmsg()
+        if self._follow_kmsg():
+            return
+        if self._control_dir is not None:
+            self._follow_engine(self._control_dir)
+            return
+        self._decide(NONE)
 
     # ---- NVML events --------------------------------------------------------------------------
 
@@ -161,20 +179,38 @@ class XidWatcher:
 
     # ---- kernel log fallback ------------------------------------------------------------------
 
-    def _follow_kmsg(self) -> None:
+    def _follow_kmsg(self) -> bool:
+        """False when this process may not read the kernel log."""
         try:
             lines = self._open_kmsg()
         except OSError:
-            log.info("xid_kmsg_unavailable", exc_info=True)  # no source: the fields stay out
-            self._decide(NONE)
-            return
+            log.info("xid_kmsg_unavailable", exc_info=True)
+            return False
         self._decide(KMSG)
         for line in lines:
             if self._stop.is_set() or not line:
-                return  # stopped, or the end of a log that is not a live kmsg
-            match = _KMSG_XID.search(line)
-            if match is not None:
-                self.record(match.group("gpu").lower(), int(match.group("code")))
+                return True  # stopped, or the end of a log that is not a live kmsg
+            found = cf.parse_xid(line)
+            if found is not None:
+                self.record(*found)
+        return True
+
+    # ---- the engine supervisor's relay --------------------------------------------------------
+
+    def _follow_engine(self, control_dir: Path) -> None:
+        waited = 0.0
+        while not self._stop.is_set():
+            doc = cf.read_xid(control_dir)
+            if doc is not None and doc["source"] == KMSG:
+                with self._lock:
+                    self._gpus = {
+                        gpu: _Gpu(e["count"], e["last"], e["seq"]) for gpu, e in doc["gpus"].items()
+                    }
+                self._decide(KMSG)
+            elif doc is not None or waited >= self._engine_wait_s:
+                self._decide(NONE)
+            self._stop.wait(self._engine_poll_s)
+            waited += self._engine_poll_s
 
 
 def _open_kmsg() -> Iterable[str]:

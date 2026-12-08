@@ -423,7 +423,7 @@ class LineClient:
             # Once per agent: NVML handles and the CPU baseline survive reconnects.
             self._health_readers = (NvmlReader(), MachineReader(str(self.config.data_dir)))
             # XIDs: one watcher thread for the agent's life, whatever the line does.
-            self._xid = XidWatcher()
+            self._xid = XidWatcher(control_dir=self.config.data_dir / "engine" / "control")
             self._xid.start()
         hb = HeartbeatSender(
             self.send,
