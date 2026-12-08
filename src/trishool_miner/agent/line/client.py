@@ -24,7 +24,7 @@ from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.backoff import Backoff
 from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader
 from trishool_miner.agent.line.watchdog import Watchdog
-from trishool_miner.agent.logs import log_event
+from trishool_miner.agent.logs import event_extra, log_event
 from trishool_miner.protocol import linecrypt, messages, signing
 from trishool_miner.protocol.errors import ProtocolError
 from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
@@ -119,6 +119,8 @@ DISPATCHED = frozenset(
         "weights_key",
         "hf_ticket",
         "weights_urls",
+        "grant_challenge",
+        "grant_refused",
         "ssh_open",
         "ssh_data",
         "ssh_close",
@@ -310,13 +312,12 @@ class LineClient:
                     status=exc.response.status_code,
                     retry_after_s=retry_after_s,
                 )
-            except Exception as exc:
-                log_event(
-                    log,
+            except Exception:
+                log.log(
+                    logging.WARNING,
                     "connect_failed",
-                    level=logging.WARNING,
-                    host=urlparse(url).hostname or "",
-                    error_type=type(exc).__name__,
+                    exc_info=True,
+                    extra=event_extra("connect_failed", host=urlparse(url).hostname or ""),
                 )
             finally:
                 await self._teardown(admitted)
@@ -688,13 +689,12 @@ class LineClient:
             raise
         except LineDownError:
             pass
-        except Exception as exc:
-            log_event(
-                log,
+        except Exception:
+            log.log(
+                logging.ERROR,
                 "handler_error",
-                level=logging.ERROR,
-                type=env.type,
-                error_type=type(exc).__name__,
+                exc_info=True,
+                extra=event_extra("handler_error", type=env.type),
             )
             with contextlib.suppress(LineDownError):
                 await self._answer_failure(env)

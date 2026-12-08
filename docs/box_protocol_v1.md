@@ -47,7 +47,7 @@ draft, unchanged.
 | Session key | the box, made at boot, in memory only | every box message, starting with `hello`, which carries its public key |
 | End-to-end key† | the box, in memory only | nothing on this line. Customers seal to the public key. It is replaced every 24 hours and on every successful model load. The previous private key still opens for one hour |
 | Receipt key† | the box, made at boot, in memory only | nothing in this version. It stays for the life of the boot |
-| Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`†, `hf_ticket`†, `weights_urls`† |
+| Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`†, `hf_ticket`†, `weights_urls`†, `grant_challenge`†, `grant_refused`† |
 | Line key | the platform, one per line | `request`, `e2e_request`†, `cancel`, `attest`†, `ssh_open`†, `ssh_data`†, `ssh_close`† on a plaintext line (`enc: none`); its public key arrives in `admitted` (signed by the control key). An encrypted line does not use it. On that line `request.sig`, `e2e_request.sig` and `attest.sig` are `""` and are not checked † |
 
 The box knows the control key's public key from its release. It obeys nothing signed by any
@@ -75,6 +75,8 @@ other key.
 | `weights_key`† | platform | `model_release_id: str`, `epk: str`, `nonce: str`, `ct: str`, `urls?: object` (`epk`, `nonce`, `ct`), `urls_expires_at?: int` (unix milliseconds) |
 | `weights_urls`† | platform | `model_release_id: str`, `urls: object` (`epk`, `nonce`, `ct`), `expires_at: int` (unix milliseconds) |
 | `weights_urls_request`† | box | `model_release_id: str` |
+| `grant_challenge`† | platform | `model_release_id: str`, `nonce: str`, `expires_at: int` (unix milliseconds) |
+| `grant_refused`† | platform | `model_release_id: str`, `code: str` (`window_over`, `not_proven`, `release_retired`) |
 | `hf_ticket`† | platform | `model_release_id: str`, `ticket: object` (`epk`, `nonce`, `ct`), `expires_at: int` (unix milliseconds) |
 | `hf_ticket_request`† | box | `model_release_id: str` |
 | `ssh_open`† | platform | `session_id: str` |
@@ -530,6 +532,30 @@ same `urls` wrap) and resumes where it stopped (else `status.error_code` `weight
 (`weights_links_refused`). A link is a credential: never logged. A `weights_urls` nobody is
 waiting for is ignored.
 
+### Long downloads: grants, resume, stalls†
+
+A Hugging Face token and a set of signed links are each a **grant** of about 60 minutes; a
+download may need many. Same rules for both:
+
+- **Refresh:** the box asks for a new grant (`hf_ticket_request` or `weights_urls_request`) when
+  the current one is 45 minutes old (15 minutes before its end), and at once when Hugging Face or
+  storage refuses it (HTTP 400, 401 or 403).
+- **Fresh proof per grant:** the platform may answer the ask with `grant_challenge`. The box then
+  sends `evidence` for that `nonce`, bound to the release being loaded (the `load_model`
+  binding), and waits for the grant. The platform answers `grant_refused` once the download
+  window is over, the box is no longer proven, or the release was retired; the box stops the load
+  (`status` `failed`, `error_code` `weights_grant_refused`, `detail.reason` the code;
+  `order_result.code` `refused`). A grant sent straight after the ask, with no challenge, is
+  accepted too.
+- **Resume, never restart:** each file continues with HTTP `Range` from the last byte written
+  under any new grant; files already complete stay and are re-checked by SHA-256. Only a server
+  that ignores the range, or a file whose hash is wrong, starts that file again.
+- **Stall:** no byte received for 15 minutes is a stall. The first stall gets one more try with a
+  new grant (`status` step `download_stalled`); a second fails the load
+  (`weights_download_stalled`).
+- **Progress:** while downloading, `status` `starting` carries `bytes_done`, `bytes_total`,
+  `files_done` and `files_total` in `detail`, at every step change and at least every 30 s.
+
 ### Settings-only wenc release†
 
 `load_model.args.weights_release_id` (wenc only) names the release whose ciphertext the manifest's
@@ -547,7 +573,7 @@ sends `files: []`); `engine_settings` still comes from the signed manifest, and 
 control-key signature covers `weights`. Without `weights`, `load_model` is the wenc flow above,
 unchanged.
 
-`weights` = `{source: "hf_public" | "hf_private", repo: "org/name", commit: 40 lowercase hex,
+`weights` = `{source: "hf_public" | "hf_private" | "hf_gated", repo: "org/name", commit: 40 lowercase hex,
 merkle_root: 64 lowercase hex, manifest: [{path, size, sha256}]}`, `manifest` sorted by `path`
 (bytewise) with at least one file. The Merkle root:
 
@@ -573,7 +599,11 @@ The box then reports the root (hex) as `detail.weights_root` in every `status` w
 `active`, as the top-level `weights_root` of each `heartbeat` while active, and as `weights_root`
 in a v2 receipt.
 
-`hf_private` only: a box without a TEE refuses (`refused`, `status.error_code`
+`hf_gated` also carries `resource`: the Hugging Face account name whose gated-repo access the
+token uses; no other source carries it (else `bad_weights`). `hf_gated` follows the `hf_private`
+rules below, except that the token exchange's `resource` is `weights.resource`, not the repo.
+
+`hf_private` and `hf_gated` only: a box without a TEE refuses (`refused`, `status.error_code`
 `private_needs_tee`). After it accepts the `evidence`, the platform answers with `hf_ticket`
 instead of `weights_key`. `ticket` is the OIDC ticket (a JWT, about 5 minutes) wrapped exactly like
 `weights_key` but with `info = "trishool-hf-ticket-v1|" || model_release_id`; its plaintext is the

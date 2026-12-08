@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import shutil
 import threading
 from collections.abc import Callable
 from typing import Any
 
+log = logging.getLogger("trishool_miner.agent.health")
 NVML_DEADLINE_S = 2.0
 # Throttle reasons (NVML clocksEventReasons bits): thermal and power, as yes/no.
 _THERMAL_BITS = 0x20 | 0x40  # sw_thermal_slowdown, hw_thermal_slowdown
@@ -82,6 +84,7 @@ class NvmlReader:
                 "gpu_ecc_errors": max(0, ecc),
             }
         except Exception:
+            log.debug("nvml_read_failed", exc_info=True)
             self._handles = None  # init again next time
             return {}
         finally:
@@ -95,6 +98,7 @@ class NvmlReader:
         except TimeoutError:
             return {}
         except Exception:
+            log.debug("nvml_unavailable", exc_info=True)
             return {}
 
 

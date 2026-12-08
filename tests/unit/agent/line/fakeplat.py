@@ -96,6 +96,14 @@ class FakePlatform:
         # Signed ciphertext links: release id -> a function giving a fresh {path: url} set, sent
         # with `weights_key` and again on each `weights_urls_request`.
         self.signed_links: dict[str, Callable[[], dict[str, str]]] = {}
+        # Re-asks: with grant_proof, answer each with `grant_challenge` and grant only after a
+        # passing proof for that nonce; with grant_refusal, answer `grant_refused` with that code.
+        self.grant_proof = False
+        self.grant_refusal: str | None = None
+        self.grant_proofs: list[str] = []  # nonces of the grant proofs that passed
+        self.ignore_reasks = 0  # an outage: this many re-asks get no answer at all
+        self.reask_times: list[float] = []  # monotonic time of each re-ask
+        self.links_without_expiry = False  # a broken platform: urls without urls_expires_at
         self.verdicts: list[Verdict] = []
         self.auto_admit = True
         self.refuse_with: str | None = None  # refuse every admission with this code
@@ -211,6 +219,16 @@ class FakePlatform:
     async def send_bytes(self, conn: PlatConn, data: bytes) -> None:
         await conn.ws.send(data)
 
+    async def send_payload(self, conn: PlatConn, raw: bytes) -> None:
+        """Any bytes as one message: sealed on an encrypted line (so they pass the line crypto
+        and reach the parser), else one text frame."""
+        if conn.encrypted and conn.line_keys is not None:
+            conn.out_msg += 1
+            frame = linecrypt.seal(conn.line_keys.hub_to_box(), conn.out_msg, raw, compress=False)
+            await conn.ws.send(frame)
+            return
+        await conn.ws.send(raw.decode("utf-8", "replace"))
+
     async def send_env(self, conn: PlatConn, env: dict[str, Any]) -> None:
         await conn.ws.send(json.dumps(env))
 
@@ -293,10 +311,8 @@ class FakePlatform:
                     conn.wire_flags.append((env.type, flags))
                 if env.type == "evidence":
                     await self._on_evidence(conn, env.body)
-                elif env.type == "hf_ticket_request":
-                    await self._send_ticket(conn, env.body["model_release_id"])
-                elif env.type == "weights_urls_request":
-                    await self._send_links(conn, env.body["model_release_id"])
+                elif env.type in ("hf_ticket_request", "weights_urls_request"):
+                    await self._on_reask(conn, env.body["model_release_id"])
         except ConnectionClosed:
             pass
         finally:
@@ -321,7 +337,10 @@ class FakePlatform:
         verdict = verify_evidence(ev, ch, session_pubkey=conn.session_pubkey, require_gpus=False)
         self.verdicts.append(verdict)
         ch.used = True
-        if verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.hf_tickets:
+        if verdict.ok and ch.purpose == "grant" and ev.model_release_id is not None:
+            self.grant_proofs.append(nonce)
+            await self._grant(conn, ev.model_release_id)
+        elif verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.hf_tickets:
             await self._send_ticket(conn, ev.model_release_id)
         elif verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.weights_keys:
             rid = ev.model_release_id
@@ -330,10 +349,31 @@ class FakePlatform:
             body = {"model_release_id": rid, **wrap_key(self.weights_keys[rid], kex, rid)}
             if rid in self.signed_links:
                 body["urls"] = wrap_urls(self.signed_links[rid](), kex, rid)
-                body["urls_expires_at"] = now_ms() + 3_600_000
+                if not self.links_without_expiry:
+                    body["urls_expires_at"] = now_ms() + 3_600_000
             await self.send(conn, "weights_key", body)
         elif not verdict.ok:
             self.refusals.append(verdict.failed_check or "")
+
+    async def _on_reask(self, conn: PlatConn, rid: str) -> None:
+        self.reask_times.append(time.monotonic())
+        if self.ignore_reasks > 0:
+            self.ignore_reasks -= 1
+        elif self.grant_refusal is not None:
+            body = {"model_release_id": rid, "code": self.grant_refusal}
+            await self.send(conn, "grant_refused", body)
+        elif self.grant_proof:
+            ch = self.issue(conn, "grant", model_release_id=rid)
+            body = {"model_release_id": rid, "nonce": ch.nonce, "expires_at": ch.expires_at}
+            await self.send(conn, "grant_challenge", body)
+        else:
+            await self._grant(conn, rid)
+
+    async def _grant(self, conn: PlatConn, rid: str) -> None:
+        if rid in self.hf_tickets:
+            await self._send_ticket(conn, rid)
+        else:
+            await self._send_links(conn, rid)
 
     async def _send_links(self, conn: PlatConn, rid: str) -> None:
         if rid not in self.signed_links:

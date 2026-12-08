@@ -9,6 +9,7 @@ from __future__ import annotations
 import zlib
 from typing import Any, NoReturn
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -153,6 +154,6 @@ def open_payload(key: bytes, expected: int, frame: bytes) -> tuple[int, bytes]:
         raise LineCryptoError("replay" if number < expected else "skipped")
     try:
         payload = AESGCM(key).decrypt(bytes(frame[:HEADER_LEN]), bytes(frame[HEADER_LEN:]), None)
-    except Exception:
+    except (InvalidTag, ValueError):
         raise LineCryptoError("bad_tag") from None
     return frame[1], payload

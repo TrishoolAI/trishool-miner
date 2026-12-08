@@ -25,6 +25,8 @@ class FakeHf:
     commit: str = COMMIT
     private: bool = False
     refuse_all: bool = False  # private: every token is refused (access was taken away)
+    # Gated: the exchange expects this account as `resource` (a token for gated repos it can read).
+    account: str = "trishool-hf"
     # Tickets the exchange accepts, and the tokens it has handed out (each valid until revoked).
     tickets: set[str] = field(default_factory=set)
     tokens: list[str] = field(default_factory=list)
@@ -51,15 +53,16 @@ class FakeHf:
             for p in paths
         ]
         root = merkle_root([(m["path"], m["sha256"]) for m in manifest])
-        return WeightsSpec.model_validate(
-            {
-                "source": source or ("hf_private" if self.private else "hf_public"),
-                "repo": self.repo,
-                "commit": self.commit,
-                "merkle_root": root,
-                "manifest": manifest,
-            }
-        )
+        body: dict[str, Any] = {
+            "source": source or ("hf_private" if self.private else "hf_public"),
+            "repo": self.repo,
+            "commit": self.commit,
+            "merkle_root": root,
+            "manifest": manifest,
+        }
+        if body["source"] == "hf_gated":
+            body["resource"] = self.account
+        return WeightsSpec.model_validate(body)
 
     def downloads(self, path: str) -> list[tuple[str, int, str | None]]:
         return [r for r in self.requests if r[0] == path]
@@ -109,7 +112,7 @@ class FakeHf:
         ok = (
             form.get("grant_type") == "urn:ietf:params:oauth:grant-type:token-exchange"
             and form.get("subject_token_type") == "urn:ietf:params:oauth:token-type:id_token"
-            and form.get("resource") == self.repo
+            and form.get("resource") in (self.repo, self.account)
             and form.get("subject_token") in self.tickets
         )
         if not ok:

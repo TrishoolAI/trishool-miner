@@ -36,7 +36,7 @@ from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine import engine_cmd
 from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext, SendFn
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.agent.logs import log_event
+from trishool_miner.agent.logs import event_extra, log_event
 from trishool_miner.protocol.messages import check_body
 from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
@@ -469,13 +469,12 @@ class RequestServer:
                 check_body(
                     "done", {"request_id": req.request_id, "receipt": v2, "aci_receipt": aci}
                 )
-        except Exception as exc:
-            log_event(
-                log,
+        except Exception:
+            log.log(
+                logging.ERROR,
                 "aci_receipt_skipped",
-                level=logging.ERROR,
-                request_id=req.request_id,
-                error_type=type(exc).__name__,
+                exc_info=True,
+                extra=event_extra("aci_receipt_skipped", request_id=req.request_id),
             )
             return None
         return aci

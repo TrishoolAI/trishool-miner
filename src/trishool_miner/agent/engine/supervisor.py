@@ -53,7 +53,7 @@ class MemoryLogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             line = (self.format(record) + "\n").encode("utf-8", "replace")
-        except Exception:
+        except (TypeError, ValueError, KeyError):  # a bad format string or arguments
             self.handleError(record)
             return
         self.buffer.extend(line)
@@ -120,7 +120,7 @@ class Supervisor:
             with urllib.request.urlopen(self.models_url, timeout=2) as r:  # noqa: S310
                 listed = json.load(r)["data"]
             return any(entry["id"] == self._served_name for entry in listed)
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError):  # down, not JSON, or not the API shape
             return False
 
     def _weights_path(self, model_dir: str) -> Path | None:

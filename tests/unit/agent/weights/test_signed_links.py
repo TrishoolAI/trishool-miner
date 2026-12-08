@@ -243,3 +243,31 @@ async def test_a_settings_only_release_decrypts_with_the_parents_id(
     await make_loader(tmp_path, published).load(child, published.data_key, files_id=RID)
 
     assert_plain(tmp_path, published, RID)
+
+
+async def test_a_stalled_wenc_download_gets_new_links_once(
+    tmp_path: Path, published: Published
+) -> None:
+    platform = Platform(published)
+    clock = [0.0]
+    drops = {"left": 4}
+
+    def fail(path: str, start: int, n: int) -> Any:
+        if path == "a.bin.wenc" and drops["left"]:
+            drops["left"] -= 1
+            clock[0] += 300
+            return "drop"
+        return None
+
+    published.server.fail = fail
+    loader = WeightsLoader(
+        tmp_path / "data",
+        http=published.server.client(),
+        retry_backoff_s=0.0,
+        clock=lambda: clock[0],
+    )
+
+    await loader.load(published.manifest, published.data_key, links=signed(published, platform))
+
+    assert platform.asked == 1
+    assert_plain(tmp_path, published)

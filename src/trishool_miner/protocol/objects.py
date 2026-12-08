@@ -163,11 +163,14 @@ class WeightsSpec(Shape):
     """Hugging Face weights at a pinned commit (weights manifest v1). The order's control-key
     signature covers it; the box checks the manifest gives `merkle_root`."""
 
-    source: str  # hf_public | hf_private
+    source: str  # hf_public | hf_private | hf_gated
     repo: str
     commit: str
     merkle_root: str
     manifest: list[WeightsFile]
+    # hf_gated only: the Hugging Face account whose gated-repo access the token uses (the token
+    # exchange's `resource`).
+    resource: str | None = None
 
 
 class LoadModelArgs(Shape):

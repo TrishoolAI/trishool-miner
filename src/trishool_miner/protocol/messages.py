@@ -156,6 +156,13 @@ MESSAGES: dict[str, MessageSpec] = {
         "platform", {"model_release_id": "str", "urls": "object", "expires_at": "int"}
     ),
     "weights_urls_request": MessageSpec("box", {"model_release_id": "str"}),
+    # A re-ask (`hf_ticket_request`, `weights_urls_request`) is granted only after a fresh proof:
+    # the platform sends `grant_challenge`, the box answers `evidence` bound to the release, then
+    # the grant or `grant_refused` (code: window_over, not_proven, release_retired).
+    "grant_challenge": MessageSpec(
+        "platform", {"model_release_id": "str", "nonce": "str", "expires_at": "int"}
+    ),
+    "grant_refused": MessageSpec("platform", {"model_release_id": "str", "code": "str"}),
     # Private Hugging Face weights: the OIDC ticket, wrapped to the box's kex key like
     # `weights_key` (`ticket` holds epk, nonce, ct). The box asks again with
     # `hf_ticket_request` when its Hugging Face token runs out mid-download.
@@ -193,7 +200,17 @@ _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
 
 # Platform messages signed by the control key; every other platform message by the line key.
 CONTROL_SIGNED = frozenset(
-    {"challenge", "admitted", "refused", "order", "weights_key", "hf_ticket", "weights_urls"}
+    {
+        "challenge",
+        "admitted",
+        "refused",
+        "order",
+        "weights_key",
+        "hf_ticket",
+        "weights_urls",
+        "grant_challenge",
+        "grant_refused",
+    }
 )
 
 ENVELOPE_KEYS = frozenset({"v", "type", "seq", "body", "sig"})

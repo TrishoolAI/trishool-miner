@@ -124,6 +124,7 @@ class HeartbeatSender:
             try:
                 text = await self._metrics()
             except Exception:
+                log.debug("engine_metrics_failed", exc_info=True)
                 text = None
         parsed = parse_metrics(text) if text else None
         fields: dict[str, Any] = {
@@ -167,6 +168,7 @@ class HeartbeatSender:
         try:
             health = await self._gpu_health()
         except Exception:
+            log.debug("gpu_health_failed", exc_info=True)
             health = []
         if not health:
             return
@@ -197,6 +199,7 @@ class HeartbeatSender:
         try:
             health = await self._gpu_health()
         except Exception:
+            log.debug("gpu_health_failed", exc_info=True)
             health = []
         await self._report({"gpu_health": health})
 

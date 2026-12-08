@@ -384,6 +384,7 @@ class Watchdog:
         try:
             return bool(probe())
         except Exception:
+            log.debug("busy_probe_failed", exc_info=True)
             return False
 
     def beat(self) -> None:
@@ -543,6 +544,7 @@ class Watchdog:
             try:
                 health = await asyncio.wait_for(self._gpu_probe(), GPU_PROBE_TIMEOUT_S)
             except Exception:
+                log.debug("gpu_probe_failed", exc_info=True)
                 health = None
             self.note_gpus(health)
 

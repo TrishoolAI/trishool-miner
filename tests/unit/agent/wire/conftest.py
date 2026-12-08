@@ -228,6 +228,8 @@ async def make_real_box(tmp_path: Path, release: Release) -> AsyncIterator[MakeB
         llm: LLM | None = None,
         real_ssh: bool = False,
         dstack: Any = None,
+        gpu_health_fn: Any = None,
+        gpu_runner: Any = None,
         **kw: Any,
     ) -> RealBox:
         home = tmp_path / f"box{len(boxes)}"
@@ -256,6 +258,8 @@ async def make_real_box(tmp_path: Path, release: Release) -> AsyncIterator[MakeB
             watchdog=wd,
             http=release.http(),
             dstack=dstack,
+            gpu_health_fn=gpu_health_fn,
+            gpu_runner=gpu_runner,
         )
         holder["rt"] = rt
         box = RealBox(rt, engine, server, llm, asyncio.create_task(rt.run()), exits)

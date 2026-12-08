@@ -45,6 +45,7 @@ from .admission import (
 from .config import DevConfig, MinerEntry
 from .httpd import HttpRequest, HttpServer, respond, respond_json, send_head, serve_file
 
+log = logging.getLogger("devplatform")  # the same logger as logs.log
 CONNECT_PATH = "/v1/box/connect"
 LOCAL_PEERS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -465,7 +466,14 @@ class Platform:
         except ConnectionClosed:
             pass
         except Exception as exc:
-            logs.event("connection_error", level=logging.ERROR, error_type=type(exc).__name__)
+            log.error(
+                "connection_error",
+                exc_info=True,
+                extra={
+                    "dp_event": "connection_error",
+                    "dp_fields": {"error_type": type(exc).__name__},
+                },
+            )
         finally:
             if self._live.get(conn.session_pubkey) is conn:
                 del self._live[conn.session_pubkey]

@@ -193,6 +193,7 @@ class EngineController:
         try:
             metrics, version = await asyncio.gather(self._text("/metrics"), self._version())
         except Exception:
+            log.debug("engine_metrics_unavailable", exc_info=True)
             return None
         sample = parse_metrics(metrics or "")
         if (
