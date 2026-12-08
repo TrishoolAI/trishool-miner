@@ -42,6 +42,8 @@ def make_config(plat: FakePlatform, tmp_path: Path, **kw: Any) -> AgentConfig:
         "allow_insecure": True,
         "backoff_base_s": 0.02,
         "backoff_cap_s": 0.1,
+        "refusal_backoff_s": 0.02,
+        "refusal_backoff_cap_s": 0.1,
         "weights_key_timeout_s": 5.0,
         "open_timeout_s": 2.0,
     }

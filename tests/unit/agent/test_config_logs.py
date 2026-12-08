@@ -24,6 +24,8 @@ def test_from_env_defaults_and_mask() -> None:
     cfg = AgentConfig.from_env(ENV)
     assert cfg.gpu_every == 4 and cfg.backup_after == 3 and cfg.max_in_flight == 64
     assert (cfg.backoff_base_s, cfg.backoff_cap_s) == (1, 10)
+    assert (cfg.refusal_backoff_s, cfg.refusal_backoff_cap_s) == (30, 900)
+    assert (cfg.standdown_recheck_s, cfg.standdown_recheck_cap_s) == (900, 3600)
     assert (cfg.ping_interval_s, cfg.ping_timeout_s) == (20, 30)
     assert cfg.max_message_bytes == 64 * 1024 * 1024
     assert (cfg.restart_after_s, cfg.reboot_after_s) == (300, 900)
@@ -34,6 +36,19 @@ def test_from_env_defaults_and_mask() -> None:
     assert cfg.ssh_principal == "trishool-ops"
     ssh = SshConfig(ca_public_keys=[])
     assert ssh.principal == "trishool-ops" and ssh.max_sessions == 2
+
+
+def test_stood_down_recheck_waits_come_from_env() -> None:
+    env = {
+        **ENV,
+        "TRISHOOL_STANDDOWN_RECHECK_S": "60",
+        "TRISHOOL_STANDDOWN_RECHECK_CAP_S": "600",
+    }
+    cfg = AgentConfig.from_env(env)
+    assert (cfg.standdown_recheck_s, cfg.standdown_recheck_cap_s) == (60, 600)
+    zero = {**ENV, "TRISHOOL_STANDDOWN_RECHECK_S": "0", "TRISHOOL_STANDDOWN_RECHECK_CAP_S": "0"}
+    cfg = AgentConfig.from_env(zero)
+    assert (cfg.standdown_recheck_s, cfg.standdown_recheck_cap_s) == (60, 60)  # no tight loop
 
 
 def test_state_file_defaults_under_data_dir_and_env_wins(tmp_path: Any) -> None:

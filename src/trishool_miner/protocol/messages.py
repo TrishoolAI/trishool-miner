@@ -33,6 +33,26 @@ class MessageSpec:
     optional: frozenset[str] = frozenset()
 
 
+# Whole-box health a heartbeat may carry (night7, 7 Dec): ints >= 0, *_pct at most 100. The
+# hub accepts them from platform #273 on; never request or customer data.
+HEALTH_FIELDS = (
+    "gpu_util_pct",
+    "gpu_mem_used_mib",
+    "gpu_mem_total_mib",
+    "gpu_temp_c",
+    "gpu_power_w",
+    "gpu_throttle_thermal",
+    "gpu_throttle_power",
+    "gpu_ecc_errors",
+    "gpu_xid_errors",
+    "engine_running",
+    "engine_preemptions",
+    "engine_gen_tps",
+    "box_cpu_pct",
+    "box_ram_used_mib",
+    "box_disk_free_gib",
+)
+
 MESSAGES: dict[str, MessageSpec] = {
     # Box → platform. `hello` is signed by the session key it carries.
     "hello": MessageSpec(
@@ -48,8 +68,11 @@ MESSAGES: dict[str, MessageSpec] = {
             "queued": "int",
             "gpu_errors": "int",
             "gpu_slowdown_ms": "int",
+            **dict.fromkeys(HEALTH_FIELDS, "int"),
         },
-        optional=frozenset({"kv_cache_pct", "queued", "gpu_errors", "gpu_slowdown_ms"}),
+        optional=frozenset(
+            {"kv_cache_pct", "queued", "gpu_errors", "gpu_slowdown_ms", *HEALTH_FIELDS}
+        ),
     ),
     "chunk": MessageSpec("box", {"request_id": "str", "index": "int", "data": "str"}),
     # aci_receipt: the same request in Phala ACI's format, sent when the receipt context said
@@ -213,6 +236,11 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", name)
     if message_type == "heartbeat" and "kv_cache_pct" in body and body["kv_cache_pct"] > 100:
         raise ProtocolError("bad_field", "kv_cache_pct")
+    if message_type == "heartbeat":
+        for name in HEALTH_FIELDS:
+            value = body.get(name)
+            if isinstance(value, int) and (value < 0 or (name.endswith("_pct") and value > 100)):
+                raise ProtocolError("bad_field", name)
     if message_type == "cache_report":
         _check_fingerprints(body)
     if message_type == "status":

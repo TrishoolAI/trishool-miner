@@ -2,7 +2,13 @@
 
 The wait before try n is a random time from `base` up to min(base * 2^(n-1), cap): 1, 2, 4, 8,
 then at most 10 s by default, so many boxes never redial in step. After a refusal that isn't
-final, the waits are 1, 2, 5, 10, then 30 s (times `base`), each from half to all of that.
+final, the waits double from 30 s to at most 15 minutes, each from half to all of that: every
+try is a full proof the platform checks again, so a box whose proof keeps failing must not
+redial in a tight loop, and it still comes back on its own once the cause clears.
+
+A box stood down for a permanent refusal re-checks 15 minutes later, doubling to at most an
+hour, each wait from four fifths to all of that: the platform may change its mind (a new
+allowed image, a restored miner), and the cap stays a true upper bound.
 """
 
 from __future__ import annotations
@@ -10,7 +16,11 @@ from __future__ import annotations
 import random
 from collections.abc import Callable
 
-REFUSED_STEPS = (1.0, 2.0, 5.0, 10.0, 30.0)
+REFUSED_FIRST_S = 30.0
+REFUSED_CAP_S = 900.0
+STANDDOWN_FIRST_S = 900.0
+STANDDOWN_CAP_S = 3600.0
+STANDDOWN_JITTER = 0.2  # a stood-down wait is from (1 - this) of its step up to the step
 
 
 class Backoff:
@@ -22,6 +32,10 @@ class Backoff:
         main_url: str = "",
         backup_url: str | None = None,
         rng: Callable[[], float] = random.random,
+        refused_first: float = REFUSED_FIRST_S,
+        refused_cap: float = REFUSED_CAP_S,
+        standdown_first: float = STANDDOWN_FIRST_S,
+        standdown_cap: float = STANDDOWN_CAP_S,
     ) -> None:
         self.base = base
         self.cap = cap
@@ -29,8 +43,13 @@ class Backoff:
         self.main_url = main_url
         self.backup_url = backup_url
         self._rng = rng
+        self.refused_first = refused_first
+        self.refused_cap = max(refused_cap, refused_first)
+        self.standdown_first = standdown_first
+        self.standdown_cap = max(standdown_cap, standdown_first)
         self.failures = 0  # consecutive, across URLs (drives the delay)
         self.refusals = 0  # consecutive refusals that were not final
+        self.standdowns = 0  # consecutive permanent refusals (stood down, re-checking)
         self._url_failures = 0  # consecutive on the current URL
         self.on_backup = False
 
@@ -55,11 +74,18 @@ class Backoff:
         return max(self._delay(ceiling), retry_after_s)
 
     def refused(self) -> float:
-        """A refusal that may clear (the platform lost its state, a check it can redo): wait
-        1, 2, 5, 10, then 30 s, scaled by `base`, with jitter; never a long silence."""
-        step = REFUSED_STEPS[min(self.refusals, len(REFUSED_STEPS) - 1)] * self.base
+        """A refusal that may clear (a check the platform can redo, a verifier that was down):
+        wait `refused_first` doubling to `refused_cap`, each from half to all of that."""
+        step = min(self.refused_first * 2 ** min(self.refusals, 32), self.refused_cap)
         self.refusals += 1
         return step * (0.5 + 0.5 * self._rng())
+
+    def stood_down(self) -> float:
+        """A permanent refusal: wait `standdown_first` doubling to `standdown_cap` before the
+        next re-check, each from four fifths to all of that."""
+        step = min(self.standdown_first * 2 ** min(self.standdowns, 32), self.standdown_cap)
+        self.standdowns += 1
+        return step * (1.0 - STANDDOWN_JITTER * (1.0 - self._rng()))
 
     def dropped(self) -> float:
         """An admitted connection ended: counters reset, the first redial comes after `base`."""
@@ -69,4 +95,5 @@ class Backoff:
     def reset(self) -> None:
         self.failures = 0
         self.refusals = 0
+        self.standdowns = 0
         self._url_failures = 0

@@ -18,6 +18,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from trishool_miner import __version__
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
 from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.health import MachineReader, NvmlReader
 from trishool_miner.agent.interfaces import LineDownError
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.backoff import Backoff
@@ -33,13 +34,78 @@ from trishool_miner.protocol.orders import OrderGuard
 log = logging.getLogger("trishool_miner.agent.line")
 
 REFUSED_CLOSE_CODES = frozenset({4401, 4403})
-# A refusal is final (stop redialling until the agent restarts) only when the key or the box is
-# refused for good: close 4401, or one of these reasons. Anything else (report_data_mismatch after
-# the platform lost its state, a check it can redo) is redialled with a fresh hello and challenge.
+# Close 4401 refuses the key itself: final whatever the reason says.
 KEY_REFUSED_CODE = 4401
-FINAL_REASONS = frozenset(
-    {"server_revoked", "unknown_miner", "banned", "key_revoked", "bad_key", "unknown_key"}
+# A refusal (`refused`, close 4403) stands the box down when redialling soon cannot change it:
+# the key, miner or server is gone for good, or the box runs an image the platform does not
+# accept. A stood-down box re-checks on its own, 15 minutes doubling to an hour, in case the
+# platform changed its mind; the watchdog is held meanwhile.
+PERMANENT_REASONS = frozenset(
+    {
+        "bad_key",
+        "unknown_key",
+        "key_revoked",
+        "banned",
+        "unknown_miner",
+        "server_revoked",
+        "server_deleted",
+        "server_superseded",
+        "wrong_compose",
+        "wrong_app_id",
+        "wrong_os_image",
+        "wrong_key_provider",
+        "wrong_release",
+        "wrong_tee",
+        "debug_td",
+        "tcb_out_of_date",
+    }
 )
+# Refusals that may clear are redialled with a fresh hello and challenge, same keys, waiting
+# 30 s doubling to 15 minutes. Listed so each one is a decision; any code not in either set
+# is treated the same way (never a tight loop, never a silent box).
+RETRY_REASONS = frozenset(
+    {
+        # a checker or store on the platform's side was down or not ready
+        "dstack_verifier_unavailable",
+        "nras_unavailable",
+        "chain_unavailable",
+        "platform_unavailable",
+        "hardware_check_not_configured",
+        # the platform lost its state, or a proof check it can redo (its own trust data may
+        # have been stale)
+        "report_data_mismatch",
+        "proof_required",
+        "bad_evidence",
+        "bad_nonce",
+        "bad_result",
+        "cpu_proof_invalid",
+        "quote_not_attested",
+        "gpu_proof_invalid",
+        "gpu_proof_missing",
+        "gpu_record_not_measured",
+        "gpu_count_mismatch",
+        "card_mismatch",
+        "card_expired",
+        "unknown_gpu",
+        # the miner can fix it without touching the box (registering the hotkey again)
+        "not_registered",
+        # the server failed a load or a proof: the platform forgets the session, so the next
+        # try is a fresh join
+        "server_failed",
+        # load and time limits, should one ever arrive as a refusal
+        "busy",
+        "hello_timeout",
+        "evidence_timeout",
+        "recheck_timeout",
+    }
+)
+
+
+def refusal_is_permanent(reason: str, *, close_code: int | None) -> bool:
+    """Whether a refusal stands the box down (True) or is redialled with back-off (False)."""
+    return close_code == KEY_REFUSED_CODE or reason in PERMANENT_REASONS
+
+
 GOING_AWAY = 1001
 CLOSE_WAIT_S = 2.0
 MIN_HEARTBEAT_S = 1
@@ -81,11 +147,12 @@ class _HandshakeFailedError(Exception):
 
 
 class _RefusedError(Exception):
-    """The platform refused this box (`refused`, close 4401 or 4403): redialling cannot help."""
+    """The platform refused this box (`refused`, close 4401 or 4403)."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, close_code: int) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.close_code = close_code
 
 
 class _LineClosedError(Exception):
@@ -149,6 +216,10 @@ class LineClient:
             config.backup_after,
             main_url=config.line_url,
             backup_url=config.line_backup_url,
+            refused_first=config.refusal_backoff_s,
+            refused_cap=config.refusal_backoff_cap_s,
+            standdown_first=config.standdown_recheck_s,
+            standdown_cap=config.standdown_recheck_cap_s,
         )
         self._orders = OrderGuard(config.control_pubkey, self._session_key)
         self._send_lock = asyncio.Lock()
@@ -162,7 +233,7 @@ class LineClient:
         self.attestation_id: str | None = None  # report_data (hex) of the admission evidence
         self.connected = False  # admitted and line up
         self.connections = 0
-        self.stood_down: str | None = None  # why the box stopped redialling
+        self.stood_down: str | None = None  # the permanent refusal it is re-checking
         self._closing = False
 
     # ---- sending ----------------------------------------------------------------------------
@@ -213,6 +284,8 @@ class LineClient:
         self._hardware = await self._collector.hardware()
         while True:
             url = self.backoff.next_url()
+            if self.stood_down is not None:
+                log_event(log, "standdown_recheck", reason=self.stood_down)
             admitted = False
             refusal: str | None = None
             retry_after_s = 0.0
@@ -223,7 +296,7 @@ class LineClient:
                 raise
             except _RefusedError as exc:
                 refusal = exc.reason
-                final = exc.reason in FINAL_REASONS
+                final = refusal_is_permanent(exc.reason, close_code=exc.close_code)
             except _HandshakeFailedError as exc:
                 log_event(log, "handshake_failed", level=logging.WARNING, reason=exc.reason)
             except InvalidStatus as exc:
@@ -248,11 +321,20 @@ class LineClient:
             self._watchdog.mark_down()
             if self._closing:
                 return
+            if self.stood_down is not None and not (refusal is not None and final):
+                self._end_stand_down()
             if refusal is not None and final:
-                await self._stand_down(refusal)
-            if refusal is not None:
-                log_event(log, "refused_redial", level=logging.WARNING, reason=refusal)
+                delay = self._stand_down(refusal)
+            elif refusal is not None:
                 delay = self.backoff.refused()
+                log_event(
+                    log,
+                    "refused_redial",
+                    level=logging.WARNING,
+                    reason=refusal,
+                    delay_s=round(delay, 3),
+                    count=self.backoff.refusals,
+                )
             elif admitted:
                 delay = self.backoff.dropped()
             else:
@@ -275,15 +357,33 @@ class LineClient:
         if ws.close_code not in REFUSED_CLOSE_CODES:
             return admitted, None, False
         reason = ws.close_reason or str(ws.close_code)
-        return admitted, reason, ws.close_code == KEY_REFUSED_CODE or reason in FINAL_REASONS
+        return admitted, reason, refusal_is_permanent(reason, close_code=ws.close_code)
 
-    async def _stand_down(self, reason: str) -> None:
-        """A final refusal is not retried in a loop: the reason has to change first. The watchdog
-        restarts the agent after 5 minutes offline. A refusal is not a fault, so it does not
-        reboot the box."""
+    def _stand_down(self, reason: str) -> float:
+        """A permanent refusal is not redialled soon: the reason has to change on the platform
+        first. The box re-checks after 15 minutes doubling to an hour (jittered), with a normal
+        join: key and miner refusals come before the challenge, so those re-checks cost the
+        platform no proof check; image and server refusals are only known after one. The
+        watchdog is held so it neither restarts nor reboots the box into a redial loop.
+        Returns the wait before the re-check."""
         self.stood_down = reason
-        log_event(log, "stood_down", level=logging.ERROR, reason=reason)
-        await asyncio.Event().wait()
+        self._watchdog.hold(reason)
+        delay = self.backoff.stood_down()
+        log_event(
+            log,
+            "stood_down",
+            level=logging.ERROR,
+            reason=reason,
+            recheck_in_s=round(delay, 3),
+            count=self.backoff.standdowns,
+        )
+        return delay
+
+    def _end_stand_down(self) -> None:
+        """A re-check ended without the permanent refusal (admitted, or some other failure)."""
+        log_event(log, "stand_down_ended", reason=self.stood_down)
+        self.stood_down = None
+        self._watchdog.release()
 
     async def _teardown(self, admitted: bool) -> None:
         async with self._send_lock:
@@ -312,8 +412,12 @@ class LineClient:
         await self._join(conn)
         self.connected = True
         self.backoff.reset()
+        self.stood_down = None
         self._watchdog.mark_up()
         log_event(log, "admitted", server_id=self.server_id)
+        if getattr(self, "_health_readers", None) is None:
+            # Once per agent: NVML handles and the CPU baseline survive reconnects.
+            self._health_readers = (NvmlReader(), MachineReader(str(self.config.data_dir)))
         hb = HeartbeatSender(
             self.send,
             self._handler.in_flight,
@@ -322,6 +426,8 @@ class LineClient:
             self._gpu_health_fn,
             self._handler.report_status,
             MetricReader(self.config.engine_url),
+            nvml=self._health_readers[0],
+            machine=self._health_readers[1],
         )
         hb_task = asyncio.create_task(hb.run())
         try:
@@ -374,7 +480,7 @@ class LineClient:
         )
         if reply_type == "refused":
             log_event(log, "refused", code=reply["code"])
-            raise _RefusedError(reply["code"])
+            raise _RefusedError(reply["code"], 4403)
         self._accept_admitted(conn, reply, challenge["nonce"])
         self.server_id = reply["server_id"]
         self._heartbeat_s = max(reply["heartbeat_s"], MIN_HEARTBEAT_S)
@@ -463,7 +569,7 @@ class LineClient:
                 except ConnectionClosed as exc:
                     code = exc.rcvd.code if exc.rcvd else None
                     if code in REFUSED_CLOSE_CODES:
-                        raise _RefusedError(exc.rcvd.reason or str(code)) from exc
+                        raise _RefusedError(exc.rcvd.reason or str(code), code) from exc
                     raise _HandshakeFailedError("closed_while_joining") from exc
                 env = self._accept(conn, raw, allowed)
                 if env is not None:

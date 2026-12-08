@@ -6,7 +6,8 @@ this module only reads the gauges the heartbeat and the engine description need.
 
 vLLM (0.34):
 - cache use: `vllm:kv_cache_usage_perc` (0 to 1)
-- waiting: `vllm:num_requests_waiting`
+- waiting: `vllm:num_requests_waiting`; running: `vllm:num_requests_running`
+- heartbeat health counters: `vllm:num_preemptions_total`, `vllm:generation_tokens_total`
 - block size and block count: labels `block_size` and `num_gpu_blocks` on `vllm:cache_config_info`
 - cache events: `--kv-events-config` with `enable_kv_cache_events`, bound on the box network
 
@@ -39,6 +40,11 @@ class EngineSample:
     queued: int | None
     block_tokens: int | None
     capacity_tokens: int | None
+    # Heartbeat health (night7): requests running now; the engine's pre-emption and
+    # generated-token counters (totals since it started; the heartbeat turns tokens into a rate).
+    running: int | None = None
+    preemptions_total: int | None = None
+    generation_tokens_total: int | None = None
 
 
 def percent_up(fraction: float) -> int | None:
@@ -63,6 +69,9 @@ def parse_metrics(text: str) -> EngineSample | None:
             _sum_ints(samples, "vllm:num_requests_waiting"),
             block,
             capacity,
+            _sum_ints(samples, "vllm:num_requests_running"),
+            _sum_ints(samples, "vllm:num_preemptions_total"),
+            _sum_ints(samples, "vllm:generation_tokens_total"),
         )
     if _has(samples, "sglang:token_usage") or _has(samples, "sglang:num_queue_reqs"):
         return EngineSample(
@@ -71,6 +80,7 @@ def parse_metrics(text: str) -> EngineSample | None:
             _sum_ints(samples, "sglang:num_queue_reqs"),
             _sum_ints(samples, "sglang:page_size"),
             _sum_ints(samples, "sglang:max_total_num_tokens"),
+            _sum_ints(samples, "sglang:num_running_reqs"),
         )
     return None
 

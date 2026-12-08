@@ -62,7 +62,7 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int` |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int` |
 | `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
@@ -165,6 +165,7 @@ box                                   platform
   serving that release (only the agent restarted) is taken over rather than restarted
   (`status.step` `engine_adopted`). Keys stay in memory only; nothing is kept across restarts.
 - Then the box sends a `heartbeat` every `heartbeat_s` seconds (15), the first one at once.
+  A heartbeat may also carry whole-box health (from 7 Dec; the hub accepts it before boxes send it): GPU read through NVML (`gpu_*`: use and memory, temperature, power, throttle flags 0/1, uncorrected ECC and XID counts; use is the mean, memory and power sums, temperature the max over the box's GPUs), engine (`engine_running`, `engine_preemptions` as a counter, `engine_gen_tps`) and machine (`box_cpu_pct`, `box_ram_used_mib`, `box_disk_free_gib`). All optional ints ≥ 0, never request or customer data; a box sends only what it could read.
   A `heartbeat_s` below 1 counts as 1.
 - On a same-session reconnect the box still refuses a `challenge` that is expired, malformed
   or whose nonce it already answered.
@@ -259,12 +260,27 @@ A line can drop at any time: network trouble, a platform restart (close `1012`),
 handshake. The box dials again without being told, waiting a random 1 s up to 1, 2, 4, 8,
 then at most 10 s between tries, so that many boxes don't all redial at once. It uses the same
 session key until it reboots, so it comes back as the same server after answering a fresh
-`challenge`. A final refusal is not retried in a loop: close `4401`, or a `4403`/`refused` whose
-reason is `server_revoked`, `unknown_miner`, `banned`, `key_revoked`, `bad_key` or `unknown_key`.
-The box stops dialling and leaves it to the line-down watchdog. Any other refusal (for example
-`report_data_mismatch` after the platform lost its state) may clear, so the box redials with a
-fresh `hello` and answers a fresh `challenge`, same keys and identity, waiting 1, 2, 5, 10, then
-30 s (each from half to all of that) until admitted. The line-down watchdog restarts
+`challenge`. A permanent refusal is not redialled: close `4401`, or a `4403`/`refused` whose
+reason says the key, miner or server is gone for good (`bad_key`, `unknown_key`, `key_revoked`,
+`banned`, `unknown_miner`, `server_revoked`, `server_deleted`, `server_superseded`) or that the
+box runs an image the platform does not accept (`wrong_compose`, `wrong_app_id`,
+`wrong_os_image`, `wrong_key_provider`, `wrong_release`, `wrong_tee`, `debug_td`,
+`tcb_out_of_date`). The box stops redialling at once and re-checks on its own instead: 15
+minutes later, then doubling to at most 1 hour, each wait from four fifths to all of that
+(`TRISHOOL_STANDDOWN_RECHECK_S`, `TRISHOOL_STANDDOWN_RECHECK_CAP_S`, at least 60 s each), in
+case the platform changed its mind (a new allowed image, a restored miner). A re-check is a
+normal join; there is no lighter "may I join?" call on the box line. The platform refuses key
+and miner reasons at `hello`, before any `challenge`, so re-checking those costs it no proof
+check; image and server reasons are only known from the proof, so those re-checks are a full
+join, at most once per wait. A re-check that is admitted carries on as a normal line; one
+refused for good again waits the next, longer, step. While stood down the line-down watchdog
+neither restarts the agent nor uses the 4-hour safety net (a restart would only redial at
+once); local faults still reboot. If a re-check ends any other way, the watchdog takes the
+outage back, timed from then. Any other
+refusal, including a code the box does not know, may clear (a proof check the platform can redo,
+`report_data_mismatch` after it lost its state, a verifier that was down, `not_registered`), so
+the box redials with a fresh `hello` and answers a fresh `challenge`, same keys and identity,
+waiting 30 s doubling to at most 15 minutes (each from half to all of that) until admitted. The line-down watchdog restarts
 the agent process after 5 minutes without a line, but never while a model or engine load is
 running (it restarts once the load ends). A reboot is only for a confirmed local fault or the
 4-hour safety net (the watchdog is the box's own, the platform never sees it). Confirmed means
@@ -861,9 +877,13 @@ which release it names. The platform must recompute it.
 
 - `attestation_id` is the admission `report_data` (hex). The platform stores the nonce and
   release with it; receipts name it. A same-session reconnect keeps it.
-- A final refusal (close `4401`, or a revoked, banned or bad-key reason) makes the box stop
-  redialling; the box's watchdog restarts the process after 5 minutes offline. Any other
-  refusal is redialled after 1, 2, 5, 10, then 30 s ([Reconnecting](#reconnecting)). A reboot is only for a local fault
+- A permanent refusal (close `4401`, a key, miner or server gone for good, or an image the
+  platform does not accept) makes the box stop redialling at once; it re-checks with a normal
+  join after 15 minutes doubling to 1 hour, and its watchdog neither restarts nor reboots it
+  meanwhile ([Reconnecting](#reconnecting)). A lighter pre-join check would need a protocol
+  addition (for example, `hello` declaring the image's compose hash, app id and OS image so the
+  platform can refuse those before the `challenge`). Any other refusal is redialled after 30 s doubling to at
+  most 15 minutes ([Reconnecting](#reconnecting)). A reboot is only for a local fault
   or the 4-hour safety net. Draft: "not retried in a loop".
 - `failed` replaces any "box error" message for a request: `overloaded` when the box is not
   serving or is draining, `engine_error` for a payload that is not a chat request,

@@ -221,7 +221,8 @@ def test_hub_outage_past_fifteen_minutes_restarts_without_reboot(tmp_path: Path)
 
 
 def test_hub_refusal_past_fifteen_minutes_restarts_without_reboot(tmp_path: Path) -> None:
-    # client._stand_down stops dialling and the line stays down. That is not a fault.
+    # A refusal that may clear: the box redials with back-off and the line stays down. Not a
+    # fault. (A permanent refusal holds the watchdog instead: see the stood-down tests.)
     _past_fifteen_minutes(tmp_path)
 
 
@@ -544,3 +545,92 @@ async def test_a_hung_gpu_probe_is_a_failed_sample_not_a_stall(tmp_path: Path, m
     await wd._sample()
 
     assert wd._gpu_bad == "gpu_gone" and wd._gpu_bad_samples == 1
+
+
+def test_a_stood_down_box_is_neither_restarted_nor_rebooted(tmp_path: Path) -> None:
+    """The box re-checks on its own every 15 min to 1 h: a restart or the 4-hour reboot would
+    only redial at once and fight that schedule."""
+    clock = Clock()
+    wd, exits, reboots = make(tmp_path / "s.json", clock, safety_offset_s=lambda: 0)
+    wd.mark_down()
+    wd.hold("wrong_compose")
+    for _ in range(12):  # 12 hours down
+        clock.t += 3600
+        wd.check()
+
+    assert exits == [] and reboots == []
+    assert wd.held == "wrong_compose"
+
+
+def test_the_hold_survives_a_process_restart_on_the_same_boot(tmp_path: Path) -> None:
+    """Otherwise a crashed agent comes back with an old down clock and exits 75 at once."""
+    path = tmp_path / "s.json"
+    clock = Clock()
+    wd, _, _ = make(path, clock)
+    wd.mark_down()
+    wd.hold("unknown_miner")
+    clock.t += 600
+
+    wd2, exits, reboots = make(path, clock)
+    wd2.check()
+
+    assert wd2.held == "unknown_miner" and exits == [] and reboots == []
+
+
+def test_the_hold_does_not_survive_a_new_boot(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    clock = Clock()
+    wd, _, _ = make(path, clock)
+    wd.mark_down()
+    wd.hold("unknown_miner")
+
+    wd2, _, _ = make(path, clock, boot_id="boot-b")
+
+    assert wd2.held is None
+
+
+def test_released_hold_starts_a_fresh_outage_clock(tmp_path: Path) -> None:
+    """A re-check that ends some other way (network, a refusal that may clear) gives the box
+    back to the normal watchdog, timed from then: hours stood down must not turn into an
+    instant restart or safety-net reboot."""
+    clock = Clock()
+    wd, exits, reboots = make(tmp_path / "s.json", clock, safety_offset_s=lambda: 0)
+    wd.mark_down()
+    wd.hold("server_deleted")
+    clock.t += 6 * 3600
+    wd.check()
+
+    wd.release()
+    wd.check()
+    assert exits == [] and reboots == [] and wd.held is None
+
+    clock.t += 300
+    wd.check()
+    wd.check()
+    assert exits == [EXIT_RESTART] and reboots == []
+
+
+def test_line_up_clears_the_hold(tmp_path: Path) -> None:
+    clock = Clock()
+    wd, exits, _ = make(tmp_path / "s.json", clock)
+    wd.mark_down()
+    wd.hold("wrong_compose")
+    wd.mark_up()
+
+    wd.mark_down()
+    clock.t += 300
+    wd.check()
+
+    assert wd.held is None and exits == [EXIT_RESTART]
+
+
+def test_a_stood_down_box_still_reboots_for_a_local_fault(tmp_path: Path) -> None:
+    clock = Clock()
+    wd, _, reboots = make(tmp_path / "s.json", clock, expect_gpus=True)
+    wd.mark_down()
+    wd.hold("wrong_compose")
+    bad_samples(wd, None)
+
+    wd.check()
+
+    assert reboots == [1]

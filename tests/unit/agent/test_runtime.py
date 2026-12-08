@@ -30,19 +30,23 @@ MakeBox = Callable[..., Box]
 
 
 class Release:
-    def __init__(self, tmp_path: Path, plat: FakePlatform) -> None:
-        src, out = tmp_path / "src", tmp_path / "out"
+    def __init__(self, tmp_path: Path, plat: FakePlatform, rid: str = RID) -> None:
+        src, out = tmp_path / f"src-{rid}", tmp_path / f"out-{rid}"
         src.mkdir()
         out.mkdir()
         (src / "a.bin").write_bytes(os.urandom(CHUNK * 3 + 7))
         (src / "b.json").write_bytes(b"{}")
+        self.rid = rid
         self.key = os.urandom(32)
-        self.manifest: dict[str, Any] = encrypt_dir(src, out, RID, BASE, CHUNK, self.key, None)
+        self.manifest: dict[str, Any] = encrypt_dir(src, out, rid, BASE, CHUNK, self.key, None)
         self.server = Server(out)
         self.plat = plat
-        plat.weights_keys[RID] = self.key
+        plat.weights_keys[rid] = self.key
 
-    def load_args(self, conn: PlatConn, sign_key: Any = None, release: str = RID) -> dict[str, Any]:
+    def load_args(
+        self, conn: PlatConn, sign_key: Any = None, release: str | None = None
+    ) -> dict[str, Any]:
+        release = release or self.rid
         ch = self.plat.issue(conn, "load_model", model_release_id=release)
         sig = sign_manifest(self.manifest, sign_key or self.plat.control_key)
         return {
@@ -593,6 +597,32 @@ async def test_stopping_the_agent_cancels_a_running_load(
 
 
 # A model change never reboots the box or restarts the agent: only the engine reloads, in place.
+
+
+async def test_a_recheck_while_another_release_loads_never_names_the_old_one(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """The old model stops being what the box serves once a new one is loading, so a recheck in
+    that window must not name it: the platform has already moved the box to the new release
+    and refuses a proof bound to the old one, for good."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    second = Release(tmp_path, plat, rid="rel-2")
+    release.server.root = second.server.root  # the box's CDN now serves rel-2's files
+    gate = asyncio.Event()
+    box.engine.start_gate = gate
+    await plat.order(conn, "load_model", second.load_args(conn))
+    await plat.wait_for(lambda: [s["step"] for s in statuses(conn)].count("engine_starting") == 2)
+
+    _ch, order = await plat.recheck(conn)
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+
+    named = conn.of("evidence")[-1]["evidence"]["model_release_id"]
+    assert named in (None, "rel-2")
+    gate.set()
+    await plat.wait_for(
+        lambda: box.runtime.state == ACTIVE and box.runtime.loaded_release == "rel-2"
+    )
 
 
 async def test_new_engine_settings_for_the_loaded_release_restart_only_the_engine(
