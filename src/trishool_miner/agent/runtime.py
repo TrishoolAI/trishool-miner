@@ -113,8 +113,10 @@ _REFUSED_CODES = frozenset(
 
 
 def _echo(nonce: Any) -> dict[str, str]:
-    """The attest's nonce for its answer, so the hub matches the answer to its request."""
-    return {"nonce": nonce} if isinstance(nonce, str) and nonce else {}
+    """The attest's nonce for its answer, so the hub matches the answer to its request. Only a
+    well-formed one (64 lowercase hex): the hub refuses anything else, and a malformed attest is
+    answered bad_nonce without it."""
+    return {"nonce": nonce} if keyset.nonce_shape_ok(nonce) else {}
 
 
 def _weights_detail(exc: WeightsError) -> dict[str, Any] | None:

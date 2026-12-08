@@ -208,6 +208,8 @@ MESSAGES: dict[str, MessageSpec] = {
 
 _KEYSET_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
+# The only nonce an attest_result may echo: what a well-formed attest carries.
+_ATTEST_NONCE = re.compile(r"^[0-9a-f]{64}\Z")
 
 # Platform messages signed by the control key; every other platform message by the line key.
 CONTROL_SIGNED = frozenset(
@@ -377,7 +379,7 @@ def _check_admitted(body: dict[str, Any]) -> None:
 def _check_attest_result(body: dict[str, Any]) -> None:
     # `nonce` echoes the attest's nonce, with a proof or an error, so the hub matches the answer
     # to its request exactly (night9, 8 Dec), not by order.
-    if "nonce" in body and body["nonce"] == "":
+    if "nonce" in body and not _ATTEST_NONCE.fullmatch(body["nonce"]):
         raise ProtocolError("bad_field", "nonce")
     keys = set(body) - {"nonce"}
     if keys == {"error"}:

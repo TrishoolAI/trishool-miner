@@ -136,3 +136,31 @@ async def test_the_first_attest_after_a_reconnect_is_answered_within_budget_unde
     assert took < 0.6 + 0.2, took  # within the budget, plus the line's own small delays
     assert answer["nonce"] == NONCE2
     assert "card" in answer or answer.get("error") in ("busy", "timeout"), answer
+
+
+@pytest.mark.parametrize("bad", ["ab", "AB" * 32, "g" * 64, "ab" * 33])
+@pytest.mark.frames("attest", "attest_result")
+async def test_a_malformed_nonce_is_answered_bad_nonce_without_echoing_it(
+    hub: StrictHub, make_real_box: MakeBox, release: Release, bad: str
+) -> None:
+    """The hub refuses an attest_result whose nonce is not 64 lowercase hex, which would cost
+    the line: such an attest is answered bad_nonce with no nonce at all."""
+    _, conn = await active_box(hub, make_real_box, release)
+
+    await hub.send(conn, "attest", {"nonce": bad})
+    await hub.wait_for(lambda: len(answered(conn)) == 1)
+
+    assert answered(conn) == [{"error": "bad_nonce"}]
+
+
+@pytest.mark.frames("attest", "attest_result")
+async def test_the_zero_nonce_is_refused_but_still_echoed(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    """64 zeroes is well-formed hex (the hub accepts it in an answer) but not a usable nonce."""
+    _, conn = await active_box(hub, make_real_box, release)
+
+    await hub.send(conn, "attest", {"nonce": "0" * 64})
+    await hub.wait_for(lambda: len(answered(conn)) == 1)
+
+    assert answered(conn) == [{"error": "bad_nonce", "nonce": "0" * 64}]

@@ -2081,6 +2081,13 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":374,\"body\":{\"error\":\"timeout\",\"nonce\":\"\"},\"sig\":\"q-bnaSH2hSr25hUEjA18RZKY40tv_K09etLbVaf0i14vXohjLCdyERRQdJBH4SuUtDM_NdmXXkQ70vy8a-c1DA\"}",
       "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_nonce_not_hex64",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":375,\"body\":{\"error\":\"bad_nonce\",\"nonce\":\"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB\"},\"sig\":\"AkZjGQK9E3a6QRiMBmHCXDwMGh6bTUVQ4axEMVOyY-V8Ec5xN80AJcb6kSLcOijmz7ajYvt5gsOyjqsG9YbSBw\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",

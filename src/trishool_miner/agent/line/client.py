@@ -26,7 +26,7 @@ from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader
 from trishool_miner.agent.line.watchdog import Watchdog
 from trishool_miner.agent.logs import event_extra, log_event
 from trishool_miner.agent.xid import XidWatcher
-from trishool_miner.protocol import linecrypt, messages, signing
+from trishool_miner.protocol import keyset, linecrypt, messages, signing
 from trishool_miner.protocol.errors import ProtocolError
 from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
 from trishool_miner.protocol.objects import ARGS, Declared, Hardware, Shape
@@ -714,7 +714,7 @@ class LineClient:
             await self.send("order_result", reply)
         elif env.type == "attest":
             nonce = body.get("nonce")
-            echo = {"nonce": nonce} if isinstance(nonce, str) and nonce else {}
+            echo = {"nonce": nonce} if keyset.nonce_shape_ok(nonce) else {}
             await self.send("attest_result", {"error": INTERNAL_ERROR, **echo})
         elif env.type in ("request", "e2e_request"):
             await self.send("failed", {"request_id": body["request_id"], "code": "engine_error"})

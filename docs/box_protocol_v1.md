@@ -403,8 +403,10 @@ out of time is `{"error":"timeout"}`. One waiting more than 4 s for the proof ah
 waiting, and every new one in that time, is answered `timeout` at once without calling dstack.
 
 Every `attest_result` (a proof or an error) echoes the attest's `nonce`, so the hub matches each
-answer to its request exactly rather than by order (8 Dec). A hub must accept `nonce` before boxes
-send it.
+answer to its request exactly rather than by order (8 Dec). Only a nonce of exactly 64 lowercase
+hex characters is echoed (64 zeroes included); the answer to any other is `{"error":"bad_nonce"}`
+without `nonce`. An `attest_result` whose `nonce` is anything else is refused. A hub must accept
+`nonce` before boxes send it.
 
 The card is sorted compact UTF-8 JSON, the same encoding as a signed envelope. For this object
 that is JSON Canonicalization Scheme. No floats.
