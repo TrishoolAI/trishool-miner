@@ -96,3 +96,33 @@ def test_admission_resets_the_refusal_waits() -> None:
     b.reset()
 
     assert b.refused() == 30
+
+
+def test_a_stood_down_box_rechecks_after_15_minutes_doubling_to_an_hour() -> None:
+    b = Backoff(rng=lambda: 1.0)
+
+    assert [b.stood_down() for _ in range(5)] == [900, 1800, 3600, 3600, 3600]
+
+
+def test_a_stood_down_recheck_is_jittered_down_to_four_fifths_never_past_the_cap() -> None:
+    low = Backoff(rng=lambda: 0.0)
+    high = Backoff(rng=lambda: 0.999999)
+
+    assert [low.stood_down() for _ in range(4)] == [720, 1440, 2880, 2880]
+    assert all(w <= 3600 for w in (high.stood_down() for _ in range(10)))
+
+
+def test_stood_down_rechecks_follow_their_own_first_wait_and_cap() -> None:
+    b = Backoff(standdown_first=2.0, standdown_cap=5.0, rng=lambda: 1.0)
+
+    assert [b.stood_down() for _ in range(4)] == [2.0, 4.0, 5.0, 5.0]
+
+
+def test_admission_resets_the_stood_down_rechecks() -> None:
+    b = Backoff(rng=lambda: 1.0)
+    b.stood_down()
+    b.stood_down()
+
+    b.reset()
+
+    assert b.stood_down() == 900

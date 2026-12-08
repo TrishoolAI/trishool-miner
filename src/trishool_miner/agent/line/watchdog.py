@@ -10,6 +10,13 @@ row, the event loop frozen twice in an hour, the agent crashing three times in a
 not use that quota. An engine that exits is never a reboot: the agent reports it and stays up,
 so a bad model or bad settings can't take the box down. While a model or engine load is in
 progress (busy_probe) nothing reboots or restarts except the safety net.
+
+A box stood down for a permanent refusal holds the watchdog (`hold`): it re-checks on its own
+every 15 minutes to an hour, so neither the restart nor the safety net runs while it waits (a
+restart would only redial at once, a reboot changes nothing the platform refused). Local
+faults still reboot. The hold is kept across a process restart on the same boot, and ends when
+the line comes up or a re-check ends any other way (`release`, which restarts the outage
+clock).
 """
 
 from __future__ import annotations
@@ -166,6 +173,7 @@ class Watchdog:
         self._restarted = False
         self._safety_at: float | None = None
         self._safety_used = False
+        self._held: str | None = None
         self._crashes: list[float] = []
         self._last_fault_reboot_wall: float | None = None
         self._proc_open = False
@@ -209,6 +217,8 @@ class Watchdog:
             self._down_wall = float(down)
             self._down_mono = self._clock() - max(0.0, self._wall() - self._down_wall)
             self._restarted = bool(state.get("restarted", False))
+            held = state.get("held")
+            self._held = held if isinstance(held, str) and held else None
         safety = state.get("safety_at_wall")
         if isinstance(safety, int | float):
             self._safety_at = float(safety)
@@ -226,6 +236,8 @@ class Watchdog:
         if self._down_wall is not None:
             state["down_since_wall"] = self._down_wall
             state["restarted"] = self._restarted
+            if self._held is not None:
+                state["held"] = self._held
         if self._safety_at is not None:
             state["safety_at_wall"] = self._safety_at
             state["safety_used"] = self._safety_used
@@ -261,6 +273,11 @@ class Watchdog:
         return self._restarted
 
     @property
+    def held(self) -> str | None:
+        """The permanent refusal the box is stood down for, while it re-checks on its own."""
+        return self._held
+
+    @property
     def exit_kind(self) -> str:
         return self._exit_kind
 
@@ -276,6 +293,7 @@ class Watchdog:
             self._down_wall = self._wall()
             self._restarted = False
             self._safety_used = False
+            self._held = None
             offset = min(max(int(self._safety_offset_s()), 0), int(SAFETY_SPAN_S) - 1)
             self._safety_at = self._down_wall + SAFETY_AFTER_S + offset
             self._persist()
@@ -289,10 +307,38 @@ class Watchdog:
             self._restarted = False
             self._safety_at = None
             self._safety_used = False
+            self._held = None
             if was_down:
                 self._persist()
         if was_down:
             log_event(log, "line_up")
+
+    def hold(self, reason: str) -> None:
+        """Stood down for a permanent refusal: no restart and no safety net while the box
+        re-checks on its own schedule. Local faults still reboot."""
+        with self._lock:
+            if self._held == reason:
+                return
+            self._held = reason
+            self._persist()
+        log_event(log, "watchdog_held", reason=reason)
+
+    def release(self) -> None:
+        """A re-check ended some other way: the outage is the normal watchdog's again, timed
+        from now, so hours stood down never become an instant restart or safety-net reboot."""
+        with self._lock:
+            if self._held is None:
+                return
+            self._held = None
+            if self._down_mono is not None:
+                self._down_mono = self._clock()
+                self._down_wall = self._wall()
+                self._restarted = False
+                self._safety_used = False
+                offset = min(max(int(self._safety_offset_s()), 0), int(SAFETY_SPAN_S) - 1)
+                self._safety_at = self._down_wall + SAFETY_AFTER_S + offset
+            self._persist()
+        log_event(log, "watchdog_released")
 
     def mark_clean_shutdown(self) -> None:
         """A clean stop. The next start does not count it as a crash."""
@@ -377,7 +423,7 @@ class Watchdog:
             fault = self._gpu_fault_locked()
             if fault is None:
                 self._reported = None
-            if fault is None and self._down_mono is not None:
+            if fault is None and self._down_mono is not None and self._held is None:
                 elapsed = self._clock() - self._down_mono
                 # A load keeps the process: exiting would lose it. Restart once it ends.
                 if elapsed >= self.restart_after and not self._restarted and not busy:

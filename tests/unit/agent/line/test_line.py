@@ -4,6 +4,7 @@ reconnects and the cases where the box must not redial."""
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -271,7 +272,8 @@ async def test_a_permanent_refusal_stands_down(
     await asyncio.sleep(0.3)  # refusal waits are 0.02 to 0.1 s here: a redial would show
 
     assert len(plat.conns) == 1
-    assert box.runtime.watchdog.is_down  # the down clock runs, so the watchdog restart comes
+    assert box.runtime.watchdog.is_down
+    assert box.runtime.watchdog.held == reason  # no watchdog restart: the box re-checks itself
 
 
 async def test_a_refusal_that_may_clear_is_not_redialled_in_a_tight_loop(
@@ -436,3 +438,69 @@ async def test_a_request_whose_handler_breaks_is_answered_failed(
 
     await plat.wait_for(lambda: conn.of("failed") != [])
     assert conn.of("failed") == [{"request_id": "r1", "code": "engine_error"}]
+
+
+async def test_a_stood_down_box_rechecks_after_its_wait_and_joins_once_cleared(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    plat.refuse_with = "wrong_compose"
+    box = make_box(plat, standdown_recheck_s=0.1, standdown_recheck_cap_s=0.4)
+    await plat.wait_for(lambda: box.runtime.client.stood_down == "wrong_compose")
+
+    plat.refuse_with = None  # the platform now accepts this image
+
+    await plat.wait_for(lambda: box.runtime.client.connected)
+    assert box.runtime.client.stood_down is None
+    assert box.runtime.watchdog.held is None and not box.runtime.watchdog.is_down
+    assert len(plat.conns) == 2  # one refused join, one re-check that joined normally
+    assert len({c.hello["session_key"] for c in plat.conns}) == 1
+    assert box.runtime.client.backoff.standdowns == 0
+
+
+async def test_a_still_permanent_refusal_stays_stood_down_and_keeps_rechecking(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    plat.refuse_with = "server_deleted"
+    box = make_box(plat, standdown_recheck_s=0.1, standdown_recheck_cap_s=0.2)
+    t0 = asyncio.get_running_loop().time()
+    stamps: list[float] = []
+
+    async def stamp() -> None:
+        while len(stamps) < 4:
+            if len(plat.conns) > len(stamps):
+                stamps.append(asyncio.get_running_loop().time() - t0)
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(stamp(), 5)
+
+    assert box.runtime.client.stood_down == "server_deleted"
+    assert box.runtime.watchdog.held == "server_deleted" and box.exits == []
+    assert plat.refusals[:4] == ["server_deleted"] * 4
+    gaps = [b - a for a, b in itertools.pairwise(stamps)]
+    # waits are 0.1 then 0.2 capped, each from 4/5 of that to all of it: never a tight loop
+    assert gaps[0] >= 0.08 and gaps[1] >= 0.16 and gaps[2] >= 0.16
+
+
+async def test_a_recheck_refused_at_hello_stops_before_any_proof(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    """Key and miner refusals come before the challenge: a re-check of those costs the
+    platform one hello, no proof check."""
+    plat.close_code = 4401
+    box = make_box(plat, standdown_recheck_s=0.05, standdown_recheck_cap_s=0.1)
+    await plat.wait_for(lambda: len(plat.conns) >= 3)
+
+    assert box.runtime.client.stood_down is not None
+    assert all(c.of("evidence") == [] for c in plat.conns)
+
+
+async def test_a_stood_down_box_does_not_recheck_before_its_wait(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    plat.refuse_with = "wrong_os_image"
+    box = make_box(plat, standdown_recheck_s=5.0, standdown_recheck_cap_s=3600.0)
+    await plat.wait_for(lambda: box.runtime.client.stood_down == "wrong_os_image")
+
+    await asyncio.sleep(1.0)
+
+    assert len(plat.conns) == 1

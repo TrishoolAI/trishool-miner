@@ -36,9 +36,10 @@ log = logging.getLogger("trishool_miner.agent.line")
 REFUSED_CLOSE_CODES = frozenset({4401, 4403})
 # Close 4401 refuses the key itself: final whatever the reason says.
 KEY_REFUSED_CODE = 4401
-# A refusal (`refused`, close 4403) stands the box down only when redialling cannot change it:
+# A refusal (`refused`, close 4403) stands the box down when redialling soon cannot change it:
 # the key, miner or server is gone for good, or the box runs an image the platform does not
-# accept (a new image is needed, not a redial). The watchdog restarts the agent later.
+# accept. A stood-down box re-checks on its own, 15 minutes doubling to an hour, in case the
+# platform changed its mind; the watchdog is held meanwhile.
 PERMANENT_REASONS = frozenset(
     {
         "bad_key",
@@ -217,6 +218,8 @@ class LineClient:
             backup_url=config.line_backup_url,
             refused_first=config.refusal_backoff_s,
             refused_cap=config.refusal_backoff_cap_s,
+            standdown_first=config.standdown_recheck_s,
+            standdown_cap=config.standdown_recheck_cap_s,
         )
         self._orders = OrderGuard(config.control_pubkey, self._session_key)
         self._send_lock = asyncio.Lock()
@@ -230,7 +233,7 @@ class LineClient:
         self.attestation_id: str | None = None  # report_data (hex) of the admission evidence
         self.connected = False  # admitted and line up
         self.connections = 0
-        self.stood_down: str | None = None  # why the box stopped redialling
+        self.stood_down: str | None = None  # the permanent refusal it is re-checking
         self._closing = False
 
     # ---- sending ----------------------------------------------------------------------------
@@ -281,6 +284,8 @@ class LineClient:
         self._hardware = await self._collector.hardware()
         while True:
             url = self.backoff.next_url()
+            if self.stood_down is not None:
+                log_event(log, "standdown_recheck", reason=self.stood_down)
             admitted = False
             refusal: str | None = None
             retry_after_s = 0.0
@@ -316,9 +321,11 @@ class LineClient:
             self._watchdog.mark_down()
             if self._closing:
                 return
+            if self.stood_down is not None and not (refusal is not None and final):
+                self._end_stand_down()
             if refusal is not None and final:
-                await self._stand_down(refusal)
-            if refusal is not None:
+                delay = self._stand_down(refusal)
+            elif refusal is not None:
                 delay = self.backoff.refused()
                 log_event(
                     log,
@@ -352,13 +359,31 @@ class LineClient:
         reason = ws.close_reason or str(ws.close_code)
         return admitted, reason, refusal_is_permanent(reason, close_code=ws.close_code)
 
-    async def _stand_down(self, reason: str) -> None:
-        """A permanent refusal is not redialled: the reason has to change first. The line stays
-        marked down, so the watchdog restarts the agent after 5 minutes offline. A refusal is
-        not a fault, so it does not reboot the box."""
+    def _stand_down(self, reason: str) -> float:
+        """A permanent refusal is not redialled soon: the reason has to change on the platform
+        first. The box re-checks after 15 minutes doubling to an hour (jittered), with a normal
+        join: key and miner refusals come before the challenge, so those re-checks cost the
+        platform no proof check; image and server refusals are only known after one. The
+        watchdog is held so it neither restarts nor reboots the box into a redial loop.
+        Returns the wait before the re-check."""
         self.stood_down = reason
-        log_event(log, "stood_down", level=logging.ERROR, reason=reason)
-        await asyncio.Event().wait()
+        self._watchdog.hold(reason)
+        delay = self.backoff.stood_down()
+        log_event(
+            log,
+            "stood_down",
+            level=logging.ERROR,
+            reason=reason,
+            recheck_in_s=round(delay, 3),
+            count=self.backoff.standdowns,
+        )
+        return delay
+
+    def _end_stand_down(self) -> None:
+        """A re-check ended without the permanent refusal (admitted, or some other failure)."""
+        log_event(log, "stand_down_ended", reason=self.stood_down)
+        self.stood_down = None
+        self._watchdog.release()
 
     async def _teardown(self, admitted: bool) -> None:
         async with self._send_lock:
@@ -387,6 +412,7 @@ class LineClient:
         await self._join(conn)
         self.connected = True
         self.backoff.reset()
+        self.stood_down = None
         self._watchdog.mark_up()
         log_event(log, "admitted", server_id=self.server_id)
         if getattr(self, "_health_readers", None) is None:

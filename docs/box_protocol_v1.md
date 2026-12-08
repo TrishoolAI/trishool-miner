@@ -265,7 +265,18 @@ reason says the key, miner or server is gone for good (`bad_key`, `unknown_key`,
 `banned`, `unknown_miner`, `server_revoked`, `server_deleted`, `server_superseded`) or that the
 box runs an image the platform does not accept (`wrong_compose`, `wrong_app_id`,
 `wrong_os_image`, `wrong_key_provider`, `wrong_release`, `wrong_tee`, `debug_td`,
-`tcb_out_of_date`). The box stops dialling and leaves it to the line-down watchdog. Any other
+`tcb_out_of_date`). The box stops redialling at once and re-checks on its own instead: 15
+minutes later, then doubling to at most 1 hour, each wait from four fifths to all of that
+(`TRISHOOL_STANDDOWN_RECHECK_S`, `TRISHOOL_STANDDOWN_RECHECK_CAP_S`, at least 60 s each), in
+case the platform changed its mind (a new allowed image, a restored miner). A re-check is a
+normal join; there is no lighter "may I join?" call on the box line. The platform refuses key
+and miner reasons at `hello`, before any `challenge`, so re-checking those costs it no proof
+check; image and server reasons are only known from the proof, so those re-checks are a full
+join, at most once per wait. A re-check that is admitted carries on as a normal line; one
+refused for good again waits the next, longer, step. While stood down the line-down watchdog
+neither restarts the agent nor uses the 4-hour safety net (a restart would only redial at
+once); local faults still reboot. If a re-check ends any other way, the watchdog takes the
+outage back, timed from then. Any other
 refusal, including a code the box does not know, may clear (a proof check the platform can redo,
 `report_data_mismatch` after it lost its state, a verifier that was down, `not_registered`), so
 the box redials with a fresh `hello` and answers a fresh `challenge`, same keys and identity,
@@ -867,8 +878,11 @@ which release it names. The platform must recompute it.
 - `attestation_id` is the admission `report_data` (hex). The platform stores the nonce and
   release with it; receipts name it. A same-session reconnect keeps it.
 - A permanent refusal (close `4401`, a key, miner or server gone for good, or an image the
-  platform does not accept) makes the box stop redialling; the box's watchdog restarts the
-  process after 5 minutes offline. Any other refusal is redialled after 30 s doubling to at
+  platform does not accept) makes the box stop redialling at once; it re-checks with a normal
+  join after 15 minutes doubling to 1 hour, and its watchdog neither restarts nor reboots it
+  meanwhile ([Reconnecting](#reconnecting)). A lighter pre-join check would need a protocol
+  addition (for example, `hello` declaring the image's compose hash, app id and OS image so the
+  platform can refuse those before the `challenge`). Any other refusal is redialled after 30 s doubling to at
   most 15 minutes ([Reconnecting](#reconnecting)). A reboot is only for a local fault
   or the 4-hour safety net. Draft: "not retried in a loop".
 - `failed` replaces any "box error" message for a request: `overloaded` when the box is not
