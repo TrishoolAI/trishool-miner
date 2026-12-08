@@ -48,6 +48,7 @@ HEALTH_FIELDS = (
     "gpu_xid_last",  # the worst GPU's latest XID code, 0 = none
     "engine_started_at",  # unix seconds; a fixed time, not a ticking uptime
     "box_booted_at",  # unix seconds (/proc/stat btime)
+    "frames_dropped",  # platform frames this line refused (type, signature or seq); sent when > 0
     "engine_running",
     "engine_preemptions",
     "engine_gen_tps",

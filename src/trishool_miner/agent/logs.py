@@ -44,6 +44,7 @@ ALLOWED_FIELDS = frozenset(
         "duration_ms",
         "ttft_ms",
         "source",
+        "in_seq",
     }
 )
 

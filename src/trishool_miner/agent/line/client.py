@@ -181,6 +181,9 @@ class _Connection:
         self.line_keys: linecrypt.LineKeys | None = None
         self.in_msg = 0
         self.out_msg = 0
+        # Frames refused on this line (bad type, signature or sequence): reported in heartbeats,
+        # so a platform numbering bug is never invisible (night9: a repeated seq hid one frame).
+        self.frames_dropped = 0
 
     def forget_keys(self) -> None:
         if self.line_keys is not None:
@@ -436,6 +439,7 @@ class LineClient:
             nvml=self._health_readers[0],
             machine=self._health_readers[1],
             weights_root=getattr(self._handler, "current_weights_root", None),
+            frames_dropped=lambda: conn.frames_dropped,
             xid=self._xid,
             engine_started_at=getattr(self._handler, "current_engine_started_at", None),
         )
@@ -597,6 +601,7 @@ class LineClient:
     ) -> messages.Envelope | None:
         """Parse, check the type and the signing key, then the sequence. A frame that fails
         any step is dropped without an answer."""
+        env: messages.Envelope | None = None
         try:
             env = messages.parse(raw, sender="platform")
             if env.type not in allowed:
@@ -605,7 +610,16 @@ class LineClient:
             if env.seq <= conn.in_seq:
                 raise ProtocolError("out_of_order")
         except ProtocolError as exc:
-            log_event(log, "frame_dropped", level=logging.WARNING, reason=exc.code)
+            conn.frames_dropped += 1
+            log_event(
+                log,
+                "frame_dropped",
+                level=logging.WARNING,
+                reason=exc.code,
+                type=env.type if env is not None else "",
+                seq=env.seq if env is not None else -1,
+                in_seq=conn.in_seq,
+            )
             return None
         conn.in_seq = env.seq
         return env

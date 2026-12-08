@@ -164,3 +164,26 @@ async def test_the_zero_nonce_is_refused_but_still_echoed(
     await hub.wait_for(lambda: len(answered(conn)) == 1)
 
     assert answered(conn) == [{"error": "bad_nonce", "nonce": "0" * 64}]
+
+
+@pytest.mark.frames("attest", "attest_result", "heartbeat")
+async def test_a_frame_that_repeats_a_seq_is_dropped_and_shows_in_the_heartbeat(
+    hub: StrictHub, make_real_box: MakeBox, release: Release, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Night9 root cause, from the box's side: the hub's first frame after `admitted` reused
+    `admitted`'s seq, so the box dropped it (spec: strictly increasing) and nobody could see it.
+    Now the drop is logged with both numbers and counted in the line's heartbeats."""
+    caplog.set_level("WARNING", logger="trishool_miner.agent.line")
+    _, conn = await active_box(hub, make_real_box, release)
+    repeat = conn.out_seq  # the seq of the platform's last frame on this line
+
+    await hub.send(conn, "attest", {"nonce": NONCE}, seq=repeat)
+    await hub.send(conn, "attest", {"nonce": NONCE2})
+    await hub.wait_for(lambda: len(answered(conn)) == 1)
+    await hub.wait_for(lambda: any(h.get("frames_dropped") == 1 for h in conn.of("heartbeat")))
+
+    assert [a["nonce"] for a in answered(conn)] == [NONCE2]  # the repeated one never ran
+    [drop] = [r for r in caplog.records if r.getMessage() == "frame_dropped"]
+    fields = drop.trishool_fields  # type: ignore[attr-defined]
+    assert fields["reason"] == "out_of_order" and fields["seq"] == repeat
+    assert fields["in_seq"] == repeat and fields["type"] == "attest"

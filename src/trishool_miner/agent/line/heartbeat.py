@@ -65,6 +65,7 @@ class HeartbeatSender:
         weights_root: Callable[[], str | None] | None = None,
         xid: Any = None,
         engine_started_at: Callable[[], int | None] | None = None,
+        frames_dropped: Callable[[], int] | None = None,
     ) -> None:
         self._send = send
         self._in_flight = in_flight
@@ -91,6 +92,7 @@ class HeartbeatSender:
         self._xid = xid  # XidWatcher: gpu_xid_errors / gpu_xid_last once it has a source
         self._xid_source_sent = False  # gpu_xid_source goes once per line, once decided
         self._engine_started_at = engine_started_at
+        self._frames_dropped = frames_dropped  # this line's refused platform frames
 
     async def run(self) -> None:
         last_sent: float | None = None
@@ -158,6 +160,9 @@ class HeartbeatSender:
         if self._xid is not None:
             with contextlib.suppress(Exception):
                 out.update(self._xid.snapshot())
+        dropped = self._frames_dropped() if self._frames_dropped is not None else 0
+        if dropped:
+            out["frames_dropped"] = dropped
         started = getattr(parsed, "started_at", None) if parsed is not None else None
         if started is None and self._engine_started_at is not None:
             started = self._engine_started_at()
