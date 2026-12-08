@@ -457,3 +457,102 @@ def test_the_root_of_the_fake_is_the_box_root(hf: FakeHf) -> None:
     spec = hf.spec()
 
     assert all(f.sha256 == hashlib.sha256(hf.files[f.path]).hexdigest() for f in spec.manifest)
+
+
+# ---- long downloads: refresh mid-file, stalls (CONTRACT §9) ------------------------------------
+
+
+async def test_a_token_refused_mid_file_continues_from_the_offset(
+    tmp_path: Path, private_hf: FakeHf
+) -> None:
+    tickets = Tickets(private_hf)
+
+    def fail(path: str, start: int, n: int) -> Any:
+        if path == "model-00001.safetensors" and start == 0:
+            private_hf.revoked.add("hf_tok_0_secretvalue")  # the token ends mid-file
+            return ("short", 100_000)
+        return None
+
+    private_hf.fail = fail
+    spec = private_hf.spec()
+
+    await make_loader(tmp_path, private_hf, concurrency=1).load(
+        spec, private_tokens(private_hf, tickets)
+    )
+
+    big = private_hf.downloads("model-00001.safetensors")
+    assert [start for _, start, _ in big] == [0, 100_000, 100_000]
+    assert big[-1][2] == "Bearer hf_tok_1_secretvalue"
+    assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == BIG
+
+
+class StallClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_a_stall_retries_once_with_a_new_grant(tmp_path: Path, private_hf: FakeHf) -> None:
+    tickets = Tickets(private_hf)
+    clock = StallClock()
+    drops = {"left": 4}
+
+    def fail(path: str, start: int, n: int) -> Any:
+        if path == "model-00001.safetensors" and drops["left"]:
+            drops["left"] -= 1
+            clock.now += 300  # five minutes without a byte, four times
+            return "drop"
+        return None
+
+    private_hf.fail = fail
+    rec = Recorder()
+    spec = private_hf.spec()
+
+    await make_loader(tmp_path, private_hf, concurrency=1, clock=clock, progress=rec).load(
+        spec, private_tokens(private_hf, tickets)
+    )
+
+    assert "download_stalled" in rec.steps()
+    assert len(tickets.issued) == 2  # the first grant, then a new one for the stall
+    assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == BIG
+
+
+async def test_a_second_stall_fails_the_load(tmp_path: Path, hf: FakeHf) -> None:
+    clock = StallClock()
+
+    def fail(path: str, start: int, n: int) -> Any:
+        if path == "model-00001.safetensors":
+            clock.now += 600
+            return "drop"
+        return None
+
+    hf.fail = fail
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, hf, concurrency=1, clock=clock).load(hf.spec())
+
+    assert (err.value.code, err.value.path) == (
+        "weights_download_stalled",
+        "model-00001.safetensors",
+    )
+
+
+async def test_network_errors_with_bytes_flowing_are_not_a_stall(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    clock = StallClock()
+
+    def fail(path: str, start: int, n: int) -> Any:
+        clock.now += 600  # ten minutes per request, but each one brings bytes
+        if path == "model-00001.safetensors" and start < 250_000:
+            return ("short", 50_000)
+        return None
+
+    hf.fail = fail
+    spec = hf.spec()
+
+    await make_loader(tmp_path, hf, concurrency=1, clock=clock).load(spec)
+
+    assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == BIG

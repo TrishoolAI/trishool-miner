@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import shutil
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial as partial_fn
@@ -40,6 +41,7 @@ from .format import (
 )
 from .links import BaseUrlLinks, Links
 from .manifest import manifest_hash, validate_manifest
+from .stall import StallWatch
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +53,7 @@ Step = Literal[
     "retrying_file",
     "weights_verified",
     "weights_reused",
+    "download_stalled",
 ]
 _READ_BUF = 4 * 1024 * 1024
 _MAX_BACKOFF_S = 60.0
@@ -122,16 +125,22 @@ class WeightsLoader:
         data_dir: Path,
         http: httpx.AsyncClient | None = None,
         progress: Callable[[ProgressEvent], Awaitable[None]] | None = None,
-        max_network_retries: int = 8,
+        max_network_retries: int = 30,
         retry_backoff_s: float = 1.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._http = http
         self._progress = progress
+        # Enough retries that the stall rule (15 minutes without bytes) decides first.
         self.max_network_retries = max_network_retries
         self.retry_backoff_s = retry_backoff_s
+        self._clock = clock
+        self._watch = StallWatch(clock)
         self._done = 0
         self._total = 0
+        self._files_done = 0
+        self._files_total = 0
 
     # ---- helpers ----------------------------------------------------------------------------
 
@@ -140,7 +149,11 @@ class WeightsLoader:
 
     async def _emit(self, step: Step, path: str | None = None) -> None:
         if self._progress is not None:
-            await self._progress(ProgressEvent(step, self._done, self._total, path))
+            await self._progress(
+                ProgressEvent(
+                    step, self._done, self._total, path, self._files_done, self._files_total
+                )
+            )
 
     async def _retrying(self, op: Callable[[str], Awaitable[T]], path: str, links: Links) -> T:
         """`op(url)` with the file's current link: a refused link is renewed, network errors
@@ -155,6 +168,11 @@ class WeightsLoader:
             except _RefusedError:
                 await links.refused(path, url)
             except (httpx.TransportError, _RetryError) as exc:
+                if self._watch.stalled():
+                    await self._watch.on_stall(links.renew_now, path)
+                    failures = 0
+                    await self._emit("download_stalled", path)
+                    continue
                 failures += 1
                 if failures > self.max_network_retries:
                     raise WeightsError("weights_download_failed", path) from exc
@@ -176,6 +194,7 @@ class WeightsLoader:
                 raise WeightsError("weights_download_failed", path)
             buf = bytearray()
             async for part in resp.aiter_bytes():
+                self._watch.progressed()
                 buf += part
                 if len(buf) > n:
                     raise _RetryError("oversized body")
@@ -213,6 +232,9 @@ class WeightsLoader:
         root.mkdir(parents=True, exist_ok=True)
         self._total = sum(f.size for f in m.files)
         self._done = 0
+        self._files_total = len(m.files)
+        self._files_done = 0
+        self._watch = StallWatch(self._clock)
         report = WeightReport(manifest_hash(manifest))
 
         # Pass 1: re-check files already on disk.
@@ -227,6 +249,7 @@ class WeightsLoader:
                 ):
                     report.files[f.path] = f.sha256
                     self._done += f.size
+                    self._files_done += 1
                     continue
                 log.debug("cached file failed check, removing: %s", f.path)
                 final.unlink()
@@ -245,6 +268,7 @@ class WeightsLoader:
                 report.files[f.path] = await self._fetch_file(
                     client, links, rid, f, m.chunk_size, data_key, root
                 )
+                self._files_done += 1
         finally:
             if own:
                 await client.aclose()

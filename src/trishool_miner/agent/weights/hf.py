@@ -26,6 +26,7 @@ from trishool_miner.protocol.objects import WeightsFile, WeightsSpec
 from .errors import WeightsError
 from .loader import ProgressEvent, Step, _hash_file
 from .merkle import merkle_root, validate_weights
+from .stall import StallWatch
 
 log = logging.getLogger(__name__)
 
@@ -33,8 +34,9 @@ HF_BASE_URL = "https://huggingface.co"
 TOKEN_EXCHANGE_PATH = "/oauth/token"  # noqa: S105 (a URL path, not a secret)
 _READ_BUF = 4 * 1024 * 1024
 _MAX_BACKOFF_S = 60.0
-# A token this close to its end is replaced before the next file starts.
-TOKEN_MARGIN_S = 120
+# Tokens last 60 minutes; one this close to its end (45 minutes old) is replaced before the next
+# request.
+TOKEN_MARGIN_S = 15 * 60
 # Fresh tokens in a row that Hugging Face refused before the load gives up.
 MAX_TOKEN_REFRESHES = 3
 
@@ -116,6 +118,11 @@ class TicketTokens:
                 raise WeightsError("hf_access_denied")
             await self._renew()
 
+    async def renew_now(self) -> None:
+        """A stalled download: start again from a new grant."""
+        async with self._lock:
+            await self._renew()
+
     def succeeded(self) -> None:
         self.refreshes = 0
 
@@ -152,9 +159,10 @@ class HfLoader:
         *,
         base_url: str = HF_BASE_URL,
         concurrency: int = 4,
-        max_network_retries: int = 8,
+        max_network_retries: int = 30,
         retry_backoff_s: float = 1.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._http = http
@@ -164,6 +172,8 @@ class HfLoader:
         self.max_network_retries = max_network_retries
         self.retry_backoff_s = retry_backoff_s
         self._sleep = sleep
+        self._clock = clock
+        self._watch = StallWatch(clock)
         # Roots this process downloaded or re-hashed in full: reused without reading again.
         self._verified: set[str] = set()
         self._done = 0
@@ -192,6 +202,7 @@ class HfLoader:
         self._files_total = len(spec.manifest)
         self._done = 0
         self._files_done = 0
+        self._watch = StallWatch(self._clock)
         report = HfReport(spec.merkle_root)
 
         if spec.merkle_root in self._verified and self._sizes_match(root_dir, spec.manifest):
@@ -349,6 +360,11 @@ class HfLoader:
                     raise WeightsError("hf_access_denied", f.path) from None
                 await tokens.refused(headers)
             except (httpx.TransportError, _RetryError) as exc:
+                if self._watch.stalled():
+                    await self._watch.on_stall(tokens.renew_now if tokens else None, f.path)
+                    failures = 0
+                    await self._emit("download_stalled", f.path)
+                    continue
                 failures += 1
                 if failures > self.max_network_retries:
                     raise WeightsError("weights_download_failed", f.path) from exc
@@ -393,6 +409,7 @@ class HfLoader:
                     written += len(part)
                     if start + written > f.size:
                         raise _CorruptError
+                    self._watch.progressed()
                     fh.write(part)
                     self._done += len(part)
                 fh.flush()

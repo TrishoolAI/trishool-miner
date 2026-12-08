@@ -8,7 +8,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 
@@ -56,6 +56,7 @@ from trishool_miner.protocol.objects import (
 from trishool_miner.protocol.receipt_v2 import plain_sha256
 
 log = logging.getLogger("trishool_miner.agent.runtime")
+T = TypeVar("T")
 
 BOOTED, HARDWARE_VERIFIED, STARTING, ACTIVE, DRAINING, FAILED = (
     "booted",
@@ -68,7 +69,9 @@ BOOTED, HARDWARE_VERIFIED, STARTING, ACTIVE, DRAINING, FAILED = (
 OK = "ok"
 MAX_DRAIN_S = 900.0
 DEFAULT_ENGINE_READY_S = 3600.0
-PROGRESS_MIN_INTERVAL_S = 2.0
+# Download progress: a step change goes out at once; the same step at most every 30 s, and at
+# least every 30 s while a load runs (even when no byte moved).
+PROGRESS_REPORT_S = 30.0
 # An exit is noticed on the next poll, so this stays well under the 30 s bound.
 ENGINE_WATCH_S = 5.0
 WATCHER_RETRY_S = 5.0
@@ -97,8 +100,17 @@ _REFUSED_CODES = frozenset(
         "private_needs_tee",
         "hf_access_denied",
         "urls_unwrap_failed",
+        "weights_grant_refused",
+        "weights_links_refused",
     }
 )
+
+
+def _weights_detail(exc: WeightsError) -> dict[str, Any] | None:
+    """A refused grant says why (window_over, not_proven, release_retired)."""
+    if exc.code == "weights_grant_refused" and exc.path:
+        return {"reason": exc.path}
+    return None
 
 
 def _order_code(weights_code: str) -> str:
@@ -157,6 +169,10 @@ class AgentRuntime:
         self._recheck_budget_s = recheck_budget_s
         self._last_progress = 0.0
         self._last_step: str | None = None
+        self._last_event: ProgressEvent | None = None
+        self._monotonic: Callable[[], float] = time.monotonic
+        # Per release being loaded: a grant challenge or refusal for a pending re-ask.
+        self._grant_events: dict[str, asyncio.Queue[tuple[str, dict[str, Any]]]] = {}
         self._step = ""  # the step of the last `starting` status, repeated after a reconnect
         self._order_task: asyncio.Task[str] | None = None
         self._held_fault: str | None = None
@@ -396,6 +412,12 @@ class AgentRuntime:
                 fut.set_result(body)
             else:
                 log_event(log, "weights_key_unexpected", release_id=body["model_release_id"])
+        elif type in ("grant_challenge", "grant_refused"):
+            events = self._grant_events.get(body["model_release_id"])
+            if events is not None:
+                events.put_nowait((type, body))
+            else:
+                log_event(log, f"{type}_unexpected", release_id=body["model_release_id"])
         elif type in ("hf_ticket", "weights_urls"):
             waiters = self._ticket_waiters if type == "hf_ticket" else self._url_waiters
             fut = waiters.get(body["model_release_id"])
@@ -599,15 +621,39 @@ class AgentRuntime:
     # ---- load_model -------------------------------------------------------------------------
 
     async def _on_progress(self, ev: ProgressEvent) -> None:
-        now = time.monotonic()
-        if ev.step == self._last_step and now - self._last_progress < PROGRESS_MIN_INTERVAL_S:
+        self._last_event = ev
+        now = self._monotonic()
+        if ev.step == self._last_step and now - self._last_progress < PROGRESS_REPORT_S:
             return
+        await self._send_progress(ev, now)
+
+    async def _send_progress(self, ev: ProgressEvent, now: float) -> None:
         self._last_step, self._last_progress = ev.step, now
         detail = {"bytes_done": ev.bytes_done, "bytes_total": ev.bytes_total}
         if ev.files_total is not None:
             detail["files_done"] = ev.files_done or 0
             detail["files_total"] = ev.files_total
         await self._status(STARTING, step=ev.step, detail=detail)
+
+    async def _progress_ticker(
+        self, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    ) -> None:
+        """While a load runs: the latest progress again whenever 30 s passed without a report."""
+        while True:
+            await sleep(PROGRESS_REPORT_S)
+            now = self._monotonic()
+            if self._last_event is not None and now - self._last_progress >= PROGRESS_REPORT_S:
+                await self._send_progress(self._last_event, now)
+
+    async def _with_progress(self, work: Awaitable[T]) -> T:
+        self._last_step, self._last_event = None, None
+        ticker = asyncio.create_task(self._progress_ticker())
+        try:
+            return await work
+        finally:
+            ticker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ticker
 
     async def _load_model(self, args: LoadModelArgs, expires_at: int) -> str:
         release = args.model_release_id
@@ -752,11 +798,12 @@ class AgentRuntime:
                 urls = unwrap_urls(wk["urls"], self.keys.exchange, self.keys.kex_pubkey, release)
                 expires_at = int(wk.get("urls_expires_at", 0))
                 links = SignedLinks(urls, expires_at, self._links_source(release), self._clock_ms)
-            self._last_step = None
-            report = await self.loader.load(manifest, key, links=links, files_id=files_id)
+            report = await self._with_progress(
+                self.loader.load(manifest, key, links=links, files_id=files_id)
+            )
         except WeightsError as exc:
             self.state = FAILED
-            await self._status(FAILED, error_code=exc.code)
+            await self._status(FAILED, error_code=exc.code, detail=_weights_detail(exc))
             return _order_code(exc.code)
         finally:
             key = None  # drop the data key reference as soon as the load is over
@@ -776,14 +823,13 @@ class AgentRuntime:
         if spec.source == "hf_private":
             tokens = TicketTokens(spec.repo, self._ticket_source(release), self._exchange)
         try:
-            self._last_step = None
             if tokens is not None:
                 # Swap the first ticket now: it lives ~5 minutes, a cache check can take longer.
                 await tokens.header()
-            report = await self.hf_loader.load(spec, tokens)
+            report = await self._with_progress(self.hf_loader.load(spec, tokens))
         except WeightsError as exc:
             self.state = FAILED
-            await self._status(FAILED, error_code=exc.code)
+            await self._status(FAILED, error_code=exc.code, detail=_weights_detail(exc))
             return _order_code(exc.code)
         finally:
             tokens = None
@@ -822,23 +868,55 @@ class AgentRuntime:
     async def _ask_again(
         self, release: str, waiters: dict[str, asyncio.Future[dict[str, Any]]], answer: str
     ) -> dict[str, Any]:
-        """Send `{answer}_request` for the release and wait for the platform's `{answer}`."""
+        """Send `{answer}_request` for the release and wait for the platform's `{answer}`. The
+        platform may first send `grant_challenge`: the box answers with a fresh proof bound to
+        the release, so only a box still proven gets the grant. `grant_refused` ends the load."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.config.weights_key_timeout_s
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         waiters[release] = fut
-        while True:
-            try:
-                await self._send(f"{answer}_request", {"model_release_id": release})
-                break
-            except LineDownError:
-                if loop.time() + TICKET_RESEND_S > deadline:
-                    waiters.pop(release, None)
-                    raise WeightsError(f"{answer}_timeout") from None
-                await asyncio.sleep(TICKET_RESEND_S)
-        return await self._await_answer(
-            release, waiters, fut, answer, max(deadline - loop.time(), 0.0)
-        )
+        events: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+        self._grant_events[release] = events
+        try:
+            while True:
+                try:
+                    await self._send(f"{answer}_request", {"model_release_id": release})
+                    break
+                except LineDownError:
+                    if loop.time() + TICKET_RESEND_S > deadline:
+                        raise WeightsError(f"{answer}_timeout") from None
+                    await asyncio.sleep(TICKET_RESEND_S)
+            while not fut.done():
+                event = asyncio.ensure_future(events.get())
+                await asyncio.wait(
+                    {fut, event},
+                    timeout=max(deadline - loop.time(), 0.0),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not event.done():
+                    event.cancel()
+                    if not fut.done():
+                        raise WeightsError(f"{answer}_timeout")
+                    break
+                kind, body = event.result()
+                if kind == "grant_refused":
+                    raise WeightsError("weights_grant_refused", str(body["code"]))
+                await self._prove_for_grant(release, body)
+            return fut.result()
+        finally:
+            waiters.pop(release, None)
+            self._grant_events.pop(release, None)
+
+    async def _prove_for_grant(self, release: str, challenge: dict[str, Any]) -> None:
+        try:
+            evidence = await self.collector.collect(
+                challenge["nonce"], challenge["expires_at"], release
+            )
+            await self._send("evidence", {"nonce": challenge["nonce"], "evidence": evidence})
+        except AttestError as exc:
+            raise WeightsError("weights_grant_refused", exc.code) from None
+        except LineDownError:
+            raise WeightsError("weights_grant_refused", "line_down") from None
 
     async def _await_answer(
         self,

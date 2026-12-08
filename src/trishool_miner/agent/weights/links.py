@@ -11,8 +11,9 @@ from typing import Protocol
 
 from .errors import WeightsError
 
-# A link set this close to its end is replaced before the next request.
-LINKS_MARGIN_MS = 120_000
+# Links last 60 minutes; a set this close to its end (45 minutes old) is replaced before the
+# next request.
+LINKS_MARGIN_MS = 15 * 60_000
 # Fresh link sets in a row that storage refused before the load gives up.
 MAX_LINK_RENEWALS = 3
 
@@ -22,6 +23,7 @@ Renew = Callable[[], Awaitable[tuple[dict[str, str], int]]]
 class Links(Protocol):
     async def url(self, path: str) -> str: ...
     async def refused(self, path: str, used: str) -> None: ...
+    async def renew_now(self) -> None: ...
     def succeeded(self) -> None: ...
 
 
@@ -36,6 +38,9 @@ class BaseUrlLinks:
 
     async def refused(self, path: str, used: str) -> None:
         raise WeightsError("weights_download_failed", path)
+
+    async def renew_now(self) -> None:
+        return None
 
     def succeeded(self) -> None:
         return None
@@ -75,6 +80,11 @@ class SignedLinks:
             self.renewals += 1
             if self.renewals > MAX_LINK_RENEWALS:
                 raise WeightsError("weights_links_refused", path)
+            await self._fetch()
+
+    async def renew_now(self) -> None:
+        """A stalled download: start again from a new grant."""
+        async with self._lock:
             await self._fetch()
 
     def succeeded(self) -> None:
