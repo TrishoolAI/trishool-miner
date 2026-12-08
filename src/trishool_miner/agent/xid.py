@@ -1,0 +1,183 @@
+"""GPU XID errors for the heartbeat: `gpu_xid_errors` (how many since the agent started watching)
+and `gpu_xid_last` (the most severe GPU's most recent XID code; 0 = none yet).
+
+Source, in order: NVML XID events (nvmlDeviceRegisterEvents with XidCriticalError, waited on in
+a guarded background thread), else `NVRM: Xid` lines in the kernel log (/dev/kmsg, from boot),
+else nothing: the fields are then left out, never sent as zero. Only the XID code and which GPU
+are kept; the rest of a kernel line (process names, addresses) is never stored or logged.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any
+
+log = logging.getLogger("trishool_miner.agent.xid")
+
+KMSG_PATH = "/dev/kmsg"
+EVENT_WAIT_MS = 1000
+_KMSG_XID = re.compile(r"NVRM: Xid \(PCI:(?P<gpu>[0-9A-Fa-f:.]+)\): (?P<code>\d+)")
+
+# Severity (NVIDIA's XID catalogue): the box reports the worst GPU's last XID. 3 = the GPU or its
+# memory is lost or corrupt (a drain); 2 = a hardware fault the driver contained; 1 = usually the
+# application (a bad kernel, a page fault); anything not listed counts as 1.
+_SEVERITY: dict[int, int] = {
+    **dict.fromkeys((48, 61, 62, 64, 74, 79, 92, 95, 119, 120, 123, 140), 3),
+    **dict.fromkeys((63, 94, 121, 154), 2),
+}
+
+
+def severity(code: int) -> int:
+    return _SEVERITY.get(code, 1)
+
+
+@dataclass
+class _Gpu:
+    count: int = 0
+    last: int = 0
+    seq: int = 0  # when `last` arrived, for ties between GPUs of the same severity
+
+
+class XidWatcher:
+    """Collects XIDs per GPU and reduces them to the box. Thread-safe; `snapshot()` never blocks
+    on the driver."""
+
+    def __init__(
+        self,
+        nvml: Any = None,
+        open_kmsg: Callable[[], Iterable[str]] | None = None,
+    ) -> None:
+        self._nvml = nvml
+        self._open_kmsg = open_kmsg or _open_kmsg
+        self._lock = threading.Lock()
+        self._gpus: dict[str, _Gpu] = {}
+        self._seq = 0
+        self.source: str | None = None  # "nvml_events" | "kmsg" once one works
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # ---- collecting ---------------------------------------------------------------------------
+
+    def record(self, gpu: str, code: int) -> None:
+        with self._lock:
+            self._seq += 1
+            state = self._gpus.setdefault(gpu, _Gpu())
+            state.count += 1
+            state.last, state.seq = code, self._seq
+
+    def snapshot(self) -> dict[str, int]:
+        """The heartbeat fields; {} while no source works (unknown is not zero)."""
+        with self._lock:
+            if self.source is None:
+                return {}
+            worst = max(self._gpus.values(), key=lambda g: (severity(g.last), g.seq), default=None)
+            return {
+                "gpu_xid_errors": sum(g.count for g in self._gpus.values()),
+                "gpu_xid_last": worst.last if worst is not None else 0,
+            }
+
+    # ---- the background thread ----------------------------------------------------------------
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._guarded, name="xid-watcher", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _guarded(self) -> None:
+        """The thread body: a failure ends the watching (fields left out), never the agent."""
+        try:
+            self.run()
+        except Exception:
+            log.warning("xid_watch_stopped", exc_info=True)
+            with self._lock:
+                self.source = None
+
+    def run(self) -> None:
+        try:
+            event_set = self._register_events()
+        except Exception:
+            log.info("xid_events_unavailable", exc_info=True)  # e.g. not supported in the CVM
+        else:
+            self._wait_events(event_set)
+            return
+        self._follow_kmsg()
+
+    # ---- NVML events --------------------------------------------------------------------------
+
+    def _lib(self) -> Any:
+        if self._nvml is None:
+            import pynvml  # nvidia-ml-py: ctypes over the driver's libnvidia-ml
+
+            self._nvml = pynvml
+        return self._nvml
+
+    def _register_events(self) -> Any:
+        nv = self._lib()
+        nv.nvmlInit()
+        count = nv.nvmlDeviceGetCount()
+        if count == 0:
+            raise RuntimeError("no GPUs")
+        event_set = nv.nvmlEventSetCreate()
+        for index in range(count):
+            nv.nvmlDeviceRegisterEvents(
+                nv.nvmlDeviceGetHandleByIndex(index), nv.nvmlEventTypeXidCriticalError, event_set
+            )
+        with self._lock:
+            self.source = "nvml_events"
+        return event_set
+
+    def _wait_events(self, event_set: Any) -> None:
+        nv = self._lib()
+        wait = getattr(nv, "nvmlEventSetWait_v2", None) or nv.nvmlEventSetWait
+        try:
+            while not self._stop.is_set():
+                try:
+                    data = wait(event_set, EVENT_WAIT_MS)
+                except nv.NVMLError as exc:
+                    if getattr(exc, "value", None) == nv.NVML_ERROR_TIMEOUT:
+                        continue  # a quiet second: look at the stop flag, wait again
+                    raise
+                if data.eventType & nv.nvmlEventTypeXidCriticalError:
+                    self.record(str(nv.nvmlDeviceGetIndex(data.device)), int(data.eventData))
+        finally:
+            nv.nvmlEventSetFree(event_set)
+
+    # ---- kernel log fallback ------------------------------------------------------------------
+
+    def _follow_kmsg(self) -> None:
+        try:
+            lines = self._open_kmsg()
+        except OSError:
+            log.info("xid_kmsg_unavailable", exc_info=True)  # no source: the fields stay out
+            return
+        with self._lock:
+            self.source = "kmsg"
+        for line in lines:
+            if self._stop.is_set() or not line:
+                return  # stopped, or the end of a log that is not a live kmsg
+            match = _KMSG_XID.search(line)
+            if match is not None:
+                self.record(match.group("gpu").lower(), int(match.group("code")))
+
+
+def _open_kmsg() -> Iterable[str]:
+    """Kernel log records from boot, then new ones as they arrive (reads block until then)."""
+    handle = open(KMSG_PATH, encoding="utf-8", errors="replace")  # noqa: SIM115 (a generator owns it)
+
+    def lines() -> Iterable[str]:
+        with handle:
+            while True:
+                try:
+                    yield handle.readline()
+                except OSError:  # EPIPE: records overwritten while reading; carry on
+                    continue
+
+    return lines()

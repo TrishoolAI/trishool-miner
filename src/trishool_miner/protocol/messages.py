@@ -45,6 +45,9 @@ HEALTH_FIELDS = (
     "gpu_throttle_power",
     "gpu_ecc_errors",
     "gpu_xid_errors",
+    "gpu_xid_last",  # the worst GPU's latest XID code, 0 = none
+    "engine_started_at",  # unix seconds; a fixed time, not a ticking uptime
+    "box_booted_at",  # unix seconds (/proc/stat btime)
     "engine_running",
     "engine_preemptions",
     "engine_gen_tps",

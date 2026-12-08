@@ -63,6 +63,8 @@ class HeartbeatSender:
         nvml: NvmlReader | None = None,
         machine: MachineReader | None = None,
         weights_root: Callable[[], str | None] | None = None,
+        xid: Any = None,
+        engine_started_at: Callable[[], int | None] | None = None,
     ) -> None:
         self._send = send
         self._in_flight = in_flight
@@ -86,6 +88,8 @@ class HeartbeatSender:
         self._machine = machine
         self._last_gen: tuple[float, int] | None = None
         self._weights_root = weights_root
+        self._xid = xid  # XidWatcher: gpu_xid_errors / gpu_xid_last once it has a source
+        self._engine_started_at = engine_started_at
 
     async def run(self) -> None:
         last_sent: float | None = None
@@ -145,6 +149,14 @@ class HeartbeatSender:
         if self._machine is not None:
             with contextlib.suppress(Exception):
                 out.update(self._machine.read())
+        if self._xid is not None:
+            with contextlib.suppress(Exception):
+                out.update(self._xid.snapshot())
+        started = getattr(parsed, "started_at", None) if parsed is not None else None
+        if started is None and self._engine_started_at is not None:
+            started = self._engine_started_at()
+        if started is not None:
+            out["engine_started_at"] = started
         if parsed is not None:
             if getattr(parsed, "running", None) is not None:
                 out["engine_running"] = parsed.running

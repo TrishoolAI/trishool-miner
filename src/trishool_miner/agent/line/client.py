@@ -25,6 +25,7 @@ from trishool_miner.agent.line.backoff import Backoff
 from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader
 from trishool_miner.agent.line.watchdog import Watchdog
 from trishool_miner.agent.logs import event_extra, log_event
+from trishool_miner.agent.xid import XidWatcher
 from trishool_miner.protocol import linecrypt, messages, signing
 from trishool_miner.protocol.errors import ProtocolError
 from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
@@ -421,6 +422,9 @@ class LineClient:
         if getattr(self, "_health_readers", None) is None:
             # Once per agent: NVML handles and the CPU baseline survive reconnects.
             self._health_readers = (NvmlReader(), MachineReader(str(self.config.data_dir)))
+            # XIDs: one watcher thread for the agent's life, whatever the line does.
+            self._xid = XidWatcher()
+            self._xid.start()
         hb = HeartbeatSender(
             self.send,
             self._handler.in_flight,
@@ -432,6 +436,8 @@ class LineClient:
             nvml=self._health_readers[0],
             machine=self._health_readers[1],
             weights_root=getattr(self._handler, "current_weights_root", None),
+            xid=self._xid,
+            engine_started_at=getattr(self._handler, "current_engine_started_at", None),
         )
         hb_task = asyncio.create_task(hb.run())
         try:
