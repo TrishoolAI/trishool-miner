@@ -56,7 +56,7 @@ def make_loader(tmp_path: Path, hf: FakeHf, **kw: Any) -> HfLoader:
 
 
 def on_disk(tmp_path: Path, root: str) -> dict[str, bytes]:
-    base = tmp_path / "data" / "weights" / root
+    base = tmp_path / "data" / "models" / f"hf-{root}"
     return {str(p.relative_to(base)): p.read_bytes() for p in base.rglob("*") if p.is_file()}
 
 
@@ -133,7 +133,7 @@ async def test_a_dropped_body_resumes_from_where_it_stopped(tmp_path: Path, hf: 
 
 async def test_a_partial_file_from_an_earlier_run_is_resumed(tmp_path: Path, hf: FakeHf) -> None:
     spec = hf.spec()
-    folder = tmp_path / "data" / "weights" / spec.merkle_root
+    folder = tmp_path / "data" / "models" / f"hf-{spec.merkle_root}"
     folder.mkdir(parents=True)
     (folder / "model-00001.safetensors.partial").write_bytes(BIG[:123_456])
 
@@ -147,7 +147,7 @@ async def test_a_server_that_ignores_the_range_restarts_the_file(
     tmp_path: Path, hf: FakeHf
 ) -> None:
     spec = hf.spec()
-    folder = tmp_path / "data" / "weights" / spec.merkle_root
+    folder = tmp_path / "data" / "models" / f"hf-{spec.merkle_root}"
     folder.mkdir(parents=True)
     (folder / "model-00001.safetensors.partial").write_bytes(BIG[:1000])
     hf.ignore_range = True
@@ -257,7 +257,7 @@ async def test_after_a_restart_the_files_are_rehashed_not_downloaded(
 async def test_a_corrupted_cached_file_is_replaced(tmp_path: Path, hf: FakeHf) -> None:
     spec = hf.spec()
     await make_loader(tmp_path, hf).load(spec)
-    target = tmp_path / "data" / "weights" / spec.merkle_root / "config.json"
+    target = tmp_path / "data" / "models" / f"hf-{spec.merkle_root}" / "config.json"
     target.write_bytes(b'{"model_type": "xxxx"}')  # same size, other bytes
     before = len(hf.downloads("config.json"))
 
