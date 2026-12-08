@@ -56,6 +56,9 @@ HEALTH_FIELDS = (
     "box_disk_free_gib",
 )
 
+# Where a box reads GPU XIDs (heartbeat `gpu_xid_source`, sent once per line once known).
+XID_SOURCES = frozenset({"nvml", "kmsg", "none"})
+
 MESSAGES: dict[str, MessageSpec] = {
     # Box → platform. `hello` is signed by the session key it carries.
     "hello": MessageSpec(
@@ -73,6 +76,7 @@ MESSAGES: dict[str, MessageSpec] = {
             "gpu_slowdown_ms": "int",
             **dict.fromkeys(HEALTH_FIELDS, "int"),
             "weights_root": "str",
+            "gpu_xid_source": "str",
         },
         optional=frozenset(
             {
@@ -81,6 +85,7 @@ MESSAGES: dict[str, MessageSpec] = {
                 "gpu_errors",
                 "gpu_slowdown_ms",
                 "weights_root",
+                "gpu_xid_source",
                 *HEALTH_FIELDS,
             }
         ),
@@ -289,6 +294,8 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", name)
     if message_type == "heartbeat" and "kv_cache_pct" in body and body["kv_cache_pct"] > 100:
         raise ProtocolError("bad_field", "kv_cache_pct")
+    if message_type == "heartbeat" and body.get("gpu_xid_source", "none") not in XID_SOURCES:
+        raise ProtocolError("bad_field", "gpu_xid_source")
     if message_type == "heartbeat":
         for name in HEALTH_FIELDS:
             value = body.get(name)

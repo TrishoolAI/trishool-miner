@@ -3,8 +3,9 @@ and `gpu_xid_last` (the most severe GPU's most recent XID code; 0 = none yet).
 
 Source, in order: NVML XID events (nvmlDeviceRegisterEvents with XidCriticalError, waited on in
 a guarded background thread), else `NVRM: Xid` lines in the kernel log (/dev/kmsg, from boot),
-else nothing: the fields are then left out, never sent as zero. Only the XID code and which GPU
-are kept; the rest of a kernel line (process names, addresses) is never stored or logged.
+else nothing: the fields are then left out, never sent as zero. Which source works is logged
+once and reported as `gpu_xid_source` (nvml | kmsg | none). Only the XID code and which GPU are
+kept; the rest of a kernel line (process names, addresses) is never stored or logged.
 """
 
 from __future__ import annotations
@@ -16,10 +17,13 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from trishool_miner.agent.logs import log_event
+
 log = logging.getLogger("trishool_miner.agent.xid")
 
 KMSG_PATH = "/dev/kmsg"
 EVENT_WAIT_MS = 1000
+NVML, KMSG, NONE = "nvml", "kmsg", "none"
 _KMSG_XID = re.compile(r"NVRM: Xid \(PCI:(?P<gpu>[0-9A-Fa-f:.]+)\): (?P<code>\d+)")
 
 # Severity (NVIDIA's XID catalogue): the box reports the worst GPU's last XID. 3 = the GPU or its
@@ -56,7 +60,7 @@ class XidWatcher:
         self._lock = threading.Lock()
         self._gpus: dict[str, _Gpu] = {}
         self._seq = 0
-        self.source: str | None = None  # "nvml_events" | "kmsg" once one works
+        self.source: str | None = None  # None while deciding, then NVML | KMSG | NONE
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -69,10 +73,17 @@ class XidWatcher:
             state.count += 1
             state.last, state.seq = code, self._seq
 
+    def _decide(self, source: str) -> None:
+        with self._lock:
+            if self.source == source:
+                return
+            self.source = source
+        log_event(log, "xid_source", source=source)
+
     def snapshot(self) -> dict[str, int]:
         """The heartbeat fields; {} while no source works (unknown is not zero)."""
         with self._lock:
-            if self.source is None:
+            if self.source not in (NVML, KMSG):
                 return {}
             worst = max(self._gpus.values(), key=lambda g: (severity(g.last), g.seq), default=None)
             return {
@@ -97,8 +108,7 @@ class XidWatcher:
             self.run()
         except Exception:
             log.warning("xid_watch_stopped", exc_info=True)
-            with self._lock:
-                self.source = None
+            self._decide(NONE)
 
     def run(self) -> None:
         try:
@@ -130,8 +140,7 @@ class XidWatcher:
             nv.nvmlDeviceRegisterEvents(
                 nv.nvmlDeviceGetHandleByIndex(index), nv.nvmlEventTypeXidCriticalError, event_set
             )
-        with self._lock:
-            self.source = "nvml_events"
+        self._decide(NVML)
         return event_set
 
     def _wait_events(self, event_set: Any) -> None:
@@ -157,9 +166,9 @@ class XidWatcher:
             lines = self._open_kmsg()
         except OSError:
             log.info("xid_kmsg_unavailable", exc_info=True)  # no source: the fields stay out
+            self._decide(NONE)
             return
-        with self._lock:
-            self.source = "kmsg"
+        self._decide(KMSG)
         for line in lines:
             if self._stop.is_set() or not line:
                 return  # stopped, or the end of a log that is not a live kmsg

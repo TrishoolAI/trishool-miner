@@ -89,6 +89,7 @@ class HeartbeatSender:
         self._last_gen: tuple[float, int] | None = None
         self._weights_root = weights_root
         self._xid = xid  # XidWatcher: gpu_xid_errors / gpu_xid_last once it has a source
+        self._xid_source_sent = False  # gpu_xid_source goes once per line, once decided
         self._engine_started_at = engine_started_at
 
     async def run(self) -> None:
@@ -138,6 +139,11 @@ class HeartbeatSender:
             fields["queued"] = parsed.queued
         await self._note_gpu()
         fields.update(await self._health(parsed))
+        if self._xid is not None and not self._xid_source_sent:
+            source = getattr(self._xid, "source", None)
+            if source is not None:
+                fields["gpu_xid_source"] = source
+                self._xid_source_sent = True
         return fields
 
     async def _health(self, parsed: Any) -> dict[str, int]:

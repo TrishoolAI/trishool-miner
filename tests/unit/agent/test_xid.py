@@ -94,7 +94,7 @@ def test_nvml_xid_events_give_the_count_and_the_worst_gpus_last_xid() -> None:
 
     w = watch(nv)
 
-    assert w.source == "nvml_events" and nv.registered == [0, 1] and nv.freed
+    assert w.source == "nvml" and nv.registered == [0, 1] and nv.freed
     assert w.snapshot() == {"gpu_xid_errors": 3, "gpu_xid_last": 79}
 
 
@@ -139,7 +139,7 @@ def test_the_kernel_log_keeps_only_codes_never_process_names() -> None:
 def test_with_neither_source_the_fields_are_left_out() -> None:
     w = watch(FakeNvml(2, [], register_fails=True), None)
 
-    assert w.source is None and w.snapshot() == {}
+    assert w.source == "none" and w.snapshot() == {}
 
 
 def test_a_watcher_thread_that_breaks_never_raises_and_reports_nothing() -> None:
@@ -151,9 +151,20 @@ def test_a_watcher_thread_that_breaks_never_raises_and_reports_nothing() -> None
 
     w._guarded()
 
-    assert w.snapshot() == {}
+    assert w.source == "none" and w.snapshot() == {}
 
 
 @pytest.mark.parametrize(("code", "level"), [(79, 3), (48, 3), (94, 2), (63, 2), (13, 1), (31, 1)])
 def test_severity(code: int, level: int) -> None:
     assert severity(code) == level
+
+
+def test_the_source_is_logged_once_when_decided(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO", logger="trishool_miner.agent.xid")
+
+    watch(FakeNvml(1, []))
+
+    assert [r.getMessage() for r in caplog.records if r.getMessage() == "xid_source"] == [
+        "xid_source"
+    ]
+    assert caplog.records[0].trishool_fields == {"source": "nvml"}  # type: ignore[attr-defined]

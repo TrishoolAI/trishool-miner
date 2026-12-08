@@ -111,3 +111,5 @@ async def test_failing_tools_never_drop_the_line(
     latest = conn.of("heartbeat")[-1]
     assert latest["engine_started_at"] == box.runtime.engine_started_at
     assert "gpu_xid_last" not in latest  # no XID source: left out, not zero
+    sources = [h["gpu_xid_source"] for h in conn.of("heartbeat") if "gpu_xid_source" in h]
+    assert sources == ["none"]  # said once, so the first box tells us which source works

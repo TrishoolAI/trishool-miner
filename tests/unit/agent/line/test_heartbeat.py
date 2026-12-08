@@ -214,3 +214,27 @@ async def test_unknown_xids_and_start_times_are_left_out_and_a_broken_watcher_is
 
 async def _discard(_kind: str, _body: dict) -> None:
     return None
+
+
+class _XidWithSource(_Xid):
+    def __init__(self, source: str | None) -> None:
+        super().__init__({})
+        self.source = source
+
+
+async def test_the_xid_source_goes_once_per_line_once_known() -> None:
+    from trishool_miner.protocol import messages
+
+    xid = _XidWithSource(None)
+    sender = HeartbeatSender(
+        _discard, lambda: 0, 15, gpu_every=0, gpu_health_fn=_no_gpu, metrics_fn=_steady, xid=xid
+    )
+
+    deciding = await sender._sample()
+    xid.source = "kmsg"
+    first = await sender._sample()
+    later = await sender._sample()
+
+    assert "gpu_xid_source" not in deciding
+    assert first["gpu_xid_source"] == "kmsg" and "gpu_xid_source" not in later
+    messages.check_body("heartbeat", {"in_flight": 0, **first})
