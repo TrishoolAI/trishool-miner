@@ -11,6 +11,7 @@ import pytest
 from trishool_miner.agent.attest.fake import FakeDstack
 
 from ..weights.conftest import RID
+from ..weights.hf_fake import FakeHf
 from .conftest import MakeBox, Release
 from .hub import StrictHub
 
@@ -135,4 +136,61 @@ async def test_a_box_without_a_tee_refuses_a_private_model(
     assert (result["ok"], result["code"]) == (False, "refused")
     assert statuses(conn)[-1]["error_code"] == "private_needs_tee"
     assert len(conn.of("evidence")) == 1 and release.hf.requests == []
+    assert box.engine.started == []
+
+
+def private_release(hub: StrictHub, release: Release) -> FakeHf:
+    hf = release.hf
+    hf.private = True
+    tickets = ["eyJ.first.sig", "eyJ.second.sig"]
+    hf.tickets.update(tickets)
+    hub.hf_tickets[RID] = list(tickets)
+
+    def fail(path: str, start: int, n: int) -> Any:
+        if n == 1:  # the first token ends after the first download
+            hf.revoked.add(hf.tokens[0])
+        return None
+
+    hf.fail = fail
+    return hf
+
+
+@pytest.mark.frames("hf_ticket_request", "grant_challenge", "evidence", "hf_ticket", "order_result")
+@pytest.mark.orders("load_model")
+async def test_a_new_grant_needs_a_fresh_proof_bound_to_the_release(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    private_release(hub, release)
+    hub.grant_proof = True
+    make_real_box(hub, tee_mode="dstack", dstack=FakeDstack())
+    conn = await hub.wait_admitted()
+
+    result = await hub.order_wait(
+        conn, "load_model", release.hf_load_args(conn, RID, source="hf_private")
+    )
+
+    assert (result["ok"], result["code"]) == (True, "ok")
+    [proof_nonce] = hub.grant_proofs
+    proof = next(e for e in conn.of("evidence") if e["nonce"] == proof_nonce)
+    assert proof["evidence"]["model_release_id"] == RID
+
+
+@pytest.mark.frames("hf_ticket_request", "grant_refused", "status", "order_result")
+@pytest.mark.orders("load_model")
+async def test_a_refused_grant_stops_the_load_with_its_reason(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    private_release(hub, release)
+    hub.grant_refusal = "window_over"
+    box = make_real_box(hub, tee_mode="dstack", dstack=FakeDstack())
+    conn = await hub.wait_admitted()
+
+    result = await hub.order_wait(
+        conn, "load_model", release.hf_load_args(conn, RID, source="hf_private")
+    )
+
+    assert (result["ok"], result["code"]) == (False, "refused")
+    last = conn.of("status")[-1]
+    assert (last["state"], last["error_code"]) == ("failed", "weights_grant_refused")
+    assert last["detail"] == {"reason": "window_over"}
     assert box.engine.started == []

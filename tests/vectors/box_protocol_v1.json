@@ -581,6 +581,20 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"weights_urls_request\",\"seq\":347,\"body\":{\"model_release_id\":\"rel-1\"},\"sig\":\"NuOy_2l_55pBvdJu46YCzgQt3hzV6vCDf-umiJpV1JZRvDquA1TOAdOiB9qy4wVHPUlRwfg2uwrhNsvdysqYAA\"}",
       "canonical": "{\"body\":{\"model_release_id\":\"rel-1\"},\"seq\":347,\"type\":\"weights_urls_request\",\"v\":1}"
+    },
+    {
+      "name": "contract_grant_challenge_minimal",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_challenge\",\"seq\":351,\"body\":{\"model_release_id\":\"rel-1\",\"nonce\":\"n-1\",\"expires_at\":1800086400000},\"sig\":\"_152c3b_41mtzJpfAlHDGDJ-8m2Bdv24IDakWxLmHMznL4XaJuijjYqmrrxlw4AXCtd3GdUJb1DlZEwDjXrODg\"}",
+      "canonical": "{\"body\":{\"expires_at\":1800086400000,\"model_release_id\":\"rel-1\",\"nonce\":\"n-1\"},\"seq\":351,\"type\":\"grant_challenge\",\"v\":1}"
+    },
+    {
+      "name": "contract_grant_refused_minimal",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_refused\",\"seq\":358,\"body\":{\"model_release_id\":\"rel-1\",\"code\":\"window_over\"},\"sig\":\"upMcXRKcHf7rbg9JptSQZHOuwFCKqqpK9oIJOA63JgLEbbi6ZLl9mpgUg62BNP6ARKeg6_XphiIkMHwXj0kECw\"}",
+      "canonical": "{\"body\":{\"code\":\"window_over\",\"model_release_id\":\"rel-1\"},\"seq\":358,\"type\":\"grant_refused\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -1913,6 +1927,76 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"weights_urls_request\",\"seq\":350,\"body\":{\"model_release_id\":1},\"sig\":\"vZgFgjopWCNMIHhaeHiKzYzjVPDmTK5_zPJQIRmcrHevKQMeNwxJzKzY4FJw-WKY1IH2mpAsDZ_VuFlOsZCQCg\"}",
       "code": "bad_field"
+    },
+    {
+      "name": "contract_grant_challenge_missing_nonce",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_challenge\",\"seq\":352,\"body\":{\"model_release_id\":\"rel-1\",\"expires_at\":1800086400000},\"sig\":\"Rm57L-SoJr8IgAaM1KAntCW2qyyh3-MiSBqA6rzmQf_4yvUGJ-W_6nq9RTyIYWHMtDXSioHvgoGCt8nvhfGsDg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_grant_challenge_extra_field",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_challenge\",\"seq\":353,\"body\":{\"model_release_id\":\"rel-1\",\"nonce\":\"n-1\",\"expires_at\":1800086400000,\"extra\":1},\"sig\":\"Dz4a1y1SaXokwje0AcASoy5yPD6yhwj_SprN34T6iRnxRH1ZgvqgW8Two88_4-YFikEZ1aIDAQgeapVrpFh7CA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_grant_challenge_model_release_id_wrong_type",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_challenge\",\"seq\":354,\"body\":{\"model_release_id\":1,\"nonce\":\"n-1\",\"expires_at\":1800086400000},\"sig\":\"c7r33hEZa7D2BLKo56Sp07KdkJSXqNym1FjCG17NeZo3beZpO5WY1tWdK1-931ScmEhLCMYb5koJoaHADbtADw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_grant_challenge_nonce_wrong_type",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_challenge\",\"seq\":355,\"body\":{\"model_release_id\":\"rel-1\",\"nonce\":1,\"expires_at\":1800086400000},\"sig\":\"gOJyguvTEJxFZ1S_oXOdZz6QAk6tq8q6UhPIoOe5RCz8uK_br0JMLz6qU2OulcLxmkPIwpnql6l-cib8yzESBQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_grant_challenge_expires_at_wrong_type",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_challenge\",\"seq\":356,\"body\":{\"model_release_id\":\"rel-1\",\"nonce\":\"n-1\",\"expires_at\":\"1\"},\"sig\":\"jbRvsWqKsVCPZ5U2cTG57jDUp2XQ4odDLE5DCOWLE_U3R4cuSzBkO4W53jSEF3jcSD85_XE8ThxC7zaRYGh1Dw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "grant_challenge_from_box",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"grant_challenge\",\"seq\":357,\"body\":{\"model_release_id\":\"rel-1\",\"nonce\":\"n-1\",\"expires_at\":1800086400000},\"sig\":\"liScVdDB-dtjK9Ep9o03Wi-MZd9rPG30iIcJjq58hDPs61E3Hf0VsG02WJcFYdCFZECJsHpUqjX0SWWW1YccDg\"}",
+      "code": "wrong_direction"
+    },
+    {
+      "name": "contract_grant_refused_missing_code",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_refused\",\"seq\":359,\"body\":{\"model_release_id\":\"rel-1\"},\"sig\":\"N_yEFJ1TsKWg1cbsVsNyVUzENJKU3-xeku8vUMtwxUJgg7L76CfAx2bDL5_Bt-rafZS2uoBOlA3sk2LWIDjQBw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_grant_refused_extra_field",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_refused\",\"seq\":360,\"body\":{\"model_release_id\":\"rel-1\",\"code\":\"window_over\",\"extra\":1},\"sig\":\"gik2ng3bFVVu7yRlBU9y7WdUDpa8F_nchd92XzNyn7chF0j59_1ONsUMK7KLD8rmXa3zB8bqjO3YZOtRSIdPBQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_grant_refused_model_release_id_wrong_type",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_refused\",\"seq\":361,\"body\":{\"model_release_id\":1,\"code\":\"window_over\"},\"sig\":\"Z7KoNECaStAT0tFASJ-Nrpr-nesKMlswXfN7vRv9lBWUkl2W3j48RPAE1LzUcUQ8-1HVATM3jd21e-kyvYmDAA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_grant_refused_code_wrong_type",
+      "sender": "platform",
+      "signed_by": "control",
+      "frame": "{\"v\":1,\"type\":\"grant_refused\",\"seq\":362,\"body\":{\"model_release_id\":\"rel-1\",\"code\":1},\"sig\":\"AtYtzKPprploxFHEdDB5PJpvpE_wO65kxIUYToumqVw3yjWMoW47uI4FclOsa7Egpwh6akbJsxyDPFCU1khMBg\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -2454,6 +2538,23 @@
       "from": "box",
       "fields": {
         "model_release_id": "str"
+      },
+      "optional": []
+    },
+    "grant_challenge": {
+      "from": "platform",
+      "fields": {
+        "model_release_id": "str",
+        "nonce": "str",
+        "expires_at": "int"
+      },
+      "optional": []
+    },
+    "grant_refused": {
+      "from": "platform",
+      "fields": {
+        "model_release_id": "str",
+        "code": "str"
       },
       "optional": []
     },

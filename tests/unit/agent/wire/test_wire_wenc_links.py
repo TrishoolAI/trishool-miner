@@ -105,3 +105,47 @@ async def test_a_weights_release_id_that_is_not_a_folder_name_is_refused(
     assert (result["ok"], result["code"]) == (False, "refused")
     assert conn.of("status")[-1]["error_code"] == "bad_load_model"
     assert box.engine.started == []
+
+
+@pytest.mark.frames("weights_urls_request", "grant_challenge", "evidence", "weights_urls")
+@pytest.mark.orders("load_model")
+async def test_new_links_need_a_fresh_proof(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    private_storage(hub, release)
+    hub.grant_proof = True
+
+    def fail(path: str, start: int, n: int) -> Any:
+        if n == 2:
+            release.cdn.expire()
+        return None
+
+    release.cdn.fail = fail
+    make_real_box(hub)
+    conn = await hub.wait_admitted()
+
+    result = await hub.order_wait(conn, "load_model", release.load_args(conn))
+
+    assert (result["ok"], result["code"]) == (True, "ok")
+    assert len(hub.grant_proofs) == 1
+
+
+@pytest.mark.frames("weights_urls_request", "grant_refused", "status", "order_result")
+@pytest.mark.orders("load_model")
+async def test_links_refused_after_the_window_stop_the_load(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    private_storage(hub, release)
+    hub.grant_refusal = "release_retired"
+    release.cdn.fail = lambda path, start, n: release.cdn.expire() if n == 2 else None
+    make_real_box(hub)
+    conn = await hub.wait_admitted()
+
+    result = await hub.order_wait(conn, "load_model", release.load_args(conn))
+
+    assert (result["ok"], result["code"]) == (False, "refused")
+    last = conn.of("status")[-1]
+    assert (last["error_code"], last["detail"]) == (
+        "weights_grant_refused",
+        {"reason": "release_retired"},
+    )

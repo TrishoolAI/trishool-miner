@@ -96,6 +96,11 @@ class FakePlatform:
         # Signed ciphertext links: release id -> a function giving a fresh {path: url} set, sent
         # with `weights_key` and again on each `weights_urls_request`.
         self.signed_links: dict[str, Callable[[], dict[str, str]]] = {}
+        # Re-asks: with grant_proof, answer each with `grant_challenge` and grant only after a
+        # passing proof for that nonce; with grant_refusal, answer `grant_refused` with that code.
+        self.grant_proof = False
+        self.grant_refusal: str | None = None
+        self.grant_proofs: list[str] = []  # nonces of the grant proofs that passed
         self.verdicts: list[Verdict] = []
         self.auto_admit = True
         self.refuse_with: str | None = None  # refuse every admission with this code
@@ -293,10 +298,8 @@ class FakePlatform:
                     conn.wire_flags.append((env.type, flags))
                 if env.type == "evidence":
                     await self._on_evidence(conn, env.body)
-                elif env.type == "hf_ticket_request":
-                    await self._send_ticket(conn, env.body["model_release_id"])
-                elif env.type == "weights_urls_request":
-                    await self._send_links(conn, env.body["model_release_id"])
+                elif env.type in ("hf_ticket_request", "weights_urls_request"):
+                    await self._on_reask(conn, env.body["model_release_id"])
         except ConnectionClosed:
             pass
         finally:
@@ -321,7 +324,10 @@ class FakePlatform:
         verdict = verify_evidence(ev, ch, session_pubkey=conn.session_pubkey, require_gpus=False)
         self.verdicts.append(verdict)
         ch.used = True
-        if verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.hf_tickets:
+        if verdict.ok and ch.purpose == "grant" and ev.model_release_id is not None:
+            self.grant_proofs.append(nonce)
+            await self._grant(conn, ev.model_release_id)
+        elif verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.hf_tickets:
             await self._send_ticket(conn, ev.model_release_id)
         elif verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.weights_keys:
             rid = ev.model_release_id
@@ -334,6 +340,23 @@ class FakePlatform:
             await self.send(conn, "weights_key", body)
         elif not verdict.ok:
             self.refusals.append(verdict.failed_check or "")
+
+    async def _on_reask(self, conn: PlatConn, rid: str) -> None:
+        if self.grant_refusal is not None:
+            body = {"model_release_id": rid, "code": self.grant_refusal}
+            await self.send(conn, "grant_refused", body)
+        elif self.grant_proof:
+            ch = self.issue(conn, "grant", model_release_id=rid)
+            body = {"model_release_id": rid, "nonce": ch.nonce, "expires_at": ch.expires_at}
+            await self.send(conn, "grant_challenge", body)
+        else:
+            await self._grant(conn, rid)
+
+    async def _grant(self, conn: PlatConn, rid: str) -> None:
+        if rid in self.hf_tickets:
+            await self._send_ticket(conn, rid)
+        else:
+            await self._send_links(conn, rid)
 
     async def _send_links(self, conn: PlatConn, rid: str) -> None:
         if rid not in self.signed_links:

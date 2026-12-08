@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
 from trishool_miner.agent.interfaces import ChatRequest, SendFn
 from trishool_miner.agent.logs import configure_logging
 from trishool_miner.agent.runtime import ACTIVE, SHUTDOWN_DRAIN_S
-from trishool_miner.agent.weights import sign_manifest
+from trishool_miner.agent.weights import ProgressEvent, sign_manifest
 from trishool_miner.agent.weights.cli import encrypt_dir
 from trishool_miner.protocol import signing
 from trishool_miner.protocol.keyset import DAY_MS, HOUR_MS
@@ -708,3 +708,43 @@ async def test_an_engine_that_will_not_heal_gets_three_tries_then_waits_for_the_
     assert box.engine.restarts == ["self_heal"] * 3
     assert box.runtime.state == "failed" and statuses(conn)[-1]["state"] == "failed"
     assert box.exits == []
+
+
+async def test_download_progress_goes_out_at_least_every_30_seconds(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """CONTRACT §9: bytes and files done/total in a status every 30 s, even with no new bytes."""
+    box, _ = await start_box(plat, make_box, release)
+    rt = box.runtime
+    clock = [1000.0]
+    rt._monotonic = lambda: clock[0]
+    sent: list[dict[str, Any]] = []
+
+    async def status(state: Any = None, step: str = "", error_code: str = "", detail: Any = None):
+        sent.append({"step": step, **(detail or {})})
+
+    rt._status = status  # type: ignore[method-assign]
+    await rt._on_progress(ProgressEvent("downloading", 10, 100, "a", 0, 2))
+    await rt._on_progress(ProgressEvent("downloading", 20, 100, "a", 0, 2))  # same step: held
+    ticks = {"n": 0}
+
+    async def sleep(_: float) -> None:
+        ticks["n"] += 1
+        clock[0] += 30
+        if ticks["n"] > 2:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await rt._progress_ticker(sleep)
+
+    first, latest = (
+        {
+            "step": "downloading",
+            "bytes_done": n,
+            "bytes_total": 100,
+            "files_done": 0,
+            "files_total": 2,
+        }
+        for n in (10, 20)
+    )
+    assert sent == [first, latest, latest]  # at once, then every 30 s with the latest numbers
