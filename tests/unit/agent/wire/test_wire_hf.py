@@ -44,7 +44,7 @@ async def test_a_public_release_downloads_checks_and_reports_its_root(
     active = statuses(conn)[-1]
     assert (active["state"], active["detail"]["weights_root"]) == ("active", root)
     assert all("weights_root" not in s["detail"] for s in statuses(conn) if s["state"] != "active")
-    assert box.engine.started[-1][0] == box.runtime.config.data_dir / "weights" / root
+    assert box.engine.started[-1][0] == box.runtime.config.data_dir / "models" / f"hf-{root}"
     assert box.runtime.receipt_context().weights_root == root  # type: ignore[union-attr]
     assert release.cdn.requests == []  # no wenc download
     assert {r[0] for r in release.hf.requests} == {"config.json", "model.bin"}
@@ -118,7 +118,7 @@ async def test_a_private_release_swaps_tickets_and_asks_again_when_the_token_end
     assert (result["ok"], result["code"]) == (True, "ok")
     assert conn.of("hf_ticket_request") == [{"model_release_id": RID}]
     assert [f["subject_token"] for f in hf.exchanges] == tickets
-    assert box.engine.started[-1][0].name == hf.spec().merkle_root
+    assert box.engine.started[-1][0].name == f"hf-{hf.spec().merkle_root}"
 
 
 @pytest.mark.frames("order", "status", "order_result")
@@ -214,7 +214,7 @@ async def test_a_gated_repo_swaps_its_ticket_for_the_account_not_the_repo(
 
     assert (result["ok"], result["code"]) == (True, "ok")
     assert [f["resource"] for f in hf.exchanges] == ["trishool-hf"]
-    assert box.engine.started[-1][0].name == hf.spec().merkle_root
+    assert box.engine.started[-1][0].name == f"hf-{hf.spec().merkle_root}"
 
 
 @pytest.mark.frames("order", "status", "order_result")

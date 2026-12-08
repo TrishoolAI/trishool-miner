@@ -361,3 +361,22 @@ def test_ready_needs_models_id_equal_to_served_name(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_every_loaders_model_dir_maps_into_the_engines_weights_mount(tmp_path: Path) -> None:
+    """The engine reads weights only through its read-only /weights mount (the data volume's
+    `models` subpath). A Hugging Face release's folder must map there like an encrypted one's;
+    on 8 Dec a live box downloaded and verified a private repo, then the engine refused the
+    folder (weights were under <data>/weights) and the load failed engine_crash."""
+    from trishool_miner.agent.weights.hf import HfLoader
+    from trishool_miner.agent.weights.loader import WeightsLoader
+
+    sup = Supervisor(
+        tmp_path, tmp_path / "control", tmp_path / "logs", weights_dir=Path("/weights")
+    )
+    root = "ab" * 32
+    hf_dir = HfLoader(tmp_path).model_dir(root)
+    wenc_dir = WeightsLoader(tmp_path).model_dir("rel-1")
+
+    assert sup._weights_path(str(hf_dir)) == Path("/weights") / f"hf-{root}"
+    assert sup._weights_path(str(wenc_dir)) == Path("/weights") / "rel-1"

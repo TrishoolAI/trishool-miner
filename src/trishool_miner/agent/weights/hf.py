@@ -1,7 +1,8 @@
 """Hugging Face weights at a pinned commit onto the encrypted data disk, checked file by file.
 
-Files live in `data_dir/weights/{merkle_root}/{path}`, so a settings-only release (same root)
-reuses them. Per file: a cached file of the right size whose SHA-256 matches is kept; anything
+Files live in `data_dir/models/hf-{merkle_root}/{path}` (under `models`, the folder the engine
+reads through its read-only /weights mount), so a settings-only release (same root) reuses
+them. Per file: a cached file of the right size whose SHA-256 matches is kept; anything
 else downloads into `{path}.partial` and resumes from its length after a network error. A file
 whose hash is wrong is deleted and fetched once more, then the load fails `weights_mismatch`.
 The root is recomputed from the hashes actually read. Never logs a ticket or a token.
@@ -182,7 +183,9 @@ class HfLoader:
         self._files_total = 0
 
     def model_dir(self, root: str) -> Path:
-        return self.data_dir / "weights" / root
+        # Under `models`: the engine only reads weights through its read-only /weights mount
+        # (the data volume's `models` subpath). `hf-` keeps it apart from release-id folders.
+        return self.data_dir / "models" / f"hf-{root}"
 
     async def _emit(self, step: Step, path: str | None = None) -> None:
         if self._progress is not None:
