@@ -206,6 +206,27 @@ def test_generation_bump_restarts(rig: Callable[[], Rig]) -> None:
     r.stop()
 
 
+def test_a_stop_request_ends_the_engine_and_goes_idle(rig: Callable[[], Rig]) -> None:
+    """K3 replace: the engine's files must be closed before its model folder is deleted."""
+    r = rig()
+    r.wait_state(r.request(), "ready")
+    [pid] = r.runs()
+
+    cf.write_stop(r.control, r.gen + 1)
+
+    r.wait_state(r.gen + 1, "idle")
+    end = time.time() + 5
+    alive = True
+    while alive and time.time() < end:
+        try:
+            os.kill(int(pid), 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            alive = False
+    assert not alive and len(r.runs()) == 1
+    r.stop()
+
+
 def test_crash_then_one_automatic_restart_then_exited(rig: Callable[[], Rig]) -> None:
     r = rig()
     gen = r.request("crash")

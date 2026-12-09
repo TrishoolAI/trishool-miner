@@ -791,3 +791,124 @@ async def test_the_settings_digest_is_of_the_settings_the_engine_started_with(
 
     assert before is None
     assert box.runtime.current_settings_digest() == settings_digest({"max_num_seqs": 8})
+
+
+# ---- disk: keep or replace (K1, K3, K4) -------------------------------------------------------
+
+
+def model_bytes(release: Release) -> int:
+    return sum(int(f["size"]) for f in release.manifest["files"])
+
+
+def small_disk(box: Box, capacity: int) -> None:
+    """The box's model disk holds `capacity` bytes and nothing but the model folders."""
+    from trishool_miner.agent.weights.cache import ModelCache
+
+    models = box.runtime.config.data_dir / "models"
+
+    def usage(_path: Path) -> tuple[int, int]:
+        used = sum(p.stat().st_size for p in models.rglob("*") if p.is_file())
+        return capacity, capacity - used
+
+    box.runtime.cache = ModelCache(box.runtime.config.data_dir, usage=usage)
+
+
+def fake_cached_model(box: Box, name: str, size: int) -> Path:
+    folder = box.runtime.config.data_dir / "models" / name
+    folder.mkdir(parents=True)
+    (folder / "w.bin").write_bytes(b"x" * size)
+    box.runtime.cache.mark_used(name, now=1.0)  # used long ago
+    return folder
+
+
+async def load_second(
+    plat: FakePlatform, conn: PlatConn, first: Release, tmp_path: Path, **extra: Any
+) -> tuple[Release, dict[str, Any]]:
+    second = Release(tmp_path, plat, rid="rel-2")
+    first.server.root = second.server.root  # the box's CDN now serves rel-2's files
+    args = {**second.load_args(conn), **extra}
+    return second, await order_and_wait(plat, conn, "load_model", args)
+
+
+async def test_a_keep_order_that_does_not_fit_fails_disk_full_and_deletes_nothing(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+
+    _second, result = await load_second(plat, conn, release, tmp_path)
+
+    assert result["ok"] is False
+    assert statuses(conn)[-1]["error_code"] == "disk_full"
+    assert (box.runtime.config.data_dir / "models" / RID / "a.bin").is_file()
+    assert box.engine.stops == []
+
+
+async def test_a_replace_order_stops_the_engine_deletes_the_old_model_then_downloads(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    models = box.runtime.config.data_dir / "models"
+    assert not (models / RID).exists() and (models / "rel-2" / "a.bin").is_file()
+    assert len(box.engine.stops) == 1
+    steps = [s["step"] for s in statuses(conn)]
+    switch = steps.index("switching_model")
+    assert switch < steps.index("deleting_old_model") < steps.index("downloading", switch)
+    assert box.runtime.state == ACTIVE and box.runtime.loaded_release == "rel-2"
+
+
+async def test_keep_deletes_older_unprotected_models_but_never_the_serving_one(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    size = model_bytes(release)
+    small_disk(box, size * 3)
+    old = fake_cached_model(box, "rel-old", size)
+
+    _second, result = await load_second(plat, conn, release, tmp_path)
+
+    assert result["ok"], result
+    assert not old.exists()
+    assert (box.runtime.config.data_dir / "models" / RID / "a.bin").is_file()
+    assert box.engine.stops == []
+
+
+async def test_a_model_the_order_protects_is_never_deleted(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """K1: the roll-back model of an open update is named in the order and stays."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    size = model_bytes(release)
+    small_disk(box, size * 3)
+    old = fake_cached_model(box, "rel-old", size)
+
+    _second, result = await load_second(plat, conn, release, tmp_path, protect=["rel-old"])
+
+    assert result["ok"] is False and statuses(conn)[-1]["error_code"] == "disk_full"
+    assert old.exists()
+
+
+async def test_a_replace_order_that_fits_by_deleting_older_models_keeps_the_serving_one(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """K4: other models go before the current one, even under a replace order."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    size = model_bytes(release)
+    small_disk(box, size * 3)
+    fake_cached_model(box, "rel-old", size)
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    assert (box.runtime.config.data_dir / "models" / RID / "a.bin").is_file()
+    assert box.engine.stops == []

@@ -8,6 +8,8 @@ Files in the control dir (on the shared encrypted data volume):
               `settings` is the checked settings dict; the supervisor builds the command from it
               (through engine_cmd), never from a command line in this file.
               A restart request = same content with generation + 1.
+              A stop request = {generation, stop: true, model_dir: null, ts}: end the engine,
+              state idle.
   state.json  written atomically by the supervisor:
               {generation, state: idle|starting|ready|exited, pid, exit_code, error, crash, ts}
               `crash` (exited after a start-up crash only): crash_reason's report, codes and
@@ -88,6 +90,14 @@ def write_start(
     }
     write_json_atomic(control_dir / START_FILE, start)
     return start
+
+
+def write_stop(control_dir: Path, generation: int) -> None:
+    """Stop request: end the running engine and stay idle (its model folder is about to be
+    deleted). `model_dir` is null, so a supervisor from before stop requests refuses it as
+    bad_model_dir after ending the old process: stopped either way."""
+    stop = {"generation": generation, "stop": True, "model_dir": None, "ts": time.time()}
+    write_json_atomic(control_dir / START_FILE, stop)
 
 
 def bump_generation(control_dir: Path) -> int | None:

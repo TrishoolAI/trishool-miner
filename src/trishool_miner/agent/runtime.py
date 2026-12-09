@@ -19,6 +19,7 @@ from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
 from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
 from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
 from trishool_miner.agent.keys import BoxKeys
@@ -43,6 +44,7 @@ from trishool_miner.agent.weights import (
     validate_weights,
     verify_manifest,
 )
+from trishool_miner.agent.weights.cache import ModelCache, room_needed
 from trishool_miner.agent.weights.links import SignedLinks
 from trishool_miner.protocol import keyset, signing
 from trishool_miner.protocol.e2e import E2EError, open_request
@@ -83,6 +85,8 @@ ENGINE_HEAL_DELAYS_S = (10.0, 60.0, 300.0)
 # A stop (SIGTERM; a spot preemption gives about 30 s) drains answers for SHUTDOWN_DRAIN_S, then
 # ends the rest; the whole stop, closing the line included, fits in SHUTDOWN_BUDGET_S.
 SHUTDOWN_DRAIN_S = 20.0
+# A replace order waits this long for the old engine to exit before deleting its model.
+ENGINE_STOP_S = 120.0
 SHUTDOWN_BUDGET_S = 25.0
 SHUTDOWN_REASON = "shutdown"
 # The hub ends a line whose recheck brings no evidence in 150 s: answer before that.
@@ -216,6 +220,7 @@ class AgentRuntime:
         )
         self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)
         self.hf_loader = HfLoader(config.data_dir, http=http, progress=self._on_progress)
+        self.cache = ModelCache(config.data_dir)
         self.watchdog = watchdog or Watchdog(
             config.state_file,
             config.restart_after_s,
@@ -268,6 +273,9 @@ class AgentRuntime:
 
     def current_engine_started_at(self) -> int | None:
         return self.engine_started_at
+
+    def disk_models(self) -> tuple[int, dict[str, int]]:
+        return self.cache.version, self.cache.report()
 
     def current_weights_root(self) -> str | None:
         return self.weights_root if self.state == ACTIVE else None
@@ -846,6 +854,8 @@ class AgentRuntime:
                 urls = unwrap_urls(wk["urls"], self.keys.exchange, self.keys.kex_pubkey, release)
                 expires_at = int(wk["urls_expires_at"])
                 links = SignedLinks(urls, expires_at, self._links_source(release), self._clock_ms)
+            total = sum(f.size for f in args.manifest.files)
+            await self._make_room(args, self.loader.model_dir(files_id), total)
             report = await self._with_progress(
                 self.loader.load(manifest, key, links=links, files_id=files_id)
             )
@@ -876,6 +886,8 @@ class AgentRuntime:
             if tokens is not None:
                 # Swap the first ticket now: it lives ~5 minutes, a cache check can take longer.
                 await tokens.header()
+            total = sum(f.size for f in spec.manifest)
+            await self._make_room(args, self.hf_loader.model_dir(spec.merkle_root), total)
             report = await self._with_progress(self.hf_loader.load(spec, tokens))
         except WeightsError as exc:
             self.state = FAILED
@@ -887,6 +899,46 @@ class AgentRuntime:
         return await self._start_loaded(
             args, hashes, self.hf_loader.model_dir(spec.merkle_root), spec.merkle_root
         )
+
+    async def _make_room(self, args: LoadModelArgs, target: Path, total: int) -> None:
+        """Free disk for the new model as the order says. Older unprotected models go first,
+        oldest first; the running model only under `replace`, and only after its engine has
+        stopped (an open file's space is not freed). Raises disk_full, deleting nothing, when
+        the order's mode cannot make enough room."""
+        running = self._running_model_dir()
+        current = running.name if running is not None and running != target else None
+        protected = {target.name, *args.protect}
+        have = await asyncio.to_thread(self.cache.folder_bytes, target.name)
+        need = room_needed(total, have)
+        try:
+            victims = await asyncio.to_thread(
+                self.cache.plan_room, need, protected | ({current} if current else set())
+            )
+        except WeightsError:
+            if args.disk != "replace" or current is None:
+                raise
+            victims = await asyncio.to_thread(self.cache.plan_room, need, protected)
+        if not victims:
+            return
+        await self._status(STARTING, step="deleting_old_model")
+        if current in victims:
+            try:
+                await self.engine.stop(ENGINE_STOP_S)
+            except EngineError as exc:
+                raise WeightsError(exc.code) from exc
+            self._model_dir = None
+            self.weights_root = None
+            self.engine_started_at = None
+        log_event(log, "models_deleted", count=len(victims))
+        await asyncio.to_thread(self.cache.remove, victims)
+
+    def _running_model_dir(self) -> Path | None:
+        """The folder the engine serves from: this process's load, or (after an agent restart)
+        the one the engine's last start names."""
+        if self._model_dir is not None:
+            return self._model_dir
+        named = getattr(self.engine, "running_model_dir", None)
+        return named() if named is not None else None
 
     def _ticket_source(self, release: str) -> Callable[[], Awaitable[str]]:
         """The first ticket is the one the load's proof brought; later ones are asked for."""
@@ -1052,6 +1104,8 @@ class AgentRuntime:
         # An adopted engine started before this agent: its start time comes from its metrics.
         self.engine_started_at = None if adopted else started
         self.loaded_release = release
+        with contextlib.suppress(OSError):
+            self.cache.mark_used(model_dir.name)
         self.state = ACTIVE
         self.server.resume()
         await self._status(ACTIVE, step="engine_ready", detail=await self._engine_detail())

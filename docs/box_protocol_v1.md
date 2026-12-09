@@ -62,7 +62,7 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `box_disk_total_gib?: int`, `disk_models?: object`†, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
 | `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
@@ -512,7 +512,7 @@ after the next `admitted` says where the box is (`starting` with the current `st
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
 | `recheck` | `nonce: str` | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result | `ok`, `refused` if the nonce is expired, malformed or already answered, or `timeout` if the evidence took over 140 s (no `evidence` is sent) |
-| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`† | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`† | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
 `manifest_sig` is the control key's signature over the [manifest](#manifest) (else `refused`);
@@ -572,6 +572,29 @@ files. The box keeps the plaintext under that id and decrypts with it, so files 
 are re-checked, not downloaded. `weights_key` is still wrapped to the load's own
 `model_release_id`. Absent: `model_release_id`. An id that is not a valid release id is refused
 (`bad_load_model`).
+
+### Making room on the disk†
+
+A box keeps the models it loaded under `models/<release id>` (wenc; a settings-only release uses
+its parent's id) or `models/hf-<merkle root>` (Hugging Face). Before downloading, it frees what
+the new model needs: the missing bytes plus 5 % of the model's size.
+
+- `load_model.args.disk` says how (the platform decides it from the box's reported disk and signs
+  it into the order). `keep` (or absent): delete older models that are not protected, least
+  recently used first; never the model the engine serves. `replace`: the same first; only if that
+  is not enough, stop the engine (`status` `starting`, step `deleting_old_model`), delete the
+  model it served, then download and start. Any other value refuses the order.
+- `load_model.args.protect` lists model folder names the box must not delete (the roll-back model
+  of an open update). Each is a release id or `hf-<merkle root>`; anything else refuses the order.
+- Not enough room even so: nothing is deleted and the load fails with `status.error_code`
+  `disk_full`. A disk that fills during the download also reports `disk_full`.
+- A box that deletes models sends `status` `starting` with step `deleting_old_model` first.
+
+`heartbeat` carries the data disk's size as `box_disk_total_gib` (next to `box_disk_free_gib`),
+and `disk_models`: `{model folder name: bytes}` for every model folder on the disk, at most 64
+entries, folder names as above, sizes ints ≥ 0. `disk_models` goes in the line's first heartbeat
+and again only when the list changes. The hub accepts both before any box sends them: an
+unknown object field closes the line (`bad_field`).
 
 ### Hugging Face weights†
 
@@ -1113,6 +1136,10 @@ which release it names. The platform must recompute it.
 - Engine start-up crash reason (9 Dec 2026): a `failed` `engine_crash` status may carry
   `detail.crash` (`reason`, `exit_code`, optional `signal` and `numbers`); see
   [Status](#status). Optional and backwards compatible.
+- Disk room (9 Dec 2026): `load_model.args.disk` (`keep` or `replace`, absent = `keep`) and
+  `protect`, the status step `deleting_old_model`, a mid-download `disk_full`, and the
+  heartbeat's `box_disk_total_gib` and `disk_models`. The hub accepts the heartbeat fields before
+  any box sends them. See [Making room on the disk](#making-room-on-the-disk).
 
 ## Test vectors
 

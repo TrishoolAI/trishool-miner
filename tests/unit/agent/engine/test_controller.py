@@ -224,3 +224,58 @@ async def test_nothing_to_adopt_before_any_start(tmp_path: Path) -> None:
     c = make(tmp_path)
 
     assert await c.adopt(tmp_path / "data" / "models" / "rel", "rel", SETTINGS) is False
+
+
+async def test_stop_asks_the_supervisor_to_end_the_engine_and_waits_for_it(
+    tmp_path: Path,
+) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 2, cf.IDLE)  # how the supervisor answers generation 2
+
+    await c.stop(timeout_s=5)
+
+    start = cf.read_start(c.control_dir)
+    assert start is not None and start["generation"] == 2 and start["stop"] is True
+    assert start["model_dir"] is None
+    assert c.exit_error() is None and await c.is_ready() is False
+    assert c.model_release_id is None
+
+
+async def test_an_older_supervisor_refusing_the_stop_still_counts_as_stopped(
+    tmp_path: Path,
+) -> None:
+    """Supervisors from before the stop request refuse it as bad_model_dir, after ending the
+    running engine (the generation changed): stopped either way."""
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 2, cf.EXITED, error="bad_model_dir")
+
+    await c.stop(timeout_s=5)
+
+    start = cf.read_start(c.control_dir)
+    assert start is not None and cf.validate_start(start, tmp_path / "data") == "bad_model_dir"
+    assert c.exit_error() is None
+
+
+async def test_a_supervisor_that_never_answers_the_stop_times_out(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+
+    with pytest.raises(EngineError) as err:
+        await c.stop(timeout_s=0.05)
+
+    assert err.value.code == "engine_stop_timeout"
+
+
+async def test_the_running_model_folder_is_the_one_the_last_start_names(tmp_path: Path) -> None:
+    """After an agent restart the box still knows which model folder the engine has open."""
+    c = make(tmp_path)
+    md = tmp_path / "data" / "models" / "rel"
+    await c.start(md, "rel", SETTINGS)
+
+    fresh = make(tmp_path)
+
+    assert fresh.running_model_dir() == md
+    cf.write_stop(c.control_dir, 2)
+    assert fresh.running_model_dir() is None

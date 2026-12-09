@@ -248,3 +248,21 @@ async def test_no_key_in_logs(
         assert published.data_key.hex() not in text
         assert published.data_key.hex().encode() not in text.encode()
         assert repr(published.data_key) not in text
+
+
+async def test_a_disk_that_fills_during_the_download_is_disk_full(
+    tmp_path: Path, published: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """K8: ENOSPC mid-download reports disk_full, not internal_error."""
+    import errno
+    import os
+
+    def no_space(_fd: int) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", no_space)
+
+    with pytest.raises(WeightsError) as ei:
+        await loader(tmp_path, published).load(published.manifest, published.data_key)
+
+    assert ei.value.code == "disk_full"

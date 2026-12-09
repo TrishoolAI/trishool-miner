@@ -68,6 +68,7 @@ class HeartbeatSender:
         frames_dropped: Callable[[], int] | None = None,
         settings_digest: Callable[[], str | None] | None = None,
         feature_counts: Callable[[], dict[str, int]] | None = None,
+        disk_models: Callable[[], tuple[int, dict[str, int]]] | None = None,
     ) -> None:
         self._send = send
         self._in_flight = in_flight
@@ -99,6 +100,9 @@ class HeartbeatSender:
         # the signed manifest is the lock) and counts for the features in use.
         self._settings_digest = settings_digest
         self._feature_counts = feature_counts
+        # (version, {model folder: bytes}): sent on the line's first beat, then on a new version.
+        self._disk_models = disk_models
+        self._disk_version_sent: int | None = None
 
     async def run(self) -> None:
         last_sent: float | None = None
@@ -124,7 +128,9 @@ class HeartbeatSender:
                         fields["settings_digest"] = digest
                     if self._feature_counts is not None:
                         fields.update(self._feature_counts())
+                    disk_version = self._add_disk_models(fields)
                     await self._send("heartbeat", {"in_flight": self._in_flight(), **fields})
+                    self._disk_version_sent = disk_version
                     last_sent = now
                     last_pct = current
                     self.beat += 1
@@ -135,6 +141,19 @@ class HeartbeatSender:
                 await self._sleep(min(1.0, max(remaining, 0.0)) or 1.0)
         except LineDownError:
             log_event(log, "heartbeat_stopped")
+
+    def _add_disk_models(self, fields: dict[str, Any]) -> int | None:
+        """The models on disk when they changed since the last beat sent; the version sent."""
+        if self._disk_models is None:
+            return None
+        try:
+            version, models = self._disk_models()
+        except OSError:
+            log.debug("disk_models_failed", exc_info=True)
+            return self._disk_version_sent
+        if version != self._disk_version_sent:
+            fields["disk_models"] = models
+        return version
 
     async def _sample(self) -> dict[str, Any]:
         text = None

@@ -55,6 +55,7 @@ HEALTH_FIELDS = (
     "box_cpu_pct",
     "box_ram_used_mib",
     "box_disk_free_gib",
+    "box_disk_total_gib",  # the data disk's size: the planner's keep / replace decision
 )
 
 # Where a box reads GPU XIDs (heartbeat `gpu_xid_source`, sent once per line once known).
@@ -93,6 +94,8 @@ MESSAGES: dict[str, MessageSpec] = {
             "weights_root": "str",
             "gpu_xid_source": "str",
             "settings_digest": "str",
+            # {model folder: bytes} on the data disk; sent once per line and when it changes.
+            "disk_models": "object",
         },
         optional=frozenset(
             {
@@ -103,6 +106,7 @@ MESSAGES: dict[str, MessageSpec] = {
                 "weights_root",
                 "gpu_xid_source",
                 "settings_digest",
+                "disk_models",
                 *HEALTH_FIELDS,
                 *FEATURE_FIELDS,
             }
@@ -307,6 +311,20 @@ def parse(raw: bytes | str, *, sender: Sender) -> Envelope:
     return Envelope(type=message["type"], seq=message["seq"], body=message["body"], raw=message)
 
 
+MAX_DISK_MODELS = 64
+_MODEL_FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def _check_disk_models(models: dict[str, Any]) -> None:
+    """{model folder: bytes}: plain folder names, whole bytes >= 0, a bounded count."""
+    if len(models) > MAX_DISK_MODELS:
+        raise ProtocolError("bad_field", "disk_models")
+    for name, size in models.items():
+        good_size = isinstance(size, int) and not isinstance(size, bool) and size >= 0
+        if not _MODEL_FOLDER.fullmatch(name) or not good_size:
+            raise ProtocolError("bad_field", "disk_models")
+
+
 def check_body(message_type: str, body: Any) -> None:
     spec = MESSAGES[message_type]
     required = set(spec.fields) - set(spec.optional)
@@ -327,6 +345,8 @@ def check_body(message_type: str, body: Any) -> None:
             value = body.get(name)
             if isinstance(value, int) and (value < 0 or (name.endswith("_pct") and value > 100)):
                 raise ProtocolError("bad_field", name)
+        if "disk_models" in body:
+            _check_disk_models(body["disk_models"])
     if message_type == "cache_report":
         _check_fingerprints(body)
     if message_type == "status":

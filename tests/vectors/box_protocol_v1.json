@@ -637,6 +637,20 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":359,\"body\":{\"in_flight\":0,\"settings_digest\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"spec_drafted_tokens\":1,\"spec_accepted_tokens\":2,\"tool_requests\":3,\"tool_calls_parsed\":4,\"reasoning_replies\":5,\"image_requests\":6,\"image_failed\":7,\"proofs_made\":8},\"sig\":\"0rq4jrAxAEw9yzrk6i6-yfcKsTslKV-WRXHAOMMgrKvgWmfPobX7-mS5LrSMKzeuUwVrHV5n2zR4ySNyuhNVDg\"}",
       "canonical": "{\"body\":{\"image_failed\":7,\"image_requests\":6,\"in_flight\":0,\"proofs_made\":8,\"reasoning_replies\":5,\"settings_digest\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"spec_accepted_tokens\":2,\"spec_drafted_tokens\":1,\"tool_calls_parsed\":4,\"tool_requests\":3},\"seq\":359,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_heartbeat_disk_total",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":379,\"body\":{\"in_flight\":0,\"box_disk_total_gib\":1000,\"box_disk_free_gib\":240},\"sig\":\"-Pj5xevSVByDJbgzH2C3CWufGuL2auEvuLNCQ-MMmjK6qUnmYfnSznxIPxtm9Xa7fAG5A5EE9m8OucsRE6IXCA\"}",
+      "canonical": "{\"body\":{\"box_disk_free_gib\":240,\"box_disk_total_gib\":1000,\"in_flight\":0},\"seq\":379,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_heartbeat_disk_models",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":380,\"body\":{\"in_flight\":0,\"disk_models\":{\"rel-1\":812345678901,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":54000000000}},\"sig\":\"TS_HEyO1sfonddPiafJkPZP1xsxY-HpuuaguzU07nGjbnQDZ2Kz7XU357sAm-g7dD5PICfwJj9fGyWgkuIsRCw\"}",
+      "canonical": "{\"body\":{\"disk_models\":{\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":54000000000,\"rel-1\":812345678901},\"in_flight\":0},\"seq\":380,\"type\":\"heartbeat\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -2179,6 +2193,34 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":371,\"body\":{\"in_flight\":0,\"proofs_made\":\"1\"},\"sig\":\"a4lOUcacLuuzqJ4TmD94I49DAZC6BVqa6rGwpUi3xZQCspM9P5FYGf6avJ6fhLV5sPlmhrgGW3fMOIXi2MSeCg\"}",
       "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_disk_total_negative",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":381,\"body\":{\"in_flight\":0,\"box_disk_total_gib\":-1},\"sig\":\"_0aEsAUZu4ews_KbuKgntpSGAJYjd7hTzTlZHzNzjBfd0s-gZus61H-E8K689SK3cZjCPQXZAQja7pNl27cRAw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_disk_models_bad_folder",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":382,\"body\":{\"in_flight\":0,\"disk_models\":{\"../etc\":1}},\"sig\":\"SRrP3Sku_QMVOIdTVex9qDMlBdeY4jtEpkQb5hFtdlHmem358SdodLxDUfARsKEnmlx77nIIwtDpP8L3JtuiBA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_disk_models_negative",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":383,\"body\":{\"in_flight\":0,\"disk_models\":{\"rel-1\":-1}},\"sig\":\"hPMwc2HgicTQ1ytIFbg3ep2wjwrCEmEwwJHp-2uAfjlp978EQRd0gRHC-UZUsfemSs0PdMjvxGBV27LfMCSFDg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_disk_models_not_object",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":384,\"body\":{\"in_flight\":0,\"disk_models\":\"rel-1\"},\"sig\":\"WbweNYW5iUgYWP1dJlQPqoIFMeeSLMmn8atRkOqiAFZcY4Ps61cVLGybvOfXLAi1id2lfEL_AZPCbUy6pLT3CQ\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -2592,13 +2634,17 @@
         "image_requests": "int",
         "image_failed": "int",
         "proofs_made": "int",
-        "settings_digest": "str"
+        "settings_digest": "str",
+        "box_disk_total_gib": "int",
+        "disk_models": "object"
       },
       "optional": [
         "box_booted_at",
         "box_cpu_pct",
         "box_disk_free_gib",
+        "box_disk_total_gib",
         "box_ram_used_mib",
+        "disk_models",
         "engine_gen_tps",
         "engine_preemptions",
         "engine_running",

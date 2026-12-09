@@ -3,7 +3,7 @@
 The envelope only says "object"; these models say what goes inside. Strict (no extra
 fields) and float-free, like everything on the line."""
 
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -18,6 +18,8 @@ from pydantic import (
 from trishool_miner.protocol import signing
 from trishool_miner.protocol.errors import ProtocolError
 from trishool_miner.protocol.keyset import E2E_PUBLIC_BYTES, RECEIPT_PUBLIC_BYTES
+
+MODEL_FOLDER = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
 
 
 class Shape(BaseModel):
@@ -184,6 +186,13 @@ class LoadModelArgs(Shape):
     # wenc settings-only release: the release whose files (and ciphertext) these are. The box
     # keeps and decrypts them under this id. Absent: model_release_id.
     weights_release_id: str | None = None
+    # How the box makes room (the platform decides, from the box's reported disk). keep: delete
+    # only unprotected older models, never the running one; fails disk_full if that is not
+    # enough. replace: may also stop the engine and delete the running model. Absent: keep.
+    disk: Literal["keep", "replace"] = "keep"
+    # Model folders the box must not delete (the roll-back model of an open update): a release
+    # id, or hf-<merkle root>.
+    protect: list[Annotated[str, Field(pattern=MODEL_FOLDER)]] = Field(default_factory=list)
 
 
 ARGS: dict[str, type[Shape]] = {

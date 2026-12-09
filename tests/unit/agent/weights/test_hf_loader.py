@@ -556,3 +556,21 @@ async def test_network_errors_with_bytes_flowing_are_not_a_stall(
     await make_loader(tmp_path, hf, concurrency=1, clock=clock).load(spec)
 
     assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == BIG
+
+
+async def test_a_disk_that_fills_during_the_download_is_disk_full(
+    tmp_path: Path, hf: FakeHf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """K8: ENOSPC mid-download reports disk_full, not internal_error."""
+    import errno
+    import os
+
+    def no_space(_fd: int) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", no_space)
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, hf).load(hf.spec())
+
+    assert err.value.code == "disk_full"
