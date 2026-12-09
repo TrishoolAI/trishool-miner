@@ -14,6 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
 
+from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.interfaces import ChatRequest, SendFn
 from trishool_miner.agent.logs import configure_logging
 from trishool_miner.agent.runtime import ACTIVE, SHUTDOWN_DRAIN_S
@@ -258,6 +259,32 @@ async def test_engine_failure_reported(
     assert result["code"] == "engine_error"
     assert statuses(conn)[-1]["error_code"] == "engine_failed"
     assert box.runtime.state == "failed"
+
+
+async def test_engine_startup_crash_sends_its_safe_reason_in_the_status(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    crash = {"reason": "gpu_out_of_memory", "exit_code": 137, "signal": "sigkill"}
+    box.engine.fail_start = EngineError("engine_crash", crash=crash)
+
+    result = await do_load(plat, conn, release)
+
+    assert result["code"] == "engine_error"
+    last = statuses(conn)[-1]
+    assert (last["state"], last["error_code"]) == ("failed", "engine_crash")
+    assert last["detail"] == {"crash": crash}
+
+
+async def test_engine_failure_without_a_reason_sends_no_crash(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.fail_start = EngineError("engine_start_timeout")
+
+    await do_load(plat, conn, release)
+
+    assert "crash" not in statuses(conn)[-1]["detail"]
 
 
 async def test_drain_and_restart_engine_orders(

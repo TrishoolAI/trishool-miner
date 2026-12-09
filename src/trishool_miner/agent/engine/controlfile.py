@@ -9,7 +9,9 @@ Files in the control dir (on the shared encrypted data volume):
               (through engine_cmd), never from a command line in this file.
               A restart request = same content with generation + 1.
   state.json  written atomically by the supervisor:
-              {generation, state: idle|starting|ready|exited, pid, exit_code, error, ts}
+              {generation, state: idle|starting|ready|exited, pid, exit_code, error, crash, ts}
+              `crash` (exited after a start-up crash only): crash_reason's report, codes and
+              numbers only.
 """
 
 from __future__ import annotations
@@ -99,18 +101,19 @@ def write_state(
     pid: int | None = None,
     exit_code: int | None = None,
     error: str | None = None,
+    crash: dict[str, Any] | None = None,
 ) -> None:
-    write_json_atomic(
-        control_dir / STATE_FILE,
-        {
-            "generation": generation,
-            "state": state,
-            "pid": pid,
-            "exit_code": exit_code,
-            "error": error,
-            "ts": time.time(),
-        },
-    )
+    body: dict[str, Any] = {
+        "generation": generation,
+        "state": state,
+        "pid": pid,
+        "exit_code": exit_code,
+        "error": error,
+        "ts": time.time(),
+    }
+    if crash is not None:
+        body["crash"] = crash
+    write_json_atomic(control_dir / STATE_FILE, body)
 
 
 def validate_start(start: dict[str, Any], data_dir: Path) -> str | None:

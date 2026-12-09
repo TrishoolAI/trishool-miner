@@ -13,9 +13,11 @@ ENV VLLM_LOGGING_LEVEL=WARNING \
     DO_NOT_TRACK=1 \
     VLLM_CACHE_ROOT=/data/engine/cache
 
-# supervisor.py + controlfile.py + engine_cmd.py are stdlib-only and live flat next to each other.
+# supervisor.py + controlfile.py + engine_cmd.py + crash_reason.py are stdlib-only and live flat
+# next to each other.
 COPY src/trishool_miner/agent/engine/supervisor.py src/trishool_miner/agent/engine/controlfile.py \
      src/trishool_miner/agent/engine/engine_cmd.py src/trishool_miner/agent/engine/toploc_server.py \
+     src/trishool_miner/agent/engine/crash_reason.py \
      /opt/trishool/
 
 # TOPLOC proofs (Prime Intellect's toploc, MIT), built from its source against this image's own
