@@ -84,6 +84,25 @@ def bundles(gpus: list[dict[str, Any]], switches: list[dict[str, Any]]) -> list[
     ]
 
 
+# The dstack OS's /usr, mounted read-only by a ppcie release (bootstrap/release.py). Its nvattest
+# runs under the OS's own loader and libraries (xmlsec1, OpenSSL, libnvat, NSCQ, NVML), never
+# the image's, so the image ships none of them (operator, 9 Dec 2026: "yes Borrow from OS").
+OS_USR = "/run/dstack-os/usr"
+OS_NVATTEST = [
+    f"{OS_USR}/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    "--library-path",
+    f"{OS_USR}/lib/x86_64-linux-gnu:{OS_USR}/lib",
+    f"{OS_USR}/bin/nvattest",
+]
+
+
+def os_command(argv: list[str]) -> list[str]:
+    """`nvattest …` as the OS's nvattest under the OS's loader."""
+    if not argv or argv[0] != NVATTEST:
+        raise ValueError("only nvattest runs from the OS")
+    return [*OS_NVATTEST, *argv[1:]]
+
+
 async def nvattest_runner(argv: list[str]) -> tuple[int, str]:
-    """Runs nvattest like nvidia-smi: killed after NVATTEST_TIMEOUT_S; missing binary is 127."""
-    return await default_runner(argv, NVATTEST_TIMEOUT_S)
+    """Runs the OS's nvattest, killed after NVATTEST_TIMEOUT_S; missing (not mounted) is 127."""
+    return await default_runner(os_command(argv), NVATTEST_TIMEOUT_S)

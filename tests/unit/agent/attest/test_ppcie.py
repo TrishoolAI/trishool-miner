@@ -174,3 +174,28 @@ async def test_a_ppcie_box_that_cannot_reach_nvattest_does_not_prove() -> None:
 def test_an_unknown_gpu_proof_setting_is_refused_at_start() -> None:
     with pytest.raises(ValueError):
         EvidenceCollector(BoxKeys.generate(), PpcieDstack(), gpu_proof="off")
+
+
+def test_nvattest_runs_from_the_os_under_the_os_loader() -> None:
+    """Borrowed from the dstack OS (/usr mounted read-only at /run/dstack-os/usr), never ours."""
+    command = ppcie.os_command(VECTOR["nvswitch_command"])
+
+    assert command[:4] == [
+        "/run/dstack-os/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+        "--library-path",
+        "/run/dstack-os/usr/lib/x86_64-linux-gnu:/run/dstack-os/usr/lib",
+        "/run/dstack-os/usr/bin/nvattest",
+    ]
+    assert command[4:] == VECTOR["nvswitch_command"][1:]
+
+
+def test_nothing_but_nvattest_runs_from_the_os() -> None:
+    with pytest.raises(ValueError):
+        ppcie.os_command(["sh", "-c", "true"])
+
+
+async def test_without_the_os_mount_nvattest_is_unavailable() -> None:
+    with pytest.raises(AttestError) as refused:
+        await ppcie.collect_switches(NONCE, ppcie.nvattest_runner)
+
+    assert refused.value.code == "nvattest_unavailable"

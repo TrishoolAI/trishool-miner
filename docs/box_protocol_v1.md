@@ -411,6 +411,12 @@ and NVSwitches at every proof instead, with the agent setting `TRISHOOL_GPU_PROO
   GPU's mode `ppcie`, every NVSwitch locked, four distinct NVSwitches that each see the same
   eight GPUs, and every GPU seeing exactly those four NVSwitches (the rules of NVIDIA's PPCIe
   verifier and dstack PR #1643). NVIDIA NRAS then checks every GPU and every NVSwitch.
+- The release (`bootstrap/release.py`, option `GPU_PROOF=ppcie`) writes that GPU policy into
+  `app-compose.json` and gives the agent, and only the agent, only in a PPCIe release: the
+  dstack OS's own `/usr` read-only at `/run/dstack-os/usr` (its `nvattest`, `libnvat` and
+  `libnvidia-nscq`, run under the OS's own loader; none of them is in the image) and the
+  NVSwitch devices `/dev/nvidia-nvswitchctl` and `/dev/nvidia-nvswitch0` to `3`. Any other
+  release refuses both.
 - A box that cannot collect either list does not prove (`attest_gpu_unavailable`,
   `nvattest_unavailable`, `ppcie_gpu_evidence_bad`, `ppcie_switch_evidence_bad`).
 
