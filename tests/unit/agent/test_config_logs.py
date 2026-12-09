@@ -187,3 +187,28 @@ def test_operator_mode_reads_the_image_digests_from_env() -> None:
 def test_an_unknown_tee_mode_is_refused() -> None:
     with pytest.raises(ConfigError, match="TRISHOOL_TEE_MODE"):
         AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": "none"})
+
+
+def test_the_miner_key_can_come_from_a_secret_file(tmp_path: Any) -> None:
+    secret = tmp_path / "miner_key"
+    secret.write_text("trmk_fromfile\n")
+    env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
+
+    cfg = AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})
+
+    assert cfg.miner_key == "trmk_fromfile"
+
+
+def test_the_miner_key_from_both_env_and_file_is_refused(tmp_path: Any) -> None:
+    secret = tmp_path / "miner_key"
+    secret.write_text("trmk_fromfile")
+
+    with pytest.raises(ConfigError, match="not both"):
+        AgentConfig.from_env({**ENV, "TRISHOOL_MINER_KEY_FILE": str(secret)})
+
+
+def test_an_unreadable_miner_key_file_is_refused(tmp_path: Any) -> None:
+    env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
+
+    with pytest.raises(ConfigError, match="unreadable"):
+        AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(tmp_path / "missing")})

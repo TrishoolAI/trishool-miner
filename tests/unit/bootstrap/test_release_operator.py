@@ -1,0 +1,195 @@
+"""Operator-attested box compose (plain Docker Compose, no TEE): the lint refuses a dstack socket,
+missing or wrong image digests, tag-only images and a Miner Key in the environment; the rendered
+file pins both images by digest, writes the digests in, passes the key as a secret file and
+keeps the box key on the data volume. The dstack compose bytes are unchanged."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from .test_release import (
+    CURRENT_APP_COMPOSE_HASH,
+    CURRENT_COMPOSE_SHA256,
+    D_AGENT,
+    D_ENGINE,
+    ROOT,
+    rel,
+    values,
+)
+
+KEY_FILE = "/etc/trishool/secrets/miner_key"
+
+
+def operator_values(**over: Any) -> dict[str, Any]:
+    return values(MINER_KEY_FILE=KEY_FILE, **over)
+
+
+def good() -> dict[str, Any]:
+    return rel.build_operator_compose(operator_values())  # type: ignore[no-any-return]
+
+
+def agent(compose: dict[str, Any]) -> dict[str, Any]:
+    return compose["services"][rel.AGENT]  # type: ignore[no-any-return]
+
+
+def env(compose: dict[str, Any]) -> dict[str, Any]:
+    return agent(compose)["environment"]  # type: ignore[no-any-return]
+
+
+# ---- refusals ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("needle", "mutate"),
+    [
+        (
+            "dstack socket",
+            lambda c: agent(c)["volumes"].append(f"{rel.DSTACK_SOCKET}:{rel.DSTACK_SOCKET}"),
+        ),
+        (
+            "dstack socket",
+            lambda c: c["services"][rel.ENGINE]["volumes"].append(
+                f"{rel.DSTACK_SOCKET}:{rel.DSTACK_SOCKET}"
+            ),
+        ),
+        ("dstack socket", lambda c: env(c).update(TRISHOOL_DSTACK_SOCKET=rel.DSTACK_SOCKET)),
+        ("TRISHOOL_AGENT_IMAGE_DIGEST", lambda c: env(c).pop("TRISHOOL_AGENT_IMAGE_DIGEST")),
+        ("TRISHOOL_ENGINE_IMAGE_DIGEST", lambda c: env(c).pop("TRISHOOL_ENGINE_IMAGE_DIGEST")),
+        (
+            "TRISHOOL_AGENT_IMAGE_DIGEST",
+            lambda c: env(c).update(TRISHOOL_AGENT_IMAGE_DIGEST="sha256:" + "c" * 64),
+        ),
+        ("not referenced by digest", lambda c: agent(c).update(image="trishool-agent:dev")),
+        (
+            "not referenced by digest",
+            lambda c: c["services"][rel.ENGINE].update(image="trishool-engine:latest"),
+        ),
+        ("TRISHOOL_TEE_MODE", lambda c: env(c).update(TRISHOOL_TEE_MODE="dstack")),
+        ("TRISHOOL_MINER_KEY", lambda c: env(c).update(TRISHOOL_MINER_KEY="${TRISHOOL_MINER_KEY}")),
+        ("TRISHOOL_MINER_KEY_FILE", lambda c: env(c).pop("TRISHOOL_MINER_KEY_FILE")),
+        ("secret", lambda c: agent(c).pop("secrets")),
+        ("secret", lambda c: c["services"][rel.ENGINE].update(secrets=["miner_key"])),
+        ("secret", lambda c: c.update(secrets={"miner_key": {"environment": "X"}})),
+        ("privileged", lambda c: agent(c).update(privileged=True)),
+        ("forbidden key 'ports'", lambda c: agent(c).update(ports=["8000:8000"])),
+        ("docker socket", lambda c: agent(c)["volumes"].append("/var/run/docker.sock:/x")),
+        ("must be false", lambda c: env(c).update(TRISHOOL_ALLOW_INSECURE_LINE="true")),
+        ("expect GPUs", lambda c: agent(c).pop("deploy")),
+        ("data volume", lambda c: agent(c).update(volumes=[])),
+    ],
+)
+def test_the_operator_lint_refuses(needle: str, mutate: Any) -> None:
+    compose = good()
+    mutate(compose)
+
+    with pytest.raises(rel.ReleaseError, match=needle):
+        rel.lint_operator_compose(compose)
+
+
+@pytest.mark.parametrize("image", ["trishool-agent:dev", "trishool-agent"])
+def test_rendering_refuses_tag_only_images(image: str) -> None:
+    with pytest.raises(rel.ReleaseError, match="digest"):
+        rel.render_operator(operator_values(AGENT_IMAGE=image))
+
+
+def test_rendering_refuses_without_a_miner_key_file() -> None:
+    with pytest.raises(rel.ReleaseError, match="MINER_KEY_FILE"):
+        rel.render_operator(values())
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"DEV_MINER_KEY": "trmk_FAKE_TEST_KEY_0123456789"},
+        {"RESTART_AFTER_S": "5"},
+        {"GPU": False},
+    ],
+)
+def test_rendering_refuses_dev_only_options(over: dict[str, Any]) -> None:
+    with pytest.raises(rel.ReleaseError):
+        rel.render_operator(operator_values(**over))
+
+
+# ---- what it renders ----------------------------------------------------------------------------
+
+
+def test_the_operator_compose_lints_and_pins_both_images_by_digest() -> None:
+    compose = good()
+
+    rel.lint_operator_compose(compose)
+    assert agent(compose)["image"] == D_AGENT
+    assert compose["services"][rel.ENGINE]["image"] == D_ENGINE
+    assert env(compose)["TRISHOOL_AGENT_IMAGE_DIGEST"] == "sha256:" + "a" * 64
+    assert env(compose)["TRISHOOL_ENGINE_IMAGE_DIGEST"] == "sha256:" + "b" * 64
+    assert env(compose)["TRISHOOL_TEE_MODE"] == "operator"
+
+
+def test_the_miner_key_is_a_secret_file_never_an_env_value() -> None:
+    compose = good()
+
+    assert "TRISHOOL_MINER_KEY" not in env(compose)
+    assert env(compose)["TRISHOOL_MINER_KEY_FILE"] == "/run/secrets/miner_key"
+    assert agent(compose)["secrets"] == ["miner_key"]
+    assert compose["secrets"] == {"miner_key": {"file": KEY_FILE}}
+    assert "secrets" not in compose["services"][rel.ENGINE]
+
+
+def test_no_dstack_socket_and_the_box_key_stays_on_the_data_volume() -> None:
+    text = rel.render_operator(operator_values())
+
+    assert rel.DSTACK_SOCKET not in text
+    assert agent(good())["volumes"] == [f"{rel.DATA_VOLUME}:/data"]
+    assert env(good())["TRISHOOL_DATA_DIR"] == "/data"
+
+
+def test_the_engine_service_is_the_same_as_in_the_sealed_compose() -> None:
+    sealed = rel.build_compose(values())
+
+    assert good()["services"][rel.ENGINE] == sealed["services"][rel.ENGINE]
+    assert good()["networks"] == sealed["networks"]
+
+
+def test_the_operator_render_is_deterministic_and_names_the_project() -> None:
+    first = rel.render_operator(operator_values())
+
+    assert rel.render_operator(operator_values()) == first
+    assert first.startswith("# Operator-attested Trishool box")
+    assert '"name": "trishool-box"' in first
+
+
+def test_the_cli_writes_the_operator_compose(tmp_path: Path) -> None:
+    source = tmp_path / "values.json"
+    source.write_text(json.dumps(operator_values()))
+
+    code = rel.main(["render-operator", "--values", str(source), "--out", str(tmp_path / "out")])
+
+    assert code == 0
+    assert (tmp_path / "out" / "docker-compose.yml").read_text() == rel.render_operator(
+        operator_values()
+    )
+
+
+def test_the_dstack_compose_bytes_are_unchanged() -> None:
+    text = rel.render(values())
+
+    assert hashlib.sha256(text.encode()).hexdigest() == CURRENT_COMPOSE_SHA256
+    assert rel.build_release(values())["compose_hash"] == CURRENT_APP_COMPOSE_HASH
+
+
+def test_the_sealed_lint_still_refuses_an_operator_compose() -> None:
+    compose = copy.deepcopy(good())
+
+    with pytest.raises(rel.ReleaseError, match="dstack socket"):
+        rel.lint_compose(compose)
+
+
+def test_the_committed_operator_template_is_in_sync() -> None:
+    template = ROOT / "image" / "compose" / "docker-compose.operator.template.yml"
+
+    assert template.read_text() == rel.render_operator_template()

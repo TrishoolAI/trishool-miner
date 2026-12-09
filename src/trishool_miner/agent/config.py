@@ -49,6 +49,18 @@ def _check_url(name: str, url: str, allow_insecure: bool) -> None:
     raise ConfigError(f"{name} must be a wss:// URL")
 
 
+def _miner_key(value: str, path: str) -> str:
+    """From the environment, or from a secret file (an operator-attested box's compose)."""
+    if value and path:
+        raise ConfigError("set TRISHOOL_MINER_KEY or TRISHOOL_MINER_KEY_FILE, not both")
+    if not path:
+        return value
+    try:
+        return Path(path).read_text().strip()
+    except OSError as exc:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is unreadable") from exc
+
+
 @dataclass
 class AgentConfig:
     line_url: str
@@ -146,7 +158,7 @@ class AgentConfig:
             except ValueError as exc:
                 raise ConfigError(f"{name} must be a number") from exc
 
-        miner_key = get("TRISHOOL_MINER_KEY")
+        miner_key = _miner_key(get("TRISHOOL_MINER_KEY"), get("TRISHOOL_MINER_KEY_FILE"))
         if not miner_key:
             raise ConfigError("TRISHOOL_MINER_KEY is required")
         data_dir = Path(get("TRISHOOL_DATA_DIR", "/data"))
