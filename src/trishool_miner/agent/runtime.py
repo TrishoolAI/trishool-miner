@@ -62,6 +62,8 @@ from trishool_miner.protocol.objects import (
 )
 from trishool_miner.protocol.receipt_v2 import plain_sha256
 
+# The modes that may take a private model's ticket (see _check_weights).
+PRIVATE_MODEL_MODES = frozenset({"dstack", "operator"})
 log = logging.getLogger("trishool_miner.agent.runtime")
 T = TypeVar("T")
 
@@ -830,8 +832,10 @@ class AgentRuntime:
 
     def _check_weights(self, spec: WeightsSpec) -> None:
         validate_weights(spec)
-        # Without a TEE nothing keeps a private model's files or its token from the host.
-        if spec.source in TICKET_SOURCES and self.config.tee_mode == "fake":
+        # Without a TEE nothing keeps a private model's files or its token from the host. Only a
+        # TEE box or an operator-attested box (run by Trishool) may take a ticket: an allow-list,
+        # so any other mode, including one added later, is refused.
+        if spec.source in TICKET_SOURCES and self.config.tee_mode not in PRIVATE_MODEL_MODES:
             raise WeightsError("private_needs_tee")
 
     async def _restart_with_settings(self, release: str, settings: dict[str, Any]) -> str:

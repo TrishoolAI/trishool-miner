@@ -14,12 +14,14 @@ from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.runtime import AgentRuntime
 from trishool_miner.agent.serve import RequestServer
 from trishool_miner.agent.serve.receipts import ReceiptBuilder
+from trishool_miner.agent.weights.errors import WeightsError
 from trishool_miner.protocol import signing
 from trishool_miner.protocol.receipt_v2 import signature_ok
 
 from .conftest import make_config
 from .line.fakeplat import FakePlatform
 from .stubs import StubEngine, StubGateway, StubServer
+from .weights.hf_fake import FakeHf
 
 
 def operator_runtime(plat: FakePlatform, tmp_path: Path, **kw: Any) -> AgentRuntime:
@@ -127,3 +129,37 @@ def test_the_agent_stops_at_start_when_the_box_key_file_is_bad(
 
     assert agent_main.main() == 2
     assert (folder / "box_key").read_bytes() == b"short"
+
+
+# Private models: only a TEE box or an operator-attested box may take a ticket (an allow-list, so
+# a mode added later is refused until someone decides it may).
+
+
+@pytest.mark.parametrize("mode", ["dstack", "operator"])
+@pytest.mark.parametrize("source", ["hf_private", "hf_gated"])
+def test_tee_and_operator_boxes_may_take_private_model_tickets(
+    plat: FakePlatform, tmp_path: Path, mode: str, source: str
+) -> None:
+    runtime = operator_runtime(plat, tmp_path)
+    runtime.config.tee_mode = mode
+
+    runtime._check_weights(FakeHf({"config.json": b"{}"}).spec(source))
+
+
+@pytest.mark.parametrize("mode", ["fake", "future-mode", ""])
+@pytest.mark.parametrize("source", ["hf_private", "hf_gated"])
+def test_any_other_mode_refuses_private_model_tickets(
+    plat: FakePlatform, tmp_path: Path, mode: str, source: str
+) -> None:
+    runtime = operator_runtime(plat, tmp_path)
+    runtime.config.tee_mode = mode  # past config validation, as a mode added later would be
+
+    with pytest.raises(WeightsError, match="private_needs_tee"):
+        runtime._check_weights(FakeHf({"config.json": b"{}"}).spec(source))
+
+
+def test_a_public_model_needs_no_tee(plat: FakePlatform, tmp_path: Path) -> None:
+    runtime = operator_runtime(plat, tmp_path)
+    runtime.config.tee_mode = "future-mode"
+
+    runtime._check_weights(FakeHf({"config.json": b"{}"}).spec("hf_public"))
