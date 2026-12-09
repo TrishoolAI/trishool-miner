@@ -748,3 +748,19 @@ async def test_download_progress_goes_out_at_least_every_30_seconds(
         for n in (10, 20)
     )
     assert sent == [first, latest, latest]  # at once, then every 30 s with the latest numbers
+
+
+async def test_the_settings_digest_is_of_the_settings_the_engine_started_with(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Echoed only while serving, from the signed manifest's settings."""
+    from trishool_miner.agent.engine.features import settings_digest
+
+    box, conn = await start_box(plat, make_box, release)
+    before = box.runtime.current_settings_digest()
+    release.manifest["engine_settings"] = {"max_num_seqs": 8}
+
+    await do_load(plat, conn, release)
+
+    assert before is None
+    assert box.runtime.current_settings_digest() == settings_digest({"max_num_seqs": 8})

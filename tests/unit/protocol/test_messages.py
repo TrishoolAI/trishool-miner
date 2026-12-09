@@ -214,3 +214,29 @@ def test_without_floats_keeps_whole_numbers_and_spells_out_the_rest() -> None:
     value = {"a": [1.0, 2.5, {"b": 3}], "c": True, "d": None}
 
     assert messages.without_floats(value) == {"a": [1, "2.5", {"b": 3}], "c": True, "d": None}
+
+
+def test_heartbeat_takes_the_settings_digest_and_feature_counts() -> None:
+    """The settings digest and the feature counts."""
+    body = {
+        "in_flight": 0,
+        "settings_digest": "0f" * 32,
+        **dict.fromkeys(messages.FEATURE_FIELDS, 3),
+    }
+
+    messages.check_body("heartbeat", body)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"settings_digest": "0F" * 32},
+        {"settings_digest": "ab" * 31},
+        {"settings_digest": "sha256:" + "ab" * 32},
+        {"spec_accepted_tokens": -1},
+        {"proofs_made": "1"},
+    ],
+)
+def test_heartbeat_refuses_a_bad_digest_or_count(extra: dict) -> None:
+    with pytest.raises(ProtocolError):
+        messages.check_body("heartbeat", {"in_flight": 0, **extra})

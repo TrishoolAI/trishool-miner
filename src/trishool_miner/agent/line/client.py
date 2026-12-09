@@ -442,6 +442,8 @@ class LineClient:
             frames_dropped=lambda: conn.frames_dropped,
             xid=self._xid,
             engine_started_at=getattr(self._handler, "current_engine_started_at", None),
+            settings_digest=getattr(self._handler, "current_settings_digest", None),
+            feature_counts=getattr(self._handler, "feature_counts", None),
         )
         hb_task = asyncio.create_task(hb.run())
         try:

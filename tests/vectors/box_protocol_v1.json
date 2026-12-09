@@ -630,6 +630,13 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":376,\"body\":{\"in_flight\":0,\"frames_dropped\":1},\"sig\":\"224bxkBkj6siK6MXtf6sxhLL082CPCIqa1uySPAYgoWIJ-YNBBfjAnbPCQFHoVOA6WKHSMR78r7Z6UN0ZS_8Cw\"}",
       "canonical": "{\"body\":{\"frames_dropped\":1,\"in_flight\":0},\"seq\":376,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_heartbeat_features",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":359,\"body\":{\"in_flight\":0,\"settings_digest\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"spec_drafted_tokens\":1,\"spec_accepted_tokens\":2,\"tool_requests\":3,\"tool_calls_parsed\":4,\"reasoning_replies\":5,\"image_requests\":6,\"image_failed\":7,\"proofs_made\":8},\"sig\":\"0rq4jrAxAEw9yzrk6i6-yfcKsTslKV-WRXHAOMMgrKvgWmfPobX7-mS5LrSMKzeuUwVrHV5n2zR4ySNyuhNVDg\"}",
+      "canonical": "{\"body\":{\"image_failed\":7,\"image_requests\":6,\"in_flight\":0,\"proofs_made\":8,\"reasoning_replies\":5,\"settings_digest\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"spec_accepted_tokens\":2,\"spec_drafted_tokens\":1,\"tool_calls_parsed\":4,\"tool_requests\":3},\"seq\":359,\"type\":\"heartbeat\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -2109,6 +2116,69 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":378,\"body\":{\"in_flight\":0,\"frames_dropped\":-1},\"sig\":\"C7k5bXo4Vyv_f09Z_7ROb2sVMgF4_auFVVkVOSum70RwZ-Ezg9-a7RZcfhGghqjrVOrBLspVkUa_VLJlm9eLDA\"}",
       "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_settings_digest_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":363,\"body\":{\"in_flight\":0,\"settings_digest\":1},\"sig\":\"VZJsV_k5GxMOOtDZHdQXEzkmhFYSCbc7xM_MtkhxoWabtTFU2oofvNNmt8rmbxu6HQ_L8gW8CjC0hAgcnlIFDA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_spec_drafted_tokens_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":364,\"body\":{\"in_flight\":0,\"spec_drafted_tokens\":\"1\"},\"sig\":\"Yt089Z61znnZdg2ig8fq2wvPzaE1mUJ-7k4XuasDrE_OxTlncK_kx59XLTOSfvymll0ZLvbL8qNTjaiWEuecDw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_spec_accepted_tokens_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":365,\"body\":{\"in_flight\":0,\"spec_accepted_tokens\":\"1\"},\"sig\":\"ShsUNwNjCo3xoy-AC9fwU5SurZOpNfYp6tEOrfAFdZb9-gBwIg47uVXPpmOT_gXjkAYcmX4N33jf8ZrkfdKZBw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_tool_requests_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":366,\"body\":{\"in_flight\":0,\"tool_requests\":\"1\"},\"sig\":\"BwO3kEZl7AbnSYwwIhGS_rJ5zWSDo_R28uvKckFAucxWlX7mkvkhOB_txiEVCbS3PyY1ouUmtm7V-oTot9acCw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_tool_calls_parsed_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":367,\"body\":{\"in_flight\":0,\"tool_calls_parsed\":\"1\"},\"sig\":\"AueYN2byHed4wNZwIboquLrE2XUySGA5oxjThT2RdAzaqF9yEwh4HYMRgSbAowUL4k_J5ZM-C5R2v4pSpaplCA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_reasoning_replies_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":368,\"body\":{\"in_flight\":0,\"reasoning_replies\":\"1\"},\"sig\":\"ZJBODjaH4OUa9N5hbkgTf6Pc0jD0C1X7kISyZVNPIvwZFszNDw_jGOJ5zjbV2gsttkC6hG3tqSLkPG4ApoWSDQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_image_requests_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":369,\"body\":{\"in_flight\":0,\"image_requests\":\"1\"},\"sig\":\"NDvLX9F4c9ZrQGa2vHERrOPd_3cURLopuTXOmuMEbs3ZLl1Nb9iAlMARF2T-Ni8r5n6FPRvin5vHrIrbVuLxAQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_image_failed_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":370,\"body\":{\"in_flight\":0,\"image_failed\":\"1\"},\"sig\":\"HuYhSZa8vGnSMjZo48BVJRAUgmfgIen_YDGtf2SemsdURbKQJeyMlSlwq5fHMSJXwOJrbFZk3dXTCqODnNvtAw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_proofs_made_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":371,\"body\":{\"in_flight\":0,\"proofs_made\":\"1\"},\"sig\":\"a4lOUcacLuuzqJ4TmD94I49DAZC6BVqa6rGwpUi3xZQCspM9P5FYGf6avJ6fhLV5sPlmhrgGW3fMOIXi2MSeCg\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -2513,7 +2583,16 @@
         "engine_started_at": "int",
         "box_booted_at": "int",
         "gpu_xid_source": "str",
-        "frames_dropped": "int"
+        "frames_dropped": "int",
+        "spec_drafted_tokens": "int",
+        "spec_accepted_tokens": "int",
+        "tool_requests": "int",
+        "tool_calls_parsed": "int",
+        "reasoning_replies": "int",
+        "image_requests": "int",
+        "image_failed": "int",
+        "proofs_made": "int",
+        "settings_digest": "str"
       },
       "optional": [
         "box_booted_at",
@@ -2538,8 +2617,17 @@
         "gpu_xid_errors",
         "gpu_xid_last",
         "gpu_xid_source",
+        "image_failed",
+        "image_requests",
         "kv_cache_pct",
+        "proofs_made",
         "queued",
+        "reasoning_replies",
+        "settings_digest",
+        "spec_accepted_tokens",
+        "spec_drafted_tokens",
+        "tool_calls_parsed",
+        "tool_requests",
         "weights_root"
       ]
     },

@@ -19,6 +19,7 @@ from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
 from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
 from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.client import LineClient
@@ -270,6 +271,14 @@ class AgentRuntime:
 
     def current_weights_root(self) -> str | None:
         return self.weights_root if self.state == ACTIVE else None
+
+    def current_settings_digest(self) -> str | None:
+        """The engine settings the serving engine started with, as a digest."""
+        return settings_digest(self.engine.engine_settings) if self.state == ACTIVE else None
+
+    def feature_counts(self) -> dict[str, int]:
+        counts = getattr(self.server, "features", None)
+        return counts.fields() if isinstance(counts, FeatureCounts) else {}
 
     def _attest_subject(self) -> dict[str, str]:
         """Card subject. Model fields are absent while loading or until every weight file passed."""

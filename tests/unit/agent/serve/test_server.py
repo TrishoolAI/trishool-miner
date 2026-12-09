@@ -604,3 +604,63 @@ async def test_a_v1_receipt_carries_no_cache_block(rig: RigFactory) -> None:
     await r.server.handle(make_req(), sink)
 
     assert "cache" not in sink.of("done")[0]["receipt"]
+
+
+# Per-feature counts for the heartbeat; never any request text.
+TOOL = {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c"}]}}]}
+THINK = {"choices": [{"index": 0, "delta": {"reasoning_content": "hm"}, "finish_reason": None}]}
+IMAGE = [
+    {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "what is this"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+        ],
+    }
+]
+TOOLS = {"tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}]}
+
+
+async def test_a_plain_request_counts_no_feature(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD))
+
+    await r.server.handle(make_req(), Sink())
+
+    assert r.server.features.fields() == {}
+
+
+async def test_a_tool_request_and_its_parsed_tool_call_are_counted(rig: RigFactory) -> None:
+    r = rig(Engine(parts=sse(ROLE, TOOL, finish("tool_calls"), usage(5, 4, 0))))
+
+    await r.server.handle(make_req(params=dict(TOOLS)), Sink())
+
+    assert r.server.features.fields() == {"tool_requests": 1, "tool_calls_parsed": 1}
+
+
+async def test_a_tool_request_answered_in_plain_text_counts_no_parsed_call(
+    rig: RigFactory,
+) -> None:
+    r = rig(Engine(parts=GOOD))
+
+    await r.server.handle(make_req(params=dict(TOOLS)), Sink())
+
+    assert r.server.features.fields() == {"tool_requests": 1}
+
+
+async def test_a_reply_with_a_reasoning_field_is_counted_once(rig: RigFactory) -> None:
+    r = rig(Engine(parts=sse(ROLE, THINK, THINK, delta("ok"), finish("stop"), usage())))
+
+    await r.server.handle(make_req(), Sink())
+
+    assert r.server.features.fields() == {"reasoning_replies": 1}
+
+
+async def test_image_requests_and_failed_image_requests_are_counted(rig: RigFactory) -> None:
+    served = rig(Engine(parts=GOOD))
+    refused = rig(Engine(status=400, error_body='{"message": "bad image"}'))
+
+    await served.server.handle(make_req(messages=IMAGE), Sink())
+    await refused.server.handle(make_req(messages=IMAGE), Sink())
+
+    assert served.server.features.fields() == {"image_requests": 1}
+    assert refused.server.features.fields() == {"image_requests": 1, "image_failed": 1}

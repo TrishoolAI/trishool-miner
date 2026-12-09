@@ -238,3 +238,50 @@ async def test_the_xid_source_goes_once_per_line_once_known() -> None:
     assert "gpu_xid_source" not in deciding
     assert first["gpu_xid_source"] == "kmsg" and "gpu_xid_source" not in later
     messages.check_body("heartbeat", {"in_flight": 0, **first})
+
+
+async def _beats(sender_kwargs: dict, metrics_text: str) -> list[dict]:
+    sent: list[dict] = []
+
+    async def metrics() -> str:
+        return metrics_text
+
+    async def send(_kind: str, body: dict) -> None:
+        sent.append(body)
+        raise LineDownError()
+
+    sender = HeartbeatSender(
+        send, lambda: 0, 15, gpu_every=0, gpu_health_fn=_no_gpu, metrics_fn=metrics, **sender_kwargs
+    )
+    await sender.run()
+    return sent
+
+
+async def test_heartbeat_echoes_the_settings_digest_and_feature_counts() -> None:
+    """The digest the engine started with; only counts above 0."""
+    page = (
+        "vllm:kv_cache_usage_perc 0.25\n"
+        "vllm:spec_decode_num_draft_tokens_total 300\n"
+        "vllm:spec_decode_num_accepted_tokens_total 210\n"
+    )
+
+    sent = await _beats(
+        {
+            "settings_digest": lambda: "ab" * 32,
+            "feature_counts": lambda: {"tool_requests": 3, "proofs_made": 1},
+        },
+        page,
+    )
+
+    assert sent[0]["settings_digest"] == "ab" * 32
+    assert sent[0]["tool_requests"] == 3 and sent[0]["proofs_made"] == 1
+    assert (sent[0]["spec_drafted_tokens"], sent[0]["spec_accepted_tokens"]) == (300, 210)
+
+
+async def test_heartbeat_without_an_engine_or_features_sends_none_of_them() -> None:
+    sent = await _beats(
+        {"settings_digest": lambda: None, "feature_counts": dict},
+        "vllm:kv_cache_usage_perc 0.25\n",
+    )
+
+    assert not {"settings_digest", "spec_drafted_tokens", "tool_requests"} & set(sent[0])
