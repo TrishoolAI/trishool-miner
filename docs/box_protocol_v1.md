@@ -538,7 +538,9 @@ recheck), never parsed from `nvidia-smi` text:
 `{"v": 1, "source": "nvml", "nonce": <the challenge nonce, as sent>, "driver": "580.196.07",
 "cuda": "13.0", "cc": {"environment", "feature", "devtools"} | null, "gpus": [{"index", "name",
 "uuid", "memory_mib", "vbios", "pci_bus_id", "pci_device_id": "0x…", "pci_subsystem_id": "0x…"}]}`.
-Integers and text only. `cc` is `null` when the driver has no confidential-computing query. It is
+Integers and text only. `cc` is `null` when the driver has no confidential-computing query;
+`cuda` is `""` when NVML can't give the CUDA driver version (read from the kernel driver, not
+libcuda, which the agent image doesn't carry). It is
 signed by the box key with the rest of the statement and bound to the challenge by `report_data`;
 it is **not hardware-signed** (a GPU with confidential computing off signs nothing), so the platform
 checks it against the box's other facts and its box type and labels it "self-reported by box,

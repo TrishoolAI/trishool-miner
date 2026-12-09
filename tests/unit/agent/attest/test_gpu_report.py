@@ -128,6 +128,17 @@ def test_reads_the_cuda_version_without_libcuda_in_the_image() -> None:
     assert "nvmlSystemGetCudaDriverVersion_v2" not in nvml.calls
 
 
+def test_a_cuda_version_nvml_cannot_give_is_empty_and_the_report_still_goes_out() -> None:
+    """One optional field never drops the report: "" is still text, as the contract wants."""
+    nvml = FakeNvml()
+    nvml.fail_on = "nvmlSystemGetCudaDriverVersion"
+
+    report = read_gpu_report(nvml, NONCE)
+
+    assert report["cuda"] == ""
+    assert report["gpus"] == [GPU_0]
+
+
 def test_lists_gpus_in_index_order() -> None:
     report = read_gpu_report(FakeNvml(gpus=2), NONCE)
 
