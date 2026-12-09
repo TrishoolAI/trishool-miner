@@ -187,3 +187,14 @@ def test_operator_mode_reads_the_image_digests_from_env() -> None:
 def test_an_unknown_tee_mode_is_refused() -> None:
     with pytest.raises(ConfigError, match="TRISHOOL_TEE_MODE"):
         AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": "none"})
+
+
+def test_an_unset_or_empty_tee_mode_stays_tee_never_operator() -> None:
+    assert AgentConfig.from_env(ENV).tee_mode == "dstack"
+    assert AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": ""}).tee_mode == "dstack"
+
+
+@pytest.mark.parametrize("mode", ["Operator", "OPERATOR", " operator", "operator ", "self", " "])
+def test_a_tee_mode_that_is_almost_operator_is_refused(mode: str) -> None:
+    with pytest.raises(ConfigError, match="TRISHOOL_TEE_MODE"):
+        AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": mode})
