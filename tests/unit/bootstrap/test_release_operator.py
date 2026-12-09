@@ -193,3 +193,25 @@ def test_the_committed_operator_template_is_in_sync() -> None:
     template = ROOT / "image" / "compose" / "docker-compose.operator.template.yml"
 
     assert template.read_text() == rel.render_operator_template()
+
+
+@pytest.mark.parametrize("key", ["AGENT_IMAGE", "ENGINE_IMAGE"])
+def test_a_tag_only_image_names_the_value_and_offers_no_dev_flag(key: str) -> None:
+    # render-operator has no --allow-tags: the message must not point at one.
+    with pytest.raises(rel.ReleaseError) as refused:
+        rel.render_operator(operator_values(**{key: "trishool-agent:dev"}))
+
+    assert key in str(refused.value) and "--allow-tags" not in str(refused.value)
+
+
+@pytest.mark.parametrize("cmd", ["render", "render-operator"])
+def test_the_cli_refuses_values_that_are_not_an_object(
+    tmp_path: Path, cmd: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "values.json"
+    source.write_text("[]")
+
+    code = rel.main([cmd, "--values", str(source), "--out", str(tmp_path / "out")])
+
+    assert code == 1
+    assert "must be a JSON object" in capsys.readouterr().err

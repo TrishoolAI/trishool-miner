@@ -669,7 +669,7 @@ def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
     env["TRISHOOL_AGENT_IMAGE_DIGEST"] = ph("AGENT_DIGEST")
     env[ENGINE_DIGEST_ENV] = ph("ENGINE_DIGEST")
     env[MINER_KEY_FILE_ENV] = f"/run/secrets/{MINER_KEY_SECRET}"
-    agent["volumes"] = [f"{DATA_VOLUME}:/data"]  # the box key lives here (self-attest/box_key)
+    agent["volumes"] = [f"{DATA_VOLUME}:/data"]  # the box key lives here (operator-attest/box_key)
     agent["secrets"] = [MINER_KEY_SECRET]
     compose["secrets"] = {MINER_KEY_SECRET: {"file": ph("MINER_KEY_FILE")}}
     # A fixed project name, so the data volume is always `<name>_trishool-data`.
@@ -683,7 +683,11 @@ def _image_digest(ref: str) -> str:
 def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     placeholders, options = normalize_values(values)
     for key in ("AGENT_IMAGE", "ENGINE_IMAGE"):
-        check_image_ref(key, placeholders[key], allow_tags=False)
+        if not DIGEST_REF_RE.match(placeholders[key]):
+            raise ReleaseError(
+                f"{key}={placeholders[key]!r} must be a digest reference name@sha256:<64 hex>"
+                " (an operator-attested box pins both images; tags are refused)"
+            )
     for key in OPERATOR_DEV_ONLY:
         if options[key]:
             raise ReleaseError(f"{key} is dev only (not for an operator-attested box)")
@@ -843,6 +847,13 @@ def write_release(values: Mapping[str, Any], out: Path, allow_tags: bool = False
 # ---- CLI ---------------------------------------------------------------------------------------
 
 
+def _read_values(path: Path) -> dict[str, Any]:
+    values = json.loads(path.read_text())
+    if not isinstance(values, dict):
+        raise ReleaseError(f"{path} must be a JSON object of values")
+    return values
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="release.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -860,10 +871,9 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         if args.cmd == "render":
-            values = json.loads(args.values.read_text())
-            print(write_release(values, args.out, args.allow_tags))
+            print(write_release(_read_values(args.values), args.out, args.allow_tags))
         elif args.cmd == "render-operator":
-            text = render_operator(json.loads(args.values.read_text()))
+            text = render_operator(_read_values(args.values))
             args.out.mkdir(parents=True, exist_ok=True)
             (args.out / "docker-compose.yml").write_text(text)
         else:
