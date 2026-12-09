@@ -536,6 +536,16 @@ against a card the operator signs for that box.
 **Receipts.** An operator-attested box writes `served.tee = "none"` and
 `served.trust = "operator_attested"` in receipt v2. TEE boxes keep `tdx+h100-cc` and `hardware`.
 
+**Compose.** `release.py render-operator --values <file> --out <dir>` writes a plain Docker
+Compose file (template: `image/compose/docker-compose.operator.template.yml`): the same two
+services and rules as the sealed compose, both images pinned by digest and their digests written
+into `TRISHOOL_AGENT_IMAGE_DIGEST` / `TRISHOOL_ENGINE_IMAGE_DIGEST`, no dstack socket, the box
+key on the data volume, and the Miner Key as a Docker secret file (`MINER_KEY_FILE` on the host,
+read through `TRISHOOL_MINER_KEY_FILE`), never an environment value. Its lint refuses a dstack
+socket, a missing or mismatched digest, a tag-only image and a Miner Key in the environment.
+`CONFIDENTIAL=true` on an operator-attested box is hardening only (no SSH, in-memory engine log):
+it does **not** make the box sealed or a TEE; its trust stays `operator_attested`.
+
 Vectors: `tests/vectors/operator_attested_v1.json` (fixed test seeds) holds a statement, its
 canonical bytes and signature, and a customer `operator_attested` signature.
 

@@ -49,6 +49,30 @@ def _check_url(name: str, url: str, allow_insecure: bool) -> None:
     raise ConfigError(f"{name} must be a wss:// URL")
 
 
+def _miner_key(value: str, path: str) -> str:
+    """From the environment, or from a secret file (an operator-attested box's compose)."""
+    if value and path:
+        raise ConfigError("set TRISHOOL_MINER_KEY or TRISHOOL_MINER_KEY_FILE, not both")
+    if not path:
+        return value
+    try:
+        with open(path, "rb") as file:
+            mode = os.fstat(file.fileno()).st_mode
+            raw = file.read()
+    except OSError as exc:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is unreadable") from exc
+    # The compose asks for 0400 owned by the agent's uid; a key others can read is refused.
+    if mode & 0o077:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is readable by others (make it mode 0400)")
+    try:
+        key = raw.decode().strip()
+    except UnicodeDecodeError as exc:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is not text") from exc
+    if not key:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is empty")
+    return key
+
+
 @dataclass
 class AgentConfig:
     line_url: str
@@ -146,7 +170,7 @@ class AgentConfig:
             except ValueError as exc:
                 raise ConfigError(f"{name} must be a number") from exc
 
-        miner_key = get("TRISHOOL_MINER_KEY")
+        miner_key = _miner_key(get("TRISHOOL_MINER_KEY"), get("TRISHOOL_MINER_KEY_FILE"))
         if not miner_key:
             raise ConfigError("TRISHOOL_MINER_KEY is required")
         data_dir = Path(get("TRISHOOL_DATA_DIR", "/data"))
