@@ -8,8 +8,11 @@ import asyncio
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 from trishool_miner.agent.health import MachineReader, NvmlReader
 from trishool_miner.protocol import messages
+from trishool_miner.protocol.errors import ProtocolError
 
 
 class FakeNvml:
@@ -171,3 +174,26 @@ def test_engine_start_time_comes_from_its_metrics() -> None:
     page = "vllm:kv_cache_usage_perc 0.5\nprocess_start_time_seconds 1.7651808e+09\n"
 
     assert parse_metrics(page).started_at == 1765180800  # type: ignore[union-attr]
+
+
+def test_machine_reports_total_disk_next_to_free_disk():
+    """The platform needs the disk's size, not only what is free."""
+    reader = MachineReader(read_file=lambda p: "")
+
+    out = reader.read()
+
+    assert out["box_disk_total_gib"] >= out["box_disk_free_gib"] >= 0
+
+
+def test_a_heartbeat_with_models_on_disk_is_one_the_platform_accepts():
+    body = {"in_flight": 0, "box_disk_total_gib": 1000, "disk_models": {"rel-1": 5_000_000_000}}
+    messages.check_body("heartbeat", body)
+
+
+@pytest.mark.parametrize(
+    "models",
+    [{"../x": 1}, {"rel-1": -1}, {"rel-1": "1"}, {f"r{i}": 1 for i in range(65)}],
+)
+def test_models_on_disk_with_a_bad_folder_name_or_size_are_refused(models):
+    with pytest.raises(ProtocolError):
+        messages.check_body("heartbeat", {"in_flight": 0, "disk_models": models})

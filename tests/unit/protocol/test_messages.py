@@ -240,3 +240,24 @@ def test_heartbeat_takes_the_settings_digest_and_feature_counts() -> None:
 def test_heartbeat_refuses_a_bad_digest_or_count(extra: dict) -> None:
     with pytest.raises(ProtocolError):
         messages.check_body("heartbeat", {"in_flight": 0, **extra})
+
+
+def test_heartbeat_takes_the_update_step_and_download_bytes() -> None:
+    """A box Draining or Updating names its step; downloading adds bytes done / total."""
+    body = {"in_flight": 0, "step": "downloading", "bytes_done": 312, "bytes_total": 760}
+
+    messages.check_body("heartbeat", body)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"step": "resting"},
+        {"step": ""},
+        {"bytes_done": -1},
+        {"bytes_total": "760"},
+    ],
+)
+def test_heartbeat_refuses_an_unknown_step_or_bad_bytes(extra: dict) -> None:
+    with pytest.raises(ProtocolError):
+        messages.check_body("heartbeat", {"in_flight": 0, **extra})

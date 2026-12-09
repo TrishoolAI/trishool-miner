@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import errno
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 
 class WeightsError(Exception):
     """Weights pipeline failure. `code` is the machine-readable error code reported upstream.
@@ -15,3 +19,14 @@ class WeightsError(Exception):
         self.code = code
         self.path = path
         super().__init__(f"{code}: {path}" if path else code)
+
+
+@contextmanager
+def disk_full_on_enospc() -> Iterator[None]:
+    """A disk that fills during a download is `disk_full`, not an unexplained crash."""
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            raise WeightsError("disk_full") from exc
+        raise

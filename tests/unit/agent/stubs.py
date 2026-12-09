@@ -15,6 +15,7 @@ class StubEngine:
         self.ready = False
         self.started: list[tuple[Path, str, dict[str, Any]]] = []
         self.restarts: list[str] = []
+        self.stops: list[float] = []
         self.fail_start: Exception | None = None
         self.fail_restart: Exception | None = None
         self.exit_code: str | None = None
@@ -45,6 +46,11 @@ class StubEngine:
         self.model_release_id = model_release_id
         self.engine_settings = dict(engine_settings)
         self.ready = True
+
+    async def stop(self, timeout_s: float) -> None:
+        self.stops.append(timeout_s)
+        self.model_release_id = None
+        self.ready = False
 
     async def restart(self, reason: str) -> None:
         self.restarts.append(reason)

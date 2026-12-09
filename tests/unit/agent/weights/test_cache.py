@@ -1,0 +1,138 @@
+"""The box's model cache deletes least recently used, unprotected models to make room,
+and refuses (disk_full) before deleting anything when even that would not be enough."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from trishool_miner.agent.weights.cache import ModelCache, room_needed
+from trishool_miner.agent.weights.errors import WeightsError
+
+CAPACITY = 1000
+
+
+def fake_usage(models: Path):
+    """A 1000-byte disk whose only contents are the model folders."""
+
+    def usage(_path: Path) -> tuple[int, int]:
+        used = sum(p.stat().st_size for p in models.rglob("*") if p.is_file())
+        return CAPACITY, CAPACITY - used
+
+    return usage
+
+
+def put(cache: ModelCache, name: str, size: int, used_at: float) -> None:
+    folder = cache.models_dir / name
+    folder.mkdir(parents=True)
+    (folder / "w.bin").write_bytes(b"x" * size)
+    cache.mark_used(name, now=used_at)
+
+
+@pytest.fixture
+def cache(tmp_path: Path) -> ModelCache:
+    models = tmp_path / "models"
+    models.mkdir()
+    return ModelCache(tmp_path, usage=fake_usage(models))
+
+
+def test_room_needed_is_the_missing_bytes_plus_a_5_percent_margin() -> None:
+    assert room_needed(total=760, have=0) == 760 + 38
+    assert room_needed(total=760, have=700) == 60 + 38
+    assert room_needed(total=760, have=800) == 38
+
+
+def test_enough_free_space_deletes_nothing(cache: ModelCache) -> None:
+    put(cache, "old", 300, used_at=1)
+
+    assert cache.plan_room(500, protected=set()) == []
+
+
+def test_the_least_recently_used_unprotected_model_goes_first(cache: ModelCache) -> None:
+    put(cache, "oldest", 200, used_at=1)
+    put(cache, "newer", 200, used_at=2)
+    put(cache, "serving", 300, used_at=3)
+
+    victims = cache.plan_room(500, protected={"serving"})
+
+    assert victims == ["oldest"]
+
+
+def test_deletes_as_many_as_needed_oldest_first(cache: ModelCache) -> None:
+    put(cache, "a", 200, used_at=1)
+    put(cache, "b", 200, used_at=2)
+    put(cache, "serving", 300, used_at=3)
+
+    assert cache.plan_room(650, protected={"serving"}) == ["a", "b"]
+
+
+def test_never_plans_to_delete_a_protected_model(cache: ModelCache) -> None:
+    put(cache, "rollback", 200, used_at=1)
+    put(cache, "other", 200, used_at=2)
+    put(cache, "serving", 300, used_at=3)
+
+    assert cache.plan_room(500, protected={"serving", "rollback"}) == ["other"]
+
+
+def test_not_enough_even_after_deleting_everything_unprotected_refuses_and_deletes_nothing(
+    cache: ModelCache,
+) -> None:
+    put(cache, "other", 100, used_at=1)
+    put(cache, "serving", 600, used_at=2)
+
+    with pytest.raises(WeightsError) as err:
+        cache.plan_room(500, protected={"serving"})
+
+    assert err.value.code == "disk_full"
+    assert sorted(m.name for m in cache.models()) == ["other", "serving"]
+
+
+def test_the_serving_model_is_deleted_last_when_it_is_not_protected(cache: ModelCache) -> None:
+    put(cache, "other", 100, used_at=1)
+    put(cache, "serving", 600, used_at=2)
+
+    assert cache.plan_room(800, protected=set()) == ["other", "serving"]
+
+
+def test_folders_named_first_are_deleted_before_any_other(cache: ModelCache) -> None:
+    """Under `replace` the serving model goes first, room or not; others only if needed."""
+    put(cache, "old", 100, used_at=1)
+    put(cache, "serving", 300, used_at=2)
+
+    assert cache.plan_room(500, protected=set(), first=["serving"]) == ["serving"]
+    assert cache.plan_room(950, protected=set(), first=["serving"]) == ["serving", "old"]
+
+
+def test_remove_deletes_the_folders_and_frees_the_space(cache: ModelCache) -> None:
+    put(cache, "a", 200, used_at=1)
+    put(cache, "b", 200, used_at=2)
+
+    cache.remove(["a"])
+
+    assert [m.name for m in cache.models()] == ["b"]
+    assert cache.usage()[1] == CAPACITY - 200
+
+
+def test_report_lists_each_model_folder_with_its_bytes(cache: ModelCache) -> None:
+    put(cache, "rel-1", 200, used_at=1)
+    put(cache, "hf-abc", 300, used_at=2)
+
+    assert cache.report() == {"rel-1": 200, "hf-abc": 300}
+
+
+def test_partial_downloads_count_as_bytes_of_their_model(cache: ModelCache) -> None:
+    put(cache, "rel-1", 200, used_at=1)
+    (cache.models_dir / "rel-1" / "x.bin.partial").write_bytes(b"x" * 50)
+
+    assert cache.folder_bytes("rel-1") == 250
+    assert cache.folder_bytes("missing") == 0
+
+
+def test_every_change_bumps_the_version(cache: ModelCache) -> None:
+    start = cache.version
+    put(cache, "a", 10, used_at=1)
+    after_use = cache.version
+    cache.remove(["a"])
+
+    assert start < after_use < cache.version

@@ -55,7 +55,23 @@ HEALTH_FIELDS = (
     "box_cpu_pct",
     "box_ram_used_mib",
     "box_disk_free_gib",
+    "box_disk_total_gib",  # the data disk's size: the planner's keep / replace decision
 )
+
+# The step a Draining or Updating box is in, named in its heartbeat (missing = no step).
+# self_test is reserved for a check after the engine starts; downloading also carries bytes.
+HEARTBEAT_STEPS = frozenset(
+    {
+        "finishing_requests",
+        "unloading",
+        "deleting",
+        "downloading",
+        "checking_files",
+        "loading",
+        "self_test",
+    }
+)
+STEP_BYTES = ("bytes_done", "bytes_total")
 
 # Where a box reads GPU XIDs (heartbeat `gpu_xid_source`, sent once per line once known).
 XID_SOURCES = frozenset({"nvml", "kmsg", "none"})
@@ -93,6 +109,10 @@ MESSAGES: dict[str, MessageSpec] = {
             "weights_root": "str",
             "gpu_xid_source": "str",
             "settings_digest": "str",
+            # {model folder: bytes} on the data disk; sent once per line and when it changes.
+            "disk_models": "object",
+            "step": "str",
+            **dict.fromkeys(STEP_BYTES, "int"),
         },
         optional=frozenset(
             {
@@ -103,6 +123,9 @@ MESSAGES: dict[str, MessageSpec] = {
                 "weights_root",
                 "gpu_xid_source",
                 "settings_digest",
+                "disk_models",
+                "step",
+                *STEP_BYTES,
                 *HEALTH_FIELDS,
                 *FEATURE_FIELDS,
             }
@@ -307,6 +330,20 @@ def parse(raw: bytes | str, *, sender: Sender) -> Envelope:
     return Envelope(type=message["type"], seq=message["seq"], body=message["body"], raw=message)
 
 
+MAX_DISK_MODELS = 64
+_MODEL_FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def _check_disk_models(models: dict[str, Any]) -> None:
+    """{model folder: bytes}: plain folder names, whole bytes >= 0, a bounded count."""
+    if len(models) > MAX_DISK_MODELS:
+        raise ProtocolError("bad_field", "disk_models")
+    for name, size in models.items():
+        good_size = isinstance(size, int) and not isinstance(size, bool) and size >= 0
+        if not _MODEL_FOLDER.fullmatch(name) or not good_size:
+            raise ProtocolError("bad_field", "disk_models")
+
+
 def check_body(message_type: str, body: Any) -> None:
     spec = MESSAGES[message_type]
     required = set(spec.fields) - set(spec.optional)
@@ -323,10 +360,14 @@ def check_body(message_type: str, body: Any) -> None:
         digest = body.get("settings_digest")
         if digest is not None and not _DIGEST.fullmatch(digest):
             raise ProtocolError("bad_field", "settings_digest")
-        for name in (*HEALTH_FIELDS, *FEATURE_FIELDS):
+        if "step" in body and body["step"] not in HEARTBEAT_STEPS:
+            raise ProtocolError("bad_field", "step")
+        for name in (*HEALTH_FIELDS, *FEATURE_FIELDS, *STEP_BYTES):
             value = body.get(name)
             if isinstance(value, int) and (value < 0 or (name.endswith("_pct") and value > 100)):
                 raise ProtocolError("bad_field", name)
+        if "disk_models" in body:
+            _check_disk_models(body["disk_models"])
     if message_type == "cache_report":
         _check_fingerprints(body)
     if message_type == "status":

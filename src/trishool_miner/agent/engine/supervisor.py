@@ -325,6 +325,10 @@ class Supervisor:
 
     def _serve_generation(self, start: dict[str, Any]) -> None:
         gen = int(start["generation"])
+        if start.get("stop") is True:
+            self._state(gen, cf.IDLE)
+            say(f"engine_state=idle generation={gen}")
+            return
         err = cf.validate_start(start, self.data_dir)
         if err is not None:
             self._state(gen, cf.EXITED, error=err)

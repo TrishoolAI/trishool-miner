@@ -103,8 +103,9 @@ class NvmlReader:
 
 
 class MachineReader:
-    """Box CPU % (since the last read), RAM used, free disk and boot time (`box_booted_at`,
-    unix seconds, /proc/stat btime: a fixed time, not a ticking uptime), from /proc and statvfs."""
+    """Box CPU % (since the last read), RAM used, free and total disk and boot time
+    (`box_booted_at`, unix seconds, /proc/stat btime: a fixed time, not a ticking uptime), from
+    /proc and statvfs."""
 
     def __init__(self, disk_path: str = "/", read_file: Callable[[str], str] | None = None) -> None:
         self._disk = disk_path
@@ -134,7 +135,9 @@ class MachineReader:
                 info[name] = int(rest.split()[0])
             out["box_ram_used_mib"] = max(0, (info["MemTotal"] - info["MemAvailable"]) // 1024)
         with contextlib.suppress(Exception):
-            out["box_disk_free_gib"] = shutil.disk_usage(self._disk).free // (1024**3)
+            disk = shutil.disk_usage(self._disk)
+            out["box_disk_free_gib"] = disk.free // (1024**3)
+            out["box_disk_total_gib"] = disk.total // (1024**3)
         return out
 
 

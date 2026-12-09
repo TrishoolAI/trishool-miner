@@ -29,7 +29,7 @@ import httpx
 
 from trishool_miner.protocol.objects import ManifestFile, WeightHashes
 
-from .errors import WeightsError
+from .errors import WeightsError, disk_full_on_enospc
 from .format import (
     HEADER_SIZE,
     Header,
@@ -264,11 +264,12 @@ class WeightsLoader:
         client = self._http or httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0))
         try:
             links = links or BaseUrlLinks(m.ciphertext_base_url)
-            for f in todo:
-                report.files[f.path] = await self._fetch_file(
-                    client, links, rid, f, m.chunk_size, data_key, root
-                )
-                self._files_done += 1
+            with disk_full_on_enospc():
+                for f in todo:
+                    report.files[f.path] = await self._fetch_file(
+                        client, links, rid, f, m.chunk_size, data_key, root
+                    )
+                    self._files_done += 1
         finally:
             if own:
                 await client.aclose()

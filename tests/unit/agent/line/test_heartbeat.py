@@ -285,3 +285,72 @@ async def test_heartbeat_without_an_engine_or_features_sends_none_of_them() -> N
     )
 
     assert not {"settings_digest", "spec_drafted_tokens", "tool_requests"} & set(sent[0])
+
+
+async def test_models_on_disk_go_on_the_first_beat_and_again_only_when_they_change() -> None:
+    """The list of models on disk is sent once per line, then only when it changes."""
+    sent: list[dict] = []
+    clock = {"now": 0.0}
+    disk = {"version": 1, "models": {"rel-1": 100}}
+
+    async def sleep(seconds: float) -> None:
+        clock["now"] += seconds
+        await asyncio.sleep(0)
+
+    async def send(_kind: str, body: dict) -> None:
+        sent.append(body)
+        if len(sent) == 2:
+            disk["version"], disk["models"] = 2, {"rel-1": 100, "rel-2": 50}
+        if len(sent) == 3:
+            raise LineDownError()
+
+    sender = HeartbeatSender(
+        send,
+        lambda: 0,
+        15,
+        gpu_every=0,
+        gpu_health_fn=_no_gpu,
+        metrics_fn=_none,
+        clock=lambda: clock["now"],
+        sleep=sleep,
+        disk_models=lambda: (disk["version"], disk["models"]),
+    )
+
+    await sender.run()
+
+    assert sent[0]["disk_models"] == {"rel-1": 100}
+    assert "disk_models" not in sent[1]
+    assert sent[2]["disk_models"] == {"rel-1": 100, "rel-2": 50}
+
+
+async def test_the_heartbeat_carries_the_box_s_update_step() -> None:
+    """Whatever step the box is in when a beat goes out (none while it serves)."""
+    sent: list[dict] = []
+    clock = {"now": 0.0}
+    reports = iter([{"step": "downloading", "bytes_done": 5, "bytes_total": 9}, {}])
+
+    async def sleep(seconds: float) -> None:
+        clock["now"] += seconds
+        await asyncio.sleep(0)
+
+    async def send(_kind: str, body: dict) -> None:
+        sent.append(body)
+        if len(sent) == 2:
+            raise LineDownError()
+
+    sender = HeartbeatSender(
+        send,
+        lambda: 0,
+        15,
+        gpu_every=0,
+        gpu_health_fn=_no_gpu,
+        metrics_fn=_none,
+        clock=lambda: clock["now"],
+        sleep=sleep,
+        step_report=lambda: next(reports),
+    )
+
+    await sender.run()
+
+    assert (sent[0]["step"], sent[0]["bytes_done"], sent[0]["bytes_total"]) == ("downloading", 5, 9)
+    assert "step" not in sent[1]

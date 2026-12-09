@@ -24,7 +24,7 @@ import httpx
 
 from trishool_miner.protocol.objects import WeightsFile, WeightsSpec
 
-from .errors import WeightsError
+from .errors import WeightsError, disk_full_on_enospc
 from .loader import ProgressEvent, Step, _hash_file
 from .merkle import merkle_root, validate_weights
 from .stall import StallWatch
@@ -226,7 +226,8 @@ class HfLoader:
                 timeout=httpx.Timeout(60.0, connect=15.0), follow_redirects=True
             )
             try:
-                await self._download_all(client, spec, root_dir, todo, tokens, report)
+                with disk_full_on_enospc():
+                    await self._download_all(client, spec, root_dir, todo, tokens, report)
             finally:
                 if own:
                     await client.aclose()

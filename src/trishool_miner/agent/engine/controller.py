@@ -127,6 +127,39 @@ class EngineController:
         self._generation = gen
         log_event(log, "engine_restart_requested", reason=reason, count=gen)
 
+    def running_model_dir(self) -> Path | None:
+        """The model folder the last start request names (None after a stop or before any)."""
+        start = cf.read_start(self.control_dir)
+        model_dir = start.get("model_dir") if start else None
+        return Path(model_dir) if isinstance(model_dir, str) else None
+
+    async def stop(self, timeout_s: float) -> None:
+        """End the engine and wait until its process is gone (files closed), so its model
+        folder can be deleted. Idle (new supervisor) and exited (older ones) both mean gone."""
+        prev = cf.read_start(self.control_dir)
+        gen = (int(prev["generation"]) if prev else 0) + 1
+        try:
+            cf.write_stop(self.control_dir, gen)
+        except OSError as e:
+            raise EngineError("engine_control_unwritable") from e
+        self._generation = None
+        self.parsed = None
+        self.model_release_id = None
+        self.engine_settings = {}
+        deadline = time.monotonic() + timeout_s
+        while True:
+            st = cf.read_state(self.control_dir)
+            if (
+                st is not None
+                and int(st.get("generation", -1)) >= gen
+                and st.get("state") in (cf.IDLE, cf.EXITED)
+            ):
+                log_event(log, "engine_stopped", count=gen)
+                return
+            if time.monotonic() >= deadline:
+                raise EngineError("engine_stop_timeout")
+            await asyncio.sleep(self.poll_interval_s)
+
     async def wait_ready(self, timeout_s: float) -> None:
         if self._generation is None:
             raise EngineError("engine_not_started")
