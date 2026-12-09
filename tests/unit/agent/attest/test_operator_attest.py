@@ -245,3 +245,86 @@ def test_host_facts_refuse_when_the_kernel_does_not_say(
 def test_host_facts_refuse_without_proc(tmp_path: Path) -> None:
     with pytest.raises(AttestError, match="host_facts_unavailable"):
         read_host_facts(tmp_path / "missing", tmp_path)
+
+
+# ---- GPU self-report (NVML, signed with the statement) ------------------------------------------
+
+
+class FakeReport:
+    """A GpuReportReader that answers `report` (None: NVML could not be read)."""
+
+    def __init__(self, report: dict[str, Any] | None = None, *, missing: bool = False) -> None:
+        self.nonces: list[str] = []
+        self.missing = missing
+        self.report = report
+
+    async def read(self, nonce: str) -> dict[str, Any] | None:
+        self.nonces.append(nonce)
+        if self.missing:
+            return None
+        return (self.report or OPERATOR_VECTORS["join_gpu_report"]["gpu_report"]) | {"nonce": nonce}
+
+
+async def test_the_self_report_is_signed_inside_the_statement_and_echoes_the_nonce(
+    make_collector: Make,
+) -> None:
+    reader = FakeReport()
+
+    evidence = await make_collector(gpu_report=reader).collect("n-7", EXPIRES, None)
+
+    statement = evidence["operator_attestation"]
+    signing.verify(statement["box_key"], statement)
+    assert statement["gpu_report"]["nonce"] == "n-7"
+    assert reader.nonces == ["n-7"]
+
+
+async def test_a_signed_self_report_no_longer_verifies_once_changed(make_collector: Make) -> None:
+    evidence = await make_collector(gpu_report=FakeReport()).collect("n-8", EXPIRES, None)
+    statement = evidence["operator_attestation"]
+    statement["gpu_report"]["gpus"][0]["uuid"] = "GPU-swapped"
+
+    with pytest.raises(Exception, match="bad_signature"):
+        signing.verify(statement["box_key"], statement)
+
+
+async def test_an_unreadable_nvml_sends_a_null_self_report(make_collector: Make) -> None:
+    evidence = await make_collector(gpu_report=FakeReport(missing=True)).collect(
+        "n-9", EXPIRES, None
+    )
+
+    assert evidence["operator_attestation"]["gpu_report"] is None
+
+
+async def test_a_dev_box_without_gpus_sends_no_self_report(
+    make_collector: Make, gpu_tools: FakeGpuTools
+) -> None:
+    gpu_tools.facts = (9, "")
+    reader = FakeReport()
+
+    evidence = await make_collector(gpu_report=reader, expect_gpus=False).collect(
+        "n-10", EXPIRES, None
+    )
+
+    assert evidence["operator_attestation"]["gpu_report"] is None
+    assert reader.nonces == []
+
+
+async def test_a_box_built_without_the_reader_sends_the_v1_statement_unchanged(
+    make_collector: Make,
+) -> None:
+    evidence = await make_collector().collect(JOIN["nonce"], EXPIRES, None)
+
+    assert "gpu_report" not in evidence["operator_attestation"]
+
+
+async def test_the_self_report_evidence_matches_the_shared_vector(make_collector: Make) -> None:
+    vector = OPERATOR_VECTORS["join_gpu_report"]
+
+    evidence = await make_collector(gpu_report=FakeReport()).collect(vector["nonce"], EXPIRES, None)
+
+    statement = evidence["operator_attestation"]
+    assert statement == vector["evidence"]["operator_attestation"]
+    assert (
+        canonical_json({k: v for k, v in statement.items() if k != "sig"}).decode()
+        == vector["canonical_statement"]
+    )

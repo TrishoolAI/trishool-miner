@@ -13,7 +13,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from trishool_miner.agent.attest.box_key import BoxKey
 from trishool_miner.agent.attest.dstack import AttestError
@@ -34,6 +34,10 @@ FACTS_QUERY = "index,name,uuid,memory.total,driver_version"
 EXIT_NOT_FOUND = 127
 
 HostFacts = Callable[[], dict[str, Any]]
+
+
+class GpuReportSource(Protocol):
+    async def read(self, nonce: str) -> dict[str, Any] | None: ...
 
 
 def read_host_facts(proc: Path, data_dir: Path) -> dict[str, Any]:
@@ -128,9 +132,12 @@ class OperatorEvidenceCollector:
         served_model: Callable[[], Awaitable[str | None]] | None = None,
         expect_gpus: bool = True,
         clock_ms: Callable[[], int] | None = None,
+        gpu_report: GpuReportSource | None = None,
     ) -> None:
         self._keys = keys
         self._box_key = box_key
+        # None: a box built before the self-report, whose statement has no `gpu_report` key.
+        self._gpu_report = gpu_report
         self._images = dict(images)
         self._gpu_runner = gpu_runner
         self._host_facts = host_facts
@@ -175,6 +182,9 @@ class OperatorEvidenceCollector:
             # platform can check; neither exists yet, so the field is always null for now.
             "tpm": None,
         }
+        if self._gpu_report is not None:
+            # NVML's own answers, echoing the nonce; signed below with the rest (not by the GPU).
+            statement["gpu_report"] = await self._gpu_report.read(nonce) if gpus else None
         weights = (
             WeightHashes.model_validate(await self._weight_report())
             if self._weight_report

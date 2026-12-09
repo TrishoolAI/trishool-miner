@@ -19,6 +19,7 @@ from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
+from trishool_miner.agent.attest.gpu_report import GpuReportReader
 from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine.errors import EngineError
@@ -247,6 +248,7 @@ class AgentRuntime:
                 weight_report=self._report,
                 served_model=self.engine.served_model,
                 expect_gpus=config.expect_gpus,
+                gpu_report=GpuReportReader(),
             )
         else:
             if dstack is None:

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from trishool_miner.agent import __main__ as agent_main
+from trishool_miner.agent.attest.gpu_report import GpuReportReader
 from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector
 from trishool_miner.agent.interfaces import ChatRequest, ReceiptContext
 from trishool_miner.agent.keys import BoxKeys
@@ -36,6 +37,14 @@ async def test_operator_mode_never_builds_a_dstack_client(
 
     assert runtime.dstack is None
     assert isinstance(runtime.collector, OperatorEvidenceCollector)
+
+
+async def test_operator_mode_signs_an_nvml_gpu_self_report(
+    plat: FakePlatform, tmp_path: Path
+) -> None:
+    runtime = operator_runtime(plat, tmp_path)
+
+    assert isinstance(runtime.collector._gpu_report, GpuReportReader)
 
 
 async def test_operator_mode_makes_the_box_key_on_the_data_disk(

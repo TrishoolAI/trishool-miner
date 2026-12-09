@@ -531,6 +531,19 @@ canonical bytes (the statement without `sig`, keys sorted, no spaces, no floats)
 | `memory_bytes` | total RAM |
 | `disk` | `{"total_bytes", "free_bytes"}` of the data disk |
 | `tpm` | `null` (reserved for a TPM quote over `report_data`) |
+| `gpu_report`? | the GPU self-report (below), `null` when NVML can't be read or the box has no GPUs. Absent from boxes built before it |
+
+**GPU self-report (`gpu_report`, v1).** What NVML itself answers, read on every proof (join and
+recheck), never parsed from `nvidia-smi` text:
+`{"v": 1, "source": "nvml", "nonce": <the challenge nonce, as sent>, "driver": "580.196.07",
+"cuda": "13.0", "cc": {"environment", "feature", "devtools"} | null, "gpus": [{"index", "name",
+"uuid", "memory_mib", "vbios", "pci_bus_id", "pci_device_id": "0x…", "pci_subsystem_id": "0x…"}]}`.
+Integers and text only. `cc` is `null` when the driver has no confidential-computing query. It is
+signed by the box key with the rest of the statement and bound to the challenge by `report_data`;
+it is **not hardware-signed** (a GPU with confidential computing off signs nothing), so the platform
+checks it against the box's other facts and its box type and labels it "self-reported by box,
+checked by platform". A read that fails or takes over 20 s gives `null` and one log line
+`gpu_report_unavailable` (`nvml_failed`, `nvml_timeout`, `nvml_busy`), never a refusal.
 
 The box does not prove when an image digest is missing or not `sha256:<64 hex>`
 (`image_digest_missing`), or when it expects GPUs and NVML lists none (`no_gpus`). No GPU
