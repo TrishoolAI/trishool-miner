@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
 from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.interfaces import ChatRequest, SendFn
 from trishool_miner.agent.logs import configure_logging
-from trishool_miner.agent.runtime import ACTIVE, SHUTDOWN_DRAIN_S
+from trishool_miner.agent.runtime import ACTIVE, RECHECK_SWITCH_MS, SHUTDOWN_DRAIN_S
 from trishool_miner.agent.weights import ProgressEvent, sign_manifest
 from trishool_miner.agent.weights.cli import encrypt_dir
 from trishool_miner.agent.weights.errors import WeightsError
@@ -132,15 +132,18 @@ async def test_load_model_flow(
     last = conn.of("evidence")[-1]
     assert last["nonce"] == ch.nonce and last["evidence"]["model_release_id"] == RID
     assert set(last["evidence"]["weight_hashes"]["files"]) == {"a.bin", "b.json"}
-    # the weights were measured into RTMR3 before the engine started, and receipts now name
-    # the recheck (the freshest proof), and every proof carries the measured compose text
+    # the weights were measured into RTMR3 before the engine started, receipts name the recheck
+    # (the freshest proof) once its grace has passed (N49), and every proof carries the compose
     [(event, payload)] = box.runtime.dstack.events
     assert event == "trishool.model-weights"
     assert json.loads(payload) == {
         "model_release_id": RID,
         "weights_manifest_hash": box.runtime._weight_report["manifest_hash"],
     }
-    assert box.runtime.client.attestation_id == last["evidence"]["report_data"]
+    assert box.runtime.attestation_for_receipts() != last["evidence"]["report_data"]
+    real_clock = box.runtime._clock_ms
+    box.runtime._clock_ms = lambda: real_clock() + RECHECK_SWITCH_MS
+    assert box.runtime.attestation_for_receipts() == last["evidence"]["report_data"]
     assert last["evidence"]["app_compose"] == box.runtime.dstack.app_compose
 
 
