@@ -642,15 +642,15 @@
       "name": "contract_heartbeat_disk_total",
       "sender": "box",
       "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":379,\"body\":{\"in_flight\":0,\"box_disk_total_gib\":1000,\"box_disk_free_gib\":240},\"sig\":\"-Pj5xevSVByDJbgzH2C3CWufGuL2auEvuLNCQ-MMmjK6qUnmYfnSznxIPxtm9Xa7fAG5A5EE9m8OucsRE6IXCA\"}",
-      "canonical": "{\"body\":{\"box_disk_free_gib\":240,\"box_disk_total_gib\":1000,\"in_flight\":0},\"seq\":379,\"type\":\"heartbeat\",\"v\":1}"
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":9001,\"body\":{\"in_flight\":0,\"box_disk_total_gib\":1000,\"box_disk_free_gib\":240},\"sig\":\"1efkSr1ihb1yfsrJjBQtEVEB-MuK8KaduzahphwtSrgSMCIjhNoK6oFhCxUvqIbpuF2mQglsRxIDjUoguLDIAg\"}",
+      "canonical": "{\"body\":{\"box_disk_free_gib\":240,\"box_disk_total_gib\":1000,\"in_flight\":0},\"seq\":9001,\"type\":\"heartbeat\",\"v\":1}"
     },
     {
       "name": "contract_heartbeat_disk_models",
       "sender": "box",
       "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":380,\"body\":{\"in_flight\":0,\"disk_models\":{\"rel-1\":812345678901,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":54000000000}},\"sig\":\"TS_HEyO1sfonddPiafJkPZP1xsxY-HpuuaguzU07nGjbnQDZ2Kz7XU357sAm-g7dD5PICfwJj9fGyWgkuIsRCw\"}",
-      "canonical": "{\"body\":{\"disk_models\":{\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":54000000000,\"rel-1\":812345678901},\"in_flight\":0},\"seq\":380,\"type\":\"heartbeat\",\"v\":1}"
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":9002,\"body\":{\"in_flight\":0,\"disk_models\":{\"rel-1\":812345678901,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":54000000000}},\"sig\":\"7p3rRi76F469VYSzmkYV575LxGQ_Ip6RARGm8CIC58eQCNK7E42b0t8joX0IosxFCAZ1xASh8SqDTKWHWRNpCQ\"}",
+      "canonical": "{\"body\":{\"disk_models\":{\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":54000000000,\"rel-1\":812345678901},\"in_flight\":0},\"seq\":9002,\"type\":\"heartbeat\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -2198,28 +2198,28 @@
       "name": "contract_heartbeat_disk_total_negative",
       "sender": "box",
       "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":381,\"body\":{\"in_flight\":0,\"box_disk_total_gib\":-1},\"sig\":\"_0aEsAUZu4ews_KbuKgntpSGAJYjd7hTzTlZHzNzjBfd0s-gZus61H-E8K689SK3cZjCPQXZAQja7pNl27cRAw\"}",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":9003,\"body\":{\"in_flight\":0,\"box_disk_total_gib\":-1},\"sig\":\"MAeHZ6RF_HxbB2-JB_GJg83bhW3Zpxnc1sZGc-shl-3s2Kuqc-PFb3xSC10T6hGvw7xJxYEAPD0m2zqoPHi_CA\"}",
       "code": "bad_field"
     },
     {
       "name": "contract_heartbeat_disk_models_bad_folder",
       "sender": "box",
       "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":382,\"body\":{\"in_flight\":0,\"disk_models\":{\"../etc\":1}},\"sig\":\"SRrP3Sku_QMVOIdTVex9qDMlBdeY4jtEpkQb5hFtdlHmem358SdodLxDUfARsKEnmlx77nIIwtDpP8L3JtuiBA\"}",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":9004,\"body\":{\"in_flight\":0,\"disk_models\":{\"../etc\":1}},\"sig\":\"YP0YEDGh_bK4aEjJ6W_i0lngrLjV9XJCMnAa0tCPsUd2PUAwPwvUHvjsr-VqZL-W3NGY_qgQLov6CN2_7bOsAw\"}",
       "code": "bad_field"
     },
     {
       "name": "contract_heartbeat_disk_models_negative",
       "sender": "box",
       "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":383,\"body\":{\"in_flight\":0,\"disk_models\":{\"rel-1\":-1}},\"sig\":\"hPMwc2HgicTQ1ytIFbg3ep2wjwrCEmEwwJHp-2uAfjlp978EQRd0gRHC-UZUsfemSs0PdMjvxGBV27LfMCSFDg\"}",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":9005,\"body\":{\"in_flight\":0,\"disk_models\":{\"rel-1\":-1}},\"sig\":\"l7Z_wACAov0UBUrNa0BMGG5cVjt-6qE1IUHLpgGyrFh_c3BFo58Bwqhv0WL7P-BRNVCYWQw11nYDGRgnZw4FCg\"}",
       "code": "bad_field"
     },
     {
       "name": "contract_heartbeat_disk_models_not_object",
       "sender": "box",
       "signed_by": "box_session",
-      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":384,\"body\":{\"in_flight\":0,\"disk_models\":\"rel-1\"},\"sig\":\"WbweNYW5iUgYWP1dJlQPqoIFMeeSLMmn8atRkOqiAFZcY4Ps61cVLGybvOfXLAi1id2lfEL_AZPCbUy6pLT3CQ\"}",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":9006,\"body\":{\"in_flight\":0,\"disk_models\":\"rel-1\"},\"sig\":\"Vs1nvMsB_He1P8s89LbwJ8RtSoUQJxxKsieblyeO2TYKVCruvYqI6ed7PW4J6hziYyQWe95OtZmoEWLtDb3lAQ\"}",
       "code": "bad_field"
     }
   ],
