@@ -91,14 +91,13 @@ async def test_failing_tools_never_drop_the_line(
     release: Release,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """NVML, the XID watcher, nvidia-smi (GPU health), the engine's metrics and description, and
-    the TOPLOC proof server all fail; the box still loads, serves, heartbeats and keeps one line."""
+    """NVML, the XID watcher, nvidia-smi (GPU health), and the engine's metrics and description
+    all fail; the box still loads, serves, heartbeats and keeps one line."""
     monkeypatch.setattr(health.NvmlReader, "_read", _raise)
     monkeypatch.setattr(xid.XidWatcher, "run", _raise)
     monkeypatch.setattr(xid.XidWatcher, "snapshot", _raise)
     box, conn = await active_box(hub, make_real_box, release, gpu_health_fn=_raise_async)
     box.engine.describe = _raise_async  # type: ignore[attr-defined]
-    box.llm.proof_status = 500
     beats = len(conn.of("heartbeat"))
 
     await hub.send(conn, "request", request("r1"))

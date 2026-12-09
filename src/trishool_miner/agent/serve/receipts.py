@@ -74,7 +74,6 @@ class ReceiptBuilder:
         finish_reason: str | None,
         tokens: tuple[int, int, int],
         times: dict[str, int | None],
-        toploc_commitment: str | None = None,
         cache: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """A v2 receipt for a request that carried a receipt context (receipt_versions 2)."""
@@ -98,7 +97,7 @@ class ReceiptBuilder:
             trust=self._served["trust"],
             keyset_digest=None,
             private_key=self._keys.session_private,
-            toploc_commitment=toploc_commitment,
+            toploc_commitment=None,  # TOPLOC retired (9 Dec): the signed field stays, null
             cache=cache,
             weights_root=ctx.weights_root,
         )

@@ -8,7 +8,6 @@ last token on a live box."""
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from typing import Any
 
@@ -20,7 +19,7 @@ from trishool_miner.protocol.receipt import verify_receipt
 from trishool_miner.protocol.receipt_v2 import plain_sha256
 from trishool_miner.protocol.receipt_v2 import signature_ok as v2_ok
 
-from .conftest import LLM, PROOF, SERVED, MakeBox, Release, active_box
+from .conftest import LLM, SERVED, MakeBox, Release, active_box
 from .hub import StrictHub
 
 RECEIPT_ID = "rcpt-06H4RJS6RT593FK4QV8XV6TBB4"
@@ -133,9 +132,12 @@ async def test_an_aci_receipt_that_cannot_be_built_still_ends_in_done(
 
 
 @pytest.mark.frames("request", "chunk", "done")
-async def test_toploc_proof_when_the_request_asks(
+async def test_a_request_asking_for_a_proof_gets_none(
     hub: StrictHub, make_real_box: MakeBox, release: Release
 ) -> None:
+    """TOPLOC is retired (9 Dec): `provider.require_proof` is dropped, the engine is asked for no
+    hidden states, no proof chunk is sent and the signed receipt's toploc_commitment is null,
+    on a release that still names toploc_layer."""
     box, conn = await active_box(hub, make_real_box, release)
 
     await hub.send(
@@ -144,30 +146,11 @@ async def test_toploc_proof_when_the_request_asks(
     mtype, done = await hub.wait_ending(conn, "r1")
 
     assert mtype == "done", done
-    last = hub.events(conn, "r1")[-1]
-    assert last["proof"] == {"toploc": PROOF} and last["choices"] == []
-    canonical = json.dumps(last["proof"], sort_keys=True, separators=(",", ":")).encode()
-    commitment = "sha256:" + hashlib.sha256(canonical).hexdigest()
-    assert done["receipt"]["toploc_commitment"] == commitment
-    assert v2_ok(done["receipt"], box.keys.session_pubkey)
-    assert aci_receipt.signature_ok(done["aci_receipt"], box.keys.session_pubkey)
-    assert "kv_transfer_params" in box.llm.seen[0] and len(box.llm.proofs_asked) == 1
-
-
-@pytest.mark.frames("request", "chunk", "done")
-async def test_toploc_proof_server_down_still_ends_in_done(
-    hub: StrictHub, make_real_box: MakeBox, release: Release
-) -> None:
-    _box, conn = await active_box(hub, make_real_box, release, llm=LLM(proof_status=500))
-
-    await hub.send(
-        conn, "request", request("r1", payload(provider={"require_proof": True}), aci=True)
-    )
-    mtype, done = await hub.wait_ending(conn, "r1")
-
-    assert mtype == "done", done
     assert done["receipt"]["toploc_commitment"] is None
+    assert v2_ok(done["receipt"], box.keys.session_pubkey)
     assert all("proof" not in e for e in hub.events(conn, "r1"))
+    sent = box.llm.seen[0]
+    assert "kv_transfer_params" not in sent and "provider" not in sent
 
 
 @pytest.mark.frames("request", "chunk", "done")

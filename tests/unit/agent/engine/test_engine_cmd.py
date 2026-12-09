@@ -162,28 +162,27 @@ def test_engine_cmd_imports_stdlib_only() -> None:
     assert modules <= {"__future__", "json", "re", "pathlib", "typing"}
 
 
-def test_toploc_layer_turns_on_hidden_state_extraction() -> None:
-    import json as _json
-
+def test_toploc_layer_is_accepted_and_ignored() -> None:
+    """TOPLOC is retired (9 Dec). A release that still names toploc_layer (night13's) loads as if
+    it didn't: no hidden-state extraction, no KV transfer, chunked prefill as the release sets."""
     from trishool_miner.agent.engine import engine_cmd as ec
 
-    argv = ec.build_argv("/w", {"served_model_name": "m", "toploc_layer": 64})
-    spec = _json.loads(argv[argv.index("--speculative-config") + 1])
-    kv = _json.loads(argv[argv.index("--kv-transfer-config") + 1])
-    assert spec["method"] == "extract_hidden_states"
-    assert spec["draft_model_config"]["hf_config"]["eagle_aux_hidden_state_layer_ids"] == [64]
-    assert kv["kv_connector"] == "ExampleHiddenStatesConnector"
-    assert kv["kv_connector_extra_config"]["shared_storage_path"] == ec.TOPLOC_DIR
-    assert "--no-enable-chunked-prefill" in argv
+    plain = ec.build_argv("/w", {"served_model_name": "m"})
+    with_layer = ec.build_argv("/w", {"served_model_name": "m", "toploc_layer": 64})
+    chunked = ec.build_argv(
+        "/w", {"served_model_name": "m", "toploc_layer": 64, "enable_chunked_prefill": True}
+    )
+
+    assert with_layer == plain
+    assert "--kv-transfer-config" not in chunked and "--speculative-config" not in chunked
 
 
-def test_toploc_refuses_chunked_prefill_and_bad_layers() -> None:
+def test_a_toploc_layer_out_of_range_is_still_refused() -> None:
     import pytest as _pytest
 
     from trishool_miner.agent.engine import engine_cmd as ec
 
     for settings in (
-        {"served_model_name": "m", "toploc_layer": 64, "enable_chunked_prefill": True},
         {"served_model_name": "m", "toploc_layer": 0},
         {"served_model_name": "m", "toploc_layer": True},
     ):
@@ -197,12 +196,12 @@ def _flag(argv: list[str], flag: str) -> str | None:
 
 def test_chunked_prefill_off_schedules_a_whole_max_model_len_prompt() -> None:
     """I5, 7 Dec: with chunked prefill off, a step must hold a whole prompt. A release that names
-    no max_num_batched_tokens gets max_model_len; TOPLOC (which turns it off) too."""
+    no max_num_batched_tokens gets max_model_len. A toploc_layer no longer turns it off."""
     off = {"served_model_name": "m", "max_model_len": 4096, "enable_chunked_prefill": False}
     toploc = {"served_model_name": "m", "max_model_len": 8192, "toploc_layer": 24}
 
     assert _flag(engine_cmd.build_argv("/w", off), "--max-num-batched-tokens") == "4096"
-    assert _flag(engine_cmd.build_argv("/w", toploc), "--max-num-batched-tokens") == "8192"
+    assert "--max-num-batched-tokens" not in engine_cmd.build_argv("/w", toploc)
     on = {"served_model_name": "m", "max_model_len": 4096}
     assert "--max-num-batched-tokens" not in engine_cmd.build_argv("/w", on)
 
@@ -275,16 +274,16 @@ def test_speculative_config_outside_the_allow_list_is_refused(spec: Any) -> None
         engine_cmd.build_argv("/w", {"served_model_name": "m", "speculative_config": spec})
 
 
-def test_mtp_and_toploc_are_refused_together() -> None:
-    """Both use vLLM's one speculative slot."""
-    settings = {
-        "served_model_name": "m",
-        "toploc_layer": 24,
-        "speculative_config": {"method": "mtp", "num_speculative_tokens": 2},
-    }
+def test_mtp_with_a_leftover_toploc_layer_loads_as_mtp() -> None:
+    """The layer no longer takes vLLM's one speculative slot (TOPLOC retired, 9 Dec)."""
+    mtp = {"method": "mtp", "num_speculative_tokens": 2}
+    settings = {"served_model_name": "m", "toploc_layer": 24, "speculative_config": mtp}
 
-    with pytest.raises(engine_cmd.SettingsError):
-        engine_cmd.build_argv("/w", settings)
+    argv = engine_cmd.build_argv("/w", settings)
+
+    assert argv == engine_cmd.build_argv(
+        "/w", {"served_model_name": "m", "speculative_config": mtp}
+    )
 
 
 @pytest.mark.parametrize("tokens", [1, 4])

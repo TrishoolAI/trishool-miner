@@ -23,7 +23,6 @@ from typing import Any
 import httpx
 import pytest
 
-from trishool_miner.agent.engine import engine_cmd
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.watchdog import Watchdog
 from trishool_miner.agent.runtime import AgentRuntime
@@ -41,15 +40,6 @@ from .hub import StrictHub
 
 SERVED = "served-m"
 GOOD = [*sse(ROLE, delta("Hel"), delta("lo"), finish("stop"), usage())]
-PROOF = {
-    "proofs": ["AAAA"],
-    "topk": 128,
-    "decode_batching_size": 32,
-    "skip_prefill": False,
-    "n_tokens": 9,
-    "prompt_ids": [1] * 7,
-    "output_token_ids": [2, 3],
-}
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -77,7 +67,7 @@ class _Stream(httpx.AsyncByteStream):
 
 @dataclass
 class LLM:
-    """vLLM's OpenAI API and the TOPLOC proof server, as the box's HTTP client sees them.
+    """vLLM's OpenAI API, as the box's HTTP client sees it.
     With `gate` set, a stream stops after `gate_after` parts (and sets `paused`) until the
     test opens the gate: a deterministic "the engine is still generating"."""
 
@@ -87,16 +77,10 @@ class LLM:
     gate: asyncio.Event | None = None
     gate_after: int = 2
     paused: asyncio.Event = field(default_factory=asyncio.Event)
-    proof_status: int = 200
     seen: list[dict[str, Any]] = field(default_factory=list)
-    proofs_asked: list[dict[str, Any]] = field(default_factory=list)
     closed: int = 0
 
     def handler(self, req: httpx.Request) -> httpx.Response:
-        if req.url.port == engine_cmd.TOPLOC_PORT:
-            assert req.url.path == "/proof"
-            self.proofs_asked.append(json.loads(req.content))
-            return httpx.Response(self.proof_status, json=PROOF)
         if req.url.path == "/v1/models":
             return httpx.Response(200, json={"data": [{"id": SERVED}]})
         assert req.url.path == "/v1/chat/completions", req.url.path

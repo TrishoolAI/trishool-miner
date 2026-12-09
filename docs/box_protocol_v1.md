@@ -495,7 +495,7 @@ request sealed to it until one hour after the rotation.
 
 A box run by the network operator on hardware without a TEE runs the same image with
 `TRISHOOL_TEE_MODE=operator`: "operator-attested (proved by operator)". It never opens the
-dstack socket. Heartbeats, weights, the engine and TOPLOC are the same code as on a TEE box;
+dstack socket. Heartbeats, weights and the engine are the same code as on a TEE box;
 only the proof and the receipt's `served` block differ. Such a box proves who it is and what it
 runs, not that its host cannot look inside: the operator vouches for it, and customers who ask
 for TEE boxes only never reach it.
@@ -944,13 +944,10 @@ is gzipped once, the same way as the request. The nonce on that answer is 12 ran
 One `chunk` carries `{"e2e": base64(ct || nonce || ciphertext || tag), "usage": {...}}`, where
 `e2e` is standard base64 of the sealed chat.completion JSON the box assembled.
 
-A sealed request asks for a TOPLOC proof inside its sealed body (`provider.require_proof`), never
-in a readable field, so the hub and gateway cannot tell which requests want one. When the release
-sets `toploc_layer`, the whole sealed answer's chat.completion carries the proof as its `proof`
-member (`{"toploc": {...}}`, the same as a plain answer's last chunk), and the receipt's
-`toploc_commitment` is `sha256:` of that member's canonical JSON. A sealed stream carries the
-same proof once, in its end piece (v1.1, below); a v1 box makes none for a stream, and its
-commitment is null.
+TOPLOC proofs are retired (9 Dec 2026): a box makes none, plain or sealed, whatever the request
+asks (`provider.require_proof` is dropped) and whatever the release's settings say, and every
+receipt's `toploc_commitment` is null. Boxes built before then could attach a `proof` member
+(`{"toploc": {...}}`) and commit to it; readers still accept one but nothing checks it further.
 
 A streamed answer uses one key for the whole answer. The first chunk is
 `{"e2e_init": base64(ct)}`. Each content piece is
@@ -968,13 +965,13 @@ after the last text piece and before the sealed `[DONE]`:
 key, HKDF-SHA256 over the stream's ML-KEM shared secret with salt `ct[:16]` and info
 `e2e-stream-end-v1.1`, used once, so its nonce is 12 zero bytes. The text pieces' numbers are
 unchanged and `[DONE]` keeps the next number. The plaintext is the canonical JSON (sorted keys,
-no spaces, UTF-8) of `{"finish_reason", "usage", "toploc_commitment", "proof"}`: `proof` is the
-whole answer's `{"toploc": {...}}`, present only when the request asked and the proof was made,
-and `toploc_commitment` is the receipt's value (`null` without a proof). One stream has at most
+no spaces, UTF-8) of `{"finish_reason", "usage", "toploc_commitment"}`; `toploc_commitment` is
+always `null` (TOPLOC retired, 9 Dec). An end piece from an older box may also carry `proof`
+(`{"toploc": {...}}`) with its commitment: readers accept it as before. One stream has at most
 one end piece; a second is refused, and one that does not open is `e2e_open_failed`. The
 readable `usage` beside it is the same object the box already sent: a v1 reader skips any object
 with `usage` and no `e2e`, so it still opens the stream, and the gateway bills as before. A
-stream from a v1 box has no end piece: the customer reads that as no proof, never a failure.
+stream from a v1 box has no end piece: the customer reads that as no end piece, never a failure.
 The vector `e2e_stream_end` has every byte.
 
 A box whose process has SSH CA keys does not open the blob. It answers `failed`
@@ -1258,8 +1255,7 @@ which release it names. The platform must recompute it.
 - `engine_settings` may include `speculative_config`, `reasoning_parser` and `ngram_cpu_offload`
   (9 Dec). `speculative_config` is exactly `{"method": "mtp",
   "num_speculative_tokens": N}` with N from 1 to 4 and no other field; it becomes one compact
-  `--speculative-config` and is refused together with `toploc_layer` (both use the engine's one
-  speculative slot). `reasoning_parser` is one of `deepseek_r1`, `deepseek_v3`, `glm45`,
+  `--speculative-config`. `reasoning_parser` is one of `deepseek_r1`, `deepseek_v3`, `glm45`,
   `glm47`, `granite`, `mistral`, `qwen3` and becomes `--reasoning-parser`. `ngram_cpu_offload` is a
   boolean; `true` becomes `--engram-config {"cpu_offload":true}` (Qwen4's n-gram table in host
   memory; needs an engine build that knows the flag), `false` adds nothing.
@@ -1272,7 +1268,7 @@ which release it names. The platform must recompute it.
   (requests that offered tools), `tool_calls_parsed` (answers that carried `tool_calls`),
   `reasoning_replies` (answers with a reasoning field), `image_requests` and `image_failed`
   (requests with an image part, and those that did not complete), `proofs_made` (TOPLOC proofs
-  attached). Never request or answer text.
+  attached; never sent since TOPLOC was retired, 9 Dec). Never request or answer text.
 - `engine_settings` may include `tokenizer_mode`, `language_model_only` and a `chat_template`
   one folder down. `tokenizer_mode` is only `"hf"` and becomes `--tokenizer-mode hf` (a model
   whose own tokenizer mode needs its Python code, such as Qwen4, is served with the plain
@@ -1330,6 +1326,12 @@ which release it names. The platform must recompute it.
   and `disk_models` follows a download as it grows
   (before, the list was measured only after a delete or a load, so it showed a new model's folder
   at its first size until the model loaded). Optional for the platform; older platforms ignore it.
+- TOPLOC retired (9 Dec 2026): the box makes no TOPLOC proof (no proof chunk, no `proof` in a
+  sealed answer or end piece) and every `toploc_commitment` is null. The field stays in receipt
+  v1 and v2 and in the end piece, so their shapes and signatures are unchanged. A release's
+  `toploc_layer` is still accepted (range-checked) and ignored: no hidden-state extraction, no
+  proof server, chunked prefill and MTP as the release sets them. The engine image no longer
+  builds the `toploc` library (`TOPLOC=1` is gone).
 
 ## Test vectors
 

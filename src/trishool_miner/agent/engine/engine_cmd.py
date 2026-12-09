@@ -26,13 +26,9 @@ KV_EVENTS_CONFIG = (
     '"publisher":"zmq","topic":"kv-events"}'
 )
 
-# TOPLOC (off unless a release sets `toploc_layer`): vLLM 0.34's hidden-state extraction
-# (docs/features/speculative_decoding/extract_hidden_states.md) writes each request's hidden
-# states to a .safetensors file in the engine container's own /dev/shm; toploc_server.py, next
-# to vLLM in the engine image, turns one into proofs and deletes it. Hidden states never leave
-# the engine container. Chunked prefill must be off for the extraction.
-TOPLOC_DIR = "/dev/shm/trishool-hs"  # noqa: S108 - the engine container's own tmpfs
-TOPLOC_PORT = 8001
+# TOPLOC is retired (operator, 9 Dec: it doesn't scale to the big models). A release that still
+# names `toploc_layer` is accepted and the key is ignored: no hidden-state extraction, no proof
+# server, chunked prefill left as the release sets it. The key goes once no release sends it.
 
 DTYPES = ("auto", "bfloat16", "float16")
 QUANTIZATIONS = ("awq", "gptq", "fp8", "compressed-tensors", "bitsandbytes", "modelopt")
@@ -77,8 +73,7 @@ VLLM_KEYS = frozenset(
     }
 )
 # MTP (multi-token prediction) uses the model's own prediction heads: same answers, fewer steps.
-# Only "mtp" here; TOPLOC's extract_hidden_states is built by the box from toploc_layer and both
-# need vLLM's one speculative slot, so a release can't have both.
+# Only "mtp" here.
 SPECULATIVE_METHODS = ("mtp",)
 SPECULATIVE_TOKENS = (1, 4)
 # Splits the model's thinking from its answer (`reasoning_content`); vLLM 0.34.0 registers each.
@@ -160,29 +155,6 @@ def _mtp_config(value: Any) -> dict[str, Any]:
     }
 
 
-TOPLOC_KV_TRANSFER = {
-    "kv_connector": "ExampleHiddenStatesConnector",
-    "kv_role": "kv_producer",
-    # Paths are set by the agent only (a customer's kv_transfer_params is dropped).
-    "kv_connector_extra_config": {
-        "shared_storage_path": TOPLOC_DIR,
-        "allow_custom_save_path": True,
-    },
-}
-
-
-def toploc_speculative_config(layer: int) -> dict[str, Any]:
-    return {
-        "method": "extract_hidden_states",
-        "num_speculative_tokens": 1,
-        "draft_model_config": {"hf_config": {"eagle_aux_hidden_state_layer_ids": [layer]}},
-    }
-
-
-def toploc_enabled(settings: dict[str, Any]) -> bool:
-    return isinstance(settings, dict) and "toploc_layer" in settings
-
-
 def _compact(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
@@ -250,18 +222,9 @@ def build_argv(
         # image that knows --engram-config (the Qwen4 build).
         put("--engram-config", _compact({"cpu_offload": True}))
     if "speculative_config" in settings:
-        if "toploc_layer" in settings:
-            raise SettingsError("bad_setting")
         put("--speculative-config", _compact(_mtp_config(settings["speculative_config"])))
     if "toploc_layer" in settings:
-        # The model's last layer is its num_hidden_layers (vLLM saves that layer's output).
-        layer = _int(settings["toploc_layer"], 1, 1024)
-        if settings.get("enable_chunked_prefill") is True:
-            raise SettingsError("bad_setting")
-        if "--enable-chunked-prefill" not in args and "--no-enable-chunked-prefill" not in args:
-            args.append("--no-enable-chunked-prefill")
-        put("--speculative-config", _compact(toploc_speculative_config(layer)))
-        put("--kv-transfer-config", _compact(TOPLOC_KV_TRANSFER))
+        _int(settings["toploc_layer"], 1, 1024)  # still checked, then ignored (TOPLOC retired)
     # Chunked prefill off: vLLM schedules each prompt in one step, so a step must hold a whole
     # max_model_len prompt or long prompts never run (I5, 7 Dec: 3,300-3,800-token prompts failed
     # on a 4,096 release). A release that names no max_num_batched_tokens gets max_model_len.
