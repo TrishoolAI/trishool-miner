@@ -490,6 +490,21 @@ nonce is SHA-256 of the statement bytes (32 bytes). dstack `Attest` is sent
 proof. `Info` is the existing info call. The box does not call `AttestGpu`: `gpu` is `""`, and
 the GPU proof is the boot record inside the `attestation` body (`boottime_gpu_evidence`).
 
+Two kinds of box differ (9 Dec 2026):
+
+- A [PPCIe](#ppcie-proof) box has no boot record. Its `gpu` is
+  `{"bundles":[<GPU bundle>,<NVSwitch bundle>]}`: dstack's `AttestGpu` bundle for the GPU nonce,
+  unchanged (`vendor` `nvidia`, `format` `nvidia-nvattest-collect-evidence-json-v1`, `evidence`
+  the hex of its JSON list), then `{"vendor":"nvidia","format":
+  "nvidia-nvattest-collect-evidence-nvswitch-json-v1","evidence":"<hex>"}`, the hex of the JSON
+  `evidences` of `nvattest collect-evidence --device nvswitch` for the GPU nonce. Both are
+  collected at the same time, inside the same 12 s. A customer applies the PPCIe rules and NRAS
+  to both, over the GPU nonce.
+- A box whose [GPU proof is by the provider](#gpu-proof-by-the-provider) sends `gpu` `""` and no
+  boot record. A customer who can ask the provider checks that its answer names the app id and
+  instance id this proof's measured boot names. Phala's GPU status needs the VM owner's API key,
+  so only the platform's operator can make that check.
+
 `attest_result` returns the three HTTP bodies unchanged, the exact UTF-8 response strings:
 
 `{"attestation":"<raw body>","info":"<raw body>","gpu":"","keyset_digest":"sha256:…","card":"<card bytes>"}`

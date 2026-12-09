@@ -286,3 +286,29 @@ async def test_a_burst_of_attests_never_waits_past_the_budget() -> None:
     assert all(elapsed < 0.45 for _, elapsed in answers)
     codes = [result.get("error", "ok") for result, _ in answers]
     assert set(codes) <= {"ok", "busy", "timeout"} and "ok" in codes and "busy" in codes
+
+
+async def test_the_gpu_body_is_asked_for_the_customers_statement() -> None:
+    """A PPCIe box's GPU evidence answers the customer's own statement (its GPU nonce is the
+    statement's SHA-256)."""
+    from trishool_miner.protocol import keyset
+
+    asked: list[bytes] = []
+
+    async def gpu_body(statement: bytes) -> str:
+        asked.append(statement)
+        return '{"bundles":[]}'
+
+    keys = BoxKeys.generate(1_700_000_000_000)
+    attest = CustomerAttestor(
+        FakeDstack(),
+        keys,
+        lambda: 1_700_000_000_000,
+        lambda: {"replica": "srv-1", "release": "box-1"},
+        gpu_body=gpu_body,
+    )
+
+    result = await attest.run(NONCE)
+
+    assert asked == [keyset.statement_bytes(result["keyset_digest"], NONCE)]
+    assert result["gpu"] == '{"bundles":[]}'

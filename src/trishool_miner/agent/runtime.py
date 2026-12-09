@@ -241,7 +241,13 @@ class AgentRuntime:
                 self._send,
             )
         self.watchdog.set_report(self._on_watchdog_fault)
-        self.attestor = CustomerAttestor(dstack, self.keys, self._clock_ms, self._attest_subject)
+        self.attestor = CustomerAttestor(
+            dstack,
+            self.keys,
+            self._clock_ms,
+            self._attest_subject,
+            gpu_body=self.collector.customer_gpu_body,
+        )
         self.client = LineClient(
             config,
             self.keys,
