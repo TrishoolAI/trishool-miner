@@ -283,7 +283,19 @@ join, at most once per wait. A re-check that is admitted carries on as a normal 
 refused for good again waits the next, longer, step. While stood down the line-down watchdog
 neither restarts the agent nor uses the 4-hour safety net (a restart would only redial at
 once); local faults still reboot. If a re-check ends any other way, the watchdog takes the
-outage back, timed from then. Any other
+outage back, timed from then.
+
+A Miner Key the miner rotated or revoked is refused `miner_key_rotated` or `miner_key_revoked`
+(`refused` + `4403`). After a rotate, a box already on its line keeps serving on the old key
+until it reconnects or restarts; the refusal comes at that next `hello`. A revoke is immediate:
+the platform sends `refused` `miner_key_revoked` on every live line that joined on that key and
+closes it, without a drain, so answers in flight end. Either way the key can never become valid
+again and the box reads its key only at start, so the box does not re-check: it stops dialling,
+logs one plain line saying the key was rotated (set the new key in `TRISHOOL_MINER_KEY` and
+restart) or revoked, holds the watchdog and stays idle until someone restarts it. It does not
+exit, since its container restarts on exit and would only redial.
+
+Any other
 refusal, including a code the box does not know, may clear (a proof check the platform can redo,
 `report_data_mismatch` after it lost its state, a verifier that was down, `not_registered`), so
 the box redials with a fresh `hello` and answers a fresh `challenge`, same keys and identity,

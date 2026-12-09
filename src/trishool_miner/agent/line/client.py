@@ -61,6 +61,20 @@ PERMANENT_REASONS = frozenset(
         "tcb_out_of_date",
     }
 )
+# The miner rotated or revoked the Miner Key this box started with. The key is read only at
+# start and never becomes valid again, so the box neither redials nor re-checks: it logs one
+# plain line and stays idle until restarted with a new key (it does not exit: its container
+# restarts on exit and would only redial). A revoke can also arrive on a live line.
+KEY_STOP_MESSAGES = {
+    "miner_key_rotated": (
+        "Miner Key was rotated: set the new key in TRISHOOL_MINER_KEY and restart"
+    ),
+    "miner_key_revoked": (
+        "Miner Key revoked: claim a new key on the subnet site, set it in TRISHOOL_MINER_KEY "
+        "and restart"
+    ),
+}
+KEY_STOP_REASONS = frozenset(KEY_STOP_MESSAGES)
 # Refusals that may clear are redialled with a fresh hello and challenge, same keys, waiting
 # 30 s doubling to 15 minutes. Listed so each one is a decision; any code not in either set
 # is treated the same way (never a tight loop, never a silent box).
@@ -242,6 +256,7 @@ class LineClient:
         self.connected = False  # admitted and line up
         self.connections = 0
         self.stood_down: str | None = None  # the permanent refusal it is re-checking
+        self.key_stopped: str | None = None  # the Miner Key refusal that stopped it for good
         self._closing = False
 
     # ---- sending ----------------------------------------------------------------------------
@@ -328,6 +343,9 @@ class LineClient:
             self._watchdog.mark_down()
             if self._closing:
                 return
+            if refusal in KEY_STOP_REASONS:
+                await self._stop_for_key(refusal)
+                return
             if self.stood_down is not None and not (refusal is not None and final):
                 self._end_stand_down()
             if refusal is not None and final:
@@ -365,6 +383,14 @@ class LineClient:
             return admitted, None, False
         reason = ws.close_reason or str(ws.close_code)
         return admitted, reason, refusal_is_permanent(reason, close_code=ws.close_code)
+
+    async def _stop_for_key(self, reason: str) -> None:
+        """Stops dialling for good: one plain line, the watchdog held so it neither restarts nor
+        reboots the box, then idle until the agent is stopped (SIGTERM cancels this wait)."""
+        self.key_stopped = reason
+        self._watchdog.hold(reason)
+        log_event(log, "miner_key_stopped", level=logging.ERROR, reason=KEY_STOP_MESSAGES[reason])
+        await asyncio.Event().wait()
 
     def _stand_down(self, reason: str) -> float:
         """A permanent refusal is not redialled soon: the reason has to change on the platform
