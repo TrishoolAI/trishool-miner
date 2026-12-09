@@ -29,6 +29,15 @@ def _cuda_version(packed: int) -> str:
     return f"{packed // 1000}.{(packed % 1000) // 10}"
 
 
+def _cuda(nvml: Any) -> str:
+    """Not _v2: it reads libcuda, which the agent image doesn't carry (N61, Not Found). Optional:
+    "" when NVML can't say, so one field never drops the whole report."""
+    try:
+        return _cuda_version(int(nvml.nvmlSystemGetCudaDriverVersion()))
+    except nvml.NVMLError:
+        return ""
+
+
 def _cc_state(nvml: Any) -> dict[str, int] | None:
     try:
         state = nvml.nvmlSystemGetConfComputeState()
@@ -65,7 +74,7 @@ def read_gpu_report(nvml: Any, nonce: str) -> dict[str, Any]:
             "source": "nvml",
             "nonce": nonce,
             "driver": _text(nvml.nvmlSystemGetDriverVersion()),
-            "cuda": _cuda_version(int(nvml.nvmlSystemGetCudaDriverVersion_v2())),
+            "cuda": _cuda(nvml),
             "cc": _cc_state(nvml),
             "gpus": [_gpu(nvml, index) for index in range(nvml.nvmlDeviceGetCount())],
         }

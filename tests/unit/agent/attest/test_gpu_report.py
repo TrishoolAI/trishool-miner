@@ -45,9 +45,14 @@ class FakeNvml:
         self._call("nvmlSystemGetDriverVersion")
         return "580.196.07"
 
-    def nvmlSystemGetCudaDriverVersion_v2(self) -> int:
-        self._call("nvmlSystemGetCudaDriverVersion_v2")
+    def nvmlSystemGetCudaDriverVersion(self) -> int:
+        self._call("nvmlSystemGetCudaDriverVersion")
         return 13000
+
+    def nvmlSystemGetCudaDriverVersion_v2(self) -> int:
+        # The agent image carries no libcuda, which _v2 reads: NVML answers Not Found (N61).
+        self._call("nvmlSystemGetCudaDriverVersion_v2")
+        raise NvmlError("Not Found")
 
     def nvmlSystemGetConfComputeState(self) -> Any:
         self._call("nvmlSystemGetConfComputeState")
@@ -110,6 +115,28 @@ def test_reads_every_gpu_through_nvml_and_echoes_the_nonce() -> None:
         "cc": {"environment": 0, "feature": 0, "devtools": 0},
         "gpus": [GPU_0],
     }
+
+
+def test_reads_the_cuda_version_without_libcuda_in_the_image() -> None:
+    """N61: on a real box the agent container has no libcuda, so the version comes from the
+    kernel driver, never from the call that needs the library."""
+    nvml = FakeNvml()
+
+    report = read_gpu_report(nvml, NONCE)
+
+    assert report["cuda"] == "13.0"
+    assert "nvmlSystemGetCudaDriverVersion_v2" not in nvml.calls
+
+
+def test_a_cuda_version_nvml_cannot_give_is_empty_and_the_report_still_goes_out() -> None:
+    """One optional field never drops the report: "" is still text, as the contract wants."""
+    nvml = FakeNvml()
+    nvml.fail_on = "nvmlSystemGetCudaDriverVersion"
+
+    report = read_gpu_report(nvml, NONCE)
+
+    assert report["cuda"] == ""
+    assert report["gpus"] == [GPU_0]
 
 
 def test_lists_gpus_in_index_order() -> None:
