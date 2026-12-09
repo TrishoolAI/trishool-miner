@@ -62,7 +62,7 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `weights_root?: str`† |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
 | `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
@@ -86,7 +86,7 @@ other key.
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
 | `attest`† | platform | `nonce: str`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
-| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, or `error: str` alone |
+| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
 by the line key. Everything else follows the key table above.
@@ -172,6 +172,7 @@ box                                   platform
   (`status.step` `engine_adopted`). Keys stay in memory only; nothing is kept across restarts.
 - Then the box sends a `heartbeat` every `heartbeat_s` seconds (15), the first one at once.
   A heartbeat may also carry whole-box health (from 7 Dec; the hub accepts it before boxes send it): GPU read through NVML (`gpu_*`: use and memory, temperature, power, throttle flags 0/1, uncorrected ECC and XID counts; use is the mean, memory and power sums, temperature the max over the box's GPUs), engine (`engine_running`, `engine_preemptions` as a counter, `engine_gen_tps`) and machine (`box_cpu_pct`, `box_ram_used_mib`, `box_disk_free_gib`). All optional ints ≥ 0, never request or customer data; a box sends only what it could read.
+  From 8 Dec (the hub accepts them before boxes send them): `gpu_xid_errors` counts the XID errors the box has seen since its agent started watching, and `gpu_xid_last` is the most recent XID code of the GPU with the most severe one (0 = none yet). Severity, worst first: the GPU or its memory is lost (for example 48, 64, 74, 79, 92, 95, 119, 120), a contained hardware fault (63, 94), anything else (usually the application, for example 13, 31, 43). The box reads XIDs from NVML XID events, else from `NVRM: Xid` lines in the kernel log, and leaves both fields out when it can read neither. Which source works goes once per line, in the first heartbeat after the box knows, as `gpu_xid_source` (`nvml`, `kmsg` or `none`); any other value is refused. `engine_started_at` is when the engine process last started and `box_booted_at` when the machine booted (unix seconds, from `/proc/stat` btime): fixed times rather than ticking counters, so the hub computes uptime. `frames_dropped` counts the platform frames the box refused on this line (a type it does not take there, a bad signature, or a `seq` not above the last one it accepted); it is sent only when above 0, so a platform numbering bug shows up at once (8 Dec: the first frame after `admitted` repeated `admitted`'s `seq` and was dropped).
   A `heartbeat_s` below 1 counts as 1.
 - On a same-session reconnect the box still refuses a `challenge` that is expired, malformed
   or whose nonce it already answered.
@@ -395,10 +396,17 @@ not. The hub copies these bytes. It does not rebuild them.
 is `attest_result` `{"error":"bad_nonce"}` and dstack is not called. The box runs one proof at
 a time, on its own task, and up to four more wait. A fifth while four are waiting is
 `attest_result` `{"error":"busy"}` and dstack is not called. Heartbeats are not held behind a
-proof. Each `attest` is answered within 50 s of arriving, waiting included (the platform gives up
-at 60 s): one that runs out of time is `{"error":"timeout"}`. A proof that times out marks dstack
-as stalled for 30 s: every `attest` still waiting, and every new one in that time, is answered
-`timeout` at once without calling dstack.
+proof. Each `attest` is answered within 12 s of arriving, waiting included (under the customer
+path's 15 s cap, so the platform gets the box's answer or error rather than silence): one that runs
+out of time is `{"error":"timeout"}`. One waiting more than 4 s for the proof ahead of it is
+`{"error":"busy"}`. A proof that times out marks dstack as stalled for 30 s: every `attest` still
+waiting, and every new one in that time, is answered `timeout` at once without calling dstack.
+
+Every `attest_result` (a proof or an error) echoes the attest's `nonce`, so the hub matches each
+answer to its request exactly rather than by order (8 Dec). Only a nonce of exactly 64 lowercase
+hex characters is echoed (64 zeroes included); the answer to any other is `{"error":"bad_nonce"}`
+without `nonce`. An `attest_result` whose `nonce` is anything else is refused. A hub must accept
+`nonce` before boxes send it.
 
 The card is sorted compact UTF-8 JSON, the same encoding as a signed envelope. For this object
 that is JSON Canonicalization Scheme. No floats.
@@ -1055,6 +1063,24 @@ which release it names. The platform must recompute it.
   by `{"max_pixels":N}`. Both values are compact JSON with no spaces. If a key is absent, that
   flag is absent. A customer request that contains `mm_processor_kwargs` still has that field
   removed; it is not an engine setting.
+- `engine_settings` may include `speculative_config`, `reasoning_parser` and `ngram_cpu_offload`
+  (9 Dec). `speculative_config` is exactly `{"method": "mtp",
+  "num_speculative_tokens": N}` with N from 1 to 4 and no other field; it becomes one compact
+  `--speculative-config` and is refused together with `toploc_layer` (both use the engine's one
+  speculative slot). `reasoning_parser` is one of `deepseek_r1`, `deepseek_v3`, `glm45`,
+  `glm47`, `granite`, `mistral`, `qwen3` and becomes `--reasoning-parser`. `ngram_cpu_offload` is a
+  boolean; `true` becomes `--engram-config {"cpu_offload":true}` (Qwen4's n-gram table in host
+  memory; needs an engine build that knows the flag), `false` adds nothing.
+- Heartbeat, engine settings and features: `settings_digest` is the lowercase
+  hex sha256 of the canonical JSON (sorted keys, no spaces, UTF-8 unescaped) of the manifest's
+  `engine_settings` the serving engine started with, sent while active. It is an echo for display;
+  the signed manifest and the attestation remain the lock. The counts, each since the agent
+  started and sent only above 0 (so a feature that is off sends nothing): `spec_drafted_tokens`
+  and `spec_accepted_tokens` (the engine's speculative-decoding counters), `tool_requests`
+  (requests that offered tools), `tool_calls_parsed` (answers that carried `tool_calls`),
+  `reasoning_replies` (answers with a reasoning field), `image_requests` and `image_failed`
+  (requests with an image part, and those that did not complete), `proofs_made` (TOPLOC proofs
+  attached). Never request or answer text.
 - `engine_settings` may include `tokenizer_mode`, `language_model_only` and a `chat_template`
   one folder down. `tokenizer_mode` is only `"hf"` and becomes `--tokenizer-mode hf` (a model
   whose own tokenizer mode needs its Python code, such as Qwen4, is served with the plain

@@ -13,11 +13,14 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
+from unittest.mock import ANY
 
 import pytest
 
 from trishool_miner.agent.engine import controlfile as cf
 from trishool_miner.agent.engine import engine_cmd
+from trishool_miner.agent.engine import supervisor as sup
 from trishool_miner.agent.engine.supervisor import MemoryLogHandler, Supervisor
 
 pytestmark = pytest.mark.skipif(
@@ -416,3 +419,66 @@ def test_every_loaders_model_dir_maps_into_the_engines_weights_mount(tmp_path: P
 
     assert sup._weights_path(str(hf_dir)) == Path("/weights") / f"hf-{root}"
     assert sup._weights_path(str(wenc_dir)) == Path("/weights") / "rel-1"
+
+
+# ---- GPU XIDs from the kernel log (the engine is root with CAP_SYSLOG; the agent is not) ------
+
+KMSG_LINES = [
+    "6,1001,5000000,-;nvidia 0000:3b:00.0: enabling device\n",
+    "3,1002,6000000,-;NVRM: Xid (PCI:0000:3b:00): 31, pid=4242, name=python3, Ch 00000008\n",
+    "3,1003,7000000,-;NVRM: Xid (PCI:0000:5E:00): 79, GPU has fallen off the bus.\n",
+    "3,1004,8000000,-;NVRM: Xid (PCI:0000:3b:00): 13, Graphics Exception\n",
+    "",
+]
+
+
+def test_the_follower_writes_codes_and_gpus_only(tmp_path: Path) -> None:
+    import io
+
+    follower = sup.XidFollower(tmp_path, open_kmsg=lambda: io.StringIO("".join(KMSG_LINES)))
+
+    follower.run()
+
+    doc = cf.read_xid(tmp_path)
+    assert doc is not None and doc["source"] == "kmsg"
+    assert doc["gpus"] == {
+        "0000:3b:00": {"count": 2, "last": 13, "seq": 3},
+        "0000:5e:00": {"count": 1, "last": 79, "seq": 2},
+    }
+    raw = (tmp_path / cf.XID_FILE).read_text()
+    assert "python3" not in raw and "4242" not in raw and "fallen" not in raw
+    assert (tmp_path / cf.XID_FILE).stat().st_mode & 0o777 == 0o644  # the agent reads it
+
+
+def test_an_unreadable_kernel_log_reports_none(tmp_path: Path) -> None:
+    def refused() -> Any:
+        raise PermissionError("dmesg_restrict")
+
+    sup.XidFollower(tmp_path, open_kmsg=refused).run()
+
+    assert cf.read_xid(tmp_path) == {"source": "none", "gpus": {}, "ts": ANY}
+
+
+def test_a_broken_follower_reports_none_and_never_raises(tmp_path: Path) -> None:
+    def broken() -> Any:
+        raise RuntimeError("bad")
+
+    sup.XidFollower(tmp_path, open_kmsg=broken).guarded()
+
+    assert cf.read_xid(tmp_path)["source"] == "none"  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        {"source": "dmesg", "gpus": {}},
+        {"source": "kmsg", "gpus": []},
+        {"source": "kmsg", "gpus": {"g": {"count": -1, "last": 0, "seq": 0}}},
+        {"source": "kmsg", "gpus": {"g": {"count": True, "last": 0, "seq": 0}}},
+        {"source": "kmsg", "gpus": {"g": {"count": 1, "last": 0}}},
+    ],
+)
+def test_a_malformed_xid_report_is_ignored(tmp_path: Path, doc: dict) -> None:
+    cf.write_json_atomic(tmp_path / cf.XID_FILE, doc)
+
+    assert cf.read_xid(tmp_path) is None

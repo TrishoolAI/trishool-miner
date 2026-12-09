@@ -595,6 +595,48 @@
       "signed_by": "control",
       "frame": "{\"v\":1,\"type\":\"grant_refused\",\"seq\":358,\"body\":{\"model_release_id\":\"rel-1\",\"code\":\"window_over\"},\"sig\":\"upMcXRKcHf7rbg9JptSQZHOuwFCKqqpK9oIJOA63JgLEbbi6ZLl9mpgUg62BNP6ARKeg6_XphiIkMHwXj0kECw\"}",
       "canonical": "{\"body\":{\"code\":\"window_over\",\"model_release_id\":\"rel-1\"},\"seq\":358,\"type\":\"grant_refused\",\"v\":1}"
+    },
+    {
+      "name": "contract_heartbeat_xid_and_uptime",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":363,\"body\":{\"in_flight\":0,\"gpu_xid_errors\":3,\"gpu_xid_last\":79,\"engine_started_at\":1765180800,\"box_booted_at\":1765177200},\"sig\":\"-jZ721ls9oh7Mu1ofk_iInXnyXUV9CLd7PNTP4vkNUAeourvkcw_-HZgaX6tP0MbVxrMcQqjXvfFT6sI0ttrAg\"}",
+      "canonical": "{\"body\":{\"box_booted_at\":1765177200,\"engine_started_at\":1765180800,\"gpu_xid_errors\":3,\"gpu_xid_last\":79,\"in_flight\":0},\"seq\":363,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_heartbeat_gpu_xid_source",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":368,\"body\":{\"in_flight\":0,\"gpu_xid_source\":\"kmsg\"},\"sig\":\"vxeE7qNJdF63EjmU5jDWSTG5CTfG6NBY8FXIn42UeK_8rzJf0a5UVViOUb3FHupsV29gcYM2axl3CqdpoiIQAA\"}",
+      "canonical": "{\"body\":{\"gpu_xid_source\":\"kmsg\",\"in_flight\":0},\"seq\":368,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_proof_with_nonce",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":371,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"gpu\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"pbQYsFyozDNbTMN27Xg8lJMw4uR-EXPbSlZhJY4KLHAPSkNIXU5Kh-_jeSo3rd-ofsgl30WusFPkhZBlL7oFDA\"}",
+      "canonical": "{\"body\":{\"attestation\":\"{}\",\"card\":\"{}\",\"gpu\":\"\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":371,\"type\":\"attest_result\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_error_with_nonce",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":372,\"body\":{\"error\":\"timeout\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"F9ukZc24w1A4HCkNE6jkpbnakSHtBUHV4dq5x-N49nDp_CSve7AVWTerMuj6MBQe192AH4O1oqdUmiLzHCCwAQ\"}",
+      "canonical": "{\"body\":{\"error\":\"timeout\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":372,\"type\":\"attest_result\",\"v\":1}"
+    },
+    {
+      "name": "contract_heartbeat_frames_dropped",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":376,\"body\":{\"in_flight\":0,\"frames_dropped\":1},\"sig\":\"224bxkBkj6siK6MXtf6sxhLL082CPCIqa1uySPAYgoWIJ-YNBBfjAnbPCQFHoVOA6WKHSMR78r7Z6UN0ZS_8Cw\"}",
+      "canonical": "{\"body\":{\"frames_dropped\":1,\"in_flight\":0},\"seq\":376,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_heartbeat_features",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":359,\"body\":{\"in_flight\":0,\"settings_digest\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"spec_drafted_tokens\":1,\"spec_accepted_tokens\":2,\"tool_requests\":3,\"tool_calls_parsed\":4,\"reasoning_replies\":5,\"image_requests\":6,\"image_failed\":7,\"proofs_made\":8},\"sig\":\"0rq4jrAxAEw9yzrk6i6-yfcKsTslKV-WRXHAOMMgrKvgWmfPobX7-mS5LrSMKzeuUwVrHV5n2zR4ySNyuhNVDg\"}",
+      "canonical": "{\"body\":{\"image_failed\":7,\"image_requests\":6,\"in_flight\":0,\"proofs_made\":8,\"reasoning_replies\":5,\"settings_digest\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"spec_accepted_tokens\":2,\"spec_drafted_tokens\":1,\"tool_calls_parsed\":4,\"tool_requests\":3},\"seq\":359,\"type\":\"heartbeat\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -1997,6 +2039,146 @@
       "signed_by": "control",
       "frame": "{\"v\":1,\"type\":\"grant_refused\",\"seq\":362,\"body\":{\"model_release_id\":\"rel-1\",\"code\":1},\"sig\":\"AtYtzKPprploxFHEdDB5PJpvpE_wO65kxIUYToumqVw3yjWMoW47uI4FclOsa7Egpwh6akbJsxyDPFCU1khMBg\"}",
       "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_xid_last_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":364,\"body\":{\"in_flight\":0,\"gpu_xid_last\":\"1\"},\"sig\":\"tM4FLv-80ejCLecZQJEjxH-Ru96XbpH01hKSg3mFrNu1eAND3zkpJ3dgDlRojDqoJoG0tsDueKV1_IqP2FwOAw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_engine_started_at_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":365,\"body\":{\"in_flight\":0,\"engine_started_at\":\"1\"},\"sig\":\"LA6rcMWCj6QOxSTrye06IjJGw1QAZZq5oVLMgToIc6WqMjkcngw8vvy2VARC8MwF6CPiqmN9Ii86iKsF3Qz9DQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_box_booted_at_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":366,\"body\":{\"in_flight\":0,\"box_booted_at\":\"1\"},\"sig\":\"7YIvchHxqF4ceAlH_uydovrn3ody8hEjXQfZpzSI2zgTlbTKW5ngM9mGD2tnz6CPKmXfrsO6IT6lhlmwETjdDw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_xid_last_negative",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":367,\"body\":{\"in_flight\":0,\"gpu_xid_last\":-1},\"sig\":\"lbD7DBb2bJgYzj9lZvpcY35jJT_GMAI4lunInuaSBh3lPZ-AcURJsGnOQs4BeG-2fRfdXZGnCsRCCdViK7JRBA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_xid_source_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":369,\"body\":{\"in_flight\":0,\"gpu_xid_source\":1},\"sig\":\"W6upPUknf6_8nAB9dNu_W9Rs8cDd5VZXdbujR-7I6WMDQ0k9RuKbnVKEv3K1ftJRncX17jwEXBGEO6iLcNhzBg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_gpu_xid_source_unknown",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":370,\"body\":{\"in_flight\":0,\"gpu_xid_source\":\"gpu\"},\"sig\":\"halKDwTC4ELSHQUq3PZ-TVzrA1UwjVSWg-BoHxzhhKwHI9jd0CKH96h-KXC_fbeAPtDT2UDwaHQwrY_xtEIhBA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_nonce_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":373,\"body\":{\"error\":\"timeout\",\"nonce\":1},\"sig\":\"XnKVRel5dmeY3jqEhNoZ0TJhz7k1PnDvBmC1BhVoxy6kkru4QQkUOWtB7N5ji3jFNQuYou1xeGa18J5_yOCuAg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_nonce_empty",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":374,\"body\":{\"error\":\"timeout\",\"nonce\":\"\"},\"sig\":\"q-bnaSH2hSr25hUEjA18RZKY40tv_K09etLbVaf0i14vXohjLCdyERRQdJBH4SuUtDM_NdmXXkQ70vy8a-c1DA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_nonce_not_hex64",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":375,\"body\":{\"error\":\"bad_nonce\",\"nonce\":\"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB\"},\"sig\":\"AkZjGQK9E3a6QRiMBmHCXDwMGh6bTUVQ4axEMVOyY-V8Ec5xN80AJcb6kSLcOijmz7ajYvt5gsOyjqsG9YbSBw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_frames_dropped_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":377,\"body\":{\"in_flight\":0,\"frames_dropped\":\"1\"},\"sig\":\"LInAwOeOnlsroEG0xpfHpbEzM5_kJECKRUtMnN7cmI3041TeWLtKgR305U5-koBFf0-j0UKxTS6ZrmzYleonCw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_frames_dropped_negative",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":378,\"body\":{\"in_flight\":0,\"frames_dropped\":-1},\"sig\":\"C7k5bXo4Vyv_f09Z_7ROb2sVMgF4_auFVVkVOSum70RwZ-Ezg9-a7RZcfhGghqjrVOrBLspVkUa_VLJlm9eLDA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_settings_digest_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":363,\"body\":{\"in_flight\":0,\"settings_digest\":1},\"sig\":\"VZJsV_k5GxMOOtDZHdQXEzkmhFYSCbc7xM_MtkhxoWabtTFU2oofvNNmt8rmbxu6HQ_L8gW8CjC0hAgcnlIFDA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_spec_drafted_tokens_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":364,\"body\":{\"in_flight\":0,\"spec_drafted_tokens\":\"1\"},\"sig\":\"Yt089Z61znnZdg2ig8fq2wvPzaE1mUJ-7k4XuasDrE_OxTlncK_kx59XLTOSfvymll0ZLvbL8qNTjaiWEuecDw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_spec_accepted_tokens_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":365,\"body\":{\"in_flight\":0,\"spec_accepted_tokens\":\"1\"},\"sig\":\"ShsUNwNjCo3xoy-AC9fwU5SurZOpNfYp6tEOrfAFdZb9-gBwIg47uVXPpmOT_gXjkAYcmX4N33jf8ZrkfdKZBw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_tool_requests_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":366,\"body\":{\"in_flight\":0,\"tool_requests\":\"1\"},\"sig\":\"BwO3kEZl7AbnSYwwIhGS_rJ5zWSDo_R28uvKckFAucxWlX7mkvkhOB_txiEVCbS3PyY1ouUmtm7V-oTot9acCw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_tool_calls_parsed_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":367,\"body\":{\"in_flight\":0,\"tool_calls_parsed\":\"1\"},\"sig\":\"AueYN2byHed4wNZwIboquLrE2XUySGA5oxjThT2RdAzaqF9yEwh4HYMRgSbAowUL4k_J5ZM-C5R2v4pSpaplCA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_reasoning_replies_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":368,\"body\":{\"in_flight\":0,\"reasoning_replies\":\"1\"},\"sig\":\"ZJBODjaH4OUa9N5hbkgTf6Pc0jD0C1X7kISyZVNPIvwZFszNDw_jGOJ5zjbV2gsttkC6hG3tqSLkPG4ApoWSDQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_image_requests_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":369,\"body\":{\"in_flight\":0,\"image_requests\":\"1\"},\"sig\":\"NDvLX9F4c9ZrQGa2vHERrOPd_3cURLopuTXOmuMEbs3ZLl1Nb9iAlMARF2T-Ni8r5n6FPRvin5vHrIrbVuLxAQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_image_failed_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":370,\"body\":{\"in_flight\":0,\"image_failed\":\"1\"},\"sig\":\"HuYhSZa8vGnSMjZo48BVJRAUgmfgIen_YDGtf2SemsdURbKQJeyMlSlwq5fHMSJXwOJrbFZk3dXTCqODnNvtAw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_proofs_made_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":371,\"body\":{\"in_flight\":0,\"proofs_made\":\"1\"},\"sig\":\"a4lOUcacLuuzqJ4TmD94I49DAZC6BVqa6rGwpUi3xZQCspM9P5FYGf6avJ6fhLV5sPlmhrgGW3fMOIXi2MSeCg\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -2396,15 +2578,32 @@
         "box_cpu_pct": "int",
         "box_ram_used_mib": "int",
         "box_disk_free_gib": "int",
-        "weights_root": "str"
+        "weights_root": "str",
+        "gpu_xid_last": "int",
+        "engine_started_at": "int",
+        "box_booted_at": "int",
+        "gpu_xid_source": "str",
+        "frames_dropped": "int",
+        "spec_drafted_tokens": "int",
+        "spec_accepted_tokens": "int",
+        "tool_requests": "int",
+        "tool_calls_parsed": "int",
+        "reasoning_replies": "int",
+        "image_requests": "int",
+        "image_failed": "int",
+        "proofs_made": "int",
+        "settings_digest": "str"
       },
       "optional": [
+        "box_booted_at",
         "box_cpu_pct",
         "box_disk_free_gib",
         "box_ram_used_mib",
         "engine_gen_tps",
         "engine_preemptions",
         "engine_running",
+        "engine_started_at",
+        "frames_dropped",
         "gpu_ecc_errors",
         "gpu_errors",
         "gpu_mem_total_mib",
@@ -2416,8 +2615,19 @@
         "gpu_throttle_thermal",
         "gpu_util_pct",
         "gpu_xid_errors",
+        "gpu_xid_last",
+        "gpu_xid_source",
+        "image_failed",
+        "image_requests",
         "kv_cache_pct",
+        "proofs_made",
         "queued",
+        "reasoning_replies",
+        "settings_digest",
+        "spec_accepted_tokens",
+        "spec_drafted_tokens",
+        "tool_calls_parsed",
+        "tool_requests",
         "weights_root"
       ]
     },
@@ -2638,7 +2848,8 @@
         "gpu": "str",
         "keyset_digest": "str",
         "card": "str",
-        "error": "str"
+        "error": "str",
+        "nonce": "str"
       },
       "optional": [
         "attestation",
@@ -2646,7 +2857,8 @@
         "error",
         "gpu",
         "info",
-        "keyset_digest"
+        "keyset_digest",
+        "nonce"
       ]
     }
   }

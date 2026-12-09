@@ -1,9 +1,21 @@
+"""The dstack guest agent client (unix socket): Attest, Info, EmitEvent. Each call is logged once
+with its name, result code and duration in ms (never the request or the answer), so a slow or hung
+call shows on the box's log (night9, 8 Dec)."""
+
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
+
+from trishool_miner.agent.logs import log_event
+
+log = logging.getLogger("trishool_miner.agent.dstack")
 
 DEFAULT_SOCKET = "/var/run/dstack.sock"
 BASE_URL = "http://dstack"
@@ -34,7 +46,9 @@ class DstackClient:
         attest_fallback_path: str | None = ATTEST_FALLBACK_PATH,
         info_path: str = INFO_PATH,
         transport: httpx.AsyncBaseTransport | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._monotonic = monotonic
         self._attest_path = attest_path
         self._attest_fallback_path = attest_fallback_path
         self._info_path = info_path
@@ -53,12 +67,27 @@ class DstackClient:
         body: dict[str, Any] | None,
         timeout: float,  # noqa: ASYNC109
     ) -> httpx.Response:
+        started = self._monotonic()
+        code = "dstack_unavailable"
         try:
-            return await self._client.request(method, path, json=body, timeout=timeout)
+            response = await self._client.request(method, path, json=body, timeout=timeout)
+            code = str(response.status_code)
+            return response
+        except asyncio.CancelledError:
+            code = "cancelled"
+            raise
         except httpx.HTTPError as exc:
             raise AttestError("dstack_unavailable") from exc
         except OSError as exc:
             raise AttestError("dstack_unavailable") from exc
+        finally:
+            log_event(
+                log,
+                "dstack_call",
+                step=path.strip("/"),
+                code=code,
+                duration_ms=round((self._monotonic() - started) * 1000),
+            )
 
     @staticmethod
     def _object(text: str) -> dict[str, Any]:

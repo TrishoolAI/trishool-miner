@@ -48,6 +48,7 @@ TOOL_CALL_PARSERS = (
     "granite",
     "internlm",
     "openai",
+    "glm47",  # GLM-4.7 / GLM-5.x (GLM-5.3 recipe); vLLM 0.34.0 registers it
 )
 VLLM_KEYS = frozenset(
     {
@@ -65,13 +66,24 @@ VLLM_KEYS = frozenset(
         "max_num_batched_tokens",
         "enable_chunked_prefill",
         "tool_call_parser",
+        "reasoning_parser",
         "enable_auto_tool_choice",
         "chat_template",
         "toploc_layer",
         "tokenizer_mode",
         "language_model_only",
+        "speculative_config",
+        "ngram_cpu_offload",
     }
 )
+# MTP (multi-token prediction) uses the model's own prediction heads: same answers, fewer steps.
+# Only "mtp" here; TOPLOC's extract_hidden_states is built by the box from toploc_layer and both
+# need vLLM's one speculative slot, so a release can't have both.
+SPECULATIVE_METHODS = ("mtp",)
+SPECULATIVE_TOKENS = (1, 4)
+# Splits the model's thinking from its answer (`reasoning_content`); vLLM 0.34.0 registers each.
+# glm47 is the GLM-5.3 recipe's.
+REASONING_PARSERS = ("deepseek_r1", "deepseek_v3", "glm45", "glm47", "granite", "mistral", "qwen3")
 # Only "hf": a checkpoint whose own tokenizer mode needs its Python encoder (vLLM's "qwen4",
 # chosen automatically for Qwen4MoeForConditionalGeneration, even from "auto") is served with
 # the plain Hugging Face tokenizer and a Jinja template from the model's own files instead.
@@ -136,6 +148,16 @@ def served_model_name(settings: dict[str, Any]) -> str:
     if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
         raise SettingsError("bad_setting")
     return name
+
+
+def _mtp_config(value: Any) -> dict[str, Any]:
+    """Exactly {method, num_speculative_tokens}: no draft model path or other vLLM field."""
+    if not isinstance(value, dict) or set(value) != {"method", "num_speculative_tokens"}:
+        raise SettingsError("bad_setting")
+    return {
+        "method": _enum(value["method"], SPECULATIVE_METHODS),
+        "num_speculative_tokens": _int(value["num_speculative_tokens"], *SPECULATIVE_TOKENS),
+    }
 
 
 TOPLOC_KV_TRANSFER = {
@@ -209,6 +231,8 @@ def build_argv(
         put("--max-num-batched-tokens", _int(settings["max_num_batched_tokens"], 128, 4_000_000))
     if "tool_call_parser" in settings:
         put("--tool-call-parser", _enum(settings["tool_call_parser"], TOOL_CALL_PARSERS))
+    if "reasoning_parser" in settings:
+        put("--reasoning-parser", _enum(settings["reasoning_parser"], REASONING_PARSERS))
     if "enable_auto_tool_choice" in settings and _bool(settings["enable_auto_tool_choice"]):
         args.append("--enable-auto-tool-choice")
     if "chat_template" in settings:
@@ -221,6 +245,14 @@ def build_argv(
         if "limit_mm_per_prompt" in settings or "max_pixels" in settings:
             raise SettingsError("bad_setting")
         args.append("--language-model-only")
+    if "ngram_cpu_offload" in settings and _bool(settings["ngram_cpu_offload"]):
+        # Qwen4's n-gram (PLE) table in pinned host memory instead of the GPUs; needs the engine
+        # image that knows --engram-config (the Qwen4 build).
+        put("--engram-config", _compact({"cpu_offload": True}))
+    if "speculative_config" in settings:
+        if "toploc_layer" in settings:
+            raise SettingsError("bad_setting")
+        put("--speculative-config", _compact(_mtp_config(settings["speculative_config"])))
     if "toploc_layer" in settings:
         # The model's last layer is its num_hidden_layers (vLLM saves that layer's output).
         layer = _int(settings["toploc_layer"], 1, 1024)

@@ -220,3 +220,110 @@ def test_max_num_batched_tokens_is_allowed_in_range_and_named_once() -> None:
     for bad in (127, 4_000_001, "4096", True):
         with pytest.raises(engine_cmd.SettingsError):
             engine_cmd.build_argv("/w", {"served_model_name": "m", "max_num_batched_tokens": bad})
+
+
+def test_glm53_recipe_settings_build_the_recipe_flags() -> None:
+    # vLLM recipe for zai-org/GLM-5.3 on 8x H200 (Python frontend; tokenizer mode left on auto).
+    glm = {
+        "served_model_name": "glm-5.3",
+        "tensor_parallel_size": 8,
+        "max_model_len": 262144,
+        "kv_cache_dtype": "fp8",
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": True,
+        "reasoning_parser": "glm47",
+    }
+    argv = engine_cmd.build_argv("/w", glm)
+    assert _flag(argv, "--tensor-parallel-size") == "8"
+    assert _flag(argv, "--max-model-len") == "262144"
+    assert _flag(argv, "--kv-cache-dtype") == "fp8"
+    assert _flag(argv, "--tool-call-parser") == "glm47"
+    assert _flag(argv, "--reasoning-parser") == "glm47"
+    assert "--enable-auto-tool-choice" in argv
+    assert argv.count("--reasoning-parser") == 1
+
+
+@pytest.mark.parametrize("bad", ["deepseek_r1x", "", "GLM47", None, True, 1, "glm47 --x"])
+def test_reasoning_parser_outside_the_allow_list_is_refused(bad: Any) -> None:
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/w", {"served_model_name": "m", "reasoning_parser": bad})
+
+
+# MTP, reasoning parser and the Qwen4 n-gram offload. The
+# box builds each vLLM object itself from a few plain values, so a release can't widen them.
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"method": "mtp", "num_speculative_tokens": 0},
+        {"method": "mtp", "num_speculative_tokens": 5},
+        {"method": "mtp", "num_speculative_tokens": True},
+        {"method": "mtp", "num_speculative_tokens": "2"},
+        {"method": "ngram", "num_speculative_tokens": 2},
+        {"method": "extract_hidden_states", "num_speculative_tokens": 1},
+        {"method": "mtp"},
+        {"num_speculative_tokens": 2},
+        {"method": "mtp", "num_speculative_tokens": 2, "model": "/elsewhere"},
+        {"method": "mtp", "num_speculative_tokens": 2, "draft_model_config": {}},
+        "mtp",
+        None,
+    ],
+)
+def test_speculative_config_outside_the_allow_list_is_refused(spec: Any) -> None:
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/w", {"served_model_name": "m", "speculative_config": spec})
+
+
+def test_mtp_and_toploc_are_refused_together() -> None:
+    """Both use vLLM's one speculative slot."""
+    settings = {
+        "served_model_name": "m",
+        "toploc_layer": 24,
+        "speculative_config": {"method": "mtp", "num_speculative_tokens": 2},
+    }
+
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/w", settings)
+
+
+@pytest.mark.parametrize("tokens", [1, 4])
+def test_mtp_becomes_one_compact_speculative_config_flag(tokens: int) -> None:
+    settings = {
+        "served_model_name": "m",
+        "speculative_config": {"method": "mtp", "num_speculative_tokens": tokens},
+    }
+
+    argv = engine_cmd.build_argv("/w", settings)
+
+    assert argv.count("--speculative-config") == 1
+    assert _flag(argv, "--speculative-config") == (
+        '{"method":"mtp","num_speculative_tokens":' + str(tokens) + "}"
+    )
+
+
+@pytest.mark.parametrize("parser", ["qwen3x", "", None, True, "deepseek_r1 --trust-remote-code"])
+def test_unknown_reasoning_parser_is_refused(parser: Any) -> None:
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/w", {"served_model_name": "m", "reasoning_parser": parser})
+
+
+@pytest.mark.parametrize("parser", engine_cmd.REASONING_PARSERS)
+def test_reasoning_parser_becomes_its_flag(parser: str) -> None:
+    argv = engine_cmd.build_argv("/w", {"served_model_name": "m", "reasoning_parser": parser})
+
+    assert _flag(argv, "--reasoning-parser") == parser
+
+
+@pytest.mark.parametrize("value", ["true", 1, None, {"cpu_offload": True}])
+def test_ngram_cpu_offload_must_be_true_or_false(value: Any) -> None:
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/w", {"served_model_name": "m", "ngram_cpu_offload": value})
+
+
+def test_ngram_cpu_offload_on_becomes_the_engram_config_and_off_adds_nothing() -> None:
+    on = engine_cmd.build_argv("/w", {"served_model_name": "m", "ngram_cpu_offload": True})
+    off = engine_cmd.build_argv("/w", {"served_model_name": "m", "ngram_cpu_offload": False})
+
+    assert _flag(on, "--engram-config") == '{"cpu_offload":true}'
+    assert "--engram-config" not in off

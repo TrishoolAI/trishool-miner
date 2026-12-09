@@ -156,3 +156,18 @@ def test_a_health_percent_over_100_is_refused():
 
     with pytest.raises(ProtocolError):
         messages.check_body("heartbeat", {"in_flight": 0, "gpu_util_pct": 101})
+
+
+def test_the_boot_time_is_read_from_proc_stat() -> None:
+    stat = "cpu  100 0 100 800 0 0 0 0\nbtime 1765177200\n"
+    reader = MachineReader(read_file=lambda p: stat if p == "/proc/stat" else "")
+
+    assert reader.read()["box_booted_at"] == 1765177200
+
+
+def test_engine_start_time_comes_from_its_metrics() -> None:
+    from trishool_miner.agent.engine.metrics import parse_metrics
+
+    page = "vllm:kv_cache_usage_perc 0.5\nprocess_start_time_seconds 1.7651808e+09\n"
+
+    assert parse_metrics(page).started_at == 1765180800  # type: ignore[union-attr]

@@ -217,3 +217,72 @@ async def test_after_a_stall_new_attests_fail_at_once_then_run_again() -> None:
     now[0] = 31.0
     dstack.release.set()
     assert "keyset_digest" in await box.run(OTHER)
+
+
+async def test_the_budget_is_under_the_hubs_15_second_customer_cap() -> None:
+    from trishool_miner.agent.attest import customer
+
+    assert customer.PROOF_BUDGET_S < 15 and customer.QUEUE_WAIT_S < customer.PROOF_BUDGET_S
+
+
+async def test_a_queued_attest_is_answered_busy_when_the_proof_ahead_is_slow() -> None:
+    dstack = _Gate()
+    box = attestor(dstack, budget_s=5, queue_wait_s=0.05)
+    slow = asyncio.create_task(box.run(NONCE))
+    await dstack.entered.wait()
+
+    queued = await asyncio.wait_for(box.run(OTHER), 2)
+    dstack.release.set()
+
+    assert queued == {"error": "busy"}
+    assert "keyset_digest" in await slow  # the slow proof still finishes for its caller
+
+
+async def test_each_answer_is_logged_with_its_code_and_time_never_the_nonce(caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.INFO, logger="trishool_miner.agent.attest")
+    dstack = _Gate()
+    dstack.release.set()
+    box = attestor(dstack)
+
+    await box.run(NONCE)
+    await box.run("ab")
+
+    answered = [r for r in caplog.records if r.getMessage() == "attest_answered"]
+    assert [r.trishool_fields["code"] for r in answered] == ["ok", "bad_nonce"]
+    assert all(isinstance(r.trishool_fields["duration_ms"], int) for r in answered)
+    assert NONCE not in caplog.text
+
+
+class _Slow(FakeDstack):
+    """Every quote takes `seconds`, as dstack's one-quote-at-a-time lock makes it under load."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__()
+        self.seconds = seconds
+
+    async def attest_body(self, report_data64: bytes) -> str:
+        await asyncio.sleep(self.seconds)
+        return '{"quote":"aa"}'
+
+    async def info_body(self) -> str:
+        return "{}"
+
+
+async def test_a_burst_of_attests_never_waits_past_the_budget() -> None:
+    """Night9: attests arriving faster than proofs finish must not pile up past the hub's cap;
+    every one is answered (a proof, busy or timeout) within the budget."""
+    box = attestor(_Slow(0.1), budget_s=0.4, queue_wait_s=0.15)
+    loop = asyncio.get_running_loop()
+
+    async def timed(nonce: str) -> tuple[dict, float]:
+        started = loop.time()
+        result = await box.run(nonce)
+        return result, loop.time() - started
+
+    answers = await asyncio.gather(*(timed(f"{i:02x}" * 32) for i in range(1, 9)))
+
+    assert all(elapsed < 0.45 for _, elapsed in answers)
+    codes = [result.get("error", "ok") for result, _ in answers]
+    assert set(codes) <= {"ok", "busy", "timeout"} and "ok" in codes and "busy" in codes

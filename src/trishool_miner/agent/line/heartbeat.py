@@ -63,6 +63,11 @@ class HeartbeatSender:
         nvml: NvmlReader | None = None,
         machine: MachineReader | None = None,
         weights_root: Callable[[], str | None] | None = None,
+        xid: Any = None,
+        engine_started_at: Callable[[], int | None] | None = None,
+        frames_dropped: Callable[[], int] | None = None,
+        settings_digest: Callable[[], str | None] | None = None,
+        feature_counts: Callable[[], dict[str, int]] | None = None,
     ) -> None:
         self._send = send
         self._in_flight = in_flight
@@ -86,6 +91,14 @@ class HeartbeatSender:
         self._machine = machine
         self._last_gen: tuple[float, int] | None = None
         self._weights_root = weights_root
+        self._xid = xid  # XidWatcher: gpu_xid_errors / gpu_xid_last once it has a source
+        self._xid_source_sent = False  # gpu_xid_source goes once per line, once decided
+        self._engine_started_at = engine_started_at
+        self._frames_dropped = frames_dropped  # this line's refused platform frames
+        # The settings the engine started with (echoed for display,
+        # the signed manifest is the lock) and counts for the features in use.
+        self._settings_digest = settings_digest
+        self._feature_counts = feature_counts
 
     async def run(self) -> None:
         last_sent: float | None = None
@@ -106,6 +119,11 @@ class HeartbeatSender:
                     root = self._weights_root() if self._weights_root is not None else None
                     if root:
                         fields["weights_root"] = root
+                    digest = self._settings_digest() if self._settings_digest else None
+                    if digest:
+                        fields["settings_digest"] = digest
+                    if self._feature_counts is not None:
+                        fields.update(self._feature_counts())
                     await self._send("heartbeat", {"in_flight": self._in_flight(), **fields})
                     last_sent = now
                     last_pct = current
@@ -134,6 +152,11 @@ class HeartbeatSender:
             fields["queued"] = parsed.queued
         await self._note_gpu()
         fields.update(await self._health(parsed))
+        if self._xid is not None and not self._xid_source_sent:
+            source = getattr(self._xid, "source", None)
+            if source is not None:
+                fields["gpu_xid_source"] = source
+                self._xid_source_sent = True
         return fields
 
     async def _health(self, parsed: Any) -> dict[str, int]:
@@ -145,9 +168,23 @@ class HeartbeatSender:
         if self._machine is not None:
             with contextlib.suppress(Exception):
                 out.update(self._machine.read())
+        if self._xid is not None:
+            with contextlib.suppress(Exception):
+                out.update(self._xid.snapshot())
+        dropped = self._frames_dropped() if self._frames_dropped is not None else 0
+        if dropped:
+            out["frames_dropped"] = dropped
+        started = getattr(parsed, "started_at", None) if parsed is not None else None
+        if started is None and self._engine_started_at is not None:
+            started = self._engine_started_at()
+        if started is not None:
+            out["engine_started_at"] = started
         if parsed is not None:
             if getattr(parsed, "running", None) is not None:
                 out["engine_running"] = parsed.running
+            for name in ("spec_drafted_tokens", "spec_accepted_tokens"):
+                if getattr(parsed, name, None) is not None:
+                    out[name] = getattr(parsed, name)
             if getattr(parsed, "preemptions_total", None) is not None:
                 out["engine_preemptions"] = parsed.preemptions_total
             tokens = getattr(parsed, "generation_tokens_total", None)

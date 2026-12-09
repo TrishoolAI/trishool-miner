@@ -8,7 +8,11 @@ vLLM (0.34):
 - cache use: `vllm:kv_cache_usage_perc` (0 to 1)
 - waiting: `vllm:num_requests_waiting`; running: `vllm:num_requests_running`
 - heartbeat health counters: `vllm:num_preemptions_total`, `vllm:generation_tokens_total`
+- speculative decoding (MTP), only when on: `vllm:spec_decode_num_draft_tokens_total`,
+  `vllm:spec_decode_num_accepted_tokens_total`
 - block size and block count: labels `block_size` and `num_gpu_blocks` on `vllm:cache_config_info`
+- engine start (both engines): `process_start_time_seconds`, the Prometheus process collector's
+  unix start time of the serving process
 - cache events: `--kv-events-config` with `enable_kv_cache_events`, bound on the box network
 
 SGLang:
@@ -45,6 +49,11 @@ class EngineSample:
     running: int | None = None
     preemptions_total: int | None = None
     generation_tokens_total: int | None = None
+    started_at: int | None = None  # unix seconds the engine process started
+    # MTP / speculative decoding (vLLM only, present only when it is on): tokens guessed and
+    # tokens the model kept, totals since the engine started.
+    spec_drafted_tokens: int | None = None
+    spec_accepted_tokens: int | None = None
 
 
 def percent_up(fraction: float) -> int | None:
@@ -72,6 +81,9 @@ def parse_metrics(text: str) -> EngineSample | None:
             _sum_ints(samples, "vllm:num_requests_running"),
             _sum_ints(samples, "vllm:num_preemptions_total"),
             _sum_ints(samples, "vllm:generation_tokens_total"),
+            _started(samples),
+            _sum_ints(samples, "vllm:spec_decode_num_draft_tokens_total"),
+            _sum_ints(samples, "vllm:spec_decode_num_accepted_tokens_total"),
         )
     if _has(samples, "sglang:token_usage") or _has(samples, "sglang:num_queue_reqs"):
         return EngineSample(
@@ -81,6 +93,7 @@ def parse_metrics(text: str) -> EngineSample | None:
             _sum_ints(samples, "sglang:page_size"),
             _sum_ints(samples, "sglang:max_total_num_tokens"),
             _sum_ints(samples, "sglang:num_running_reqs"),
+            started_at=_started(samples),
         )
     return None
 
@@ -106,6 +119,13 @@ def _samples(text: str) -> dict[str, list[tuple[dict[str, str], float]]]:
         }
         found.setdefault(match.group("name"), []).append((labels, value))
     return found
+
+
+def _started(samples: dict[str, list[tuple[dict[str, str], float]]]) -> int | None:
+    rows = samples.get("process_start_time_seconds")
+    if not rows or rows[0][1] <= 0:
+        return None
+    return int(rows[0][1])
 
 
 def _has(samples: dict[str, list[tuple[dict[str, str], float]]], name: str) -> bool:

@@ -144,3 +144,144 @@ async def _no_gpu() -> list:
 
 async def _none() -> None:
     return None
+
+
+class _Xid:
+    def __init__(self, fields: dict, fail: bool = False) -> None:
+        self.fields, self.fail = fields, fail
+
+    def snapshot(self) -> dict:
+        if self.fail:
+            raise RuntimeError("watcher broke")
+        return self.fields
+
+
+async def _vllm_with_start() -> str:
+    return "vllm:kv_cache_usage_perc 0.2\nprocess_start_time_seconds 1765180800\n"
+
+
+async def test_xids_and_fixed_start_times_ride_the_heartbeat() -> None:
+    from trishool_miner.protocol import messages
+
+    sender = HeartbeatSender(
+        _discard,
+        lambda: 0,
+        15,
+        gpu_every=0,
+        gpu_health_fn=_no_gpu,
+        metrics_fn=_steady,
+        xid=_Xid({"gpu_xid_errors": 2, "gpu_xid_last": 79}),
+        engine_started_at=lambda: 1765180000,
+    )
+
+    fields = await sender._sample()
+
+    assert (fields["gpu_xid_errors"], fields["gpu_xid_last"]) == (2, 79)
+    assert fields["engine_started_at"] == 1765180000
+    messages.check_body("heartbeat", {"in_flight": 0, **fields})
+
+
+async def test_the_engines_own_start_time_wins_over_the_agents_record() -> None:
+    sender = HeartbeatSender(
+        _discard,
+        lambda: 0,
+        15,
+        gpu_every=0,
+        gpu_health_fn=_no_gpu,
+        metrics_fn=_vllm_with_start,
+        engine_started_at=lambda: 1,
+    )
+
+    assert (await sender._sample())["engine_started_at"] == 1765180800
+
+
+async def test_unknown_xids_and_start_times_are_left_out_and_a_broken_watcher_is_ignored() -> None:
+    sender = HeartbeatSender(
+        _discard,
+        lambda: 0,
+        15,
+        gpu_every=0,
+        gpu_health_fn=_no_gpu,
+        metrics_fn=_steady,
+        xid=_Xid({}, fail=True),
+        engine_started_at=lambda: None,
+    )
+
+    fields = await sender._sample()
+
+    assert not {"gpu_xid_errors", "gpu_xid_last", "engine_started_at"} & set(fields)
+
+
+async def _discard(_kind: str, _body: dict) -> None:
+    return None
+
+
+class _XidWithSource(_Xid):
+    def __init__(self, source: str | None) -> None:
+        super().__init__({})
+        self.source = source
+
+
+async def test_the_xid_source_goes_once_per_line_once_known() -> None:
+    from trishool_miner.protocol import messages
+
+    xid = _XidWithSource(None)
+    sender = HeartbeatSender(
+        _discard, lambda: 0, 15, gpu_every=0, gpu_health_fn=_no_gpu, metrics_fn=_steady, xid=xid
+    )
+
+    deciding = await sender._sample()
+    xid.source = "kmsg"
+    first = await sender._sample()
+    later = await sender._sample()
+
+    assert "gpu_xid_source" not in deciding
+    assert first["gpu_xid_source"] == "kmsg" and "gpu_xid_source" not in later
+    messages.check_body("heartbeat", {"in_flight": 0, **first})
+
+
+async def _beats(sender_kwargs: dict, metrics_text: str) -> list[dict]:
+    sent: list[dict] = []
+
+    async def metrics() -> str:
+        return metrics_text
+
+    async def send(_kind: str, body: dict) -> None:
+        sent.append(body)
+        raise LineDownError()
+
+    sender = HeartbeatSender(
+        send, lambda: 0, 15, gpu_every=0, gpu_health_fn=_no_gpu, metrics_fn=metrics, **sender_kwargs
+    )
+    await sender.run()
+    return sent
+
+
+async def test_heartbeat_echoes_the_settings_digest_and_feature_counts() -> None:
+    """The digest the engine started with; only counts above 0."""
+    page = (
+        "vllm:kv_cache_usage_perc 0.25\n"
+        "vllm:spec_decode_num_draft_tokens_total 300\n"
+        "vllm:spec_decode_num_accepted_tokens_total 210\n"
+    )
+
+    sent = await _beats(
+        {
+            "settings_digest": lambda: "ab" * 32,
+            "feature_counts": lambda: {"tool_requests": 3, "proofs_made": 1},
+        },
+        page,
+    )
+
+    assert sent[0]["settings_digest"] == "ab" * 32
+    assert sent[0]["tool_requests"] == 3 and sent[0]["proofs_made"] == 1
+    assert (sent[0]["spec_drafted_tokens"], sent[0]["spec_accepted_tokens"]) == (300, 210)
+
+
+async def test_heartbeat_without_an_engine_or_features_sends_none_of_them() -> None:
+    sent = await _beats(
+        {"settings_digest": lambda: None, "feature_counts": dict},
+        "vllm:kv_cache_usage_perc 0.25\n",
+    )
+
+    assert not {"settings_digest", "spec_drafted_tokens", "tool_requests"} & set(sent[0])

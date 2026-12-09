@@ -20,6 +20,11 @@ TRISHOOL_ENGINE_LOG_DIR (<data>/engine/logs), TRISHOOL_ENGINE_LOG (unset: the fi
 TRISHOOL_MEMORY_PEAK_FILE (/sys/fs/cgroup/memory.peak: the container's host-RAM peak, if any),
 TRISHOOL_WEIGHTS_DIR (/weights; read-only mount of <data>/models), TRISHOOL_AGENT_UID /
 TRISHOOL_AGENT_GID (10001; owner of the control dir, so the non-root agent can write `start.json`).
+
+GPU XIDs: this process runs as root and the release grants the engine container CAP_SYSLOG and
+/dev/kmsg read-only (dstack's guest kernel restricts the kernel log to CAP_SYSLOG; the agent is
+non-root and cannot read it). A background thread follows /dev/kmsg and writes only the XID codes
+and GPU ids to `xid.json` for the agent. Nothing from the kernel log is printed or logged.
 """
 
 from __future__ import annotations
@@ -44,6 +49,9 @@ import crash_reason  # type: ignore[import-not-found,unused-ignore]
 import engine_cmd  # type: ignore[import-not-found,unused-ignore]
 
 LOG_BACKUPS = 1  # engine.log + engine.log.1 -> 2 x cap
+KMSG_PATH = "/dev/kmsg"
+# Never printed: the root logger has no handler here and Python's last-resort one starts at WARNING.
+log = logging.getLogger("trishool_supervisor.xid")
 
 
 class MemoryLogHandler(logging.Handler):
@@ -68,6 +76,56 @@ class MemoryLogHandler(logging.Handler):
 
 def say(line: str) -> None:
     print(line, flush=True)
+
+
+def _open_kmsg() -> Any:
+    return open(KMSG_PATH, encoding="utf-8", errors="replace")
+
+
+class XidFollower:
+    """Follows the kernel log and keeps `xid.json` current: per GPU, the XID count and latest code.
+    The log is read from boot, so XIDs from before this process started count too."""
+
+    def __init__(self, control_dir: Path, open_kmsg: Any = _open_kmsg) -> None:
+        self.control_dir = control_dir
+        self._open_kmsg = open_kmsg
+        self.gpus: dict[str, dict[str, int]] = {}
+        self._seq = 0
+
+    def run(self) -> None:
+        try:
+            handle = self._open_kmsg()
+        except OSError:
+            log.debug("kmsg_unavailable", exc_info=True)
+            cf.write_xid(self.control_dir, "none", {})
+            return
+        cf.write_xid(self.control_dir, "kmsg", {})
+        with handle:
+            while True:
+                try:
+                    line = handle.readline()
+                except OSError:  # EPIPE: records overwritten while reading; carry on
+                    continue
+                if not line:
+                    return  # the end of a log that is not a live kmsg
+                found = cf.parse_xid(line)
+                if found is None:
+                    continue
+                gpu, code = found
+                self._seq += 1
+                entry = self.gpus.setdefault(gpu, {"count": 0, "last": 0, "seq": 0})
+                entry["count"] += 1
+                entry["last"], entry["seq"] = code, self._seq
+                cf.write_xid(self.control_dir, "kmsg", self.gpus)
+
+    def guarded(self) -> None:
+        """The thread body: a failure only stops the XID report, never the supervisor."""
+        try:
+            self.run()
+        except Exception:
+            log.debug("xid_follow_failed", exc_info=True)
+            with contextlib.suppress(OSError):
+                cf.write_xid(self.control_dir, "none", {})
 
 
 class Supervisor:
@@ -252,6 +310,9 @@ class Supervisor:
         handled = int(stale["generation"]) if stale else -1
         cf.write_state(self.control_dir, max(handled, 0), cf.IDLE)
         say("engine_state=idle")
+        threading.Thread(
+            target=XidFollower(self.control_dir).guarded, name="xid", daemon=True
+        ).start()
         while not self._stop:
             start = cf.read_start(self.control_dir)
             if start is None or start.get("generation") == handled:

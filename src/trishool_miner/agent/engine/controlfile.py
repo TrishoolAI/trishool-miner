@@ -12,12 +12,17 @@ Files in the control dir (on the shared encrypted data volume):
               {generation, state: idle|starting|ready|exited, pid, exit_code, error, crash, ts}
               `crash` (exited after a start-up crash only): crash_reason's report, codes and
               numbers only.
+  xid.json    written atomically by the supervisor (root in the engine container, which can read
+              the guest's kernel log; the non-root agent cannot): GPU XIDs from `NVRM: Xid` lines,
+              {source: kmsg|none, gpus: {pci_id: {count, last, seq}}, ts}. Codes and GPU ids only,
+              never the rest of a kernel line.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -31,6 +36,8 @@ IDLE, STARTING, READY, EXITED = "idle", "starting", "ready", "exited"
 STATES = (IDLE, STARTING, READY, EXITED)
 START_FILE = "start.json"
 STATE_FILE = "state.json"
+XID_FILE = "xid.json"
+XID_LINE = re.compile(r"NVRM: Xid \(PCI:(?P<gpu>[0-9A-Fa-f:.]+)\): (?P<code>\d+)")
 
 
 def write_json_atomic(path: Path, obj: dict[str, Any], mode: int | None = None) -> None:
@@ -135,3 +142,35 @@ def validate_start(start: dict[str, Any], data_dir: Path) -> str | None:
     except engine_cmd.SettingsError:
         return "bad_settings"
     return None
+
+
+def parse_xid(line: str) -> tuple[str, int] | None:
+    """(GPU PCI id, XID code) from one kernel log line, else None."""
+    match = XID_LINE.search(line)
+    if match is None:
+        return None
+    return match.group("gpu").lower(), int(match.group("code"))
+
+
+def write_xid(control_dir: Path, source: str, gpus: dict[str, dict[str, int]]) -> None:
+    # 0644: written by root in the engine container, read by the non-root agent.
+    write_json_atomic(
+        control_dir / XID_FILE, {"source": source, "gpus": gpus, "ts": time.time()}, mode=0o644
+    )
+
+
+def read_xid(control_dir: Path) -> dict[str, Any] | None:
+    """The supervisor's XID report, or None when absent or malformed."""
+    doc = read_json(control_dir / XID_FILE)
+    if doc is None or doc.get("source") not in ("kmsg", "none"):
+        return None
+    gpus = doc.get("gpus")
+    if not isinstance(gpus, dict):
+        return None
+    for entry in gpus.values():
+        if not isinstance(entry, dict) or not all(
+            isinstance(entry.get(k), int) and not isinstance(entry.get(k), bool) and entry[k] >= 0
+            for k in ("count", "last", "seq")
+        ):
+            return None
+    return doc
