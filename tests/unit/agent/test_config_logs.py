@@ -192,6 +192,7 @@ def test_an_unknown_tee_mode_is_refused() -> None:
 def test_the_miner_key_can_come_from_a_secret_file(tmp_path: Any) -> None:
     secret = tmp_path / "miner_key"
     secret.write_text("trmk_fromfile\n")
+    secret.chmod(0o400)
     env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
 
     cfg = AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})
@@ -223,3 +224,35 @@ def test_an_unset_or_empty_tee_mode_stays_tee_never_operator() -> None:
 def test_a_tee_mode_that_is_almost_operator_is_refused(mode: str) -> None:
     with pytest.raises(ConfigError, match="TRISHOOL_TEE_MODE"):
         AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": mode})
+
+
+def _secret(tmp_path: Any, data: bytes, mode: int = 0o400) -> Any:
+    secret = tmp_path / "miner_key"
+    secret.write_bytes(data)
+    secret.chmod(mode)
+    return secret
+
+
+@pytest.mark.parametrize("mode", [0o440, 0o404, 0o644, 0o600 | 0o004])
+def test_a_miner_key_file_others_can_read_is_refused(tmp_path: Any, mode: int) -> None:
+    env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
+    secret = _secret(tmp_path, b"trmk_fromfile", mode)
+
+    with pytest.raises(ConfigError, match="TRISHOOL_MINER_KEY_FILE is readable by others"):
+        AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})
+
+
+def test_an_empty_miner_key_file_is_named_as_empty(tmp_path: Any) -> None:
+    env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
+    secret = _secret(tmp_path, b"  \n")
+
+    with pytest.raises(ConfigError, match="TRISHOOL_MINER_KEY_FILE is empty"):
+        AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})
+
+
+def test_a_miner_key_file_that_is_not_text_is_refused_not_a_crash(tmp_path: Any) -> None:
+    env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
+    secret = _secret(tmp_path, b"\xff\xfe\x00")
+
+    with pytest.raises(ConfigError, match="TRISHOOL_MINER_KEY_FILE is not text"):
+        AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})

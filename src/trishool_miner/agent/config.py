@@ -56,9 +56,21 @@ def _miner_key(value: str, path: str) -> str:
     if not path:
         return value
     try:
-        return Path(path).read_text().strip()
+        with open(path, "rb") as file:
+            mode = os.fstat(file.fileno()).st_mode
+            raw = file.read()
     except OSError as exc:
         raise ConfigError("TRISHOOL_MINER_KEY_FILE is unreadable") from exc
+    # The compose asks for 0400 owned by the agent's uid; a key others can read is refused.
+    if mode & 0o077:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is readable by others (make it mode 0400)")
+    try:
+        key = raw.decode().strip()
+    except UnicodeDecodeError as exc:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is not text") from exc
+    if not key:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is empty")
+    return key
 
 
 @dataclass
