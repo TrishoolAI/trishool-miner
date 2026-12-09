@@ -115,3 +115,47 @@ def test_the_key_stays_out_of_repr_and_cannot_be_copied_or_pickled() -> None:
         copy.copy(key)
     with pytest.raises(TypeError):
         copy.deepcopy(key)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_a_key_folder_the_agent_cannot_search_is_a_clear_error_not_a_crash(
+    tmp_path: Path,
+) -> None:
+    folder = key_file(tmp_path).parent
+    folder.mkdir(mode=0o700)
+    folder.chmod(0o600)  # private, but no search bit: the key file cannot be looked at
+
+    try:
+        with pytest.raises(BoxKeyError, match="box_key_unreadable"):
+            BoxKey.load_or_create(tmp_path)
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes any folder")
+def test_a_data_disk_the_agent_cannot_write_is_a_clear_error_not_a_crash(
+    tmp_path: Path,
+) -> None:
+    tmp_path.chmod(0o500)
+
+    try:
+        with pytest.raises(BoxKeyError, match="box_key_unwritable"):
+            BoxKey.load_or_create(tmp_path)
+    finally:
+        tmp_path.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes any folder")
+def test_a_key_folder_the_agent_cannot_write_is_a_clear_error_not_a_crash(
+    tmp_path: Path,
+) -> None:
+    folder = key_file(tmp_path).parent
+    folder.mkdir(mode=0o700)
+    folder.chmod(0o500)
+
+    try:
+        with pytest.raises(BoxKeyError, match="box_key_unwritable"):
+            BoxKey.load_or_create(tmp_path)
+    finally:
+        folder.chmod(0o700)
+    assert not key_file(tmp_path).exists()

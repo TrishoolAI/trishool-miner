@@ -45,13 +45,19 @@ class BoxKey:
         """The key at `<data_dir>/operator-attest/box_key`; made (0600 in 0700) if absent."""
         folder = Path(data_dir) / KEY_DIR
         path = folder / KEY_FILE
-        if not folder.exists():
-            folder.mkdir(mode=0o700, parents=True)
+        if not _present(folder):
+            try:
+                folder.mkdir(mode=0o700, parents=True)
+            except OSError as exc:
+                raise BoxKeyError("box_key_unwritable") from exc
         _check_private(folder, stat.S_ISDIR)
-        if path.exists() or path.is_symlink():
+        if _present(path):
             return cls.from_seed(_read_seed(path))
         key = Ed25519PrivateKey.generate()
-        _write_seed(path, signing.private_key_bytes(key))
+        try:
+            _write_seed(path, signing.private_key_bytes(key))
+        except OSError as exc:
+            raise BoxKeyError("box_key_unwritable") from exc
         return cls(key)
 
     @property
@@ -76,6 +82,18 @@ class BoxKey:
 
     def __deepcopy__(self, memo: Any) -> NoReturn:
         raise TypeError("BoxKey cannot be copied")
+
+
+def _present(path: Path) -> bool:
+    """True if anything (a symlink too) is at `path`; only "no such file" means absent. A path
+    that cannot be looked at is an error, never a reason to make a new key."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise BoxKeyError("box_key_unreadable") from exc
+    return True
 
 
 def _check_private(path: Path, is_kind: Any) -> None:
