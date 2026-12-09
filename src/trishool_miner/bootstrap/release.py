@@ -705,6 +705,8 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     left = _find_placeholders(compose)
     if left:
         raise ReleaseError(f"unreplaced placeholders: {sorted(set(left))}")
+    # CONFIDENTIAL on an operator-attested box is hardening only (no SSH CA, in-memory engine
+    # log). It does NOT make the box sealed or a TEE: its trust stays operator_attested.
     if options["CONFIDENTIAL"]:
         _make_confidential(compose)
     return compose  # type: ignore[no-any-return]
@@ -741,6 +743,13 @@ def lint_operator_compose(compose: Mapping[str, Any]) -> None:
     errors += _release_violations(compose)
     if errors:
         raise ReleaseError("operator-attested box violations:\n  - " + "\n  - ".join(errors))
+
+
+OPERATOR_RENDER_HELP = (
+    "Render an operator-attested (non-TEE) box's plain Docker Compose file. CONFIDENTIAL=true "
+    "on an operator-attested box is hardening only (no SSH, in-memory engine log); it does NOT "
+    "make the box sealed or a TEE."
+)
 
 
 def render_operator_template() -> str:
@@ -862,7 +871,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--out", required=True, type=Path)
     r.add_argument("--allow-tags", action="store_true", help="dev only: accept image tags")
     rs = sub.add_parser(
-        "render-operator", help="render an operator-attested box's plain compose file"
+        "render-operator",
+        help="render an operator-attested box's plain compose file",
+        description=OPERATOR_RENDER_HELP,
     )
     rs.add_argument("--values", required=True, type=Path)
     rs.add_argument("--out", required=True, type=Path)

@@ -215,3 +215,13 @@ def test_the_cli_refuses_values_that_are_not_an_object(
 
     assert code == 1
     assert "must be a JSON object" in capsys.readouterr().err
+
+
+def test_the_render_operator_help_says_confidential_is_not_a_tee(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        rel.main(["render-operator", "--help"])
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert "does NOT make the box sealed or a TEE" in out

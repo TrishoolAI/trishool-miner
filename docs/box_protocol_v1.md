@@ -543,6 +543,8 @@ into `TRISHOOL_AGENT_IMAGE_DIGEST` / `TRISHOOL_ENGINE_IMAGE_DIGEST`, no dstack s
 key on the data volume, and the Miner Key as a Docker secret file (`MINER_KEY_FILE` on the host,
 read through `TRISHOOL_MINER_KEY_FILE`), never an environment value. Its lint refuses a dstack
 socket, a missing or mismatched digest, a tag-only image and a Miner Key in the environment.
+`CONFIDENTIAL=true` on an operator-attested box is hardening only (no SSH, in-memory engine log):
+it does **not** make the box sealed or a TEE; its trust stays `operator_attested`.
 
 Vectors: `tests/vectors/operator_attested_v1.json` (fixed test seeds) holds a statement, its
 canonical bytes and signature, and a customer `operator_attested` signature.
