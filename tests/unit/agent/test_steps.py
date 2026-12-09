@@ -1,13 +1,47 @@
-"""Each status step maps to a heartbeat step the protocol knows, or to none."""
+"""Every status step is in one table (loud steps): it maps to a heartbeat step the protocol knows,
+or to none, and the protocol doc lists it. A step sent but not listed fails here."""
+
+import re
+from pathlib import Path
 
 import pytest
 
-from trishool_miner.agent.steps import STATUS_TO_STEP, heartbeat_step
+from trishool_miner.agent.steps import STATUS_STEPS, heartbeat_step
 from trishool_miner.protocol.messages import HEARTBEAT_STEPS
 
 
 def test_every_heartbeat_step_the_box_sends_is_one_the_protocol_knows() -> None:
-    assert set(STATUS_TO_STEP.values()) <= HEARTBEAT_STEPS
+    words = {word for word, _meaning in STATUS_STEPS.values() if word is not None}
+
+    assert words <= HEARTBEAT_STEPS
+
+
+ROOT = Path(__file__).resolve().parents[3]
+AGENT = ROOT / "src" / "trishool_miner" / "agent"
+SENDERS = [AGENT / "runtime.py", *sorted((AGENT / "weights").glob("*.py"))]
+
+
+def steps_in_code() -> set[str]:
+    """Every quoted word in the `step=` argument of a status or the first `_emit` argument."""
+    found: set[str] = set()
+    for source in SENDERS:
+        for call in re.finditer(r"(?:\bstep=|\._emit\()([^,)\n]*)", source.read_text()):
+            found |= set(re.findall(r'"([a-z_]+)"', call.group(1)))
+    return found
+
+
+def steps_in_doc() -> set[str]:
+    doc = (ROOT / "docs" / "box_protocol_v1.md").read_text()
+    table = doc.split("**Status steps.**", 1)[1].split("\n\n", 2)[1]
+    return set(re.findall(r"^\| `([a-z_]+)` \|", table, re.MULTILINE))
+
+
+def test_every_step_the_agent_sends_is_in_the_one_table() -> None:
+    assert steps_in_code() - STATUS_STEPS.keys() == set()
+
+
+def test_the_protocol_doc_lists_exactly_the_tables_steps() -> None:
+    assert steps_in_doc() == STATUS_STEPS.keys()
 
 
 @pytest.mark.parametrize(

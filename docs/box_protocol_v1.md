@@ -805,6 +805,42 @@ block_tokens: int, capacity_tokens: int, cache_events: bool}`. A missing `engine
 If the engine process exits while the box is `active`, the box sends `status` with state
 `failed` and `error_code` `engine_crash` within 30 s.
 
+**Status steps.** Every `step` a box sends is one of these (loud steps, 9 Dec 2026); a box
+only sends the steps it does. The heartbeat word is the `heartbeat` `step` shown while Draining or
+Updating ("–": none).
+
+| Step | Heartbeat word | Meaning |
+|---|---|---|
+| `switching_model` | `finishing_requests` | draining answers before a model switch |
+| `proof` | – | sending the hardware proof for a load |
+| `unloading_old_model` | `unloading` | stopping the engine before deleting its model |
+| `deleting_old_model` | `deleting` | deleting old model folders to make room |
+| `old_model_deleted` | `deleting` | old model folders gone; `detail.bytes_freed` |
+| `delete_verified` | `deleting` | the deleted folders are gone and the room is measured |
+| `delete_verify_failed` | `deleting` | the delete check failed; error_code says why (folder_still_there fails the load) |
+| `checking` | `checking_files` | checking file hashes |
+| `downloading` | `downloading` | downloading weights |
+| `download_resuming` | `downloading` | a file resumes from its last byte |
+| `retrying_file` | `downloading` | a file failed its hash and downloads once more |
+| `download_stalled` | `downloading` | no bytes for 15 min; asking a new grant once |
+| `ready` | – | wenc weights downloaded and checked |
+| `weights_verified` | `loading` | Hugging Face files and root match |
+| `weights_reused` | `loading` | files already on the box; nothing downloaded |
+| `engine_starting` | `loading` | the engine is starting |
+| `engine_adopted` | `loading` | an engine still running from before is taken over |
+| `engine_settings` | `loading` | the engine restarts with new settings |
+| `engine_restart` | `loading` | the engine restarts (order or self-heal) |
+| `engine_ready` | – | the engine serves; state `active` |
+
+**No silent failure.** A `failed` status always carries an `error_code`, also the one a box
+re-sends after `admitted`: the box repeats the code of its last failure. Codes added 9 Dec 2026:
+`engine_heal_gave_up` (the engine crashed while serving and three restarts in a row failed; the
+box stays failed until an order), `line_dropped_during_proof` (the line dropped while the box sent
+its proof), and the engine supervisor's own refusals of a start in place of a bare
+`engine_crash` (`spawn_failed`, `engine_file_failed`, `bad_generation`, `bad_model_dir`,
+`model_dir_outside_data`, `trust_remote_code`, `bad_settings`). A box whose engine misses
+`engine_start_timeout` stops it, so it never turns ready later unreported.
+
 When the engine exits during start-up (before it is ready), the `failed` status with
 `error_code` `engine_crash` may carry `detail.crash`, a short safe reason (optional; an older
 box sends none, and a missing `crash` is not an error):
@@ -1272,6 +1308,10 @@ which release it names. The platform must recompute it.
   `box_disk_total_gib`, `disk_models`, and update `step` with `bytes_done` / `bytes_total`. The hub
   accepts the heartbeat fields before any box sends them. See
   [Making room on the disk](#making-room-on-the-disk).
+- Loud steps (9 Dec 2026): one table of status steps (§Status); a `failed` status always carries
+  its code, also after a reconnect; new codes `engine_heal_gave_up`, `line_dropped_during_proof` and
+  the supervisor's start refusals; an engine that misses its start deadline is stopped. Optional
+  for the platform: unknown codes are kept as they are.
 - Unknown heartbeat fields (9 Dec 2026): the platform ignores a `heartbeat` field it does not
   know, whatever its value (before, only numbers, true/false and short text were ignored, and an
   unknown object or list closed the line). New heartbeat fields no longer need the hub first.

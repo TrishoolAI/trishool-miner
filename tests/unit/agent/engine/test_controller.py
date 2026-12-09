@@ -279,3 +279,18 @@ async def test_the_running_model_folder_is_the_one_the_last_start_names(tmp_path
     assert fresh.running_model_dir() == md
     cf.write_stop(c.control_dir, 2)
     assert fresh.running_model_dir() is None
+
+
+@pytest.mark.parametrize("error", ["spawn_failed", "engine_file_failed"])
+async def test_a_start_the_supervisor_refused_fails_with_its_reason_not_a_bare_crash(
+    tmp_path: Path, error: str
+) -> None:
+    """Loud steps: the supervisor's own reason reaches the platform, never a bare engine_crash."""
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.EXITED, error=error)
+
+    with pytest.raises(EngineError) as ei:
+        await c.wait_ready(1)
+
+    assert ei.value.code == error

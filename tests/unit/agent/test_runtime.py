@@ -1124,3 +1124,17 @@ async def test_the_heartbeat_step_follows_a_replace_in_k12_order(
     downloading = next(report for report in seen if report.get("step") == "downloading")
     assert downloading["bytes_total"] == model_bytes(release)
     assert box.runtime.step_report() == {}
+
+
+async def test_an_engine_that_never_got_ready_is_stopped(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Loud steps: after engine_start_timeout the engine is stopped, so it can't turn ready later
+    with nothing reporting it."""
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.fail_start = EngineError("engine_start_timeout")
+
+    await do_load(plat, conn, release)
+
+    assert statuses(conn)[-1]["error_code"] == "engine_start_timeout"
+    assert len(box.engine.stops) == 1
