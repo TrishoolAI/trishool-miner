@@ -603,7 +603,9 @@ wait up to 120 s for the `weights_key` for it (else `unknown_model`); download t
 check and decrypt it (`weights_hash_mismatch` if a hash differs); start the engine and wait for
 it to be ready (`engine_error` if it fails); then `status` `active` and the result `ok`. The
 `order.expires_at` is also the last moment the box accepts `nonce`. Anything that fails leaves
-the box not serving (fail closed), with a `status` whose `error_code` says why.
+the box not serving (fail closed), with a `status` whose `error_code` says why. A `keep` load
+leaves the old engine running while it downloads; if it fails, a later `load_model` for that old
+release (the platform's roll back) counts as "already serving": proof, then `active` at once.
 
 A `weights_key` nobody is waiting for is ignored.
 
@@ -1316,6 +1318,9 @@ which release it names. The platform must recompute it.
 - Unknown heartbeat fields (9 Dec 2026): the platform ignores a `heartbeat` field it does not
   know, whatever its value (before, only numbers, true/false and short text were ignored, and an
   unknown object or list closed the line). New heartbeat fields no longer need the hub first.
+- Roll back after a failed keep load (9 Dec 2026): a `load_model` for the release a failed
+  `keep` load left running takes that engine back at once (`proof`, then `active`
+  `engine_ready`), without checking files or restarting.
 - Download stall cap (9 Dec 2026): a stall is 5 minutes without a byte (was 15); the second
   stall, 10 minutes without a byte, fails the load `weights_download_stalled`, keeping the
   bytes so the next load resumes.

@@ -20,6 +20,7 @@ from trishool_miner.agent.logs import configure_logging
 from trishool_miner.agent.runtime import ACTIVE, SHUTDOWN_DRAIN_S
 from trishool_miner.agent.weights import ProgressEvent, sign_manifest
 from trishool_miner.agent.weights.cli import encrypt_dir
+from trishool_miner.agent.weights.errors import WeightsError
 from trishool_miner.protocol import signing
 from trishool_miner.protocol.keyset import DAY_MS, HOUR_MS
 
@@ -843,6 +844,48 @@ async def test_a_keep_order_that_does_not_fit_fails_disk_full_and_deletes_nothin
     assert statuses(conn)[-1]["error_code"] == "disk_full"
     assert (box.runtime.config.data_dir / "models" / RID / "a.bin").is_file()
     assert box.engine.stops == []
+
+
+async def test_a_failed_keep_load_leaves_the_old_engine_to_take_back_at_once(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """N45: a keep load fails (disk_full) with the old engine still running. The platform rolls
+    the box back with a load order for the old release: the box takes the running engine back
+    at once (no file check, no restart) and serves again."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+    _second, failed = await load_second(plat, conn, release, tmp_path)
+    assert failed["code"] != "ok"
+    sent_before = len(statuses(conn))
+
+    result = await do_load(plat, conn, release)
+
+    assert result["ok"], result
+    after = [(s["state"], s["step"]) for s in statuses(conn)[sent_before:]]
+    assert after == [("starting", "proof"), ("active", "engine_ready")]
+    assert len(box.engine.started) == 1
+    assert box.runtime.loaded_release == RID
+
+
+async def test_a_failed_replace_load_does_not_pretend_the_old_engine_runs(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """N45: after a replace stopped the old engine, a load order for the old release starts it
+    again from its files; nothing is taken back that is not running."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+    box.runtime.hf_loader.load = _failing_load  # type: ignore[method-assign]
+    box.runtime.loader.load = _failing_load  # type: ignore[method-assign]
+    await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert box.engine.stops != []
+    assert box.runtime.loaded_release is None
+
+
+async def _failing_load(*_args: Any, **_kwargs: Any) -> Any:
+    raise WeightsError("weights_download_stalled")
 
 
 async def test_a_replace_order_stops_the_engine_deletes_the_old_model_then_downloads(
