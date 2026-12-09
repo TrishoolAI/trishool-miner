@@ -776,6 +776,13 @@ is gzipped once, the same way as the request. The nonce on that answer is 12 ran
 One `chunk` carries `{"e2e": base64(ct || nonce || ciphertext || tag), "usage": {...}}`, where
 `e2e` is standard base64 of the sealed chat.completion JSON the box assembled.
 
+A sealed request asks for a TOPLOC proof inside its sealed body (`provider.require_proof`), never
+in a readable field, so the hub and gateway cannot tell which requests want one. When the release
+sets `toploc_layer`, the whole sealed answer's chat.completion carries the proof as its `proof`
+member (`{"toploc": {...}}`, the same as a plain answer's last chunk), and the receipt's
+`toploc_commitment` is `sha256:` of that member's canonical JSON. A sealed stream makes no proof:
+its pieces carry token text only, and its commitment is null.
+
 A streamed answer uses one key for the whole answer. The first chunk is
 `{"e2e_init": base64(ct)}`. Each content piece is
 `{"e2e": base64(nonce || ciphertext || tag)}`. That nonce is the piece number 0, 1, 2, … as

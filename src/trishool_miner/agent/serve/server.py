@@ -288,9 +288,11 @@ class RequestServer:
             "cache_salt": req.cache_salt,
         }
         rs.cache = cache_block(payload["cache_salt"], req.cache_scope)
+        # A sealed request asks inside its decrypted body (N24), so the hub never learns which
+        # requests want proofs. A sealed stream's pieces carry text only (v1): no proof for it.
         if (
             engine_cmd.toploc_enabled(settings)
-            and req.e2e_response_pk is None
+            and not (req.e2e_response_pk is not None and req.e2e_stream)
             and wants_proof(req.params)
         ):
             rs.toploc_name = uuid4().hex + ".safetensors"
@@ -364,8 +366,7 @@ class RequestServer:
                     reason is None and rs.error_code is None and rs.finish_reason in FINISH_OK
                 )
             if (
-                isinstance(bundler, ChunkBundler)
-                and rs.toploc_name is not None
+                rs.toploc_name is not None
                 and reason is None
                 and rs.error_code is None
                 and rs.finish_reason in FINISH_OK
@@ -496,10 +497,10 @@ class RequestServer:
             return None
         return aci
 
-    async def _add_proof(self, rs: _Req, bundler: ChunkBundler) -> None:
+    async def _add_proof(self, rs: _Req, bundler: ChunkBundler | AnswerSeal) -> None:
         """Asks the engine container's TOPLOC server for this answer's proof and sends it as one
-        last chunk (`proof`, Engy's field); the receipt commits to its SHA-256. Any failure
-        sends no proof (the receipt's toploc_commitment stays null)."""
+        last chunk (`proof`, Engy's field); a whole sealed answer carries it inside the seal. The
+        receipt commits to its SHA-256. Any failure sends no proof (the commitment stays null)."""
         prompt = (rs.usage or {}).get("prompt_tokens")
         if not isinstance(prompt, int) or isinstance(prompt, bool) or prompt < 1:
             return
