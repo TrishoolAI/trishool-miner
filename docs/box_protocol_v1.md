@@ -62,7 +62,7 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `weights_root?: str`† |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
 | `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
@@ -1040,6 +1040,24 @@ which release it names. The platform must recompute it.
   by `{"max_pixels":N}`. Both values are compact JSON with no spaces. If a key is absent, that
   flag is absent. A customer request that contains `mm_processor_kwargs` still has that field
   removed; it is not an engine setting.
+- `engine_settings` may include `speculative_config`, `reasoning_parser` and `ngram_cpu_offload`
+  (9 Dec). `speculative_config` is exactly `{"method": "mtp",
+  "num_speculative_tokens": N}` with N from 1 to 4 and no other field; it becomes one compact
+  `--speculative-config` and is refused together with `toploc_layer` (both use the engine's one
+  speculative slot). `reasoning_parser` is one of `deepseek_r1`, `deepseek_v3`, `glm45`,
+  `glm47`, `granite`, `mistral`, `qwen3` and becomes `--reasoning-parser`. `ngram_cpu_offload` is a
+  boolean; `true` becomes `--engram-config {"cpu_offload":true}` (Qwen4's n-gram table in host
+  memory; needs an engine build that knows the flag), `false` adds nothing.
+- Heartbeat, engine settings and features: `settings_digest` is the lowercase
+  hex sha256 of the canonical JSON (sorted keys, no spaces, UTF-8 unescaped) of the manifest's
+  `engine_settings` the serving engine started with, sent while active. It is an echo for display;
+  the signed manifest and the attestation remain the lock. The counts, each since the agent
+  started and sent only above 0 (so a feature that is off sends nothing): `spec_drafted_tokens`
+  and `spec_accepted_tokens` (the engine's speculative-decoding counters), `tool_requests`
+  (requests that offered tools), `tool_calls_parsed` (answers that carried `tool_calls`),
+  `reasoning_replies` (answers with a reasoning field), `image_requests` and `image_failed`
+  (requests with an image part, and those that did not complete), `proofs_made` (TOPLOC proofs
+  attached). Never request or answer text.
 - `engine_settings` may include `tokenizer_mode`, `language_model_only` and a `chat_template`
   one folder down. `tokenizer_mode` is only `"hf"` and becomes `--tokenizer-mode hf` (a model
   whose own tokenizer mode needs its Python code, such as Qwen4, is served with the plain

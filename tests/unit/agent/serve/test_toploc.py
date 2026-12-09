@@ -107,3 +107,14 @@ async def test_a_failed_proof_leaves_the_answer_and_a_null_commitment(rig) -> No
         )
         == "Hello"
     )
+
+
+async def test_a_proof_made_is_counted_for_the_heartbeat(rig) -> None:
+    """Proofs made: the heartbeat's TOPLOC count."""
+    r = rig(
+        ProvingEngine(parts=GOOD), settings={"served_model_name": "served-m", "toploc_layer": 64}
+    )
+
+    await r.server.handle(asking(make_req()), Sink())
+
+    assert r.server.features.proofs_made == 1

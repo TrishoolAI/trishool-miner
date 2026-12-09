@@ -34,6 +34,7 @@ import httpx
 
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine import engine_cmd
+from trishool_miner.agent.engine.features import FeatureCounts
 from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext, SendFn
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import event_extra, log_event
@@ -106,6 +107,10 @@ class _Req:
     # Receipt v2's `cache` block: set from the salt this request's engine payload carried.
     cache: dict[str, Any] | None = None
     toploc_commitment: str | None = None
+    # What the answer carried (counted once per request).
+    saw_tool_call: bool = False
+    saw_reasoning: bool = False
+    completed: bool = False
     chunk_id: str | None = None
     created: int | None = None
 
@@ -120,6 +125,15 @@ def toploc_url(engine_base: str) -> str:
     parts = urlsplit(engine_base)
     host = parts.hostname or "engine"
     return f"{parts.scheme or 'http'}://{host}:{engine_cmd.TOPLOC_PORT}/proof"
+
+
+def _has_image(messages: Any) -> bool:
+    for message in messages if isinstance(messages, list | tuple) else []:
+        content = message.get("content") if isinstance(message, dict) else None
+        for part in content if isinstance(content, list) else []:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                return True
+    return False
 
 
 def _delta_has_token(choice: dict[str, Any]) -> bool:
@@ -152,6 +166,7 @@ class RequestServer:
         self._receipts = ReceiptBuilder(keys)
         self._ctx = receipt_context
         self._settings = engine_settings
+        self.features = FeatureCounts()
         self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=None))
         self.first_token_timeout_s = first_token_timeout_s
         self.request_timeout_s = request_timeout_s
@@ -231,6 +246,7 @@ class RequestServer:
         self._idle.clear()
         try:
             await self._handle(req, send, ctx, rs, received_at, t0)
+            self._count(req, rs)
         except LineDownError:
             log_event(log, "request_aborted", request_id=rid, reason="line_down")
         finally:
@@ -373,6 +389,7 @@ class RequestServer:
             )
             if reason is None and rs.finish_reason in FINISH_OK:
                 outcome, finish = "completed", rs.finish_reason
+                rs.completed = True
             else:
                 outcome, finish = "interrupted", None
                 reason = reason or ("stream_broken" if rs.stream_broken else "engine_finish")
@@ -599,6 +616,17 @@ class RequestServer:
         except (ValueError, KeyError, TypeError):
             rs.stream_broken = True
 
+    def _count(self, req: ChatRequest, rs: _Req) -> None:
+        counts = self.features
+        if req.params.get("tools"):
+            counts.tool_requests += 1
+        counts.tool_calls_parsed += rs.saw_tool_call
+        counts.reasoning_replies += rs.saw_reasoning
+        if _has_image(req.messages):
+            counts.image_requests += 1
+            counts.image_failed += not rs.completed
+        counts.proofs_made += rs.toploc_commitment is not None
+
     def _note(self, obj: dict[str, Any], rs: _Req) -> None:
         rs.answer.add(obj)
         if isinstance(obj.get("id"), str):
@@ -612,6 +640,12 @@ class RequestServer:
         for choice in choices if isinstance(choices, list) else []:
             if not isinstance(choice, dict):
                 continue
+            step = choice.get("delta")
+            if isinstance(step, dict):
+                rs.saw_tool_call = rs.saw_tool_call or bool(step.get("tool_calls"))
+                rs.saw_reasoning = rs.saw_reasoning or bool(
+                    step.get("reasoning_content") or step.get("reasoning")
+                )
             if _delta_has_token(choice):
                 rs.deltas += 1
                 if rs.first_token_at is None:

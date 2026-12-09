@@ -59,6 +59,19 @@ HEALTH_FIELDS = (
 
 # Where a box reads GPU XIDs (heartbeat `gpu_xid_source`, sent once per line once known).
 XID_SOURCES = frozenset({"nvml", "kmsg", "none"})
+# Engine features a heartbeat may carry: counts since the
+# agent started, ints >= 0, each sent only above 0, so a feature that is off sends nothing.
+FEATURE_FIELDS = (
+    "spec_drafted_tokens",
+    "spec_accepted_tokens",
+    "tool_requests",
+    "tool_calls_parsed",
+    "reasoning_replies",
+    "image_requests",
+    "image_failed",
+    "proofs_made",
+)
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 MESSAGES: dict[str, MessageSpec] = {
     # Box → platform. `hello` is signed by the session key it carries.
@@ -76,8 +89,10 @@ MESSAGES: dict[str, MessageSpec] = {
             "gpu_errors": "int",
             "gpu_slowdown_ms": "int",
             **dict.fromkeys(HEALTH_FIELDS, "int"),
+            **dict.fromkeys(FEATURE_FIELDS, "int"),
             "weights_root": "str",
             "gpu_xid_source": "str",
+            "settings_digest": "str",
         },
         optional=frozenset(
             {
@@ -87,7 +102,9 @@ MESSAGES: dict[str, MessageSpec] = {
                 "gpu_slowdown_ms",
                 "weights_root",
                 "gpu_xid_source",
+                "settings_digest",
                 *HEALTH_FIELDS,
+                *FEATURE_FIELDS,
             }
         ),
     ),
@@ -303,7 +320,10 @@ def check_body(message_type: str, body: Any) -> None:
     if message_type == "heartbeat" and body.get("gpu_xid_source", "none") not in XID_SOURCES:
         raise ProtocolError("bad_field", "gpu_xid_source")
     if message_type == "heartbeat":
-        for name in HEALTH_FIELDS:
+        digest = body.get("settings_digest")
+        if digest is not None and not _DIGEST.fullmatch(digest):
+            raise ProtocolError("bad_field", "settings_digest")
+        for name in (*HEALTH_FIELDS, *FEATURE_FIELDS):
             value = body.get(name)
             if isinstance(value, int) and (value < 0 or (name.endswith("_pct") and value > 100)):
                 raise ProtocolError("bad_field", name)
