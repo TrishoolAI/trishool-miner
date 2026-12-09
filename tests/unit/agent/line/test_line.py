@@ -32,6 +32,7 @@ def dropped_reasons(caplog: pytest.LogCaptureFixture) -> list[str]:
 async def admitted(plat: FakePlatform, make_box: MakeBox, **kw: Any) -> tuple[Box, Any]:
     box = make_box(plat, **kw)
     conn = await plat.wait_admitted()
+    await plat.wait_for(lambda: box.runtime.client.server_id is not None)  # the box took it
     return box, conn
 
 
@@ -534,3 +535,20 @@ async def test_receipts_keep_the_previous_check_until_the_platform_has_had_time_
         rechecked,
     )
     assert rechecked != admitted_check
+
+
+async def test_after_a_refused_join_the_box_names_the_join_that_was_admitted(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    """N51: receipts must name the check the platform admitted, not a refused one."""
+    plat.refuse_with = "wrong_compose"
+    box = make_box(plat, standdown_recheck_s=0.1, standdown_recheck_cap_s=0.4)
+    await plat.wait_for(lambda: box.runtime.client.stood_down == "wrong_compose")
+    plat.refuse_with = None
+
+    await plat.wait_for(lambda: box.runtime.client.connected)
+
+    admitted = plat.conns[-1].of("evidence")[0]["evidence"]["report_data"]
+    refused = plat.conns[0].of("evidence")[0]["evidence"]["report_data"]
+    assert admitted != refused
+    assert box.runtime.client.attestation_id == admitted

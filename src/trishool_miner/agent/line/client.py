@@ -526,6 +526,10 @@ class LineClient:
             log_event(log, "refused", code=reply["code"])
             raise _RefusedError(reply["code"], 4403)
         self._accept_admitted(conn, reply, challenge["nonce"])
+        # Named only once admitted: a refused join's proof is never kept, so receipts naming it
+        # would fail every check (N51).
+        if self.attestation_id is None:
+            self.attestation_id = evidence["report_data"]
         self.server_id = reply["server_id"]
         self._heartbeat_s = max(reply["heartbeat_s"], MIN_HEARTBEAT_S)
 
@@ -587,8 +591,6 @@ class LineClient:
             )
         except AttestError as exc:
             raise _HandshakeFailedError(exc.code) from exc
-        if self.attestation_id is None:
-            self.attestation_id = evidence["report_data"]
         return evidence
 
     async def _next(
