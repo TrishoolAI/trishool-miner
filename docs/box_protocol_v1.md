@@ -434,9 +434,9 @@ box the platform's operator runs on that provider may boot with the same GPU pol
 - It sends no `boot_gpu_evidence` and `gpus` is `[]`; `gpu_inventory` lists its GPUs as always.
 - Its CPU, OS image, compose, app id and KMS are proven exactly as for any box. The GPUs are not
   proven by the box: the platform asks the host provider for the GPU status of the VM whose app
-  id and instance id the measured boot names, and shows that line as the provider's statement,
-  never as an NVIDIA signature. The platform admits this only on a host profile made for it,
-  limited to its own miners.
+  id and instance id the measured boot names, and shows the GPU line as attested by that
+  provider (for Phala: "GPU: attested by Phala"). The platform admits this only on a host
+  profile made for it, limited to its own miners.
 - The release (`bootstrap/release.py`, option `GPU_PROOF=provider`) writes that GPU policy into
   `app-compose.json` and borrows nothing from the OS: no mount, no devices.
 
