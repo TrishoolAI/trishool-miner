@@ -169,7 +169,10 @@ def assemble(events: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, An
     tools: dict[int, dict[int, dict[str, Any]]] = {}
     usage: dict[str, Any] = {}
     meta: dict[str, Any] = {}
+    proof: dict[str, Any] | None = None
     for event in events:
+        if isinstance(event.get("proof"), dict):
+            proof = event["proof"]
         for key in ("id", "created", "model"):
             if key in event and key not in meta:
                 meta[key] = event[key]
@@ -212,6 +215,9 @@ def assemble(events: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, An
         "choices": built,
         "usage": usage,
     }
+    if proof is not None:
+        # TOPLOC (N24): the same `proof` member a plain answer carries, sealed with the answer.
+        completion["proof"] = proof
     return completion, usage
 
 
