@@ -537,3 +537,46 @@ def test_a_ppcie_release_borrows_exactly_that_and_nothing_more(mutate: Any) -> N
 
 def test_a_ppcie_release_lints() -> None:
     rel.lint_compose(rel.build_compose(values(GPU_PROOF="ppcie")))
+
+
+# GPU proof by the host provider (box_protocol_v1.md "GPU proof by the provider"): the same GPU
+# policy as PPCIe, but the box borrows nothing and sends no GPU evidence.
+
+
+def provider_release() -> dict[str, Any]:
+    return rel.build_release(values(GPU_PROOF="provider", HARDWARE_PROFILE="8xH200"))  # type: ignore[no-any-return]
+
+
+def test_a_provider_release_borrows_nothing_from_the_os() -> None:
+    agent = rel.build_compose(values(GPU_PROOF="provider"))["services"][rel.AGENT]
+
+    assert "devices" not in agent
+    assert rel.HOST_OS_MOUNT not in agent["volumes"]
+    assert agent["environment"]["TRISHOOL_GPU_PROOF"] == "provider"
+
+
+def test_a_provider_release_pins_dstacks_gpu_policy_to_exactly_attest_gpu_false() -> None:
+    app = json.loads(provider_release()["app_compose"])
+
+    assert app["requirements"] == {"gpu_policy": {"attest_gpu": False}}
+    assert provider_release()["record"]["gpu_proof"] == "provider"
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c["services"][rel.AGENT].update(devices=PPCIE_DEVICES),
+        lambda c: c["services"][rel.AGENT]["volumes"].append(rel.HOST_OS_MOUNT),
+    ],
+    ids=["devices", "os-mount"],
+)
+def test_a_provider_release_may_not_borrow_from_the_os(mutate: Any) -> None:
+    compose = rel.build_compose(values(GPU_PROOF="provider"))
+    mutate(compose)
+
+    with pytest.raises(rel.ReleaseError):
+        rel.lint_compose(compose)
+
+
+def test_a_provider_release_lints() -> None:
+    rel.lint_compose(rel.build_compose(values(GPU_PROOF="provider")))

@@ -111,8 +111,8 @@ class AgentConfig:
             self.line_backup_url = None
         if self.tee_mode not in {"dstack", "fake"}:
             raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack' or 'fake'")
-        if self.gpu_proof not in ("boot_record", "ppcie"):
-            raise ConfigError("TRISHOOL_GPU_PROOF must be 'boot_record' or 'ppcie'")
+        if self.gpu_proof not in ("boot_record", "ppcie", "provider"):
+            raise ConfigError("TRISHOOL_GPU_PROOF must be 'boot_record', 'ppcie' or 'provider'")
         if not 1 <= self.max_in_flight <= MAX_IN_FLIGHT_LIMIT:
             raise ConfigError(f"TRISHOOL_MAX_IN_FLIGHT must be 1 to {MAX_IN_FLIGHT_LIMIT}")
         try:

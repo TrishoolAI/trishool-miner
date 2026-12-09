@@ -77,9 +77,10 @@ def test_env_overrides_and_ssh_keys() -> None:
     assert split_keys(None) == []
 
 
-def test_the_gpu_proof_defaults_to_the_boot_record_and_takes_ppcie() -> None:
+def test_the_gpu_proof_defaults_to_the_boot_record_and_takes_ppcie_or_provider() -> None:
     assert AgentConfig.from_env(ENV).gpu_proof == "boot_record"
     assert AgentConfig.from_env({**ENV, "TRISHOOL_GPU_PROOF": "ppcie"}).gpu_proof == "ppcie"
+    assert AgentConfig.from_env({**ENV, "TRISHOOL_GPU_PROOF": "provider"}).gpu_proof == "provider"
 
 
 def test_an_unknown_gpu_proof_stops_the_agent() -> None:

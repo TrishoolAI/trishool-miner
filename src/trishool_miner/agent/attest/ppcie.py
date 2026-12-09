@@ -73,6 +73,19 @@ async def collect_switches(nonce32: bytes, runner: Runner) -> list[dict[str, Any
     return switch_items(stdout)
 
 
+def customer_body(gpu_body: str, switches: list[dict[str, Any]]) -> str:
+    """A customer's `gpu` (box_protocol_v1.md "Customer attestation"): dstack's AttestGpu bundle
+    unchanged, then the NVSwitch evidence as a bundle of the same shape (hex JSON)."""
+    gpu_items(gpu_body)
+    (gpu_bundle,) = json.loads(gpu_body)["bundles"]
+    switch_bundle = {
+        "vendor": "nvidia",
+        "format": SWITCH_FORMAT,
+        "evidence": json.dumps(switches, separators=(",", ":")).encode().hex(),
+    }
+    return json.dumps({"bundles": [gpu_bundle, switch_bundle]}, separators=(",", ":"))
+
+
 def bundles(gpus: list[dict[str, Any]], switches: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The evidence object's `gpus` list: GPUs first, then NVSwitches."""
     return [

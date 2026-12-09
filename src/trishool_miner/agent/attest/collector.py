@@ -15,7 +15,7 @@ from trishool_miner.agent.attest import ppcie, versioned
 from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.attest.gpu import Runner, gpu_inventory
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.protocol import binding, orders
+from trishool_miner.protocol import binding, keyset, orders
 from trishool_miner.protocol.messages import without_floats
 from trishool_miner.protocol.objects import (
     CpuEvidence,
@@ -34,7 +34,9 @@ class DstackLike(Protocol):
 
 # How the box proves its GPUs: dstack's boot record (CC on, the default), or, on an 8-GPU
 # Protected PCIe box booted with attest_gpu false, fresh GPU + NVSwitch evidence (ppcie.py).
-GPU_PROOFS = ("boot_record", "ppcie")
+# provider: dstack's GPU attestation is off and the host provider vouches for the GPUs to the
+# platform (box_protocol_v1.md "GPU proof by the provider"), so the box sends no GPU evidence.
+GPU_PROOFS = ("boot_record", "ppcie", "provider")
 
 
 def _skip_string(text: str, index: int) -> int:
@@ -264,6 +266,8 @@ class EvidenceCollector:
         cpu = _cpu_evidence(cpu_resp, tdx_digest)
         if self._gpu_proof == "ppcie":
             boot_gpu, gpus = None, await self._ppcie(binding.gpu_nonce(digest))
+        elif self._gpu_proof == "provider":
+            boot_gpu, gpus = None, []
         else:
             boot_gpu, gpus = self._boot_record(attest_text), []
         weights = (
@@ -296,16 +300,28 @@ class EvidenceCollector:
             raise AttestError("no_boot_gpu_evidence")
         return boot_gpu
 
-    async def _ppcie(self, gpu_nonce: bytes) -> list[GpuEvidence]:
-        """GPU evidence from AttestGpu and NVSwitch evidence from nvattest, for one nonce, side
-        by side so both fit the hub's evidence wait. dstack sent no boot record (attest_gpu
-        false), and AttestGpu is called only here."""
+    async def customer_gpu_body(self, statement: bytes) -> str:
+        """`gpu` for a customer's proof of `statement` (keyset.statement_bytes): a PPCIe box's
+        GPU and NVSwitch evidence for its GPU nonce; "" for every other box (boot record, or
+        GPUs the provider vouches for)."""
+        if self._gpu_proof != "ppcie":
+            return ""
+        gpu_body, switches = await self._ppcie_bodies(keyset.gpu_nonce(statement))
+        return ppcie.customer_body(gpu_body, switches)
+
+    async def _ppcie_bodies(self, gpu_nonce: bytes) -> tuple[str, list[dict[str, Any]]]:
         attest_gpu = getattr(self._dstack, "attest_gpu_body", None)
         if attest_gpu is None:
             raise AttestError("attest_gpu_unavailable")
-        gpu_body, switches = await asyncio.gather(
+        return await asyncio.gather(
             attest_gpu(gpu_nonce), ppcie.collect_switches(gpu_nonce, self._switch_runner)
         )
+
+    async def _ppcie(self, gpu_nonce: bytes) -> list[GpuEvidence]:
+        """GPU evidence from AttestGpu and NVSwitch evidence from nvattest, for one nonce, side
+        by side so both fit the hub's evidence wait. dstack sent no boot record (attest_gpu
+        false), and AttestGpu is called only here and for a customer's proof."""
+        gpu_body, switches = await self._ppcie_bodies(gpu_nonce)
         found = ppcie.bundles(ppcie.gpu_items(gpu_body), switches)
         return [GpuEvidence.model_validate(item) for item in found]
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from trishool_miner.agent.attest.dstack import AttestError
@@ -50,8 +50,10 @@ class CustomerAttestor:
         queue_wait_s: float = QUEUE_WAIT_S,
         stall_s: float = STALL_S,
         monotonic: Callable[[], float] = time.monotonic,
+        gpu_body: Callable[[bytes], Awaitable[str]] | None = None,
     ) -> None:
         self._dstack = dstack
+        self._gpu_body = gpu_body
         self._budget_s = budget_s
         self._queue_wait_s = queue_wait_s
         self._stall_s = stall_s
@@ -118,6 +120,9 @@ class CustomerAttestor:
         finally:
             self._proof.release()
 
+    async def _gpu(self, statement: bytes) -> str:
+        return await self._gpu_body(statement) if self._gpu_body else ""
+
     def _stalled(self) -> bool:
         return self._monotonic() < self._stalled_until
 
@@ -129,14 +134,18 @@ class CustomerAttestor:
         digest = keyset.fingerprint(raw)
         statement = keyset.statement_bytes(digest, nonce)
         report = keyset.report_data(statement)
-        attestation = await self._dstack.attest_body(report)
+        # Most boxes send no GPU body: the GPUs are proven by the boot record inside
+        # `attestation` (dstack's boottime_gpu_evidence, its sha256 in the RTMR3
+        # `gpu-attestation` event). A PPCIe box has none, so it collects its GPU and NVSwitch
+        # evidence for the customer's nonce, beside Attest, inside the same budget.
+        attestation, gpu = await asyncio.gather(
+            self._dstack.attest_body(report), self._gpu(statement)
+        )
         info = await self._dstack.info_body()
-        # No AttestGpu: the GPUs are proven by the boot record inside `attestation` (dstack's
-        # boottime_gpu_evidence, its sha256 in the RTMR3 `gpu-attestation` event).
         return {
             "attestation": attestation,
             "info": info,
-            "gpu": "",
+            "gpu": gpu,
             "keyset_digest": digest,
             "card": raw.decode(),
         }

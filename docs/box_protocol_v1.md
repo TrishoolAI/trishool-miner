@@ -425,6 +425,21 @@ nonce bound to this TD's quote, and run as one locked PPCIe fabric now. GPU-to-G
 traffic in PPCIe is not encrypted (NVIDIA's design), and nothing binds a device to this TD in
 hardware. `tests/vectors/ppcie_evidence_v1.json` holds the two inputs and the `gpus` list.
 
+## GPU proof by the provider
+
+Where a host's PPCIe proof can't run (its provider allows no OS mount, or a tool is missing), a
+box the platform's operator runs on that provider may boot with the same GPU policy, exactly
+`{"attest_gpu": false}`, and the agent setting `TRISHOOL_GPU_PROOF=provider`.
+
+- It sends no `boot_gpu_evidence` and `gpus` is `[]`; `gpu_inventory` lists its GPUs as always.
+- Its CPU, OS image, compose, app id and KMS are proven exactly as for any box. The GPUs are not
+  proven by the box: the platform asks the host provider for the GPU status of the VM whose app
+  id and instance id the measured boot names, and shows the GPU line as attested by that
+  provider (for Phala: "GPU: attested by Phala"). The platform admits this only on a host
+  profile made for it, limited to its own miners.
+- The release (`bootstrap/release.py`, option `GPU_PROOF=provider`) writes that GPU policy into
+  `app-compose.json` and borrows nothing from the OS: no mount, no devices.
+
 ## Customer attestation†
 
 The hub asks the box to prove itself to one customer. The box writes the card. The caller does
@@ -474,6 +489,21 @@ nonce is SHA-256 of the statement bytes (32 bytes). dstack `Attest` is sent
 `{"report_data":"<hex>","include_boottime_gpu_evidence":true}` for this proof and for the joining
 proof. `Info` is the existing info call. The box does not call `AttestGpu`: `gpu` is `""`, and
 the GPU proof is the boot record inside the `attestation` body (`boottime_gpu_evidence`).
+
+Two kinds of box differ (9 Dec 2026):
+
+- A [PPCIe](#ppcie-proof) box has no boot record. Its `gpu` is
+  `{"bundles":[<GPU bundle>,<NVSwitch bundle>]}`: dstack's `AttestGpu` bundle for the GPU nonce,
+  unchanged (`vendor` `nvidia`, `format` `nvidia-nvattest-collect-evidence-json-v1`, `evidence`
+  the hex of its JSON list), then `{"vendor":"nvidia","format":
+  "nvidia-nvattest-collect-evidence-nvswitch-json-v1","evidence":"<hex>"}`, the hex of the JSON
+  `evidences` of `nvattest collect-evidence --device nvswitch` for the GPU nonce. Both are
+  collected at the same time, inside the same 12 s. A customer applies the PPCIe rules and NRAS
+  to both, over the GPU nonce.
+- A box whose [GPU proof is by the provider](#gpu-proof-by-the-provider) sends `gpu` `""` and no
+  boot record. A customer who can ask the provider checks that its answer names the app id and
+  instance id this proof's measured boot names. Phala's GPU status needs the VM owner's API key,
+  so only the platform's operator can make that check.
 
 `attest_result` returns the three HTTP bodies unchanged, the exact UTF-8 response strings:
 

@@ -13,7 +13,7 @@ import pytest
 from trishool_miner.agent.attest import AttestError, EvidenceCollector, ppcie
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.protocol import binding, signing
+from trishool_miner.protocol import binding, keyset, signing
 
 ROOT = Path(__file__).parents[4]
 VECTOR = json.loads((ROOT / "tests" / "vectors" / "ppcie_evidence_v1.json").read_text())
@@ -199,3 +199,74 @@ async def test_without_the_os_mount_nvattest_is_unavailable() -> None:
         await ppcie.collect_switches(NONCE, ppcie.nvattest_runner)
 
     assert refused.value.code == "nvattest_unavailable"
+
+
+async def test_a_provider_proven_box_sends_no_gpu_evidence_only_its_inventory() -> None:
+    """GPU proof by the provider: dstack wrote no boot record (attest_gpu false), the host
+    provider vouches for the GPUs, so the box asks nothing of dstack or nvattest."""
+    keys, dstack, switch_calls = BoxKeys.generate(), PpcieDstack(), []
+    inventory = "".join(f"{n}, NVIDIA H200, GPU-{n}, 143771\n" for n in range(8))
+
+    async def gpu_runner(argv: list[str]) -> tuple[int, str]:
+        return (0, "CC status: OFF") if "conf-compute" in argv else (0, inventory)
+
+    async def switch_runner(argv: list[str]) -> tuple[int, str]:
+        switch_calls.append(argv)
+        return 0, ""
+
+    collector = EvidenceCollector(
+        keys, dstack, gpu_runner=gpu_runner, gpu_proof="provider", switch_runner=switch_runner
+    )
+
+    evidence = await collector.collect("bm9uY2U", time.time_ns() // 1_000_000 + 60_000, None)
+
+    assert evidence["gpus"] == []
+    assert "boot_gpu_evidence" not in evidence
+    assert len(evidence["gpu_inventory"]) == 8
+    assert (dstack.gpu_nonces, switch_calls) == ([], [])
+
+
+# A customer's proof (box_protocol_v1.md "Customer attestation"): a PPCIe box has no boot record,
+# so it answers with dstack's AttestGpu bundle unchanged and its NVSwitch bundle, both over the
+# customer's GPU nonce; every other box sends "".
+
+
+async def test_a_ppcie_box_answers_a_customer_with_its_gpus_and_switches() -> None:
+    collector, _, dstack, switch_calls = ppcie_collector()
+    statement = keyset.statement_bytes("sha256:" + "ab" * 32, "cd" * 32)
+    customer_nonce = keyset.gpu_nonce(statement)
+
+    body = json.loads(await collector.customer_gpu_body(statement))
+
+    assert dstack.gpu_nonces == [customer_nonce]
+    assert switch_calls[0][switch_calls[0].index("--nonce") + 1] == customer_nonce.hex()
+    gpu_bundle, switch_bundle = body["bundles"]
+    assert gpu_bundle == VECTOR["attest_gpu_response"]["bundles"][0]
+    assert (switch_bundle["vendor"], switch_bundle["format"]) == ("nvidia", ppcie.SWITCH_FORMAT)
+    assert (
+        json.loads(bytes.fromhex(switch_bundle["evidence"]))
+        == VECTOR["gpus"][1]["evidence"]["evidence_json"]
+    )
+
+
+async def test_a_ppcie_box_that_cannot_reach_nvattest_does_not_answer_a_customer() -> None:
+    async def missing(argv: list[str]) -> tuple[int, str]:
+        return 127, ""
+
+    collector = EvidenceCollector(
+        BoxKeys.generate(), PpcieDstack(), gpu_proof="ppcie", switch_runner=missing
+    )
+
+    with pytest.raises(AttestError) as refused:
+        await collector.customer_gpu_body(b"{}")
+
+    assert refused.value.code == "nvattest_unavailable"
+
+
+@pytest.mark.parametrize("gpu_proof", ["boot_record", "provider"])
+async def test_other_boxes_answer_a_customer_with_no_gpu_body(gpu_proof: str) -> None:
+    dstack = PpcieDstack()
+    collector = EvidenceCollector(BoxKeys.generate(), dstack, gpu_proof=gpu_proof)
+
+    assert await collector.customer_gpu_body(b"{}") == ""
+    assert dstack.gpu_nonces == []
