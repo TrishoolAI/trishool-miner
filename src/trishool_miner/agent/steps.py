@@ -18,7 +18,10 @@ STATUS_STEPS: dict[str, tuple[str | None, str]] = {
     "downloading": ("downloading", "downloading weights"),
     "download_resuming": ("downloading", "a file resumes from its last byte"),
     "retrying_file": ("downloading", "a file failed its hash and downloads once more"),
-    "download_stalled": ("downloading", "no bytes for 15 min; asking a new grant once"),
+    "download_stalled": (
+        "downloading",
+        "no bytes for 5 min; asking a new grant once (10 min fails)",
+    ),
     "ready": (None, "wenc weights downloaded and checked"),
     "weights_verified": ("loading", "Hugging Face files and root match"),
     "weights_reused": ("loading", "files already on the box; nothing downloaded"),

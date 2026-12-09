@@ -132,7 +132,7 @@ class WeightsLoader:
         self.data_dir = Path(data_dir)
         self._http = http
         self._progress = progress
-        # Enough retries that the stall rule (15 minutes without bytes) decides first.
+        # Enough retries that the stall rule (10 minutes without bytes) decides first.
         self.max_network_retries = max_network_retries
         self.retry_backoff_s = retry_backoff_s
         self._clock = clock
