@@ -212,3 +212,14 @@ def test_an_unreadable_miner_key_file_is_refused(tmp_path: Any) -> None:
 
     with pytest.raises(ConfigError, match="unreadable"):
         AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(tmp_path / "missing")})
+
+
+def test_an_unset_or_empty_tee_mode_stays_tee_never_operator() -> None:
+    assert AgentConfig.from_env(ENV).tee_mode == "dstack"
+    assert AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": ""}).tee_mode == "dstack"
+
+
+@pytest.mark.parametrize("mode", ["Operator", "OPERATOR", " operator", "operator ", "self", " "])
+def test_a_tee_mode_that_is_almost_operator_is_refused(mode: str) -> None:
+    with pytest.raises(ConfigError, match="TRISHOOL_TEE_MODE"):
+        AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": mode})
