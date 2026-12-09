@@ -95,6 +95,12 @@ SHUTDOWN_DRAIN_S = 20.0
 DELETE_FREED_MIN_PERCENT = 90
 # A replace order waits this long for the old engine to exit before deleting its model.
 ENGINE_STOP_S = 120.0
+# N49: how long receipts keep naming the previous check after a recheck's evidence goes out. The
+# platform records the new check as passed only once it has verified it (about a second, more
+# under load or clock skew), and a receipt may only name a check that passed before its request
+# arrived. The previous check stays valid meanwhile: a refused recheck ends the line and revokes
+# every check of the box. Rechecks come every 10 minutes.
+RECHECK_SWITCH_MS = 30_000
 SHUTDOWN_BUDGET_S = 25.0
 SHUTDOWN_REASON = "shutdown"
 # The hub ends a line whose recheck brings no evidence in 150 s: answer before that.
@@ -202,6 +208,8 @@ class AgentRuntime:
         self._engine_watch_s = engine_watch_s
         self._heal_delays_s = heal_delays_s
         self._recheck_budget_s = recheck_budget_s
+        # A recheck's attestation id and when receipts start naming it (N49).
+        self._next_check: tuple[str, int] | None = None
         self._last_progress = 0.0
         self._last_step: str | None = None
         self._last_event: ProgressEvent | None = None
@@ -442,16 +450,24 @@ class AgentRuntime:
     def in_flight(self) -> int:
         return self.server.in_flight
 
+    def attestation_for_receipts(self) -> str | None:
+        """The check receipts name: the newest recheck once its grace has passed (N49)."""
+        if self._next_check is not None and self._clock_ms() >= self._next_check[1]:
+            self.client.attestation_id = self._next_check[0]
+            self._next_check = None
+        return self.client.attestation_id
+
     def receipt_context(self) -> ReceiptContext | None:
         """Receipt fields for the current admission; None until admitted with a loaded model.
 
         worker_id is the server_id: one box is one worker.
         """
         c = self.client
+        attestation_id = self.attestation_for_receipts()
         manifest_hash = self._weight_report.get("manifest_hash")
         if (
             c.server_id is None
-            or c.attestation_id is None
+            or attestation_id is None
             or self.loaded_release is None
             or not manifest_hash
         ):
@@ -459,7 +475,7 @@ class AgentRuntime:
         return ReceiptContext(
             server_id=c.server_id,
             worker_id=c.server_id,
-            attestation_id=c.attestation_id,
+            attestation_id=attestation_id,
             box_release_id=self.config.box_release_id,
             patch_id=self.config.patch_id,
             model_release_id=self.loaded_release,
@@ -692,9 +708,9 @@ class AgentRuntime:
             log_event(log, "recheck_failed", code=exc.code)
             return "refused"
         await self._send("evidence", {"nonce": nonce, "evidence": ev})
-        # Receipts from now on name this check: the platform keeps it (or refuses the box, which
-        # ends the line), and its quote is the freshest one a customer can look up.
-        self.client.attestation_id = ev["report_data"]
+        # Receipts name this check once the platform has had time to record it (N49): it keeps it
+        # (or refuses the box, which ends the line), and its quote is the freshest one to look up.
+        self._next_check = (ev["report_data"], self._clock_ms() + RECHECK_SWITCH_MS)
         return OK
 
     async def _restart_engine(self, reason: str) -> str:

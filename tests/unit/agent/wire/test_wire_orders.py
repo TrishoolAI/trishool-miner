@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from trishool_miner.agent.runtime import RECHECK_SWITCH_MS
 from trishool_miner.protocol import signing
 
 from ..weights.conftest import RID
@@ -88,7 +89,10 @@ async def test_recheck(hub: StrictHub, make_real_box: MakeBox, release: Release)
     last = conn.of("evidence")[-1]
     assert last["nonce"] == ch.nonce and last["evidence"]["model_release_id"] == RID
     assert hub.verdicts[-1].ok and ch.used
-    assert box.runtime.client.attestation_id == last["evidence"]["report_data"]
+    assert box.runtime.attestation_for_receipts() != last["evidence"]["report_data"]
+    real_clock = box.runtime._clock_ms
+    box.runtime._clock_ms = lambda: real_clock() + RECHECK_SWITCH_MS
+    assert box.runtime.attestation_for_receipts() == last["evidence"]["report_data"]
 
 
 @pytest.mark.frames("order", "status", "order_result")
