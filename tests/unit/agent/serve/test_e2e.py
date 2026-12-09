@@ -110,6 +110,26 @@ def test_opener_rejects_a_skipped_piece_and_a_stream_with_no_sealed_done() -> No
     assert missing.value.code == "missing_done"
 
 
+def test_an_old_box_stream_has_no_end_piece() -> None:
+    opener = Opener(MLKEM768PrivateKey.generate().public_key().public_bytes_raw())
+
+    assert opener.open_stream_end(opener.forge_stream([(0, "a"), (1, "[DONE]")])) is None
+
+
+def test_opener_refuses_a_second_or_changed_end_piece() -> None:
+    opener = Opener(MLKEM768PrivateKey.generate().public_key().public_bytes_raw())
+    pieces = opener.forge_stream([(0, "a"), (1, "[DONE]")], end={"finish_reason": "stop"})
+    changed = [*pieces[:2], {**pieces[2], "e2e_end": pieces[2]["e2e_end"][:-4] + "AAAA"}]
+
+    with pytest.raises(OpenerError) as twice:
+        opener.open_stream_end([*pieces[:3], pieces[2], pieces[3]])
+    with pytest.raises(E2EError):
+        opener.open_stream_end([*changed, pieces[3]])
+
+    assert twice.value.code == "second_end"
+    assert opener.open_stream_end(pieces) == {"finish_reason": "stop"}
+
+
 def test_a_changed_ciphertext_byte_fails_open_and_does_not_consume_the_ct() -> None:
     keys = _keys()
     opener = Opener(signing.from_text(keys.e2e_key))

@@ -816,8 +816,9 @@ A sealed request asks for a TOPLOC proof inside its sealed body (`provider.requi
 in a readable field, so the hub and gateway cannot tell which requests want one. When the release
 sets `toploc_layer`, the whole sealed answer's chat.completion carries the proof as its `proof`
 member (`{"toploc": {...}}`, the same as a plain answer's last chunk), and the receipt's
-`toploc_commitment` is `sha256:` of that member's canonical JSON. A sealed stream makes no proof:
-its pieces carry token text only, and its commitment is null.
+`toploc_commitment` is `sha256:` of that member's canonical JSON. A sealed stream carries the
+same proof once, in its end piece (v1.1, below); a v1 box makes none for a stream, and its
+commitment is null.
 
 A streamed answer uses one key for the whole answer. The first chunk is
 `{"e2e_init": base64(ct)}`. Each content piece is
@@ -828,6 +829,21 @@ readable JSON `{"usage": {...}}` and are not sealed. The last sealed piece is th
 normal request. On a sealed stream it seals `[DONE]` and sends it. `done` still carries the
 receipt. The request key and the response shared secret are wiped when the answer finishes
 or fails.
+
+**Stream end piece (v1.1).** A v1.1 box sends one more object on every finished sealed stream,
+after the last text piece and before the sealed `[DONE]`:
+`{"usage": {...}, "e2e_end": base64(nonce || ciphertext || tag)}`. It is sealed with its own
+key, HKDF-SHA256 over the stream's ML-KEM shared secret with salt `ct[:16]` and info
+`e2e-stream-end-v1.1`, used once, so its nonce is 12 zero bytes. The text pieces' numbers are
+unchanged and `[DONE]` keeps the next number. The plaintext is the canonical JSON (sorted keys,
+no spaces, UTF-8) of `{"finish_reason", "usage", "toploc_commitment", "proof"}`: `proof` is the
+whole answer's `{"toploc": {...}}`, present only when the request asked and the proof was made,
+and `toploc_commitment` is the receipt's value (`null` without a proof). One stream has at most
+one end piece; a second is refused, and one that does not open is `e2e_open_failed`. The
+readable `usage` beside it is the same object the box already sent: a v1 reader skips any object
+with `usage` and no `e2e`, so it still opens the stream, and the gateway bills as before. A
+stream from a v1 box has no end piece: the customer reads that as no proof, never a failure.
+The vector `e2e_stream_end` has every byte.
 
 A box whose process has SSH CA keys does not open the blob. It answers `failed`
 `e2e_not_confidential`. The platform does not retry `e2e_replay`, `e2e_model_mismatch`,
