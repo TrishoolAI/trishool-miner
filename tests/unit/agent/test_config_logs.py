@@ -73,6 +73,7 @@ def test_env_overrides_and_ssh_keys() -> None:
         }
     )
     assert len(cfg.ssh_ca_pubkeys) == 3 and not cfg.expect_gpus
+    assert not cfg.gpu_report  # off unless the image switches it on
     assert cfg.max_in_flight == 7 and cfg.tee_mode == "fake"
     assert split_keys(None) == []
 
@@ -256,3 +257,9 @@ def test_a_miner_key_file_that_is_not_text_is_refused_not_a_crash(tmp_path: Any)
 
     with pytest.raises(ConfigError, match="TRISHOOL_MINER_KEY_FILE is not text"):
         AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})
+
+
+def test_the_gpu_self_report_is_switched_on_only_by_its_setting() -> None:
+    cfg = AgentConfig.from_env({**ENV, "TRISHOOL_GPU_REPORT": "1"})
+
+    assert cfg.gpu_report

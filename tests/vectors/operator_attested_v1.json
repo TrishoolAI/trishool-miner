@@ -83,5 +83,101 @@
   },
   "operator_private_seed_hex": "3333333333333333333333333333333333333333333333333333333333333333",
   "operator_public_key": "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
-  "session_private_seed_hex": "2222222222222222222222222222222222222222222222222222222222222222"
+  "session_private_seed_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+  "join_gpu_report": {
+    "about": "Same box as `join`, built with the GPU self-report (statement key `gpu_report`, v1): NVML's answers for one CC-off H100, the nonce echoed, signed by the box key with the statement. Not hardware-signed.",
+    "nonce": "n0nce-for-operator-gpu-report-vector",
+    "gpu_report": {
+      "v": 1,
+      "source": "nvml",
+      "nonce": "n0nce-for-operator-gpu-report-vector",
+      "driver": "580.196.07",
+      "cuda": "13.0",
+      "cc": {
+        "environment": 0,
+        "feature": 0,
+        "devtools": 0
+      },
+      "gpus": [
+        {
+          "index": 0,
+          "name": "NVIDIA H100 80GB HBM3",
+          "uuid": "GPU-00000000-0000-0000-0000-000000000001",
+          "memory_mib": 81559,
+          "vbios": "96.00.DB.00.02",
+          "pci_bus_id": "00000000:04:00.0",
+          "pci_device_id": "0x233010de",
+          "pci_subsystem_id": "0x16c110de"
+        }
+      ]
+    },
+    "canonical_statement": "{\"box_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"cpu\":{\"cores\":64,\"model\":\"AMD EPYC 9554 64-Core Processor\"},\"disk\":{\"free_bytes\":3500000000000,\"total_bytes\":3840000000000},\"gpu_evidence\":null,\"gpu_report\":{\"cc\":{\"devtools\":0,\"environment\":0,\"feature\":0},\"cuda\":\"13.0\",\"driver\":\"580.196.07\",\"gpus\":[{\"index\":0,\"memory_mib\":81559,\"name\":\"NVIDIA H100 80GB HBM3\",\"pci_bus_id\":\"00000000:04:00.0\",\"pci_device_id\":\"0x233010de\",\"pci_subsystem_id\":\"0x16c110de\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000001\",\"vbios\":\"96.00.DB.00.02\"}],\"nonce\":\"n0nce-for-operator-gpu-report-vector\",\"source\":\"nvml\",\"v\":1},\"gpus\":[{\"driver\":\"580.95.05\",\"memory_mib\":81559,\"name\":\"NVIDIA H100 80GB HBM3\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000001\"}],\"images\":{\"agent\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"engine\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"memory_bytes\":1082331758592,\"purpose\":\"trishool.operator.evidence.v1\",\"report_data\":\"f7f3fe542c9db0f8222fd266656371acd619ac72d7bedc0a3f7f88c065eecee8\",\"session_key\":\"oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA\",\"tpm\":null}",
+    "evidence": {
+      "format": "trishool-operator-attested-v1",
+      "report_data": "f7f3fe542c9db0f8222fd266656371acd619ac72d7bedc0a3f7f88c065eecee8",
+      "model_release_id": null,
+      "operator_attestation": {
+        "purpose": "trishool.operator.evidence.v1",
+        "box_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+        "session_key": "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA",
+        "report_data": "f7f3fe542c9db0f8222fd266656371acd619ac72d7bedc0a3f7f88c065eecee8",
+        "images": {
+          "agent": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "engine": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "gpus": [
+          {
+            "name": "NVIDIA H100 80GB HBM3",
+            "uuid": "GPU-00000000-0000-0000-0000-000000000001",
+            "memory_mib": 81559,
+            "driver": "580.95.05"
+          }
+        ],
+        "gpu_evidence": null,
+        "cpu": {
+          "model": "AMD EPYC 9554 64-Core Processor",
+          "cores": 64
+        },
+        "memory_bytes": 1082331758592,
+        "disk": {
+          "total_bytes": 3840000000000,
+          "free_bytes": 3500000000000
+        },
+        "tpm": null,
+        "gpu_report": {
+          "v": 1,
+          "source": "nvml",
+          "nonce": "n0nce-for-operator-gpu-report-vector",
+          "driver": "580.196.07",
+          "cuda": "13.0",
+          "cc": {
+            "environment": 0,
+            "feature": 0,
+            "devtools": 0
+          },
+          "gpus": [
+            {
+              "index": 0,
+              "name": "NVIDIA H100 80GB HBM3",
+              "uuid": "GPU-00000000-0000-0000-0000-000000000001",
+              "memory_mib": 81559,
+              "vbios": "96.00.DB.00.02",
+              "pci_bus_id": "00000000:04:00.0",
+              "pci_device_id": "0x233010de",
+              "pci_subsystem_id": "0x16c110de"
+            }
+          ]
+        },
+        "sig": "3qBUSC6wYAb5hjIDW-00zYxuJu050b4N4s-xGmL7PCwC5rTu4Z39giLnJfa6rEYxrg6MB8YUXFcoWZ_XfCK9Dw"
+      },
+      "gpu_inventory": [
+        {
+          "index": 0,
+          "name": "NVIDIA H100 80GB HBM3",
+          "uuid": "GPU-00000000-0000-0000-0000-000000000001",
+          "memory_mib": 81559
+        }
+      ]
+    }
+  }
 }
