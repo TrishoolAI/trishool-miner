@@ -86,7 +86,7 @@ other key.
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
 | `attest`† | platform | `nonce: str`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
-| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `self_attested?: object` (a self-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Self-attested boxes](#self-attested-boxes)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
+| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `operator_attested?: object` (an operator-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Operator-attested boxes](#operator-attested-boxes)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
 by the line key. Everything else follows the key table above.
@@ -479,16 +479,17 @@ After a rotation the box sends `keys` with the new `e2e_key` and `not_after` exa
 ahead. The receipt key does not change. The previous end-to-end private key still opens a
 request sealed to it until one hour after the rotation.
 
-## Self-attested boxes
+## Operator-attested boxes
 
 A box run by the network operator on hardware without a TEE runs the same image with
-`TRISHOOL_TEE_MODE=self`. It never opens the dstack socket. Heartbeats, weights, the engine and
-TOPLOC are the same code as on a TEE box; only the proof and the receipt's `served` block differ.
-Such a box proves who it is and what it runs, not that its host cannot look inside: the operator
-vouches for it, and customers who ask for TEE boxes only never reach it.
+`TRISHOOL_TEE_MODE=operator`: "operator-attested (proved by operator)". It never opens the
+dstack socket. Heartbeats, weights, the engine and TOPLOC are the same code as on a TEE box;
+only the proof and the receipt's `served` block differ. Such a box proves who it is and what it
+runs, not that its host cannot look inside: the operator vouches for it, and customers who ask
+for TEE boxes only never reach it.
 
 **Box key.** Ed25519, made on first start and kept on the data disk at
-`<TRISHOOL_DATA_DIR>/self-attest/box_key` (the raw 32-byte seed, file `0600`, folder `0700`),
+`<TRISHOOL_DATA_DIR>/operator-attest/box_key` (the raw 32-byte seed, file `0600`, folder `0700`),
 and used again on every boot. A key file that is unreadable, not 32 bytes, a symlink or
 readable by group or others stops the agent at start: it never makes a new key over a bad one.
 The key is never logged or sent; only its public key travels. `dstack` and `fake` boxes have none.
@@ -496,8 +497,8 @@ The key is never logged or sent; only its public key travels. `dstack` and `fake
 **Evidence** (joining, `recheck`, `load_model`), same challenge and nonce rules as a TEE box:
 
 ```json
-{"format": "trishool-self-attested-v1", "report_data": "<hex>", "model_release_id": null,
- "self_attestation": {<statement>, "sig": "<box key signature>"},
+{"format": "trishool-operator-attested-v1", "report_data": "<hex>", "model_release_id": null,
+ "operator_attestation": {<statement>, "sig": "<box key signature>"},
  "gpu_inventory": [...], "weight_hashes": {...}, "served_model": null}
 ```
 
@@ -507,7 +508,7 @@ canonical bytes (the statement without `sig`, keys sorted, no spaces, no floats)
 
 | key | value |
 |---|---|
-| `purpose` | `"trishool.self.evidence.v1"` |
+| `purpose` | `"trishool.operator.evidence.v1"` |
 | `box_key` | the box key, unpadded base64url |
 | `session_key` | this boot's session key |
 | `report_data` | the same hex as the outer `report_data` |
@@ -526,17 +527,17 @@ box logs one line with the reason (`nvattest_missing`, `nvattest_failed`, `nvatt
 `nvattest_no_evidence`). The weights event is never recorded (`emit_event_unavailable`).
 
 **Customer attestation.** `attest_result` keeps its fields with `attestation`, `info` and `gpu`
-all `""`, and adds `self_attested`
-`{"format": "trishool-self-attested-v1", "box_key", "sig"}`: `sig` is the box key's signature
+all `""`, and adds `operator_attested`
+`{"format": "trishool-operator-attested-v1", "box_key", "sig"}`: `sig` is the box key's signature
 over the exact statement bytes a TEE box binds into its quote
 (`{"keyset_digest", "nonce", "purpose": "aci.report_data.v1"}`). The caller checks the box key
 against a card the operator signs for that box.
 
-**Receipts.** A self-attested box writes `served.tee = "none"` and
-`served.trust = "self_attested"` in receipt v2. TEE boxes keep `tdx+h100-cc` and `hardware`.
+**Receipts.** An operator-attested box writes `served.tee = "none"` and
+`served.trust = "operator_attested"` in receipt v2. TEE boxes keep `tdx+h100-cc` and `hardware`.
 
-Vectors: `tests/vectors/self_attested_v1.json` (fixed test seeds) holds a statement, its
-canonical bytes and signature, and a customer `self_attested` signature.
+Vectors: `tests/vectors/operator_attested_v1.json` (fixed test seeds) holds a statement, its
+canonical bytes and signature, and a customer `operator_attested` signature.
 
 ## Orders
 
@@ -980,7 +981,7 @@ caller signature) when present. A box that did not declare it never gets one. Fo
 `times`, `model` (the served name), `model_release_id`, `weights_manifest_hash` (`sha256:` hex),
 `usage` `{prompt_tokens, cached_tokens, completion_tokens}`, `req_sha256`, `resp_sha256`,
 `caller` (copied, or null), `served` `{zdr: true, tee, trust, sealed}` (`trust` is
-`"hardware"`, or `"self_attested"` on a [self-attested box](#self-attested-boxes)), `box`
+`"hardware"`, or `"operator_attested"` on a [operator-attested box](#operator-attested-boxes)), `box`
 `{server_id, box_release_id, attestation_id}`, `session_id` (`sha256:` + attestation_id),
 `workload_keyset_digest` (or null), `key_id` (as `session_key_id`), `e2ee`, `toploc_commitment`
 (null), `cache` and `signature`: Ed25519 by the session key over the canonical JSON of the receipt

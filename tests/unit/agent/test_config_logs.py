@@ -167,17 +167,17 @@ def test_boot_id_file_overrides_kernel_boot_id(tmp_path: Any) -> None:
     assert read_boot_id(tmp_path / "missing")  # falls back to a per-process id
 
 
-def test_self_mode_reads_the_image_digests_from_env() -> None:
+def test_operator_mode_reads_the_image_digests_from_env() -> None:
     cfg = AgentConfig.from_env(
         {
             **ENV,
-            "TRISHOOL_TEE_MODE": "self",
+            "TRISHOOL_TEE_MODE": "operator",
             "TRISHOOL_AGENT_IMAGE_DIGEST": "sha256:" + "a" * 64,
             "TRISHOOL_ENGINE_IMAGE_DIGEST": "sha256:" + "b" * 64,
         }
     )
 
-    assert cfg.tee_mode == "self"
+    assert cfg.tee_mode == "operator"
     assert (cfg.agent_image_digest, cfg.engine_image_digest) == (
         "sha256:" + "a" * 64,
         "sha256:" + "b" * 64,

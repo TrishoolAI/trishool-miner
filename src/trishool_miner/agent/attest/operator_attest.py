@@ -1,7 +1,8 @@
-"""Evidence for a self-attested box (TRISHOOL_TEE_MODE=self): a statement of the box's facts,
-signed by the box key and bound to the challenge by the v1 report_data. It never talks to dstack.
-Missing or malformed image digests, or no GPUs on a box that expects them, refuse the challenge.
-GPU evidence and the TPM quote are optional: their absence is `null`, never a refusal."""
+"""Evidence for an operator-attested box (TRISHOOL_TEE_MODE=operator): a statement of the box's
+facts, signed by the box key and bound to the challenge by the v1 report_data. It never talks
+to dstack. Missing or malformed image digests, or no GPUs on a box that expects them, refuse the
+challenge. GPU evidence and the TPM quote are optional: their absence is `null`, never a refusal.
+"""
 
 from __future__ import annotations
 
@@ -20,13 +21,13 @@ from trishool_miner.agent.attest.gpu import Runner, gpu_inventory
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
 from trishool_miner.protocol import binding, orders, signing
-from trishool_miner.protocol.messages import SELF_ATTESTED_FORMAT, without_floats
+from trishool_miner.protocol.messages import OPERATOR_ATTESTED_FORMAT, without_floats
 from trishool_miner.protocol.objects import Hardware, WeightHashes
 
 log = logging.getLogger("trishool_miner.agent.attest")
 
-FORMAT = SELF_ATTESTED_FORMAT
-PURPOSE = "trishool.self.evidence.v1"
+FORMAT = OPERATOR_ATTESTED_FORMAT
+PURPOSE = "trishool.operator.evidence.v1"
 GPU_EVIDENCE_FORMAT = "nvidia-nvattest-collect-evidence-json-v1"
 IMAGE_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 FACTS_QUERY = "index,name,uuid,memory.total,driver_version"
@@ -113,7 +114,7 @@ def parse_nvattest(code: int, output: str) -> tuple[list[Any] | None, str]:
     return evidences, "ok"
 
 
-class SelfEvidenceCollector:
+class OperatorEvidenceCollector:
     """Same interface and nonce rules as EvidenceCollector, for a box with no TEE."""
 
     def __init__(
@@ -183,7 +184,7 @@ class SelfEvidenceCollector:
             "format": FORMAT,
             "report_data": digest.hex(),
             "model_release_id": model_release_id,
-            "self_attestation": self._box_key.sign_object(without_floats(statement)),
+            "operator_attestation": self._box_key.sign_object(without_floats(statement)),
             "gpu_inventory": [
                 item.model_dump(mode="json", exclude_none=True) for item in await self.hardware()
             ],
@@ -225,7 +226,7 @@ class SelfEvidenceCollector:
         )
         evidences, reason = parse_nvattest(code, output)
         if evidences is None:
-            log_event(log, "self_gpu_evidence_unavailable", reason=reason)
+            log_event(log, "operator_gpu_evidence_unavailable", reason=reason)
             return None
         return {
             "vendor": "nvidia",

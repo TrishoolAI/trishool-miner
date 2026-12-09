@@ -7,7 +7,7 @@ A queued attest waits at most QUEUE_WAIT_S for the proof ahead of it, then is an
 so one slow proof cannot use up everyone's budget. A proof that runs out of time marks dstack as
 stalled: for STALL_S, every attest still queued and every new one is answered `timeout` at once.
 Each answer is logged once: its code and how long it took (never the nonce or the card).
-A self-attested box (no TEE) never calls dstack: its proof is the box key's signature over the
+An operator-attested box (no TEE) never calls dstack: its proof is the box key's signature over the
 same statement a TEE box binds into its quote.
 """
 
@@ -21,7 +21,7 @@ from typing import Any, Protocol
 
 from trishool_miner.agent.attest.box_key import BoxKey
 from trishool_miner.agent.attest.dstack import AttestError
-from trishool_miner.agent.attest.self_attest import FORMAT as SELF_FORMAT
+from trishool_miner.agent.attest.operator_attest import FORMAT as OPERATOR_FORMAT
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
 from trishool_miner.protocol import keyset
@@ -135,7 +135,7 @@ class CustomerAttestor:
         digest = keyset.fingerprint(raw)
         statement = keyset.statement_bytes(digest, nonce)
         if self._box_key is not None:
-            return self_attested_result(self._box_key, statement, digest, raw)
+            return operator_attested_result(self._box_key, statement, digest, raw)
         if self._dstack is None:
             raise AttestError("no_prover")
         report = keyset.report_data(statement)
@@ -152,10 +152,10 @@ class CustomerAttestor:
         }
 
 
-def self_attested_result(
+def operator_attested_result(
     box_key: BoxKey, statement: bytes, keyset_digest: str, card: bytes
 ) -> dict[str, Any]:
-    """A self-attested box's attest_result: the dstack fields empty, and the box key's
+    """An operator-attested box's attest_result: the dstack fields empty, and the box key's
     signature over the exact statement bytes a TEE box would bind into its quote."""
     return {
         "attestation": "",
@@ -163,8 +163,8 @@ def self_attested_result(
         "gpu": "",
         "keyset_digest": keyset_digest,
         "card": card.decode(),
-        "self_attested": {
-            "format": SELF_FORMAT,
+        "operator_attested": {
+            "format": OPERATOR_FORMAT,
             "box_key": box_key.public_text,
             "sig": box_key.sign_bytes(statement),
         },

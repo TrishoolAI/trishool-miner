@@ -61,9 +61,9 @@ def main() -> int:
     configure_logging()
     try:
         config = AgentConfig.from_env()
-        # A self-attested box stops here if its key file is unreadable, the wrong size or open
+        # An operator-attested box stops here if its key file is unreadable, the wrong size or open
         # to others: it never makes a second key over a bad one.
-        box_key = BoxKey.load_or_create(config.data_dir) if config.tee_mode == "self" else None
+        box_key = BoxKey.load_or_create(config.data_dir) if config.tee_mode == "operator" else None
     except ConfigError as exc:
         log_event(log, "config_error", level=logging.ERROR, reason=str(exc))
         return 2

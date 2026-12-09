@@ -1,5 +1,5 @@
-"""The self-attested box key (TRISHOOL_TEE_MODE=self only): one Ed25519 key per box, made on
-first start and kept on the data disk. It signs the box's self-attestation statements. It is
+"""The operator-attested box key (TRISHOOL_TEE_MODE=operator only): one Ed25519 key per box, made on
+first start and kept on the data disk. It signs the box's operator-attestation statements. It is
 never logged, sent, copied or put in repr. A key file that is unreadable, the wrong size or
 readable by others stops the agent: the box never makes a second key over a bad one."""
 
@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from trishool_miner.agent.config import ConfigError
 from trishool_miner.protocol import signing
 
-KEY_DIR = "self-attest"
+KEY_DIR = "operator-attest"
 KEY_FILE = "box_key"
 SEED_BYTES = 32
 
@@ -42,7 +42,7 @@ class BoxKey:
 
     @classmethod
     def load_or_create(cls, data_dir: Path) -> BoxKey:
-        """The key at `<data_dir>/self-attest/box_key`, made (0600 in a 0700 folder) if absent."""
+        """The key at `<data_dir>/operator-attest/box_key`; made (0600 in 0700) if absent."""
         folder = Path(data_dir) / KEY_DIR
         path = folder / KEY_FILE
         if not folder.exists():

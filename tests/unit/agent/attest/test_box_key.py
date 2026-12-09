@@ -1,4 +1,4 @@
-"""Self-attested box key: refused when its file is unreadable, the wrong size or open to others;
+"""Operator-attested box key: refused when its file is unreadable, the wrong size or open to others;
 made once (0600 in a 0700 folder) and the same key on every later boot; never in repr."""
 
 import copy
@@ -11,13 +11,13 @@ import pytest
 from trishool_miner.agent.attest.box_key import BoxKey, BoxKeyError
 from trishool_miner.agent.config import ConfigError
 
-from .conftest import SELF_VECTORS
+from .conftest import OPERATOR_VECTORS
 
-SEED = bytes.fromhex(SELF_VECTORS["box_private_seed_hex"])
+SEED = bytes.fromhex(OPERATOR_VECTORS["box_private_seed_hex"])
 
 
 def key_file(data_dir: Path) -> Path:
-    return data_dir / "self-attest" / "box_key"
+    return data_dir / "operator-attest" / "box_key"
 
 
 def write_key(data_dir: Path, seed: bytes, mode: int = 0o600, dir_mode: int = 0o700) -> Path:
@@ -65,7 +65,7 @@ def test_refuses_a_symlinked_key_file(tmp_path: Path) -> None:
     target = tmp_path / "elsewhere"
     target.write_bytes(SEED)
     target.chmod(0o600)
-    folder = tmp_path / "data" / "self-attest"
+    folder = tmp_path / "data" / "operator-attest"
     folder.mkdir(parents=True, mode=0o700)
     (folder / "box_key").symlink_to(target)
 
@@ -101,7 +101,7 @@ def test_an_existing_seed_gives_the_vector_key(tmp_path: Path) -> None:
 
     key = BoxKey.load_or_create(tmp_path)
 
-    assert key.public_text == SELF_VECTORS["customer_attest"]["box_key"]
+    assert key.public_text == OPERATOR_VECTORS["customer_attest"]["box_key"]
 
 
 def test_the_key_stays_out_of_repr_and_cannot_be_copied_or_pickled() -> None:

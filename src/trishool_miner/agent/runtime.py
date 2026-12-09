@@ -19,7 +19,7 @@ from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
-from trishool_miner.agent.attest.self_attest import SelfEvidenceCollector, read_host_facts
+from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
@@ -213,13 +213,13 @@ class AgentRuntime:
 
         # The one owner of nvidia-smi: proofs, heartbeats and the watchdog all go through it.
         self.gpu_tools = GpuTools(gpu_runner)
-        # Self mode (a Trishool-run box with no TEE) never opens the dstack socket.
+        # Operator mode (a Trishool-run box with no TEE) never opens the dstack socket.
         self.box_key: BoxKey | None = None
-        self.collector: EvidenceCollector | SelfEvidenceCollector
-        if config.tee_mode == "self":
+        self.collector: EvidenceCollector | OperatorEvidenceCollector
+        if config.tee_mode == "operator":
             self.box_key = box_key or BoxKey.load_or_create(config.data_dir)
             dstack = None
-            self.collector = SelfEvidenceCollector(
+            self.collector = OperatorEvidenceCollector(
                 self.keys,
                 self.box_key,
                 {"agent": config.agent_image_digest, "engine": config.engine_image_digest},

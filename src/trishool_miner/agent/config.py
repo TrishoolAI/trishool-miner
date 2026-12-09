@@ -69,8 +69,8 @@ class AgentConfig:
     state_file: Path = None  # type: ignore[assignment]  # resolved from data_dir
     reboot_command: str = ""
     boot_id_file: Path | None = None  # tests: stand-in for /proc/sys/kernel/random/boot_id
-    tee_mode: str = "dstack"  # 'dstack' | 'fake' | 'self' (a Trishool-run box with no TEE)
-    # self mode: the digests of the images this box runs, written into its compose file.
+    tee_mode: str = "dstack"  # 'dstack' | 'fake' | 'operator' (operator-attested: no TEE)
+    # operator mode: the digests of the images this box runs, written into its compose file.
     agent_image_digest: str = ""
     engine_image_digest: str = ""
     allow_insecure: bool = False
@@ -109,8 +109,8 @@ class AgentConfig:
             _check_url("TRISHOOL_LINE_BACKUP_URL", self.line_backup_url, self.allow_insecure)
         else:
             self.line_backup_url = None
-        if self.tee_mode not in {"dstack", "fake", "self"}:
-            raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack', 'fake' or 'self'")
+        if self.tee_mode not in {"dstack", "fake", "operator"}:
+            raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack', 'fake' or 'operator'")
         if not 1 <= self.max_in_flight <= MAX_IN_FLIGHT_LIMIT:
             raise ConfigError(f"TRISHOOL_MAX_IN_FLIGHT must be 1 to {MAX_IN_FLIGHT_LIMIT}")
         try:

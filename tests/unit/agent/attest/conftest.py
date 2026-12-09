@@ -1,4 +1,4 @@
-"""Shared setup for the self-attested collector tests: the vector's keys, facts and a fake
+"""Shared setup for the operator-attested collector tests: the vector's keys, facts and a fake
 nvidia-smi / nvattest runner."""
 
 import json
@@ -12,11 +12,11 @@ from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from trishool_miner.agent.attest.box_key import BoxKey
-from trishool_miner.agent.attest.self_attest import SelfEvidenceCollector
+from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector
 from trishool_miner.agent.keys import BoxKeys
 
-SELF_VECTORS = json.loads(
-    (Path(__file__).parents[3] / "vectors" / "self_attested_v1.json").read_text()
+OPERATOR_VECTORS = json.loads(
+    (Path(__file__).parents[3] / "vectors" / "operator_attested_v1.json").read_text()
 )
 NOW_MS = 1_765_238_400_000
 IMAGES = {"agent": "sha256:" + "a" * 64, "engine": "sha256:" + "b" * 64}
@@ -49,7 +49,7 @@ class FakeGpuTools:
 
 
 def vector_session_keys() -> BoxKeys:
-    seed = bytes.fromhex(SELF_VECTORS["session_private_seed_hex"])
+    seed = bytes.fromhex(OPERATOR_VECTORS["session_private_seed_hex"])
     return BoxKeys(
         Ed25519PrivateKey.from_private_bytes(seed),
         X25519PrivateKey.generate(),
@@ -60,7 +60,7 @@ def vector_session_keys() -> BoxKeys:
 
 
 def vector_box_key() -> BoxKey:
-    return BoxKey.from_seed(bytes.fromhex(SELF_VECTORS["box_private_seed_hex"]))
+    return BoxKey.from_seed(bytes.fromhex(OPERATOR_VECTORS["box_private_seed_hex"]))
 
 
 @pytest.fixture
@@ -69,8 +69,8 @@ def gpu_tools() -> FakeGpuTools:
 
 
 @pytest.fixture
-def make_collector(gpu_tools: FakeGpuTools) -> Callable[..., SelfEvidenceCollector]:
-    def factory(**changes: Any) -> SelfEvidenceCollector:
+def make_collector(gpu_tools: FakeGpuTools) -> Callable[..., OperatorEvidenceCollector]:
+    def factory(**changes: Any) -> OperatorEvidenceCollector:
         values: dict[str, Any] = {
             "keys": vector_session_keys(),
             "box_key": vector_box_key(),
@@ -79,6 +79,6 @@ def make_collector(gpu_tools: FakeGpuTools) -> Callable[..., SelfEvidenceCollect
             "host_facts": lambda: dict(HOST_FACTS),
             "clock_ms": lambda: NOW_MS,
         } | changes
-        return SelfEvidenceCollector(**values)
+        return OperatorEvidenceCollector(**values)
 
     return factory

@@ -1,6 +1,6 @@
-"""Self-attested evidence (TRISHOOL_TEE_MODE=self): the refusals first (nonce rules, missing or
-malformed image digests, no GPUs), then the exact bytes of the shared vector, and GPU evidence
-that is `null` whenever NVIDIA gives none (CC off, no nvattest, bad output)."""
+"""Operator-attested evidence (TRISHOOL_TEE_MODE=operator): the refusals first (nonce rules,
+missing or malformed image digests, no GPUs), then the exact bytes of the shared vector, and GPU
+evidence that is `null` whenever NVIDIA gives none (CC off, no nvattest, bad output)."""
 
 import json
 import logging
@@ -11,8 +11,8 @@ from typing import Any
 import pytest
 
 from trishool_miner.agent.attest import AttestError
-from trishool_miner.agent.attest.self_attest import (
-    SelfEvidenceCollector,
+from trishool_miner.agent.attest.operator_attest import (
+    OperatorEvidenceCollector,
     parse_gpu_facts,
     parse_nvattest,
     read_host_facts,
@@ -20,11 +20,11 @@ from trishool_miner.agent.attest.self_attest import (
 from trishool_miner.protocol import binding, signing
 from trishool_miner.protocol.messages import canonical_json
 
-from .conftest import IMAGES, NOW_MS, SELF_VECTORS, FakeGpuTools
+from .conftest import IMAGES, NOW_MS, OPERATOR_VECTORS, FakeGpuTools
 
-JOIN = SELF_VECTORS["join"]
+JOIN = OPERATOR_VECTORS["join"]
 EXPIRES = NOW_MS + 60_000
-Make = Callable[..., SelfEvidenceCollector]
+Make = Callable[..., OperatorEvidenceCollector]
 
 
 # ---- refusals ---------------------------------------------------------------------------------
@@ -88,8 +88,8 @@ async def test_weights_are_never_measured_without_a_tee(make_collector: Make) ->
 async def test_the_evidence_matches_the_shared_vector(make_collector: Make) -> None:
     evidence = await make_collector().collect(JOIN["nonce"], EXPIRES, None)
 
-    statement = evidence["self_attestation"]
-    assert statement == JOIN["evidence"]["self_attestation"]
+    statement = evidence["operator_attestation"]
+    assert statement == JOIN["evidence"]["operator_attestation"]
     assert (
         canonical_json({k: v for k, v in statement.items() if k != "sig"}).decode()
         == (JOIN["canonical_statement"])
@@ -104,7 +104,7 @@ async def test_the_statement_verifies_with_the_box_key_and_binds_the_session(
 ) -> None:
     evidence = await make_collector().collect("n-2", EXPIRES, "rel-9")
 
-    statement = evidence["self_attestation"]
+    statement = evidence["operator_attestation"]
     signing.verify(statement["box_key"], statement)
     session = signing.from_text(statement["session_key"])
     assert statement["report_data"] == binding.report_data("n-2", session, "rel-9").hex()
@@ -114,7 +114,7 @@ async def test_the_statement_verifies_with_the_box_key_and_binds_the_session(
 
 async def test_a_changed_statement_no_longer_verifies(make_collector: Make) -> None:
     evidence = await make_collector().collect("n-3", EXPIRES, None)
-    statement = evidence["self_attestation"] | {"memory_bytes": 1}
+    statement = evidence["operator_attestation"] | {"memory_bytes": 1}
 
     with pytest.raises(Exception, match="bad_signature"):
         signing.verify(statement["box_key"], statement)
@@ -131,8 +131,8 @@ async def test_a_gpu_with_cc_off_gives_null_evidence_and_one_info_line(
 
     evidence = await make_collector().collect("n-4", EXPIRES, None)
 
-    assert evidence["self_attestation"]["gpu_evidence"] is None
-    assert [record.message for record in caplog.records] == ["self_gpu_evidence_unavailable"]
+    assert evidence["operator_attestation"]["gpu_evidence"] is None
+    assert [record.message for record in caplog.records] == ["operator_gpu_evidence_unavailable"]
     assert caplog.records[0].exc_info is None
 
 
@@ -144,7 +144,7 @@ async def test_gpu_evidence_is_bound_to_the_gpu_nonce_of_the_report_data(
     evidence = await make_collector().collect("n-5", EXPIRES, None)
 
     digest = bytes.fromhex(evidence["report_data"])
-    assert evidence["self_attestation"]["gpu_evidence"] == {
+    assert evidence["operator_attestation"]["gpu_evidence"] == {
         "vendor": "nvidia",
         "format": "nvidia-nvattest-collect-evidence-json-v1",
         "nonce": binding.gpu_nonce_hex(digest),
@@ -162,8 +162,8 @@ async def test_a_dev_box_without_gpus_proves_with_no_gpu_evidence(
 
     evidence = await make_collector(expect_gpus=False).collect("n-6", EXPIRES, None)
 
-    assert evidence["self_attestation"]["gpus"] == []
-    assert evidence["self_attestation"]["gpu_evidence"] is None
+    assert evidence["operator_attestation"]["gpus"] == []
+    assert evidence["operator_attestation"]["gpu_evidence"] is None
     assert not any(call[0] == "nvattest" for call in gpu_tools.calls)
 
 
