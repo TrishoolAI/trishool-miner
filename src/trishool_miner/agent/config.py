@@ -66,6 +66,9 @@ class AgentConfig:
     engine_url: str = "http://engine:8000"
     kv_events_url: str = "tcp://engine:5557"
     expect_gpus: bool = True
+    # boot_record (dstack's boot record, CC on) or ppcie (an 8-GPU Protected PCIe box booted
+    # with attest_gpu false: GPU + NVSwitch evidence at each proof; needs nvattest in the image).
+    gpu_proof: str = "boot_record"
     state_file: Path = None  # type: ignore[assignment]  # resolved from data_dir
     reboot_command: str = ""
     boot_id_file: Path | None = None  # tests: stand-in for /proc/sys/kernel/random/boot_id
@@ -108,6 +111,8 @@ class AgentConfig:
             self.line_backup_url = None
         if self.tee_mode not in {"dstack", "fake"}:
             raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack' or 'fake'")
+        if self.gpu_proof not in ("boot_record", "ppcie"):
+            raise ConfigError("TRISHOOL_GPU_PROOF must be 'boot_record' or 'ppcie'")
         if not 1 <= self.max_in_flight <= MAX_IN_FLIGHT_LIMIT:
             raise ConfigError(f"TRISHOOL_MAX_IN_FLIGHT must be 1 to {MAX_IN_FLIGHT_LIMIT}")
         try:
@@ -163,6 +168,7 @@ class AgentConfig:
             engine_url=get("TRISHOOL_ENGINE_URL", "http://engine:8000"),
             kv_events_url=get("TRISHOOL_KV_EVENTS_URL", "tcp://engine:5557"),
             expect_gpus=_truthy(e.get("TRISHOOL_EXPECT_GPUS"), True),
+            gpu_proof=get("TRISHOOL_GPU_PROOF", "boot_record"),
             state_file=Path(get("TRISHOOL_STATE_FILE", str(data_dir / DEFAULT_STATE_RELPATH))),
             reboot_command=get("TRISHOOL_REBOOT_COMMAND"),
             boot_id_file=Path(get("TRISHOOL_BOOT_ID_FILE"))
