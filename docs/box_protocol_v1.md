@@ -30,7 +30,7 @@ draft, unchanged.
 | `v` | `1` |
 | `type` | one of the messages below, sent only in its listed direction |
 | `seq` | integer ≥ 1, strictly increasing per sender on one line |
-| `body` | the listed fields, each of the listed type; no extra fields. A field marked `?` on a message may be absent; when present it must have the listed type |
+| `body` | the listed fields, each of the listed type; no extra fields. A field marked `?` on a message may be absent; when present it must have the listed type. One exception: the platform ignores a `heartbeat` field it does not know, whatever its value, if its name matches `[a-z][a-z0-9_]{0,63}` and the body has at most 64 fields (floats stay refused everywhere), so a box newer than its hub stays connected |
 | `sig` | Ed25519 signature over the canonical bytes |
 
 - **Canonical bytes**: the envelope without `sig`, serialised as JSON with keys sorted,
@@ -596,8 +596,9 @@ the new model needs: the missing bytes plus 5 % of the model's size.
 `heartbeat` carries the data disk's size as `box_disk_total_gib` (next to `box_disk_free_gib`),
 and `disk_models`: `{model folder name: bytes}` for every model folder on the disk, at most 64
 entries, folder names as above, sizes ints ≥ 0. `disk_models` goes in the line's first heartbeat
-and again only when the list changes. The hub accepts both before any box sends them: an
-unknown object field closes the line (`bad_field`).
+and again only when the list changes. The hub accepts both before any box sends them. A hub
+from before 9 Dec 2026 closes the line on an unknown object field (`bad_field`); later hubs
+ignore unknown heartbeat fields (see `body` above).
 
 **Update step.** While the box is draining for a model switch or starting a model, its
 `heartbeat` names its current `step`, one of, in order: `finishing_requests` (draining; `in_flight`
@@ -1161,6 +1162,9 @@ which release it names. The platform must recompute it.
   `box_disk_total_gib`, `disk_models`, and update `step` with `bytes_done` / `bytes_total`. The hub
   accepts the heartbeat fields before any box sends them. See
   [Making room on the disk](#making-room-on-the-disk).
+- Unknown heartbeat fields (9 Dec 2026): the platform ignores a `heartbeat` field it does not
+  know, whatever its value (before, only numbers, true/false and short text were ignored, and an
+  unknown object or list closed the line). New heartbeat fields no longer need the hub first.
 
 ## Test vectors
 
