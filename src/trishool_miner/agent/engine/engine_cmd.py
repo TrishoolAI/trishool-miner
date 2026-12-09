@@ -48,7 +48,11 @@ TOOL_CALL_PARSERS = (
     "granite",
     "internlm",
     "openai",
+    "glm47",  # GLM-4.7 / GLM-5.x (GLM-5.3 recipe); vLLM 0.34.0 registers it
 )
+# Splits the model's thinking from its answer (`reasoning_content`). Only parsers a recipe
+# for a released model names; vLLM 0.34.0 registers each one.
+REASONING_PARSERS = ("glm47",)
 VLLM_KEYS = frozenset(
     {
         "served_model_name",
@@ -65,6 +69,7 @@ VLLM_KEYS = frozenset(
         "max_num_batched_tokens",
         "enable_chunked_prefill",
         "tool_call_parser",
+        "reasoning_parser",
         "enable_auto_tool_choice",
         "chat_template",
         "toploc_layer",
@@ -209,6 +214,8 @@ def build_argv(
         put("--max-num-batched-tokens", _int(settings["max_num_batched_tokens"], 128, 4_000_000))
     if "tool_call_parser" in settings:
         put("--tool-call-parser", _enum(settings["tool_call_parser"], TOOL_CALL_PARSERS))
+    if "reasoning_parser" in settings:
+        put("--reasoning-parser", _enum(settings["reasoning_parser"], REASONING_PARSERS))
     if "enable_auto_tool_choice" in settings and _bool(settings["enable_auto_tool_choice"]):
         args.append("--enable-auto-tool-choice")
     if "chat_template" in settings:

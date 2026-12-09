@@ -220,3 +220,30 @@ def test_max_num_batched_tokens_is_allowed_in_range_and_named_once() -> None:
     for bad in (127, 4_000_001, "4096", True):
         with pytest.raises(engine_cmd.SettingsError):
             engine_cmd.build_argv("/w", {"served_model_name": "m", "max_num_batched_tokens": bad})
+
+
+def test_glm53_recipe_settings_build_the_recipe_flags() -> None:
+    # vLLM recipe for zai-org/GLM-5.3 on 8x H200 (Python frontend; tokenizer mode left on auto).
+    glm = {
+        "served_model_name": "glm-5.3",
+        "tensor_parallel_size": 8,
+        "max_model_len": 262144,
+        "kv_cache_dtype": "fp8",
+        "tool_call_parser": "glm47",
+        "enable_auto_tool_choice": True,
+        "reasoning_parser": "glm47",
+    }
+    argv = engine_cmd.build_argv("/w", glm)
+    assert _flag(argv, "--tensor-parallel-size") == "8"
+    assert _flag(argv, "--max-model-len") == "262144"
+    assert _flag(argv, "--kv-cache-dtype") == "fp8"
+    assert _flag(argv, "--tool-call-parser") == "glm47"
+    assert _flag(argv, "--reasoning-parser") == "glm47"
+    assert "--enable-auto-tool-choice" in argv
+    assert argv.count("--reasoning-parser") == 1
+
+
+@pytest.mark.parametrize("bad", ["deepseek_r1x", "", "GLM47", None, True, 1, "glm47 --x"])
+def test_reasoning_parser_outside_the_allow_list_is_refused(bad: Any) -> None:
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/w", {"served_model_name": "m", "reasoning_parser": bad})
