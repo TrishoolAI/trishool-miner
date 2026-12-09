@@ -95,7 +95,9 @@ class GpuTools:
             if kept is not None and self._fresh(key, kept[0]):
                 return kept[1]
             result = await self._run(argv)
-            if result[0] == 0:
+            # Only nvidia-smi answers are kept: anything else (nvattest) is bound to one
+            # challenge's nonce, so keeping it would grow without end and replay a one-shot proof.
+            if result[0] == 0 and key[:1] == ("nvidia-smi",):
                 self._kept[key] = (self._monotonic(), result)
             return result
 
