@@ -9,12 +9,15 @@ Privacy: the VM console is host-readable, so this process prints ONLY state line
 (`engine_state=...`, `engine_exit code=N`). vLLM's stdout/stderr go to a size-capped rotating file
 `<data>/engine/logs/engine.log` on the encrypted disk. `TRISHOOL_ENGINE_LOG=memory` (set by a
 confidential release) keeps those lines in a size-capped memory buffer and opens no log file.
+Start-up lines (never one after ready) also go through crash_reason, so a start-up crash leaves
+a safe reason (codes and numbers only) in `state.json`.
 
 Env: TRISHOOL_DATA_DIR (/data), TRISHOOL_CONTROL_DIR (<data>/engine/control),
 TRISHOOL_ENGINE_LOG_DIR (<data>/engine/logs), TRISHOOL_ENGINE_LOG (unset: the file above;
 `memory`: the buffer), TRISHOOL_ENGINE_HEALTH_URL
 (http://127.0.0.1:8000/health), TRISHOOL_ENGINE_LOG_MAX_BYTES (50 MB), TRISHOOL_SUPERVISOR_POLL_S
 (1.0), TRISHOOL_ENGINE_KILL_AFTER_S (30), TRISHOOL_ENGINE_FILE (/run/trishool/engine.json),
+TRISHOOL_MEMORY_PEAK_FILE (/sys/fs/cgroup/memory.peak: the container's host-RAM peak, if any),
 TRISHOOL_WEIGHTS_DIR (/weights; read-only mount of <data>/models), TRISHOOL_AGENT_UID /
 TRISHOOL_AGENT_GID (10001; owner of the control dir, so the non-root agent can write `start.json`).
 
@@ -42,6 +45,7 @@ from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import controlfile as cf  # type: ignore[import-not-found,unused-ignore]
+import crash_reason  # type: ignore[import-not-found,unused-ignore]
 import engine_cmd  # type: ignore[import-not-found,unused-ignore]
 
 LOG_BACKUPS = 1  # engine.log + engine.log.1 -> 2 x cap
@@ -137,11 +141,14 @@ class Supervisor:
         kill_after_s: float = 30.0,
         log_max_bytes: int = 50 * 1024 * 1024,
         log_memory: bool = False,
+        memory_peak_file: Path = Path("/sys/fs/cgroup/memory.peak"),
     ) -> None:
         self.data_dir, self.control_dir, self.log_dir = data_dir, control_dir, log_dir
         self.engine_file, self.weights_dir = engine_file, weights_dir
         self.health_url, self.poll_s, self.kill_after_s = health_url, poll_s, kill_after_s
         self.log_memory = log_memory
+        self.memory_peak_file = memory_peak_file
+        self._watch = crash_reason.StartupWatch()
         self.models_url = health_url.removesuffix("/health") + "/v1/models"
         self._served_name = ""
         self._stop = False
@@ -234,10 +241,13 @@ class Supervisor:
         )
         assert proc.stdout is not None  # noqa: S101
         stream = proc.stdout
+        watch = self._watch = crash_reason.StartupWatch()
 
         def pump() -> None:
             for raw in iter(stream.readline, b""):
-                self._logger.info(raw.decode("utf-8", "replace").rstrip("\n"))
+                line = raw.decode("utf-8", "replace").rstrip("\n")
+                self._logger.info(line)
+                watch.feed(line)
 
         self._reader = threading.Thread(target=pump, daemon=True)
         self._reader.start()
@@ -266,6 +276,12 @@ class Supervisor:
         except (ProcessLookupError, PermissionError):
             with contextlib.suppress(ProcessLookupError):
                 proc.send_signal(sig)
+
+    def _memory_peak_mib(self) -> int | None:
+        try:
+            return int(self.memory_peak_file.read_text().strip()) // (1024 * 1024)
+        except (OSError, ValueError):
+            return None
 
     def stop(self) -> None:
         self._stop = True
@@ -346,6 +362,7 @@ class Supervisor:
                     break
                 if not ready and self._ready():
                     ready = True
+                    self._watch.ready()  # from here on no engine line is read for a reason
                     retried = False  # recovered: a later crash gets a fresh automatic restart
                     self._state(gen, cf.READY, pid=self._proc.pid)
                     say(f"engine_state=ready generation={gen}")
@@ -355,7 +372,8 @@ class Supervisor:
             code = self._terminate()
             say(f"engine_exit code={code}")
             if retried:
-                self._state(gen, cf.EXITED, exit_code=code)
+                crash = None if ready else self._watch.result(code, self._memory_peak_mib())
+                self._state(gen, cf.EXITED, exit_code=code, crash=crash)
                 say(f"engine_state=exited generation={gen}")
                 return
             retried = True  # one automatic restart
@@ -374,6 +392,9 @@ def main() -> int:
         kill_after_s=float(os.environ.get("TRISHOOL_ENGINE_KILL_AFTER_S", "30")),
         log_max_bytes=int(os.environ.get("TRISHOOL_ENGINE_LOG_MAX_BYTES", str(50 * 1024 * 1024))),
         log_memory=os.environ.get("TRISHOOL_ENGINE_LOG", "").strip() == "memory",
+        memory_peak_file=Path(
+            os.environ.get("TRISHOOL_MEMORY_PEAK_FILE", "/sys/fs/cgroup/memory.peak")
+        ),
     )
     signal.signal(signal.SIGTERM, lambda *_: sup.stop())
     signal.signal(signal.SIGINT, lambda *_: sup.stop())

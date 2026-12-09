@@ -676,6 +676,29 @@ block_tokens: int, capacity_tokens: int, cache_events: bool}`. A missing `engine
 If the engine process exits while the box is `active`, the box sends `status` with state
 `failed` and `error_code` `engine_crash` within 30 s.
 
+When the engine exits during start-up (before it is ready), the `failed` status with
+`error_code` `engine_crash` may carry `detail.crash`, a short safe reason (optional; an older
+box sends none, and a missing `crash` is not an error):
+
+    {"reason": "gpu_out_of_memory", "exit_code": 137, "signal": "sigkill",
+     "numbers": {"tried_mib": 2048, "gpu_free_mib": 1075, "weights_mib": 52470}}
+
+- `reason`: `gpu_out_of_memory`, `kv_cache_too_small`, `max_model_len_too_large`,
+  `unsupported_architecture`, `unknown_setting`, `bad_setting_value`, `weights_missing`, or
+  `unknown` (no known line; then only the exit code is sent).
+- `exit_code`: 0–255, shell style (a signal N is 128 + N, so SIGKILL is 137).
+- `signal` (optional): `sigkill`, `sigsegv`, `sigabrt`, `sigterm`, `sigbus`, `sigill` or
+  `sigfpe`.
+- `numbers` (optional, never with `unknown`): only these names, each an integer from 0 to
+  1,000,000,000 (memory in MiB, lengths in tokens): `tried_mib`, `gpu_total_mib`,
+  `gpu_free_mib`, `kv_needed_mib`, `kv_available_mib`, `kv_cache_mib`, `weights_mib`,
+  `max_model_len`, `derived_max_len`, `estimated_max_len`, `kv_tokens`, `host_mem_peak_mib`.
+
+The box matches only the engine's start-up output against a fixed list of known failures and
+sends the reason code and numbers from it, never the engine's text; nothing the engine prints
+after it became ready is read. A receiver drops a `crash` of any other shape and keeps the
+status.
+
 ### Request payload†
 
 `request.payload` is the customer's chat request as JSON text, plus one key set by the
@@ -1087,6 +1110,9 @@ which release it names. The platform must recompute it.
   `load_model.args.weights_release_id` lets a settings-only release reuse its parent's files.
   The hub accepts all of them before any box sends them. See
   [Hugging Face weights](#hugging-face-weights).
+- Engine start-up crash reason (9 Dec 2026): a `failed` `engine_crash` status may carry
+  `detail.crash` (`reason`, `exit_code`, optional `signal` and `numbers`); see
+  [Status](#status). Optional and backwards compatible.
 
 ## Test vectors
 

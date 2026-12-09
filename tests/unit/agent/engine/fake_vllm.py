@@ -5,14 +5,19 @@
 Env knobs: FAKE_VLLM_PORT (overrides --port), FAKE_VLLM_PRINT_SECRET=1 (print marker lines to
 stdout/stderr, for console-leak tests), FAKE_VLLM_ANSWER (text, default 'hello from fake vllm'),
 FAKE_VLLM_DELAY_FILE (file holding seconds to sleep before every streamed token; re-read each
-token, so a test can switch to slow mode mid-run). `<model_dir>/mode`: ok | crash | crash_once.
+token, so a test can switch to slow mode mid-run). `<model_dir>/mode`: ok | crash | crash_once |
+oom (a GPU out-of-memory line, exit 1) | oom_sigkill (the same line, then killed) |
+oom_after_ready_once (first run: ready, then the line and exit 1; later runs: an unknown line,
+exit 3).
 It never prints prompts or answers.
 """
 
 import json
 import os
 import pathlib
+import signal
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -31,6 +36,24 @@ if os.environ.get("FAKE_VLLM_PRINT_SECRET"):
     print("SECRET-PROMPT-ERR", file=sys.stderr, flush=True)
 if mode == "crash" or (mode == "crash_once" and n == 0):
     sys.exit(3)
+OOM_LINE = "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB"
+if mode in ("oom", "oom_sigkill"):
+    print("INFO Model loading took 51.24 GiB and 120.5 seconds", flush=True)
+    print(OOM_LINE, file=sys.stderr, flush=True)
+    if mode == "oom_sigkill":
+        os.kill(os.getpid(), signal.SIGKILL)
+    sys.exit(1)
+if mode == "oom_after_ready_once" and n > 0:
+    print("SomeNewError: boom", flush=True)
+    sys.exit(3)
+if mode == "oom_after_ready_once":
+
+    def die_after_ready():
+        time.sleep(1.5)
+        print(OOM_LINE, flush=True)
+        os._exit(1)
+
+    threading.Thread(target=die_after_ready, daemon=True).start()
 
 ANSWER = os.environ.get("FAKE_VLLM_ANSWER", "hello from fake vllm")
 DELAY_FILE = os.environ.get("FAKE_VLLM_DELAY_FILE", "")

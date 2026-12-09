@@ -15,6 +15,7 @@ from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.logs import log_event
 
 from . import controlfile as cf
+from . import crash_reason
 from .allowlist import NOT_ALLOWED, EngineSettings, parse_settings
 from .errors import EngineError
 
@@ -136,7 +137,7 @@ class EngineController:
             st = cf.read_state(self.control_dir)
             if st is not None and int(st.get("generation", -1)) >= self._generation:
                 if st.get("state") == cf.EXITED:
-                    raise EngineError("engine_crash")
+                    raise EngineError("engine_crash", crash=crash_reason.clean(st.get("crash")))
                 if st.get("state") == cf.READY and await self._probe():
                     return
             elif not rewritten and time.monotonic() - start > self.ack_timeout_s:

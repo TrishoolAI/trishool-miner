@@ -219,6 +219,42 @@ def test_crash_then_one_automatic_restart_then_exited(rig: Callable[[], Rig]) ->
     assert "SECRET-PROMPT" not in out
 
 
+def test_startup_crash_reports_its_reason_in_state(rig: Callable[[], Rig]) -> None:
+    r = rig()
+    gen = r.request("oom")
+
+    st = r.wait_state(gen, "exited")
+
+    assert (st["crash"]["reason"], st["crash"]["exit_code"]) == ("gpu_out_of_memory", 1)
+    assert st["crash"]["numbers"]["tried_mib"] == 2048
+    assert st["crash"]["numbers"]["weights_mib"] == 52470
+    out = r.stop()
+    assert "CUDA" not in out and "SECRET-PROMPT" not in out
+
+
+def test_startup_kill_reports_exit_137_and_the_signal(rig: Callable[[], Rig]) -> None:
+    r = rig()
+    gen = r.request("oom_sigkill")
+
+    st = r.wait_state(gen, "exited")
+
+    assert st["crash"]["exit_code"] == 137
+    assert st["crash"]["signal"] == "sigkill"
+    assert st["crash"]["reason"] == "gpu_out_of_memory"
+    r.stop()
+
+
+def test_lines_after_ready_never_reach_the_reason(rig: Callable[[], Rig]) -> None:
+    r = rig()
+    gen = r.request("oom_after_ready_once")
+    r.wait_state(gen, "ready")
+
+    st = r.wait_state(gen, "exited")
+
+    assert st["crash"] == {"reason": "unknown", "exit_code": 3}
+    r.stop()
+
+
 def test_crash_once_recovers(rig: Callable[[], Rig]) -> None:
     r = rig()
     gen = r.request("crash_once")

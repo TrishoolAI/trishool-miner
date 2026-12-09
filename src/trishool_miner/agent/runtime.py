@@ -641,7 +641,11 @@ class AgentRuntime:
             except Exception as exc:
                 log.warning("engine_restart_failed", exc_info=True)
                 self.state = FAILED
-                await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
+                await self._status(
+                    FAILED,
+                    error_code=getattr(exc, "code", "engine_failed"),
+                    detail=_crash_detail(exc),
+                )
                 return "engine_error"
             self.engine_started_at = started
             # A good restart of a loaded engine serves again, also after an engine crash (FAILED).
@@ -790,7 +794,9 @@ class AgentRuntime:
         except Exception as exc:
             log.warning("engine_start_failed", exc_info=True)
             self.state = FAILED
-            await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
+            await self._status(
+                FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
+            )
             return "engine_error"
         self.engine_started_at = started
         self.state = ACTIVE
@@ -1039,7 +1045,9 @@ class AgentRuntime:
         except Exception as exc:
             log.warning("engine_start_failed", exc_info=True)
             self.state = FAILED
-            await self._status(FAILED, error_code=getattr(exc, "code", "engine_failed"))
+            await self._status(
+                FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
+            )
             return "engine_error"
         # An adopted engine started before this agent: its start time comes from its metrics.
         self.engine_started_at = None if adopted else started
@@ -1205,3 +1213,9 @@ class AgentRuntime:
         finally:
             with contextlib.suppress(Exception):
                 await self.on_line_down()
+
+
+def _crash_detail(exc: BaseException) -> dict[str, Any] | None:
+    """A start-up crash's safe reason for `status.detail.crash` (box protocol, Status)."""
+    crash = getattr(exc, "crash", None)
+    return {"crash": crash} if isinstance(crash, dict) else None

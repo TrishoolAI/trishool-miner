@@ -120,6 +120,30 @@ async def test_crash_and_unhealthy(tmp_path: Path) -> None:
     assert await sick.served_model() is None
 
 
+async def test_startup_crash_reason_is_cleaned_and_carried_on_the_error(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    crash = {"reason": "kv_cache_too_small", "exit_code": 1, "text": "x", "numbers": {"p": 1}}
+    cf.write_state(c.control_dir, 1, cf.EXITED, exit_code=1, crash=crash)
+
+    with pytest.raises(EngineError) as ei:
+        await c.wait_ready(1)
+
+    assert ei.value.code == "engine_crash"
+    assert ei.value.crash == {"reason": "kv_cache_too_small", "exit_code": 1}
+
+
+async def test_a_crash_report_of_the_wrong_shape_is_dropped(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.EXITED, exit_code=1, crash={"reason": "free text"})
+
+    with pytest.raises(EngineError) as ei:
+        await c.wait_ready(1)
+
+    assert ei.value.crash is None
+
+
 async def test_unacknowledged_start_is_reissued_once(tmp_path: Path) -> None:
     c = make(tmp_path, ack_timeout_s=0.05)
     await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
