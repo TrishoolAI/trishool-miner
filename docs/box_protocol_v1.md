@@ -674,11 +674,15 @@ the new model needs: the missing bytes plus 5 % of the model's size.
   `disk_full`. A disk that fills during the download also reports `disk_full`.
 - A box that deletes models sends `status` `starting` with step `deleting_old_model` first; under
   `replace` it sends `unloading_old_model` before that, and deletes only once the engine has exited.
+  Once the folders are gone it sends `status` `starting` with step `old_model_deleted` and
+  `detail.bytes_freed` (int ≥ 0, the bytes the deleted folders held), then downloads.
 
 `heartbeat` carries the data disk's size as `box_disk_total_gib` (next to `box_disk_free_gib`),
 and `disk_models`: `{model folder name: bytes}` for every model folder on the disk, at most 64
 entries, folder names as above, sizes ints ≥ 0. `disk_models` goes in the line's first heartbeat
-and again only when the list changes. The hub accepts both before any box sends them. A hub
+and again only when the list changes. The box measures it afresh for every heartbeat, so a
+download in progress shows its folder growing and a deleted folder leaves the list at the next
+heartbeat. The hub accepts both before any box sends them. A hub
 from before 9 Dec 2026 closes the line on an unknown object field (`bad_field`); later hubs
 ignore unknown heartbeat fields (see `body` above).
 
@@ -1264,6 +1268,10 @@ which release it names. The platform must recompute it.
 - Unknown heartbeat fields (9 Dec 2026): the platform ignores a `heartbeat` field it does not
   know, whatever its value (before, only numbers, true/false and short text were ignored, and an
   unknown object or list closed the line). New heartbeat fields no longer need the hub first.
+- Delete reported (9 Dec 2026): after deleting old models the box sends the status step
+  `old_model_deleted` with `detail.bytes_freed`, and `disk_models` follows a download as it grows
+  (before, the list was measured only after a delete or a load, so it showed a new model's folder
+  at its first size until the model loaded). Optional for the platform; older platforms ignore it.
 
 ## Test vectors
 

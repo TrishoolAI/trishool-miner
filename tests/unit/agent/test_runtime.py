@@ -945,6 +945,29 @@ async def test_the_old_model_is_deleted_only_after_its_engine_is_gone(
     assert steps.index("unloading_old_model") < steps.index("deleting_old_model")
 
 
+async def test_a_replace_reports_the_old_model_deleted_with_the_bytes_freed(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """After the delete (never before), a status names it with the bytes it freed, so staff see
+    the delete happened and how much room it made; then the download starts."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    size = model_bytes(release)
+    small_disk(box, size * 4)
+    freed = box.runtime.cache.folder_bytes(RID)
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    sent = statuses(conn)
+    steps = [s["step"] for s in sent]
+    deleted = sent[steps.index("old_model_deleted")]
+    assert deleted["state"] == "starting"
+    assert deleted["detail"] == {"bytes_freed": freed}
+    deleting = steps.index("deleting_old_model")
+    assert deleting < steps.index("old_model_deleted") < steps.index("engine_starting", deleting)
+
+
 async def test_an_engine_that_will_not_stop_keeps_its_model_files(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
 ) -> None:

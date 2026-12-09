@@ -136,3 +136,27 @@ def test_every_change_bumps_the_version(cache: ModelCache) -> None:
     cache.remove(["a"])
 
     assert start < after_use < cache.version
+
+
+def test_report_follows_a_folder_that_grows_while_it_downloads(cache: ModelCache) -> None:
+    """A download in progress grows its folder without any other change: the list re-measures
+    and bumps the version, so the heartbeat sends the new size (it once froze at the first
+    size seen until the model loaded)."""
+    put(cache, "hf-new", 100, used_at=1)
+    first = cache.report()
+    before = cache.version
+    (cache.models_dir / "hf-new" / "x.bin.partial").write_bytes(b"x" * 400)
+
+    assert first == {"hf-new": 100}
+    assert cache.report() == {"hf-new": 500}
+    assert cache.version > before
+
+
+def test_an_unchanged_disk_keeps_its_version(cache: ModelCache) -> None:
+    put(cache, "rel-1", 100, used_at=1)
+    cache.report()
+    before = cache.version
+
+    cache.report()
+
+    assert cache.version == before

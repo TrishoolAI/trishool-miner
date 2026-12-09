@@ -985,8 +985,15 @@ class AgentRuntime:
             self.weights_root = None
             self.engine_started_at = None
         await self._status(STARTING, step="deleting_old_model")
-        log_event(log, "models_deleted", count=len(victims))
-        await asyncio.to_thread(self.cache.remove, victims)
+        freed = await asyncio.to_thread(self._delete_models, victims)
+        log_event(log, "models_deleted", count=len(victims), bytes_freed=freed)
+        await self._status(STARTING, step="old_model_deleted", detail={"bytes_freed": freed})
+
+    def _delete_models(self, victims: list[str]) -> int:
+        """Delete these model folders; the bytes they held."""
+        freed = sum(self.cache.folder_bytes(name) for name in victims)
+        self.cache.remove(victims)
+        return freed
 
     def _running_model_dir(self) -> Path | None:
         """The folder the engine serves from: this process's load, or (after an agent restart)
