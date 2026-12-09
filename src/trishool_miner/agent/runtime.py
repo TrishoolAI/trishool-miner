@@ -90,6 +90,9 @@ ENGINE_HEAL_DELAYS_S = (10.0, 60.0, 300.0)
 # A stop (SIGTERM; a spot preemption gives about 30 s) drains answers for SHUTDOWN_DRAIN_S, then
 # ends the rest; the whole stop, closing the line included, fits in SHUTDOWN_BUDGET_S.
 SHUTDOWN_DRAIN_S = 20.0
+# A delete counts as verified when the free space grew by at least this share of what the
+# deleted folders held (filesystems round to blocks; less means something still holds space).
+DELETE_FREED_MIN_PERCENT = 90
 # A replace order waits this long for the old engine to exit before deleting its model.
 ENGINE_STOP_S = 120.0
 SHUTDOWN_BUDGET_S = 25.0
@@ -985,8 +988,56 @@ class AgentRuntime:
             self.weights_root = None
             self.engine_started_at = None
         await self._status(STARTING, step="deleting_old_model")
-        log_event(log, "models_deleted", count=len(victims))
-        await asyncio.to_thread(self.cache.remove, victims)
+        free_before = (await asyncio.to_thread(self.cache.usage))[1]
+        held = await asyncio.to_thread(self._delete_models, victims)
+        log_event(
+            log, "models_deleted", **self._delete_ids(args), count=len(victims), bytes_freed=held
+        )
+        await self._status(STARTING, step="old_model_deleted", detail={"bytes_freed": held})
+        await self._verify_delete(victims, held, free_before, self._delete_ids(args))
+
+    def _delete_models(self, victims: list[str]) -> int:
+        """Delete these model folders; the bytes they held."""
+        held = sum(self.cache.folder_bytes(name) for name in victims)
+        self.cache.remove(victims)
+        return held
+
+    def _delete_ids(self, args: LoadModelArgs) -> dict[str, str]:
+        """The box and the release being loaded, for the delete's log lines."""
+        return {"server_id": self.client.server_id or "", "release_id": args.model_release_id}
+
+    async def _verify_delete(
+        self, victims: list[str], held: int, free_before: int, ids: dict[str, str]
+    ) -> None:
+        """After a delete: the folders are gone and off the disk list (measured afresh, so the
+        next heartbeat carries it), and the free space grew by what they held. A folder still
+        there stops the load (the download would not fit); too little space freed is said and
+        the download goes on, since a real shortfall ends in disk_full."""
+        listed = await asyncio.to_thread(self.cache.report)
+        free_after = (await asyncio.to_thread(self.cache.usage))[1]
+        gained = max(free_after - free_before, 0)
+        detail = {"bytes_expected": held, "bytes_freed": gained}
+        survivors = [name for name in victims if name in listed]
+        if survivors:
+            await self._delete_check_failed("folder_still_there", detail, ids, len(survivors))
+            raise WeightsError("delete_failed")
+        if gained * 100 < held * DELETE_FREED_MIN_PERCENT:
+            await self._delete_check_failed("freed_less_than_expected", detail, ids, 0)
+            return
+        log_event(log, "delete_verified", **ids, bytes_freed=gained, free_bytes=free_after)
+        await self._status(
+            STARTING,
+            step="delete_verified",
+            detail={"bytes_freed": gained, "free_bytes": free_after},
+        )
+
+    async def _delete_check_failed(
+        self, reason: str, detail: dict[str, int], ids: dict[str, str], left: int
+    ) -> None:
+        log_event(
+            log, "delete_verify_failed", logging.WARNING, **ids, reason=reason, count=left, **detail
+        )
+        await self._status(STARTING, step="delete_verify_failed", error_code=reason, detail=detail)
 
     def _running_model_dir(self) -> Path | None:
         """The folder the engine serves from: this process's load, or (after an agent restart)

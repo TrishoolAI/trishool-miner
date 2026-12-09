@@ -48,7 +48,7 @@ class ModelCache:
         self._usage = usage or _disk_usage
         # Bumped on every change, so the heartbeat re-sends the list only when it moved.
         self.version = 0
-        self._report: tuple[int, dict[str, int]] | None = None
+        self._report: dict[str, int] | None = None
 
     def usage(self) -> tuple[int, int]:
         self.models_dir.mkdir(parents=True, exist_ok=True)
@@ -100,7 +100,11 @@ class ModelCache:
             self.version += 1
 
     def report(self) -> dict[str, int]:
-        """{folder: bytes} for the heartbeat; walked again only after a change."""
-        if self._report is None or self._report[0] != self.version:
-            self._report = (self.version, {m.name: m.size for m in self.models()})
-        return dict(self._report[1])
+        """{folder: bytes} for the heartbeat, measured afresh each call: a download grows its
+        folder without any other change. A different list bumps the version, so the heartbeat
+        sends it only when it moved."""
+        models = {m.name: m.size for m in self.models()}
+        if self._report is not None and self._report != models:
+            self.version += 1
+        self._report = models
+        return dict(models)
