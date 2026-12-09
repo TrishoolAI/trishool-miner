@@ -177,7 +177,7 @@ def test_engine_start_time_comes_from_its_metrics() -> None:
 
 
 def test_machine_reports_total_disk_next_to_free_disk():
-    """K2: the platform needs the disk's size, not only what is free."""
+    """The platform needs the disk's size, not only what is free."""
     reader = MachineReader(read_file=lambda p: "")
 
     out = reader.read()

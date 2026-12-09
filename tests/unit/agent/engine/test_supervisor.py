@@ -207,7 +207,7 @@ def test_generation_bump_restarts(rig: Callable[[], Rig]) -> None:
 
 
 def test_a_stop_request_ends_the_engine_and_goes_idle(rig: Callable[[], Rig]) -> None:
-    """K3 replace: the engine's files must be closed before its model folder is deleted."""
+    """The engine's files must be closed before its model folder is deleted."""
     r = rig()
     r.wait_state(r.request(), "ready")
     [pid] = r.runs()

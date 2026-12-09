@@ -28,6 +28,7 @@ from trishool_miner.agent.line.watchdog import Watchdog, make_reboot_fn, read_bo
 from trishool_miner.agent.logs import event_extra, log_event, register_secret
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.serve.sealed import accept_e2e
+from trishool_miner.agent.steps import heartbeat_step
 from trishool_miner.agent.weights import (
     TICKET_SOURCES,
     HfLoader,
@@ -198,6 +199,9 @@ class AgentRuntime:
         self._reask_min_s = REASK_MIN_S
         self._ask_retry_s = ASK_RETRY_S
         self._step = ""  # the step of the last `starting` status, repeated after a reconnect
+        # The heartbeat's step and download bytes, from the latest status.
+        self._heartbeat_step: str | None = None
+        self._step_bytes: tuple[int, int] | None = None
         self._order_task: asyncio.Task[str] | None = None
         self._held_fault: str | None = None
         self._held_send: asyncio.Task[None] | None = None
@@ -347,9 +351,31 @@ class AgentRuntime:
             body["detail"] = {**body["detail"], "weights_root": self.weights_root}
         if body["state"] == STARTING and step:
             self._step = step
+        self._note_step(body["state"], step, body["detail"])
         log_event(log, "status", state=body["state"], step=step, code=error_code)
         with contextlib.suppress(LineDownError):
             await self._send("status", body)
+
+    def _note_step(self, state: str, step: str, detail: dict[str, Any]) -> None:
+        if state not in (DRAINING, STARTING):
+            self._heartbeat_step, self._step_bytes = None, None
+            return
+        if not step:
+            return  # a periodic status repeats the state: the step stays
+        self._heartbeat_step = heartbeat_step(step)
+        done, total = detail.get("bytes_done"), detail.get("bytes_total")
+        downloading = self._heartbeat_step == "downloading"
+        has_bytes = isinstance(done, int) and isinstance(total, int)
+        self._step_bytes = (done, total) if downloading and has_bytes else None
+
+    def step_report(self) -> dict[str, Any]:
+        """Heartbeat fields: the step while Draining or Updating, bytes while downloading."""
+        if self._heartbeat_step is None:
+            return {}
+        report: dict[str, Any] = {"step": self._heartbeat_step}
+        if self._step_bytes is not None:
+            report["bytes_done"], report["bytes_total"] = self._step_bytes
+        return report
 
     async def _failed(self, request_id: str, code: str) -> None:
         with contextlib.suppress(LineDownError):
@@ -903,7 +929,7 @@ class AgentRuntime:
     async def _make_room(self, args: LoadModelArgs, target: Path, total: int) -> None:
         """Free disk for the new model as the order says. `keep`: older unprotected models go,
         oldest first, never the running one. `replace`: the running model goes first, room or
-        not (K10, K11), after its engine has stopped (an open file's space is not freed), then
+        not, after its engine has stopped (an open file's space is not freed), then
         others if still needed. Raises disk_full, deleting nothing, when that is not enough."""
         running = self._running_model_dir()
         current = running.name if running is not None and running != target else None
@@ -918,8 +944,10 @@ class AgentRuntime:
         victims = await asyncio.to_thread(self.cache.plan_room, need, protected, first)
         if not victims:
             return
-        await self._status(STARTING, step="deleting_old_model")
         if current in victims:
+            # Unload first. A running engine holds its files open, so their space is freed
+            # only once its process is gone; stop() returns only then.
+            await self._status(STARTING, step="unloading_old_model")
             try:
                 await self.engine.stop(ENGINE_STOP_S)
             except EngineError as exc:
@@ -927,6 +955,7 @@ class AgentRuntime:
             self._model_dir = None
             self.weights_root = None
             self.engine_started_at = None
+        await self._status(STARTING, step="deleting_old_model")
         log_event(log, "models_deleted", count=len(victims))
         await asyncio.to_thread(self.cache.remove, victims)
 

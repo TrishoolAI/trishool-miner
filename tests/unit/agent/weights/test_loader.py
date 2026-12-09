@@ -253,7 +253,7 @@ async def test_no_key_in_logs(
 async def test_a_disk_that_fills_during_the_download_is_disk_full(
     tmp_path: Path, published: Published, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """K8: ENOSPC mid-download reports disk_full, not internal_error."""
+    """ENOSPC mid-download reports disk_full, not internal_error."""
     import errno
     import os
 

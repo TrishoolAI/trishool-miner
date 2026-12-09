@@ -561,7 +561,7 @@ async def test_network_errors_with_bytes_flowing_are_not_a_stall(
 async def test_a_disk_that_fills_during_the_download_is_disk_full(
     tmp_path: Path, hf: FakeHf, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """K8: ENOSPC mid-download reports disk_full, not internal_error."""
+    """ENOSPC mid-download reports disk_full, not internal_error."""
     import errno
     import os
 

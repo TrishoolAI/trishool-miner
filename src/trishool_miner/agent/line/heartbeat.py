@@ -69,6 +69,7 @@ class HeartbeatSender:
         settings_digest: Callable[[], str | None] | None = None,
         feature_counts: Callable[[], dict[str, int]] | None = None,
         disk_models: Callable[[], tuple[int, dict[str, int]]] | None = None,
+        step_report: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._send = send
         self._in_flight = in_flight
@@ -103,6 +104,8 @@ class HeartbeatSender:
         # (version, {model folder: bytes}): sent on the line's first beat, then on a new version.
         self._disk_models = disk_models
         self._disk_version_sent: int | None = None
+        # {step, bytes_done?, bytes_total?} while Draining or Updating, {} otherwise.
+        self._step_report = step_report
 
     async def run(self) -> None:
         last_sent: float | None = None
@@ -129,6 +132,8 @@ class HeartbeatSender:
                     if self._feature_counts is not None:
                         fields.update(self._feature_counts())
                     disk_version = self._add_disk_models(fields)
+                    if self._step_report is not None:
+                        fields.update(self._step_report())
                     await self._send("heartbeat", {"in_flight": self._in_flight(), **fields})
                     self._disk_version_sent = disk_version
                     last_sent = now

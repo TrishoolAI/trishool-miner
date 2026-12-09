@@ -1,4 +1,4 @@
-"""K3 (box protocol): `load_model` carries how the box makes room for the new model. Missing
+"""(box protocol): `load_model` carries how the box makes room for the new model. Missing
 `disk` means keep, so orders from an older platform behave as before."""
 
 from __future__ import annotations

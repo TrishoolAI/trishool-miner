@@ -793,7 +793,7 @@ async def test_the_settings_digest_is_of_the_settings_the_engine_started_with(
     assert box.runtime.current_settings_digest() == settings_digest({"max_num_seqs": 8})
 
 
-# ---- disk: keep or replace (K1, K3, K4) -------------------------------------------------------
+# ---- disk: keep or replace -------------------------------------------------------
 
 
 def model_bytes(release: Release) -> int:
@@ -884,7 +884,7 @@ async def test_keep_deletes_older_unprotected_models_but_never_the_serving_one(
 async def test_a_model_the_order_protects_is_never_deleted(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
 ) -> None:
-    """K1: the roll-back model of an open update is named in the order and stays."""
+    """The roll-back model of an open update is named in the order and stays."""
     box, conn = await start_box(plat, make_box, release)
     assert (await do_load(plat, conn, release))["ok"]
     size = model_bytes(release)
@@ -900,7 +900,7 @@ async def test_a_model_the_order_protects_is_never_deleted(
 async def test_a_replace_order_deletes_the_serving_model_even_when_there_is_room(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
 ) -> None:
-    """K10, K11: `replace` (staff chose "always free disk first") unloads and deletes the
+    """, `replace` (staff chose "always free disk first") unloads and deletes the
     running model before the download, room or not; other cached models stay while they fit."""
     box, conn = await start_box(plat, make_box, release)
     assert (await do_load(plat, conn, release))["ok"]
@@ -914,3 +914,82 @@ async def test_a_replace_order_deletes_the_serving_model_even_when_there_is_room
     assert not (box.runtime.config.data_dir / "models" / RID).exists()
     assert old.exists()
     assert len(box.engine.stops) == 1
+
+
+# ---- replace order and update steps --------------------------------------------------------
+
+
+async def test_the_old_model_is_deleted_only_after_its_engine_is_gone(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Drain, stop the engine (unload), then delete: the files still exist when the stop is
+    asked for, and are gone only after the stop returned (the engine process ended)."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+    old = box.runtime.config.data_dir / "models" / RID
+    seen: list[bool] = []
+    stop = box.engine.stop
+
+    async def stop_and_look(timeout_s: float) -> None:
+        seen.append(old.exists())
+        await stop(timeout_s)
+
+    box.engine.stop = stop_and_look  # type: ignore[method-assign]
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    assert seen == [True] and not old.exists()
+    steps = [s["step"] for s in statuses(conn)]
+    assert steps.index("unloading_old_model") < steps.index("deleting_old_model")
+
+
+async def test_an_engine_that_will_not_stop_keeps_its_model_files(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """No delete while the engine may still hold the files open."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+
+    async def never_stops(_timeout_s: float) -> None:
+        raise EngineError("engine_stop_timeout")
+
+    box.engine.stop = never_stops  # type: ignore[method-assign]
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"] is False
+    assert (box.runtime.config.data_dir / "models" / RID / "a.bin").is_file()
+
+
+async def test_the_heartbeat_step_follows_a_replace_in_k12_order(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """The step the heartbeat reports at each status of a replace: finishing requests,
+    unloading, deleting, downloading (with bytes), loading; none once it serves."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+    seen: list[dict[str, Any]] = []
+    send = box.runtime._send
+
+    async def send_and_look(kind: str, body: dict[str, Any]) -> None:
+        if kind == "status":
+            seen.append(box.runtime.step_report())
+        await send(kind, body)
+
+    box.runtime._send = send_and_look  # type: ignore[method-assign]
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    order: list[str] = []
+    for report in seen:
+        if report.get("step") and (not order or order[-1] != report["step"]):
+            order.append(report["step"])
+    assert order[:5] == ["finishing_requests", "unloading", "deleting", "downloading", "loading"]
+    downloading = next(report for report in seen if report.get("step") == "downloading")
+    assert downloading["bytes_total"] == model_bytes(release)
+    assert box.runtime.step_report() == {}

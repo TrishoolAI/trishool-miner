@@ -1,4 +1,4 @@
-"""K1/K4: the box's model cache deletes least recently used, unprotected models to make room,
+"""The box's model cache deletes least recently used, unprotected models to make room,
 and refuses (disk_full) before deleting anything when even that would not be enough."""
 
 from __future__ import annotations
@@ -96,7 +96,7 @@ def test_the_serving_model_is_deleted_last_when_it_is_not_protected(cache: Model
 
 
 def test_folders_named_first_are_deleted_before_any_other(cache: ModelCache) -> None:
-    """K10: under `replace` the serving model goes first, room or not; others only if needed."""
+    """Under `replace` the serving model goes first, room or not; others only if needed."""
     put(cache, "old", 100, used_at=1)
     put(cache, "serving", 300, used_at=2)
 

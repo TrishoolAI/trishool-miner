@@ -445,6 +445,7 @@ class LineClient:
             settings_digest=getattr(self._handler, "current_settings_digest", None),
             feature_counts=getattr(self._handler, "feature_counts", None),
             disk_models=getattr(self._handler, "disk_models", None),
+            step_report=getattr(self._handler, "step_report", None),
         )
         hb_task = asyncio.create_task(hb.run())
         try:
