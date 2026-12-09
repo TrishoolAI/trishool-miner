@@ -250,12 +250,12 @@ async def test_a_stalled_wenc_download_gets_new_links_once(
 ) -> None:
     platform = Platform(published)
     clock = [0.0]
-    drops = {"left": 4}
+    drops = {"left": 3}
 
     def fail(path: str, start: int, n: int) -> Any:
         if path == "a.bin.wenc" and drops["left"]:
             drops["left"] -= 1
-            clock[0] += 300
+            clock[0] += 100  # five minutes without a byte over three drops: one stall
             return "drop"
         return None
 

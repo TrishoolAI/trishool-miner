@@ -60,6 +60,11 @@ def on_disk(tmp_path: Path, root: str) -> dict[str, bytes]:
     return {str(p.relative_to(base)): p.read_bytes() for p in base.rglob("*") if p.is_file()}
 
 
+def partial_size(tmp_path: Path, root: str, path: str) -> int:
+    base = tmp_path / "data" / "models" / f"hf-{root}"
+    return (base / f"{path}.partial").stat().st_size
+
+
 # ---- public -----------------------------------------------------------------------------------
 
 
@@ -497,12 +502,12 @@ class StallClock:
 async def test_a_stall_retries_once_with_a_new_grant(tmp_path: Path, private_hf: FakeHf) -> None:
     tickets = Tickets(private_hf)
     clock = StallClock()
-    drops = {"left": 4}
+    drops = {"left": 3}
 
     def fail(path: str, start: int, n: int) -> Any:
         if path == "model-00001.safetensors" and drops["left"]:
             drops["left"] -= 1
-            clock.now += 300  # five minutes without a byte, four times
+            clock.now += 100  # five minutes without a byte over three drops: one stall
             return "drop"
         return None
 
@@ -537,6 +542,62 @@ async def test_a_second_stall_fails_the_load(tmp_path: Path, hf: FakeHf) -> None
         "weights_download_stalled",
         "model-00001.safetensors",
     )
+
+
+async def test_ten_minutes_without_a_byte_fails_stalled_and_keeps_the_partial_file(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    """N44: Hugging Face cut mid-download. The box retries, says `download_stalled` at
+    5 minutes (new grant), and fails `weights_download_stalled` at 10 minutes without a byte
+    instead of retrying forever. The bytes it has stay on disk."""
+    clock = StallClock()
+
+    def fail(path: str, start: int, n: int) -> Any:
+        if path != "model-00001.safetensors":
+            return None
+        if start == 0:
+            return ("short", 50_000)
+        clock.now += 30  # a connect timeout and a backoff per attempt, as on the box
+        return "drop"
+
+    hf.fail = fail
+    rec = Recorder()
+    spec = hf.spec()
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, hf, concurrency=1, clock=clock, progress=rec).load(spec)
+
+    assert err.value.code == "weights_download_stalled"
+    assert clock.now == 600
+    assert rec.steps().count("download_stalled") == 1
+    assert partial_size(tmp_path, spec.merkle_root, "model-00001.safetensors") == 50_000
+
+
+async def test_a_download_stopped_by_a_stall_resumes_where_it_stopped(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    """N44: after a stall failure, the next load order resumes from the kept bytes."""
+    clock = StallClock()
+
+    def cut(path: str, start: int, n: int) -> Any:
+        if path != "model-00001.safetensors":
+            return None
+        if start == 0:
+            return ("short", 50_000)
+        clock.now += 30
+        return "drop"
+
+    hf.fail = cut
+    spec = hf.spec()
+    with pytest.raises(WeightsError):
+        await make_loader(tmp_path, hf, concurrency=1, clock=clock).load(spec)
+    hf.fail = None
+
+    await make_loader(tmp_path, hf, concurrency=1, clock=clock).load(spec)
+
+    starts = [start for _, start, _ in hf.downloads("model-00001.safetensors")]
+    assert starts[-1] == 50_000
+    assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == BIG
 
 
 async def test_network_errors_with_bytes_flowing_are_not_a_stall(

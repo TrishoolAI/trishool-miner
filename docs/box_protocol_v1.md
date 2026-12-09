@@ -640,9 +640,10 @@ download may need many. Same rules for both:
 - **Resume, never restart:** each file continues with HTTP `Range` from the last byte written
   under any new grant; files already complete stay and are re-checked by SHA-256. Only a server
   that ignores the range, or a file whose hash is wrong, starts that file again.
-- **Stall:** no byte received for 15 minutes is a stall. The first stall gets one more try with a
-  new grant (`status` step `download_stalled`); a second fails the load
-  (`weights_download_stalled`).
+- **Stall:** no byte received for 5 minutes is a stall. The first stall gets one more try with a
+  new grant (`status` step `download_stalled`); a second, 10 minutes without a byte, fails the
+  load (`weights_download_stalled`). The bytes already downloaded stay on disk, so the next load
+  order resumes from them.
 - **Progress:** while downloading, `status` `starting` carries `bytes_done`, `bytes_total`,
   `files_done` and `files_total` in `detail`, at every step change and at least every 30 s.
 
@@ -822,7 +823,7 @@ Updating ("–": none).
 | `downloading` | `downloading` | downloading weights |
 | `download_resuming` | `downloading` | a file resumes from its last byte |
 | `retrying_file` | `downloading` | a file failed its hash and downloads once more |
-| `download_stalled` | `downloading` | no bytes for 15 min; asking a new grant once |
+| `download_stalled` | `downloading` | no bytes for 5 min; asking a new grant once (10 min fails) |
 | `ready` | – | wenc weights downloaded and checked |
 | `weights_verified` | `loading` | Hugging Face files and root match |
 | `weights_reused` | `loading` | files already on the box; nothing downloaded |
@@ -1315,6 +1316,9 @@ which release it names. The platform must recompute it.
 - Unknown heartbeat fields (9 Dec 2026): the platform ignores a `heartbeat` field it does not
   know, whatever its value (before, only numbers, true/false and short text were ignored, and an
   unknown object or list closed the line). New heartbeat fields no longer need the hub first.
+- Download stall cap (9 Dec 2026): a stall is 5 minutes without a byte (was 15); the second
+  stall, 10 minutes without a byte, fails the load `weights_download_stalled`, keeping the
+  bytes so the next load resumes.
 - Delete reported (9 Dec 2026): after deleting old models the box sends the status step
   `old_model_deleted` with `detail.bytes_freed`, then `delete_verified` or
   `delete_verify_failed` (a failed check of a folder still there fails the load `delete_failed`),
