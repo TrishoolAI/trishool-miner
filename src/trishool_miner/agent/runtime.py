@@ -208,6 +208,8 @@ class AgentRuntime:
         self._reask_min_s = REASK_MIN_S
         self._ask_retry_s = ASK_RETRY_S
         self._step = ""  # the step of the last `starting` status, repeated after a reconnect
+        # The code of the last `failed` status, repeated after a reconnect (never a bare failed).
+        self._failure = ""
         # The heartbeat's step and download bytes, from the latest status.
         self._heartbeat_step: str | None = None
         self._step_bytes: tuple[int, int] | None = None
@@ -381,6 +383,8 @@ class AgentRuntime:
             body["detail"] = {**body["detail"], "weights_root": self.weights_root}
         if body["state"] == STARTING and step:
             self._step = step
+        if body["state"] == FAILED and error_code:
+            self._failure = error_code
         self._note_step(body["state"], step, body["detail"])
         log_event(log, "status", state=body["state"], step=step, code=error_code)
         with contextlib.suppress(LineDownError):
@@ -487,7 +491,8 @@ class AgentRuntime:
         if joined is not None:
             joined()
         step = self._step if self.state == STARTING else ""
-        await self._status(step=step, detail=detail)
+        code = self._failure if self.state == FAILED else ""
+        await self._status(step=step, error_code=code, detail=detail)
 
     async def on_line_down(self) -> None:
         close_all = getattr(self.gateway, "close_all", None)
@@ -805,7 +810,9 @@ class AgentRuntime:
                     await self._status(error_code=exc.code)
                     return "refused"
                 except LineDownError:
+                    # Said once the line is back (on_admitted), never a failed with no reason.
                     self.state = FAILED
+                    self._failure = "line_dropped_during_proof"
                     return "engine_error"
 
                 if new_settings:
@@ -859,6 +866,8 @@ class AgentRuntime:
             raise
         except Exception as exc:
             log.warning("engine_start_failed", exc_info=True)
+            if getattr(exc, "code", "") == "engine_start_timeout":
+                await self._stop_late_engine()
             self.state = FAILED
             await self._status(
                 FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
@@ -1203,6 +1212,8 @@ class AgentRuntime:
             raise
         except Exception as exc:
             log.warning("engine_start_failed", exc_info=True)
+            if getattr(exc, "code", "") == "engine_start_timeout":
+                await self._stop_late_engine()
             self.state = FAILED
             await self._status(
                 FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
@@ -1334,6 +1345,14 @@ class AgentRuntime:
             if await self._restart_engine("self_heal") == OK and self.state == ACTIVE:
                 return
         log_event(log, "engine_heal_gave_up", level=logging.WARNING)
+        await self._status(FAILED, error_code="engine_heal_gave_up")
+
+    async def _stop_late_engine(self) -> None:
+        """An engine that never got ready is stopped: it must not turn ready later, unreported."""
+        try:
+            await self.engine.stop(ENGINE_STOP_S)
+        except EngineError:
+            log.warning("late_engine_stop_failed", exc_info=True)
 
     async def _drain_for_stop(self) -> None:
         if self.state == ACTIVE:

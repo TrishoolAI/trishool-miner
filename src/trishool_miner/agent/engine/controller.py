@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,9 @@ from . import controlfile as cf
 from . import crash_reason
 from .allowlist import NOT_ALLOWED, EngineSettings, parse_settings
 from .errors import EngineError
+
+# A supervisor refusal code: a short machine word, safe to send to the platform.
+CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 log = logging.getLogger("trishool_miner.agent.engine")
 
@@ -170,6 +174,10 @@ class EngineController:
             st = cf.read_state(self.control_dir)
             if st is not None and int(st.get("generation", -1)) >= self._generation:
                 if st.get("state") == cf.EXITED:
+                    # The supervisor's own refusal (spawn_failed, a bad start file) is the reason.
+                    refused = st.get("error")
+                    if isinstance(refused, str) and CODE.fullmatch(refused):
+                        raise EngineError(refused)
                     raise EngineError("engine_crash", crash=crash_reason.clean(st.get("crash")))
                 if st.get("state") == cf.READY and await self._probe():
                     return
