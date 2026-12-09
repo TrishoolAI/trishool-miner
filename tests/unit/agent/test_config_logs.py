@@ -165,3 +165,36 @@ def test_boot_id_file_overrides_kernel_boot_id(tmp_path: Any) -> None:
     assert cfg.boot_id_file == f and read_boot_id(cfg.boot_id_file) == "boot-A"
     assert AgentConfig.from_env(ENV).boot_id_file is None
     assert read_boot_id(tmp_path / "missing")  # falls back to a per-process id
+
+
+def test_operator_mode_reads_the_image_digests_from_env() -> None:
+    cfg = AgentConfig.from_env(
+        {
+            **ENV,
+            "TRISHOOL_TEE_MODE": "operator",
+            "TRISHOOL_AGENT_IMAGE_DIGEST": "sha256:" + "a" * 64,
+            "TRISHOOL_ENGINE_IMAGE_DIGEST": "sha256:" + "b" * 64,
+        }
+    )
+
+    assert cfg.tee_mode == "operator"
+    assert (cfg.agent_image_digest, cfg.engine_image_digest) == (
+        "sha256:" + "a" * 64,
+        "sha256:" + "b" * 64,
+    )
+
+
+def test_an_unknown_tee_mode_is_refused() -> None:
+    with pytest.raises(ConfigError, match="TRISHOOL_TEE_MODE"):
+        AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": "none"})
+
+
+def test_an_unset_or_empty_tee_mode_stays_tee_never_operator() -> None:
+    assert AgentConfig.from_env(ENV).tee_mode == "dstack"
+    assert AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": ""}).tee_mode == "dstack"
+
+
+@pytest.mark.parametrize("mode", ["Operator", "OPERATOR", " operator", "operator ", "self", " "])
+def test_a_tee_mode_that_is_almost_operator_is_refused(mode: str) -> None:
+    with pytest.raises(ConfigError, match="TRISHOOL_TEE_MODE"):
+        AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": mode})

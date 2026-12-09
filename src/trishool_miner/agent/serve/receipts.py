@@ -12,11 +12,15 @@ from trishool_miner.protocol.receipt_v2 import build_receipt_v2
 
 # How a box serves: an Intel TDX confidential VM with its GPUs in confidential-computing mode.
 TEE = "tdx+h100-cc"
+# A Trishool-run box without a TEE: no hardware proof; the operator vouches for it.
+OPERATOR_ATTESTED = {"tee": "none", "trust": "operator_attested"}
+HARDWARE = {"tee": TEE, "trust": "hardware"}
 
 
 class ReceiptBuilder:
-    def __init__(self, keys: BoxKeys) -> None:
+    def __init__(self, keys: BoxKeys, *, operator_attested: bool = False) -> None:
         self._keys = keys
+        self._served = OPERATOR_ATTESTED if operator_attested else HARDWARE
 
     def build(
         self,
@@ -90,7 +94,8 @@ class ReceiptBuilder:
             req_sha256=req.received_sha256,
             resp_sha256=answer_sha256,
             e2ee=req.e2ee_proof,
-            tee=TEE,
+            tee=self._served["tee"],
+            trust=self._served["trust"],
             keyset_digest=None,
             private_key=self._keys.session_private,
             toploc_commitment=toploc_commitment,

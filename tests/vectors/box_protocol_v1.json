@@ -658,6 +658,13 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":9101,\"body\":{\"in_flight\":0,\"step\":\"downloading\",\"bytes_done\":312000000000,\"bytes_total\":760000000000},\"sig\":\"D4Sr2qETV2RqPuo7VvF_a1vHl-iKGonKZdRO-xuEtFC1XHIOm1GVh6lX3mBuv7DE_akv_jDFXRtoQVAuS2JDDw\"}",
       "canonical": "{\"body\":{\"bytes_done\":312000000000,\"bytes_total\":760000000000,\"in_flight\":0,\"step\":\"downloading\"},\"seq\":9101,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_operator_attested",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":9106,\"body\":{\"attestation\":\"\",\"info\":\"\",\"gpu\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"operator_attested\":{\"format\":\"trishool-operator-attested-v1\",\"box_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"sig\":\"AEOnQF3coQ2qrgh-OTRENbjk3IGY__4kjUPu9d4wr_8041WSDrikYGo49kDm98RHU7T-slfZ9FRBeiIy_qbrDQ\"}},\"sig\":\"39s4M4VBI888TJ1mortDgNZUn876CFn1hsXTd5UTd26fEECUqNkac-oj3kn72ZJL55BLtsBaABW6FBcaIEqHCg\"}",
+      "canonical": "{\"body\":{\"attestation\":\"\",\"card\":\"{}\",\"gpu\":\"\",\"info\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"operator_attested\":{\"box_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"format\":\"trishool-operator-attested-v1\",\"sig\":\"AEOnQF3coQ2qrgh-OTRENbjk3IGY__4kjUPu9d4wr_8041WSDrikYGo49kDm98RHU7T-slfZ9FRBeiIy_qbrDQ\"}},\"seq\":9106,\"type\":\"attest_result\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -2256,6 +2263,27 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":9105,\"body\":{\"in_flight\":0,\"step\":\"resting\"},\"sig\":\"23Dw3FDa205olguNHDI1tZIPwCxs1hnqErUvTP96xYHDcdijQ1_OtnxY9qC1N8wLrjh2o-_aZwb_0EKJySplBA\"}",
       "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_operator_attested_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":9107,\"body\":{\"attestation\":\"\",\"info\":\"\",\"gpu\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"operator_attested\":1},\"sig\":\"5BrAHRV6Qjt5VDNPUV9H1aL3eJcrbRfHPvwzGuLEcW204a_943iN2B1DYTQEkCiEDnDJHN7zJSJMo0Ql2jSZBQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_operator_attested_with_quote",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":9108,\"body\":{\"attestation\":\"{}\",\"info\":\"\",\"gpu\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"operator_attested\":{\"format\":\"trishool-operator-attested-v1\",\"box_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"sig\":\"AEOnQF3coQ2qrgh-OTRENbjk3IGY__4kjUPu9d4wr_8041WSDrikYGo49kDm98RHU7T-slfZ9FRBeiIy_qbrDQ\"}},\"sig\":\"I0iCYr0xKTNlcW8WPRURElqGh1vFwFWdVqXs3DE3LaRoRPZ6kn_8IH4IO_sAISyiVcY0gnRZXc5T1ZS-5EnIBg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_operator_attested_bad_format",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":9109,\"body\":{\"attestation\":\"\",\"info\":\"\",\"gpu\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"operator_attested\":{\"format\":\"x\",\"box_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"sig\":\"AEOnQF3coQ2qrgh-OTRENbjk3IGY__4kjUPu9d4wr_8041WSDrikYGo49kDm98RHU7T-slfZ9FRBeiIy_qbrDQ\"}},\"sig\":\"eb3Kf2NI_LPsus0FMy3VU0ysobyzXVZbaq2baNEqkblHpDGMHyH_P2mf79qvVA-lJt_cK9AJrQTfJ8Lzm0klCw\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -2936,7 +2964,8 @@
         "keyset_digest": "str",
         "card": "str",
         "error": "str",
-        "nonce": "str"
+        "nonce": "str",
+        "operator_attested": "object"
       },
       "optional": [
         "attestation",
@@ -2945,7 +2974,8 @@
         "gpu",
         "info",
         "keyset_digest",
-        "nonce"
+        "nonce",
+        "operator_attested"
       ]
     }
   },

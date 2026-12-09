@@ -240,13 +240,24 @@ MESSAGES: dict[str, MessageSpec] = {
             "card": "str",
             "error": "str",
             "nonce": "str",
+            "operator_attested": "object",
         },
         optional=frozenset(
-            {"attestation", "info", "gpu", "keyset_digest", "card", "error", "nonce"}
+            {
+                "attestation",
+                "info",
+                "gpu",
+                "keyset_digest",
+                "card",
+                "error",
+                "nonce",
+                "operator_attested",
+            }
         ),
     ),
 }
 
+OPERATOR_ATTESTED_FORMAT = "trishool-operator-attested-v1"
 _KEYSET_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
 # The only nonce an attest_result may echo: what a well-formed attest carries.
@@ -449,9 +460,24 @@ def _check_attest_result(body: dict[str, Any]) -> None:
             raise ProtocolError("bad_field", "error")
         return
     # `card` is optional so boxes from before it still parse; a box built now always sends it.
-    if keys - {"card"} == _ATTEST_OK and _KEYSET_DIGEST.fullmatch(body["keyset_digest"]):
+    # `operator_attested` comes only from a box with no TEE, and only with all proof fields empty.
+    if "operator_attested" in keys and not _operator_attested_ok(body):
+        raise ProtocolError("bad_field", "operator_attested")
+    if keys - {"card", "operator_attested"} == _ATTEST_OK and _KEYSET_DIGEST.fullmatch(
+        body["keyset_digest"]
+    ):
         return
     raise ProtocolError("bad_field", "body keys")
+
+
+def _operator_attested_ok(body: dict[str, Any]) -> bool:
+    proof = body["operator_attested"]
+    return (
+        set(proof) == {"format", "box_key", "sig"}
+        and proof["format"] == OPERATOR_ATTESTED_FORMAT
+        and all(isinstance(proof[name], str) and proof[name] for name in ("box_key", "sig"))
+        and body.get("attestation") == body.get("info") == body.get("gpu") == ""
+    )
 
 
 def _check_engine(engine: Any) -> None:

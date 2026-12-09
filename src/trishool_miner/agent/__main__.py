@@ -8,6 +8,7 @@ import signal
 import sys
 from typing import Any
 
+from trishool_miner.agent.attest.box_key import BoxKey
 from trishool_miner.agent.config import AgentConfig, ConfigError
 from trishool_miner.agent.engine import EngineController
 from trishool_miner.agent.interfaces import ReceiptContext
@@ -35,11 +36,11 @@ def build_engine_and_server(
     return engine, server
 
 
-async def amain(config: AgentConfig) -> int:
+async def amain(config: AgentConfig, box_key: BoxKey | None = None) -> int:
     holder: dict[str, Any] = {}
     keys = BoxKeys.generate()
     engine, server = build_engine_and_server(config, holder, keys)
-    runtime = AgentRuntime(config, engine, server, keys=keys)
+    runtime = AgentRuntime(config, engine, server, keys=keys, box_key=box_key)
     holder["runtime"] = runtime
     runtime.watchdog.note_process_start()
     loop = asyncio.get_running_loop()
@@ -60,11 +61,14 @@ def main() -> int:
     configure_logging()
     try:
         config = AgentConfig.from_env()
+        # An operator-attested box stops here if its key file is unreadable, the wrong size or open
+        # to others: it never makes a second key over a bad one.
+        box_key = BoxKey.load_or_create(config.data_dir) if config.tee_mode == "operator" else None
     except ConfigError as exc:
         log_event(log, "config_error", level=logging.ERROR, reason=str(exc))
         return 2
     try:
-        return asyncio.run(amain(config))
+        return asyncio.run(amain(config, box_key))
     except KeyboardInterrupt:
         return 0
 

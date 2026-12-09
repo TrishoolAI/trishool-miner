@@ -69,7 +69,10 @@ class AgentConfig:
     state_file: Path = None  # type: ignore[assignment]  # resolved from data_dir
     reboot_command: str = ""
     boot_id_file: Path | None = None  # tests: stand-in for /proc/sys/kernel/random/boot_id
-    tee_mode: str = "dstack"  # 'dstack' | 'fake'
+    tee_mode: str = "dstack"  # 'dstack' | 'fake' | 'operator' (operator-attested: no TEE)
+    # operator mode: the digests of the images this box runs, written into its compose file.
+    agent_image_digest: str = ""
+    engine_image_digest: str = ""
     allow_insecure: bool = False
     # timing knobs
     gpu_every: int = 4
@@ -106,8 +109,8 @@ class AgentConfig:
             _check_url("TRISHOOL_LINE_BACKUP_URL", self.line_backup_url, self.allow_insecure)
         else:
             self.line_backup_url = None
-        if self.tee_mode not in {"dstack", "fake"}:
-            raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack' or 'fake'")
+        if self.tee_mode not in {"dstack", "fake", "operator"}:
+            raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack', 'fake' or 'operator'")
         if not 1 <= self.max_in_flight <= MAX_IN_FLIGHT_LIMIT:
             raise ConfigError(f"TRISHOOL_MAX_IN_FLIGHT must be 1 to {MAX_IN_FLIGHT_LIMIT}")
         try:
@@ -169,6 +172,8 @@ class AgentConfig:
             if get("TRISHOOL_BOOT_ID_FILE")
             else None,
             tee_mode=get("TRISHOOL_TEE_MODE", "dstack"),
+            agent_image_digest=get("TRISHOOL_AGENT_IMAGE_DIGEST"),
+            engine_image_digest=get("TRISHOOL_ENGINE_IMAGE_DIGEST"),
             allow_insecure=_truthy(e.get("TRISHOOL_ALLOW_INSECURE_LINE"), False),
             gpu_every=int(num("TRISHOOL_GPU_EVERY", 4)),
             backoff_base_s=num("TRISHOOL_BACKOFF_BASE_S", 1.0),
