@@ -144,3 +144,97 @@ async def _no_gpu() -> list:
 
 async def _none() -> None:
     return None
+
+
+class _Xid:
+    def __init__(self, fields: dict, fail: bool = False) -> None:
+        self.fields, self.fail = fields, fail
+
+    def snapshot(self) -> dict:
+        if self.fail:
+            raise RuntimeError("watcher broke")
+        return self.fields
+
+
+async def _vllm_with_start() -> str:
+    return "vllm:kv_cache_usage_perc 0.2\nprocess_start_time_seconds 1765180800\n"
+
+
+async def test_xids_and_fixed_start_times_ride_the_heartbeat() -> None:
+    from trishool_miner.protocol import messages
+
+    sender = HeartbeatSender(
+        _discard,
+        lambda: 0,
+        15,
+        gpu_every=0,
+        gpu_health_fn=_no_gpu,
+        metrics_fn=_steady,
+        xid=_Xid({"gpu_xid_errors": 2, "gpu_xid_last": 79}),
+        engine_started_at=lambda: 1765180000,
+    )
+
+    fields = await sender._sample()
+
+    assert (fields["gpu_xid_errors"], fields["gpu_xid_last"]) == (2, 79)
+    assert fields["engine_started_at"] == 1765180000
+    messages.check_body("heartbeat", {"in_flight": 0, **fields})
+
+
+async def test_the_engines_own_start_time_wins_over_the_agents_record() -> None:
+    sender = HeartbeatSender(
+        _discard,
+        lambda: 0,
+        15,
+        gpu_every=0,
+        gpu_health_fn=_no_gpu,
+        metrics_fn=_vllm_with_start,
+        engine_started_at=lambda: 1,
+    )
+
+    assert (await sender._sample())["engine_started_at"] == 1765180800
+
+
+async def test_unknown_xids_and_start_times_are_left_out_and_a_broken_watcher_is_ignored() -> None:
+    sender = HeartbeatSender(
+        _discard,
+        lambda: 0,
+        15,
+        gpu_every=0,
+        gpu_health_fn=_no_gpu,
+        metrics_fn=_steady,
+        xid=_Xid({}, fail=True),
+        engine_started_at=lambda: None,
+    )
+
+    fields = await sender._sample()
+
+    assert not {"gpu_xid_errors", "gpu_xid_last", "engine_started_at"} & set(fields)
+
+
+async def _discard(_kind: str, _body: dict) -> None:
+    return None
+
+
+class _XidWithSource(_Xid):
+    def __init__(self, source: str | None) -> None:
+        super().__init__({})
+        self.source = source
+
+
+async def test_the_xid_source_goes_once_per_line_once_known() -> None:
+    from trishool_miner.protocol import messages
+
+    xid = _XidWithSource(None)
+    sender = HeartbeatSender(
+        _discard, lambda: 0, 15, gpu_every=0, gpu_health_fn=_no_gpu, metrics_fn=_steady, xid=xid
+    )
+
+    deciding = await sender._sample()
+    xid.source = "kmsg"
+    first = await sender._sample()
+    later = await sender._sample()
+
+    assert "gpu_xid_source" not in deciding
+    assert first["gpu_xid_source"] == "kmsg" and "gpu_xid_source" not in later
+    messages.check_body("heartbeat", {"in_flight": 0, **first})

@@ -113,6 +113,13 @@ def _mutations() -> list[tuple[str, Any]]:
         ("pid", lambda c: svc(c).__setitem__("pid", "host")),
         ("ipc", lambda c: svc(c, "engine").__setitem__("ipc", "host")),
         ("devices", lambda c: svc(c).__setitem__("devices", ["/dev/kvm"])),
+        # The engine's kernel-log grant is exact: nothing more, nowhere else.
+        ("cap_add", lambda c: svc(c).__setitem__("cap_add", ["SYSLOG"])),
+        ("devices", lambda c: svc(c).__setitem__("devices", ["/dev/kmsg:/dev/kmsg:r"])),
+        ("cap_add", lambda c: svc(c, "engine").__setitem__("cap_add", ["SYSLOG", "SYS_ADMIN"])),
+        ("devices", lambda c: svc(c, "engine").__setitem__("devices", ["/dev/kmsg:/dev/kmsg:rw"])),
+        ("devices", lambda c: svc(c, "engine").__setitem__("devices", ["/dev/mem:/dev/kmsg:r"])),
+        ("privileged", lambda c: svc(c, "engine").__setitem__("privileged", None)),
         ("exactly", lambda c: c["services"].__setitem__("sshd", copy.deepcopy(svc(c)))),
         ("exactly", lambda c: c["services"].pop("engine")),
         ("digest", lambda c: svc(c).__setitem__("image", "agent:latest")),
@@ -367,10 +374,11 @@ def test_committed_templates_in_sync() -> None:
     assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
 
 
-# SHA-256 of render(values()) and of its app-compose.json (since the 30 s stop grace, 7 Dec).
+# SHA-256 of render(values()) and of its app-compose.json (since the engine's kernel-log grant
+# for GPU XIDs, 8 Dec; before it: e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
 # r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
-CURRENT_COMPOSE_SHA256 = "e1a205aa2939458844f0cc9c17de36b82dd264e93773cc187dbf9ae2a2f6113b"
-CURRENT_APP_COMPOSE_HASH = "79814ef0d0e6256146638f965954f54eeae5553d8b20433c833b81464e2714f0"
+CURRENT_COMPOSE_SHA256 = "dc733ba744e253dd6dcc5384d0ece2d547352f8eebde26e33a6d4e5bbdd41cec"
+CURRENT_APP_COMPOSE_HASH = "f69a68d42575764b4e69762a6216f3944f3fa92985f4db3802444143e500c1e6"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
@@ -436,3 +444,14 @@ def test_the_agent_gets_time_to_drain_and_stops_before_the_engine() -> None:
 
     assert agent["stop_grace_period"] == "30s"
     assert agent["depends_on"] == ["engine"]
+
+
+def test_the_engine_may_read_the_kernel_log_and_nothing_more() -> None:
+    """GPU XIDs: dstack's kernel restricts /dev/kmsg to CAP_SYSLOG; only the root engine gets it."""
+    engine = rel.compose_dict(gpu=True)["services"]["engine"]
+    agent = rel.compose_dict(gpu=True)["services"]["trishool-agent"]
+
+    assert (engine["cap_add"], engine["devices"]) == (["SYSLOG"], ["/dev/kmsg:/dev/kmsg:r"])
+    assert "cap_add" not in agent and "devices" not in agent
+    assert agent["cap_drop"] == ["ALL"]
+    rel.lint_compose(good_compose())

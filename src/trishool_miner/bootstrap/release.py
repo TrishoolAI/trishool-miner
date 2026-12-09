@@ -119,6 +119,15 @@ FORBIDDEN_SERVICE_KEYS = (
 )
 
 
+# The one named exception to FORBIDDEN_SERVICE_KEYS: the engine container (root, no shell) may read
+# the guest VM's own kernel log, for GPU XIDs only. dstack's guest kernel sets dmesg_restrict, so
+# reading /dev/kmsg needs CAP_SYSLOG, and the agent (non-root, no-new-privileges) cannot hold it.
+# Exactly these values on the engine only; anything else stays refused.
+ENGINE_KMSG_GRANT: dict[str, list[str]] = {
+    "cap_add": ["SYSLOG"],
+    "devices": ["/dev/kmsg:/dev/kmsg:r"],
+}
+
 # vLLM reads the weights through this read-only view of the data volume's `models` directory; the
 # agent downloads to /data/models/<release>, which is the same files.
 WEIGHTS_MOUNT: dict[str, Any] = {
@@ -208,6 +217,7 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         agent["deploy"] = _gpu_reservation(["gpu", "utility"])
         # compute: libcuda; utility: NVML. vLLM cannot find the GPU without both.
         engine["deploy"] = _gpu_reservation(["gpu", "compute", "utility"])
+        engine.update(copy.deepcopy(ENGINE_KMSG_GRANT))  # GPU XIDs from the kernel log
     return {
         "services": {AGENT: agent, ENGINE: engine},
         "networks": {"egress": {"driver": "bridge"}, "box": {"driver": "bridge", "internal": True}},
@@ -499,7 +509,12 @@ def lint_compose(
 
     for name, svc in services.items():
         for key in FORBIDDEN_SERVICE_KEYS:
-            if key in svc:
+            granted = (
+                name == ENGINE
+                and key in ENGINE_KMSG_GRANT
+                and svc.get(key) == ENGINE_KMSG_GRANT[key]
+            )
+            if key in svc and not granted:
                 errors.append(f"{name}: forbidden key '{key}'")
         for key in set(svc) - ALLOWED_SERVICE_KEYS - set(FORBIDDEN_SERVICE_KEYS):
             errors.append(f"{name}: key '{key}' is not in the allow-list")

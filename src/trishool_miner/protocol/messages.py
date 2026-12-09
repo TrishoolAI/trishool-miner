@@ -45,6 +45,10 @@ HEALTH_FIELDS = (
     "gpu_throttle_power",
     "gpu_ecc_errors",
     "gpu_xid_errors",
+    "gpu_xid_last",  # the worst GPU's latest XID code, 0 = none
+    "engine_started_at",  # unix seconds; a fixed time, not a ticking uptime
+    "box_booted_at",  # unix seconds (/proc/stat btime)
+    "frames_dropped",  # platform frames this line refused (type, signature or seq); sent when > 0
     "engine_running",
     "engine_preemptions",
     "engine_gen_tps",
@@ -52,6 +56,9 @@ HEALTH_FIELDS = (
     "box_ram_used_mib",
     "box_disk_free_gib",
 )
+
+# Where a box reads GPU XIDs (heartbeat `gpu_xid_source`, sent once per line once known).
+XID_SOURCES = frozenset({"nvml", "kmsg", "none"})
 
 MESSAGES: dict[str, MessageSpec] = {
     # Box → platform. `hello` is signed by the session key it carries.
@@ -70,6 +77,7 @@ MESSAGES: dict[str, MessageSpec] = {
             "gpu_slowdown_ms": "int",
             **dict.fromkeys(HEALTH_FIELDS, "int"),
             "weights_root": "str",
+            "gpu_xid_source": "str",
         },
         optional=frozenset(
             {
@@ -78,6 +86,7 @@ MESSAGES: dict[str, MessageSpec] = {
                 "gpu_errors",
                 "gpu_slowdown_ms",
                 "weights_root",
+                "gpu_xid_source",
                 *HEALTH_FIELDS,
             }
         ),
@@ -190,13 +199,18 @@ MESSAGES: dict[str, MessageSpec] = {
             "keyset_digest": "str",
             "card": "str",
             "error": "str",
+            "nonce": "str",
         },
-        optional=frozenset({"attestation", "info", "gpu", "keyset_digest", "card", "error"}),
+        optional=frozenset(
+            {"attestation", "info", "gpu", "keyset_digest", "card", "error", "nonce"}
+        ),
     ),
 }
 
 _KEYSET_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
+# The only nonce an attest_result may echo: what a well-formed attest carries.
+_ATTEST_NONCE = re.compile(r"^[0-9a-f]{64}\Z")
 
 # Platform messages signed by the control key; every other platform message by the line key.
 CONTROL_SIGNED = frozenset(
@@ -286,6 +300,8 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", name)
     if message_type == "heartbeat" and "kv_cache_pct" in body and body["kv_cache_pct"] > 100:
         raise ProtocolError("bad_field", "kv_cache_pct")
+    if message_type == "heartbeat" and body.get("gpu_xid_source", "none") not in XID_SOURCES:
+        raise ProtocolError("bad_field", "gpu_xid_source")
     if message_type == "heartbeat":
         for name in HEALTH_FIELDS:
             value = body.get(name)
@@ -362,7 +378,11 @@ def _check_admitted(body: dict[str, Any]) -> None:
 
 
 def _check_attest_result(body: dict[str, Any]) -> None:
-    keys = set(body)
+    # `nonce` echoes the attest's nonce, with a proof or an error, so the hub matches the answer
+    # to its request exactly (night9, 8 Dec), not by order.
+    if "nonce" in body and not _ATTEST_NONCE.fullmatch(body["nonce"]):
+        raise ProtocolError("bad_field", "nonce")
+    keys = set(body) - {"nonce"}
     if keys == {"error"}:
         if body["error"] == "":
             raise ProtocolError("bad_field", "error")

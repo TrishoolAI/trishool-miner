@@ -27,6 +27,11 @@ def valid_nonce(nonce: str) -> bool:
     return _NONCE.fullmatch(nonce) is not None and nonce != "0" * 64
 
 
+def nonce_shape_ok(nonce: object) -> bool:
+    """64 lowercase hex (64 zeroes included): the only nonce an attest_result may echo."""
+    return isinstance(nonce, str) and _NONCE.fullmatch(nonce) is not None
+
+
 def subject(
     replica: str,
     release: str,

@@ -43,6 +43,8 @@ ALLOWED_FIELDS = frozenset(
         "tokens_out",
         "duration_ms",
         "ttft_ms",
+        "source",
+        "in_seq",
     }
 )
 

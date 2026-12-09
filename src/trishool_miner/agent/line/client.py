@@ -25,7 +25,8 @@ from trishool_miner.agent.line.backoff import Backoff
 from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader
 from trishool_miner.agent.line.watchdog import Watchdog
 from trishool_miner.agent.logs import event_extra, log_event
-from trishool_miner.protocol import linecrypt, messages, signing
+from trishool_miner.agent.xid import XidWatcher
+from trishool_miner.protocol import keyset, linecrypt, messages, signing
 from trishool_miner.protocol.errors import ProtocolError
 from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
 from trishool_miner.protocol.objects import ARGS, Declared, Hardware, Shape
@@ -180,6 +181,9 @@ class _Connection:
         self.line_keys: linecrypt.LineKeys | None = None
         self.in_msg = 0
         self.out_msg = 0
+        # Frames refused on this line (bad type, signature or sequence): reported in heartbeats,
+        # so a platform numbering bug is never invisible (night9: a repeated seq hid one frame).
+        self.frames_dropped = 0
 
     def forget_keys(self) -> None:
         if self.line_keys is not None:
@@ -421,6 +425,9 @@ class LineClient:
         if getattr(self, "_health_readers", None) is None:
             # Once per agent: NVML handles and the CPU baseline survive reconnects.
             self._health_readers = (NvmlReader(), MachineReader(str(self.config.data_dir)))
+            # XIDs: one watcher thread for the agent's life, whatever the line does.
+            self._xid = XidWatcher(control_dir=self.config.data_dir / "engine" / "control")
+            self._xid.start()
         hb = HeartbeatSender(
             self.send,
             self._handler.in_flight,
@@ -432,6 +439,9 @@ class LineClient:
             nvml=self._health_readers[0],
             machine=self._health_readers[1],
             weights_root=getattr(self._handler, "current_weights_root", None),
+            frames_dropped=lambda: conn.frames_dropped,
+            xid=self._xid,
+            engine_started_at=getattr(self._handler, "current_engine_started_at", None),
         )
         hb_task = asyncio.create_task(hb.run())
         try:
@@ -591,6 +601,7 @@ class LineClient:
     ) -> messages.Envelope | None:
         """Parse, check the type and the signing key, then the sequence. A frame that fails
         any step is dropped without an answer."""
+        env: messages.Envelope | None = None
         try:
             env = messages.parse(raw, sender="platform")
             if env.type not in allowed:
@@ -599,7 +610,16 @@ class LineClient:
             if env.seq <= conn.in_seq:
                 raise ProtocolError("out_of_order")
         except ProtocolError as exc:
-            log_event(log, "frame_dropped", level=logging.WARNING, reason=exc.code)
+            conn.frames_dropped += 1
+            log_event(
+                log,
+                "frame_dropped",
+                level=logging.WARNING,
+                reason=exc.code,
+                type=env.type if env is not None else "",
+                seq=env.seq if env is not None else -1,
+                in_seq=conn.in_seq,
+            )
             return None
         conn.in_seq = env.seq
         return env
@@ -707,7 +727,9 @@ class LineClient:
             reply = {"order_id": body["order_id"], "ok": False, "code": INTERNAL_ERROR}
             await self.send("order_result", reply)
         elif env.type == "attest":
-            await self.send("attest_result", {"error": INTERNAL_ERROR})
+            nonce = body.get("nonce")
+            echo = {"nonce": nonce} if keyset.nonce_shape_ok(nonce) else {}
+            await self.send("attest_result", {"error": INTERNAL_ERROR, **echo})
         elif env.type in ("request", "e2e_request"):
             await self.send("failed", {"request_id": body["request_id"], "code": "engine_error"})
 

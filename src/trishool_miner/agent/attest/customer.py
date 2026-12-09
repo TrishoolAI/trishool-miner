@@ -1,9 +1,12 @@
 """One customer proof at a time. Up to four more wait; a fifth is told the box is busy.
 
 The proof runs on the caller's task. The line spawns that task, so heartbeats keep going.
-Every attest is answered within PROOF_BUDGET_S (the hub gives up at 60 s), waiting included.
-A proof that runs out of time marks dstack as stalled: for STALL_S, every attest still queued
-and every new one is answered `timeout` at once instead of waiting its own full budget.
+Every attest is answered within PROOF_BUDGET_S, waiting included: under the hub's 15 s cap on
+the customer path, so the hub gets the box's answer or error code, never silence (night9, 8 Dec).
+A queued attest waits at most QUEUE_WAIT_S for the proof ahead of it, then is answered `busy`,
+so one slow proof cannot use up everyone's budget. A proof that runs out of time marks dstack as
+stalled: for STALL_S, every attest still queued and every new one is answered `timeout` at once.
+Each answer is logged once: its code and how long it took (never the nonce or the card).
 """
 
 from __future__ import annotations
@@ -22,9 +25,11 @@ from trishool_miner.protocol import keyset
 log = logging.getLogger("trishool_miner.agent.attest")
 
 MAX_WAITING = 4
-PROOF_BUDGET_S = 50.0
+PROOF_BUDGET_S = 12.0
+QUEUE_WAIT_S = 4.0
 STALL_S = 30.0
 TIMED_OUT = {"error": "timeout"}
+BUSY = {"error": "busy"}
 
 
 class _Bodies(Protocol):
@@ -42,11 +47,13 @@ class CustomerAttestor:
         subject: Callable[[], dict[str, str]],
         *,
         budget_s: float = PROOF_BUDGET_S,
+        queue_wait_s: float = QUEUE_WAIT_S,
         stall_s: float = STALL_S,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._dstack = dstack
         self._budget_s = budget_s
+        self._queue_wait_s = queue_wait_s
         self._stall_s = stall_s
         self._monotonic = monotonic
         self._stalled_until = 0.0
@@ -69,19 +76,32 @@ class CustomerAttestor:
         )
 
     async def run(self, nonce: str) -> dict[str, Any]:
+        started = self._monotonic()
+        result = await self._run(nonce, started)
+        log_event(
+            log,
+            "attest_answered",
+            code=result.get("error", "ok"),
+            duration_ms=round((self._monotonic() - started) * 1000),
+        )
+        return result
+
+    async def _run(self, nonce: str, started: float) -> dict[str, Any]:
         if not keyset.valid_nonce(nonce):
             return {"error": "bad_nonce"}
-        deadline = self._monotonic() + self._budget_s
+        deadline = started + self._budget_s
         if self._stalled():
             return TIMED_OUT
         async with self._slots:
             if self._waiting >= MAX_WAITING:
-                return {"error": "busy"}
+                return BUSY
             self._waiting += 1
+        left = self._left(deadline)
         try:
-            await asyncio.wait_for(self._proof.acquire(), self._left(deadline))
+            await asyncio.wait_for(self._proof.acquire(), min(self._queue_wait_s, left))
         except TimeoutError:
-            return TIMED_OUT
+            # The queue's own limit means busy; the whole budget gone means timeout.
+            return BUSY if self._queue_wait_s < left else TIMED_OUT
         finally:
             async with self._slots:
                 self._waiting -= 1

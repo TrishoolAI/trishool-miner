@@ -32,7 +32,8 @@ async def test_attest(hub: StrictHub, make_real_box: MakeBox, release: Release) 
     card = json.loads(good["card"])
     assert card["e2e_key"] == conn.of("keys")[-1]["e2e_key"] == box.keys.e2e_key
     assert card["subject"]["model_release_id"] == "rel-1"
-    assert {"error": "bad_nonce"} in conn.of("attest_result")
+    assert {"error": "bad_nonce", "nonce": "00" * 32} in conn.of("attest_result")
+    assert good["nonce"] == NONCE  # each answer names its request, so the hub needs no order
 
 
 @pytest.mark.frames("ssh_open", "ssh_data", "ssh_close", "ssh_recording")
