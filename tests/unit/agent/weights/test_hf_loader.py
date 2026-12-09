@@ -574,3 +574,65 @@ async def test_a_disk_that_fills_during_the_download_is_disk_full(
         await make_loader(tmp_path, hf).load(hf.spec())
 
     assert err.value.code == "disk_full"
+
+
+# ---- progress inside one big file (a 47 GB shard froze the byte count for minutes) ------------
+
+MIB = 1024 * 1024
+HUGE = os.urandom(10 * MIB)  # arrives in 4 MiB reads: 4, 8, then 10 MiB
+
+
+class SteppingClock:
+    def __init__(self, step_s: float) -> None:
+        self.now, self.step_s = 0.0, step_s
+
+    def __call__(self) -> float:
+        self.now += self.step_s
+        return self.now
+
+
+def mid_file_bytes(rec: Recorder, size: int) -> list[int]:
+    return [
+        e.bytes_done
+        for e in rec.events
+        if e.step == "downloading" and e.path == "huge.safetensors" and 0 < e.bytes_done < size
+    ]
+
+
+async def test_a_big_file_reports_its_bytes_while_it_downloads(tmp_path: Path) -> None:
+    hf = FakeHf({"huge.safetensors": HUGE})
+    rec = Recorder()
+
+    await make_loader(tmp_path, hf, progress=rec, progress_every_bytes=4 * MIB).load(hf.spec())
+
+    assert mid_file_bytes(rec, len(HUGE)) == [4 * MIB, 8 * MIB]
+
+
+async def test_a_slow_big_file_reports_every_few_seconds_whatever_the_bytes(
+    tmp_path: Path,
+) -> None:
+    hf = FakeHf({"huge.safetensors": HUGE})
+    rec = Recorder()
+    clock = SteppingClock(6.0)  # every read lands more than 5 s after the one before
+
+    await make_loader(tmp_path, hf, progress=rec, clock=clock).load(hf.spec())
+
+    assert mid_file_bytes(rec, len(HUGE)) == [4 * MIB, 8 * MIB]
+
+
+async def test_a_resumed_big_file_goes_back_to_downloading_once_bytes_flow(
+    tmp_path: Path,
+) -> None:
+    hf = FakeHf({"huge.safetensors": HUGE})
+    spec = hf.spec()
+    folder = tmp_path / "data" / "models" / f"hf-{spec.merkle_root}"
+    folder.mkdir(parents=True)
+    (folder / "huge.safetensors.partial").write_bytes(HUGE[: 2 * MIB])
+    rec = Recorder()
+
+    await make_loader(tmp_path, hf, progress=rec, progress_every_bytes=4 * MIB).load(spec)
+
+    steps = [e.step for e in rec.events if e.path == "huge.safetensors"]
+    assert steps[0] == "download_resuming"
+    assert steps[-1] == "downloading"  # repeats of the last event never say "resuming" again
+    assert mid_file_bytes(rec, len(HUGE)) == [6 * MIB]

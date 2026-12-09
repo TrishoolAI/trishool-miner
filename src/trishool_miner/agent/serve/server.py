@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import logging
 import time
@@ -45,7 +44,7 @@ from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
 from .policy import engine_stream_options, safe_params
 from .receipts import ReceiptBuilder
-from .sealed import AnswerSeal
+from .sealed import AnswerSeal, proof_commitment
 from .sse import DONE, iter_sse
 
 log = logging.getLogger("trishool_miner.agent.serve")
@@ -291,12 +290,8 @@ class RequestServer:
         }
         rs.cache = cache_block(payload["cache_salt"], req.cache_scope)
         # A sealed request asks inside its decrypted body (N24), so the hub never learns which
-        # requests want proofs. A sealed stream's pieces carry text only (v1): no proof for it.
-        if (
-            engine_cmd.toploc_enabled(settings)
-            and not (req.e2e_response_pk is not None and req.e2e_stream)
-            and wants_proof(req.params)
-        ):
+        # requests want proofs. A sealed stream gets it in its sealed end piece (v1.1).
+        if engine_cmd.toploc_enabled(settings) and wants_proof(req.params):
             rs.toploc_name = uuid4().hex + ".safetensors"
             payload["kv_transfer_params"] = {
                 "hidden_states_path": f"{engine_cmd.TOPLOC_DIR}/{rs.toploc_name}",
@@ -501,8 +496,9 @@ class RequestServer:
 
     async def _add_proof(self, rs: _Req, bundler: ChunkBundler | AnswerSeal) -> None:
         """Asks the engine container's TOPLOC server for this answer's proof and sends it as one
-        last chunk (`proof`, Engy's field); a whole sealed answer carries it inside the seal. The
-        receipt commits to its SHA-256. Any failure sends no proof (the commitment stays null)."""
+        last chunk (`proof`, Engy's field); a sealed answer carries it inside the seal (a stream
+        in its end piece). The receipt commits to its SHA-256. Any failure sends no proof (the
+        commitment stays null)."""
         prompt = (rs.usage or {}).get("prompt_tokens")
         if not isinstance(prompt, int) or isinstance(prompt, bool) or prompt < 1:
             return
@@ -526,10 +522,7 @@ class RequestServer:
             "choices": [],
             "proof": {"toploc": proof},
         }
-        canonical = json.dumps(
-            event["proof"], sort_keys=True, separators=(",", ":"), ensure_ascii=False
-        )
-        rs.toploc_commitment = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+        rs.toploc_commitment = proof_commitment(event["proof"])
         await bundler.add("data: " + json.dumps(event, separators=(",", ":")) + "\n\n")
 
     async def _model_name(self, settings: dict[str, Any]) -> str | None:

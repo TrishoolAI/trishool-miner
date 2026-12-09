@@ -34,6 +34,10 @@ log = logging.getLogger(__name__)
 HF_BASE_URL = "https://huggingface.co"
 TOKEN_EXCHANGE_PATH = "/oauth/token"  # noqa: S105 (a URL path, not a secret)
 _READ_BUF = 4 * 1024 * 1024
+# Progress inside one file, so a big shard never looks stalled (a 47 GB file froze the byte
+# count for minutes): every this many bytes or seconds, whichever comes first.
+_PROGRESS_EVERY_BYTES = 256 * 1024 * 1024
+_PROGRESS_EVERY_S = 5.0
 _MAX_BACKOFF_S = 60.0
 # Tokens last 60 minutes; one this close to its end (45 minutes old) is replaced before the next
 # request.
@@ -164,6 +168,7 @@ class HfLoader:
         retry_backoff_s: float = 1.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
+        progress_every_bytes: int = _PROGRESS_EVERY_BYTES,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._http = http
@@ -174,6 +179,7 @@ class HfLoader:
         self.retry_backoff_s = retry_backoff_s
         self._sleep = sleep
         self._clock = clock
+        self._progress_every_bytes = progress_every_bytes
         self._watch = StallWatch(clock)
         # Roots this process downloaded or re-hashed in full: reused without reading again.
         self._verified: set[str] = set()
@@ -409,6 +415,7 @@ class HfLoader:
                 fh.seek(start)
                 fh.truncate()
                 written = 0
+                reported_bytes, reported_at = self._done, self._clock()
                 async for part in resp.aiter_bytes(_READ_BUF):
                     written += len(part)
                     if start + written > f.size:
@@ -416,6 +423,13 @@ class HfLoader:
                     self._watch.progressed()
                     fh.write(part)
                     self._done += len(part)
+                    now = self._clock()
+                    if (
+                        self._done - reported_bytes >= self._progress_every_bytes
+                        or now - reported_at >= _PROGRESS_EVERY_S
+                    ):
+                        reported_bytes, reported_at = self._done, now
+                        await self._emit("downloading", path)
                 fh.flush()
                 os.fsync(fh.fileno())
         if start + written < f.size:
