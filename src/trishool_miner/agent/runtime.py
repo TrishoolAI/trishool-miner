@@ -14,10 +14,12 @@ import httpx
 
 from trishool_miner.agent import ssh
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
+from trishool_miner.agent.attest.box_key import BoxKey
 from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
+from trishool_miner.agent.attest.self_attest import SelfEvidenceCollector, read_host_facts
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
@@ -152,6 +154,8 @@ class AgentRuntime:
         *,
         keys: BoxKeys | None = None,
         dstack: Any = None,
+        box_key: BoxKey | None = None,
+        host_facts: Any = None,
         ssh_gateway: Any = None,
         watchdog: Watchdog | None = None,
         http: httpx.AsyncClient | None = None,
@@ -207,21 +211,40 @@ class AgentRuntime:
         self._held_send: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
-        if dstack is None:
-            dstack = (
-                FakeDstack() if config.tee_mode == "fake" else DstackClient(config.dstack_socket)
-            )
-        self.dstack = dstack
         # The one owner of nvidia-smi: proofs, heartbeats and the watchdog all go through it.
         self.gpu_tools = GpuTools(gpu_runner)
-        self.collector = EvidenceCollector(
-            self.keys,
-            dstack,
-            gpu_runner=self.gpu_tools,
-            weight_report=self._report,
-            served_model=self.engine.served_model,
-            expect_gpus=config.expect_gpus,
-        )
+        # Self mode (a Trishool-run box with no TEE) never opens the dstack socket.
+        self.box_key: BoxKey | None = None
+        self.collector: EvidenceCollector | SelfEvidenceCollector
+        if config.tee_mode == "self":
+            self.box_key = box_key or BoxKey.load_or_create(config.data_dir)
+            dstack = None
+            self.collector = SelfEvidenceCollector(
+                self.keys,
+                self.box_key,
+                {"agent": config.agent_image_digest, "engine": config.engine_image_digest},
+                self.gpu_tools,
+                host_facts or (lambda: read_host_facts(Path("/proc"), config.data_dir)),
+                weight_report=self._report,
+                served_model=self.engine.served_model,
+                expect_gpus=config.expect_gpus,
+            )
+        else:
+            if dstack is None:
+                dstack = (
+                    FakeDstack()
+                    if config.tee_mode == "fake"
+                    else DstackClient(config.dstack_socket)
+                )
+            self.collector = EvidenceCollector(
+                self.keys,
+                dstack,
+                gpu_runner=self.gpu_tools,
+                weight_report=self._report,
+                served_model=self.engine.served_model,
+                expect_gpus=config.expect_gpus,
+            )
+        self.dstack = dstack
         self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)
         self.hf_loader = HfLoader(config.data_dir, http=http, progress=self._on_progress)
         self.cache = ModelCache(config.data_dir)
@@ -249,7 +272,9 @@ class AgentRuntime:
                 self._send,
             )
         self.watchdog.set_report(self._on_watchdog_fault)
-        self.attestor = CustomerAttestor(dstack, self.keys, self._clock_ms, self._attest_subject)
+        self.attestor = CustomerAttestor(
+            dstack, self.keys, self._clock_ms, self._attest_subject, box_key=self.box_key
+        )
         self.client = LineClient(
             config,
             self.keys,

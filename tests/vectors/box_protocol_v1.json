@@ -658,6 +658,13 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":9101,\"body\":{\"in_flight\":0,\"step\":\"downloading\",\"bytes_done\":312000000000,\"bytes_total\":760000000000},\"sig\":\"D4Sr2qETV2RqPuo7VvF_a1vHl-iKGonKZdRO-xuEtFC1XHIOm1GVh6lX3mBuv7DE_akv_jDFXRtoQVAuS2JDDw\"}",
       "canonical": "{\"body\":{\"bytes_done\":312000000000,\"bytes_total\":760000000000,\"in_flight\":0,\"step\":\"downloading\"},\"seq\":9101,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_self_attested",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":9106,\"body\":{\"attestation\":\"\",\"info\":\"\",\"gpu\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"self_attested\":{\"format\":\"trishool-self-attested-v1\",\"box_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"sig\":\"AEOnQF3coQ2qrgh-OTRENbjk3IGY__4kjUPu9d4wr_8041WSDrikYGo49kDm98RHU7T-slfZ9FRBeiIy_qbrDQ\"}},\"sig\":\"5fnIUS70-CLmSZgL-QjIILBi7KJ5qRVhj8MQqiU2kkjnIXkI5bCEKFpjHr1r35wOMoyo5QrYWCrshfp7FzCDDw\"}",
+      "canonical": "{\"body\":{\"attestation\":\"\",\"card\":\"{}\",\"gpu\":\"\",\"info\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"self_attested\":{\"box_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"format\":\"trishool-self-attested-v1\",\"sig\":\"AEOnQF3coQ2qrgh-OTRENbjk3IGY__4kjUPu9d4wr_8041WSDrikYGo49kDm98RHU7T-slfZ9FRBeiIy_qbrDQ\"}},\"seq\":9106,\"type\":\"attest_result\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -2256,6 +2263,27 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":9105,\"body\":{\"in_flight\":0,\"step\":\"resting\"},\"sig\":\"23Dw3FDa205olguNHDI1tZIPwCxs1hnqErUvTP96xYHDcdijQ1_OtnxY9qC1N8wLrjh2o-_aZwb_0EKJySplBA\"}",
       "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_self_attested_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":9107,\"body\":{\"attestation\":\"\",\"info\":\"\",\"gpu\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"self_attested\":1},\"sig\":\"nm6vEMqA_-tlxfu0AeGGUP6sBM4K1MlaDz4WTAlwaKlQ2yh7Jgrh5uSQW6rRNgurbXK6fwlktIs10LGUHua8DQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_self_attested_with_quote",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":9108,\"body\":{\"attestation\":\"{}\",\"info\":\"\",\"gpu\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"self_attested\":{\"format\":\"trishool-self-attested-v1\",\"box_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"sig\":\"AEOnQF3coQ2qrgh-OTRENbjk3IGY__4kjUPu9d4wr_8041WSDrikYGo49kDm98RHU7T-slfZ9FRBeiIy_qbrDQ\"}},\"sig\":\"PdYOW8lD3x2TAShdVplc48vLt6qCmsCnNIySHnYl0wvctAeY69bTvb6q8Iv9ywNOS-ymSrxdIEGTQCeQ2PzDBw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_self_attested_bad_format",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":9109,\"body\":{\"attestation\":\"\",\"info\":\"\",\"gpu\":\"\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"self_attested\":{\"format\":\"x\",\"box_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"sig\":\"AEOnQF3coQ2qrgh-OTRENbjk3IGY__4kjUPu9d4wr_8041WSDrikYGo49kDm98RHU7T-slfZ9FRBeiIy_qbrDQ\"}},\"sig\":\"E-asltmvxjc9m5hEoEBzfDTa-7KYK4tQr6VXwduOI-4H5_MKiJWW4n7s5-d40RwpyQZVOkcYbdb7jsnTlGq6Ag\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -2936,7 +2964,8 @@
         "keyset_digest": "str",
         "card": "str",
         "error": "str",
-        "nonce": "str"
+        "nonce": "str",
+        "self_attested": "object"
       },
       "optional": [
         "attestation",
@@ -2945,7 +2974,8 @@
         "gpu",
         "info",
         "keyset_digest",
-        "nonce"
+        "nonce",
+        "self_attested"
       ]
     }
   }

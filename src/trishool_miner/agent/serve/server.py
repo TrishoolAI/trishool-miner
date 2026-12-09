@@ -161,9 +161,10 @@ class RequestServer:
         chunk_interval_s: float = CHUNK_INTERVAL_S,
         cache: CacheReporter | None = None,
         kv_events_url: str = "tcp://engine:5557",
+        self_attested: bool = False,
     ) -> None:
         self.base = engine_base_url.rstrip("/")
-        self._receipts = ReceiptBuilder(keys)
+        self._receipts = ReceiptBuilder(keys, self_attested=self_attested)
         self._ctx = receipt_context
         self._settings = engine_settings
         self.features = FeatureCounts()
@@ -198,6 +199,7 @@ class RequestServer:
             engine_settings,
             max_in_flight=config.max_in_flight,
             kv_events_url=config.kv_events_url,
+            self_attested=config.tee_mode == "self",
             **kw,
         )
 

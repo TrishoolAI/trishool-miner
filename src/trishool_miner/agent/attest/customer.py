@@ -7,6 +7,8 @@ A queued attest waits at most QUEUE_WAIT_S for the proof ahead of it, then is an
 so one slow proof cannot use up everyone's budget. A proof that runs out of time marks dstack as
 stalled: for STALL_S, every attest still queued and every new one is answered `timeout` at once.
 Each answer is logged once: its code and how long it took (never the nonce or the card).
+A self-attested box (no TEE) never calls dstack: its proof is the box key's signature over the
+same statement a TEE box binds into its quote.
 """
 
 from __future__ import annotations
@@ -17,7 +19,9 @@ import time
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from trishool_miner.agent.attest.box_key import BoxKey
 from trishool_miner.agent.attest.dstack import AttestError
+from trishool_miner.agent.attest.self_attest import FORMAT as SELF_FORMAT
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
 from trishool_miner.protocol import keyset
@@ -41,7 +45,7 @@ class _Bodies(Protocol):
 class CustomerAttestor:
     def __init__(
         self,
-        dstack: _Bodies,
+        dstack: _Bodies | None,
         keys: BoxKeys,
         clock_ms: Callable[[], int],
         subject: Callable[[], dict[str, str]],
@@ -50,8 +54,10 @@ class CustomerAttestor:
         queue_wait_s: float = QUEUE_WAIT_S,
         stall_s: float = STALL_S,
         monotonic: Callable[[], float] = time.monotonic,
+        box_key: BoxKey | None = None,
     ) -> None:
         self._dstack = dstack
+        self._box_key = box_key
         self._budget_s = budget_s
         self._queue_wait_s = queue_wait_s
         self._stall_s = stall_s
@@ -124,10 +130,14 @@ class CustomerAttestor:
     def _left(self, deadline: float) -> float:
         return max(0.0, deadline - self._monotonic())
 
-    async def _prove(self, nonce: str) -> dict[str, str]:
+    async def _prove(self, nonce: str) -> dict[str, Any]:
         raw = self.card()
         digest = keyset.fingerprint(raw)
         statement = keyset.statement_bytes(digest, nonce)
+        if self._box_key is not None:
+            return self_attested_result(self._box_key, statement, digest, raw)
+        if self._dstack is None:
+            raise AttestError("no_prover")
         report = keyset.report_data(statement)
         attestation = await self._dstack.attest_body(report)
         info = await self._dstack.info_body()
@@ -140,3 +150,22 @@ class CustomerAttestor:
             "keyset_digest": digest,
             "card": raw.decode(),
         }
+
+
+def self_attested_result(
+    box_key: BoxKey, statement: bytes, keyset_digest: str, card: bytes
+) -> dict[str, Any]:
+    """A self-attested box's attest_result: the dstack fields empty, and the box key's
+    signature over the exact statement bytes a TEE box would bind into its quote."""
+    return {
+        "attestation": "",
+        "info": "",
+        "gpu": "",
+        "keyset_digest": keyset_digest,
+        "card": card.decode(),
+        "self_attested": {
+            "format": SELF_FORMAT,
+            "box_key": box_key.public_text,
+            "sig": box_key.sign_bytes(statement),
+        },
+    }

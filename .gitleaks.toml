@@ -22,7 +22,11 @@ keywords = ["secretphrase", "secretseed", "privatekey"]
 
 [[allowlists]]
 description = "Wire-protocol test vectors: keys derived from public seed texts, never used in a release"
-paths = ['''tests/vectors/box_protocol_v1\.json''', '''tests/vectors/receipt_v2\.json''']
+paths = [
+  '''tests/vectors/box_protocol_v1\.json''',
+  '''tests/vectors/receipt_v2\.json''',
+  '''tests/vectors/self_attested_v1\.json''',
+]
 
 [[allowlists]]
 description = "Published customer card: the Ed25519 receipt public key from the protocol test seed, not a credential"

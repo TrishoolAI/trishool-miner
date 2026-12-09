@@ -134,7 +134,9 @@ def doc_violations(mtype: str, body: Any, sender: str, *, legacy: bool = False) 
     for name in keys & set(spec.fields):
         if not _has_type(body[name], spec.fields[name]):
             problems.append(f"{mtype}.{name}: not a {spec.fields[name]}")
-    shapes = [{"error"}, set(_ATTEST_OK)] + ([set(_ATTEST_OK - {"card"})] if legacy else [])
+    # A self-attested box adds `self_attested` to the proof (9 Dec).
+    shapes = [{"error"}, set(_ATTEST_OK), set(_ATTEST_OK) | {"self_attested"}]
+    shapes += [set(_ATTEST_OK - {"card"})] if legacy else []
     # Either shape may carry the echoed `nonce` (8 Dec).
     if mtype == "attest_result" and keys - {"nonce"} not in shapes:
         problems.append(f"attest_result: neither the proof nor `error` alone: {sorted(keys)}")

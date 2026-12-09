@@ -1,15 +1,19 @@
-"""Customer attest: a bad nonce never reaches dstack, and proofs run one at a time."""
+"""Customer attest: a bad nonce never reaches dstack, and proofs run one at a time. A
+self-attested box signs the same statement with its box key instead of asking dstack."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
 
-from trishool_miner.agent.attest.customer import CustomerAttestor
+from trishool_miner.agent.attest.box_key import BoxKey
+from trishool_miner.agent.attest.customer import CustomerAttestor, self_attested_result
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.keys import BoxKeys
+from trishool_miner.protocol import keyset, messages, signing
 
 from ..line.fakeplat import FakePlatform
+from .conftest import SELF_VECTORS
 
 NONCE = "ab" * 32
 OTHER = "cd" * 32
@@ -286,3 +290,55 @@ async def test_a_burst_of_attests_never_waits_past_the_budget() -> None:
     assert all(elapsed < 0.45 for _, elapsed in answers)
     codes = [result.get("error", "ok") for result, _ in answers]
     assert set(codes) <= {"ok", "busy", "timeout"} and "ok" in codes and "busy" in codes
+
+
+# ---- self-attested box (TRISHOOL_TEE_MODE=self) ---------------------------------------------
+
+
+def self_attestor() -> CustomerAttestor:
+    now = 1_700_000_000_000
+    box_key = BoxKey.from_seed(bytes.fromhex(SELF_VECTORS["box_private_seed_hex"]))
+    return CustomerAttestor(
+        None,
+        BoxKeys.generate(now),
+        lambda: now,
+        lambda: {"replica": "srv-1", "release": "box-1"},
+        box_key=box_key,
+    )
+
+
+async def test_a_self_attested_box_refuses_a_bad_nonce_too() -> None:
+    assert await self_attestor().run("0" * 64) == {"error": "bad_nonce"}
+
+
+def test_the_self_attested_signature_matches_the_shared_vector() -> None:
+    vector = SELF_VECTORS["customer_attest"]
+    box_key = BoxKey.from_seed(bytes.fromhex(SELF_VECTORS["box_private_seed_hex"]))
+    statement = keyset.statement_bytes(vector["keyset_digest"], vector["nonce"])
+
+    result = self_attested_result(box_key, statement, vector["keyset_digest"], b"{}")
+
+    assert statement.hex() == vector["statement_hex"]
+    assert result["self_attested"] == {
+        "format": vector["format"],
+        "box_key": vector["box_key"],
+        "sig": vector["sig"],
+    }
+
+
+async def test_a_self_attested_box_signs_the_aci_statement_and_sends_no_quote() -> None:
+    box = self_attestor()
+
+    result = await box.run(NONCE)
+
+    statement = keyset.statement_bytes(result["keyset_digest"], NONCE)
+    proof = result.pop("self_attested")
+    signing.verify_bytes(proof["box_key"], statement, proof["sig"])
+    assert result == {
+        "attestation": "",
+        "info": "",
+        "gpu": "",
+        "keyset_digest": keyset.fingerprint(box.card()),
+        "card": box.card().decode(),
+    }
+    messages.check_body("attest_result", result | {"self_attested": proof})
