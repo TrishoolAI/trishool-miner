@@ -425,6 +425,21 @@ nonce bound to this TD's quote, and run as one locked PPCIe fabric now. GPU-to-G
 traffic in PPCIe is not encrypted (NVIDIA's design), and nothing binds a device to this TD in
 hardware. `tests/vectors/ppcie_evidence_v1.json` holds the two inputs and the `gpus` list.
 
+## GPU proof by the provider
+
+Where a host's PPCIe proof can't run (its provider allows no OS mount, or a tool is missing), a
+box the platform's operator runs on that provider may boot with the same GPU policy, exactly
+`{"attest_gpu": false}`, and the agent setting `TRISHOOL_GPU_PROOF=provider`.
+
+- It sends no `boot_gpu_evidence` and `gpus` is `[]`; `gpu_inventory` lists its GPUs as always.
+- Its CPU, OS image, compose, app id and KMS are proven exactly as for any box. The GPUs are not
+  proven by the box: the platform asks the host provider for the GPU status of the VM whose app
+  id and instance id the measured boot names, and shows that line as the provider's statement,
+  never as an NVIDIA signature. The platform admits this only on a host profile made for it,
+  limited to its own miners.
+- The release (`bootstrap/release.py`, option `GPU_PROOF=provider`) writes that GPU policy into
+  `app-compose.json` and borrows nothing from the OS: no mount, no devices.
+
 ## Customer attestation†
 
 The hub asks the box to prove itself to one customer. The box writes the card. The caller does

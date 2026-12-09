@@ -73,10 +73,12 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "CONFIDENTIAL": False,
     # How the box proves its GPUs: "boot_record" (dstack's boot record, CC on) or "ppcie" (an
     # 8-GPU Protected PCIe box: dstack's GPU policy exactly {"attest_gpu": false}, GPU + NVSwitch
-    # evidence at each proof, with the OS's own nvattest; box_protocol_v1.md "PPCIe proof").
+    # evidence at each proof, with the OS's own nvattest; box_protocol_v1.md "PPCIe proof") or
+    # "provider" (the same GPU policy; the host provider vouches for the GPUs, the box borrows
+    # nothing and sends no GPU evidence; box_protocol_v1.md "GPU proof by the provider").
     "GPU_PROOF": "boot_record",
 }
-GPU_PROOFS = ("boot_record", "ppcie")
+GPU_PROOFS = ("boot_record", "ppcie", "provider")
 # PPCIe only (operator, 9 Dec 2026: "yes Borrow from OS"): the dstack OS's own nvattest
 # (/usr/bin/nvattest, /usr/lib/libnvat.so.1) and NSCQ (/usr/lib/x86_64-linux-gnu/
 # libnvidia-nscq.so.2), read-only. nvattest links against OS libraries (xmlsec1, OpenSSL), so
@@ -484,6 +486,8 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         if not str(agent_env.get("TRISHOOL_SSH_CA_PUBKEYS", "")).strip():
             agent_env.pop("TRISHOOL_SSH_CA_PUBKEYS", None)
         compose["services"][ENGINE]["environment"]["TRISHOOL_ENGINE_LOG"] = "memory"
+    if options["GPU_PROOF"] == "provider":
+        compose["services"][AGENT]["environment"]["TRISHOOL_GPU_PROOF"] = "provider"
     if options["GPU_PROOF"] == "ppcie":
         agent = compose["services"][AGENT]
         agent["environment"]["TRISHOOL_GPU_PROOF"] = "ppcie"
@@ -659,7 +663,7 @@ def app_compose_dict(compose_yaml: str, options: Mapping[str, Any]) -> dict[str,
         "secure_time": True,
     } | (
         {"requirements": {"gpu_policy": PPCIE_GPU_POLICY}}
-        if options["GPU_PROOF"] == "ppcie"
+        if options["GPU_PROOF"] in ("ppcie", "provider")
         else {}
     )
 

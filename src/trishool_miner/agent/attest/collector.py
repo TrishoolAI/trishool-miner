@@ -34,7 +34,9 @@ class DstackLike(Protocol):
 
 # How the box proves its GPUs: dstack's boot record (CC on, the default), or, on an 8-GPU
 # Protected PCIe box booted with attest_gpu false, fresh GPU + NVSwitch evidence (ppcie.py).
-GPU_PROOFS = ("boot_record", "ppcie")
+# provider: dstack's GPU attestation is off and the host provider vouches for the GPUs to the
+# platform (box_protocol_v1.md "GPU proof by the provider"), so the box sends no GPU evidence.
+GPU_PROOFS = ("boot_record", "ppcie", "provider")
 
 
 def _skip_string(text: str, index: int) -> int:
@@ -264,6 +266,8 @@ class EvidenceCollector:
         cpu = _cpu_evidence(cpu_resp, tdx_digest)
         if self._gpu_proof == "ppcie":
             boot_gpu, gpus = None, await self._ppcie(binding.gpu_nonce(digest))
+        elif self._gpu_proof == "provider":
+            boot_gpu, gpus = None, []
         else:
             boot_gpu, gpus = self._boot_record(attest_text), []
         weights = (

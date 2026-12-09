@@ -199,3 +199,28 @@ async def test_without_the_os_mount_nvattest_is_unavailable() -> None:
         await ppcie.collect_switches(NONCE, ppcie.nvattest_runner)
 
     assert refused.value.code == "nvattest_unavailable"
+
+
+async def test_a_provider_proven_box_sends_no_gpu_evidence_only_its_inventory() -> None:
+    """GPU proof by the provider: dstack wrote no boot record (attest_gpu false), the host
+    provider vouches for the GPUs, so the box asks nothing of dstack or nvattest."""
+    keys, dstack, switch_calls = BoxKeys.generate(), PpcieDstack(), []
+    inventory = "".join(f"{n}, NVIDIA H200, GPU-{n}, 143771\n" for n in range(8))
+
+    async def gpu_runner(argv: list[str]) -> tuple[int, str]:
+        return (0, "CC status: OFF") if "conf-compute" in argv else (0, inventory)
+
+    async def switch_runner(argv: list[str]) -> tuple[int, str]:
+        switch_calls.append(argv)
+        return 0, ""
+
+    collector = EvidenceCollector(
+        keys, dstack, gpu_runner=gpu_runner, gpu_proof="provider", switch_runner=switch_runner
+    )
+
+    evidence = await collector.collect("bm9uY2U", time.time_ns() // 1_000_000 + 60_000, None)
+
+    assert evidence["gpus"] == []
+    assert "boot_gpu_evidence" not in evidence
+    assert len(evidence["gpu_inventory"]) == 8
+    assert (dstack.gpu_nonces, switch_calls) == ([], [])
