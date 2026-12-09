@@ -901,23 +901,21 @@ class AgentRuntime:
         )
 
     async def _make_room(self, args: LoadModelArgs, target: Path, total: int) -> None:
-        """Free disk for the new model as the order says. Older unprotected models go first,
-        oldest first; the running model only under `replace`, and only after its engine has
-        stopped (an open file's space is not freed). Raises disk_full, deleting nothing, when
-        the order's mode cannot make enough room."""
+        """Free disk for the new model as the order says. `keep`: older unprotected models go,
+        oldest first, never the running one. `replace`: the running model goes first, room or
+        not (K10, K11), after its engine has stopped (an open file's space is not freed), then
+        others if still needed. Raises disk_full, deleting nothing, when that is not enough."""
         running = self._running_model_dir()
         current = running.name if running is not None and running != target else None
         protected = {target.name, *args.protect}
         have = await asyncio.to_thread(self.cache.folder_bytes, target.name)
         need = room_needed(total, have)
-        try:
-            victims = await asyncio.to_thread(
-                self.cache.plan_room, need, protected | ({current} if current else set())
-            )
-        except WeightsError:
-            if args.disk != "replace" or current is None:
-                raise
-            victims = await asyncio.to_thread(self.cache.plan_room, need, protected)
+        if args.disk == "replace" and current is not None:
+            first = [current]
+        else:
+            first = []
+            protected |= {current} if current else set()
+        victims = await asyncio.to_thread(self.cache.plan_room, need, protected, first)
         if not victims:
             return
         await self._status(STARTING, step="deleting_old_model")

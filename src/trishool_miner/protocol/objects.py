@@ -188,7 +188,7 @@ class LoadModelArgs(Shape):
     weights_release_id: str | None = None
     # How the box makes room (the platform decides, from the box's reported disk). keep: delete
     # only unprotected older models, never the running one; fails disk_full if that is not
-    # enough. replace: may also stop the engine and delete the running model. Absent: keep.
+    # enough. replace: always stop the engine and delete the running model first. Absent: keep.
     disk: Literal["keep", "replace"] = "keep"
     # Model folders the box must not delete (the roll-back model of an open update): a release
     # id, or hf-<merkle root>.

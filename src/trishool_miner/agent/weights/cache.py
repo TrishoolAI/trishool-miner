@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import shutil
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -76,15 +76,17 @@ class ModelCache:
         os.utime(self.models_dir / name, (stamp, stamp))
         self.version += 1
 
-    def plan_room(self, need: int, protected: set[str]) -> list[str]:
-        """The folders to delete so `need` bytes are free, oldest first; [] when they already
-        are. Raises disk_full when even every unprotected folder would not be enough."""
+    def plan_room(self, need: int, protected: set[str], first: Sequence[str] = ()) -> list[str]:
+        """The folders to delete so `need` bytes are free: `first` always, then others oldest
+        first; [] when nothing is named and the room is already there. Raises disk_full when
+        even every unprotected folder would not be enough."""
         free = self.usage()[1]
+        victims = list(first)
+        free += sum(self.folder_bytes(name) for name in victims)
         if free >= need:
-            return []
-        victims: list[str] = []
+            return victims
         for model in self.models():
-            if model.name in protected:
+            if model.name in protected or model.name in victims:
                 continue
             victims.append(model.name)
             free += model.size

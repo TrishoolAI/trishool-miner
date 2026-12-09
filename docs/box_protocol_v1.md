@@ -581,9 +581,11 @@ the new model needs: the missing bytes plus 5 % of the model's size.
 
 - `load_model.args.disk` says how (the platform decides it from the box's reported disk and signs
   it into the order). `keep` (or absent): delete older models that are not protected, least
-  recently used first; never the model the engine serves. `replace`: the same first; only if that
-  is not enough, stop the engine (`status` `starting`, step `deleting_old_model`), delete the
-  model it served, then download and start. Any other value refuses the order.
+  recently used first; never the model the engine serves. `replace`: always, room or not, stop
+  the engine first (`status` `starting`, step `deleting_old_model`; a running engine keeps its
+  files open, so deleting them would free nothing), delete the model it served, then older
+  unprotected models only if still needed, then download and start. Any other value refuses the
+  order.
 - `load_model.args.protect` lists model folder names the box must not delete (the roll-back model
   of an open update). Each is a release id or `hf-<merkle root>`; anything else refuses the order.
 - Not enough room even so: nothing is deleted and the load fails with `status.error_code`

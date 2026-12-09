@@ -897,18 +897,20 @@ async def test_a_model_the_order_protects_is_never_deleted(
     assert old.exists()
 
 
-async def test_a_replace_order_that_fits_by_deleting_older_models_keeps_the_serving_one(
+async def test_a_replace_order_deletes_the_serving_model_even_when_there_is_room(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
 ) -> None:
-    """K4: other models go before the current one, even under a replace order."""
+    """K10, K11: `replace` (staff chose "always free disk first") unloads and deletes the
+    running model before the download, room or not; other cached models stay while they fit."""
     box, conn = await start_box(plat, make_box, release)
     assert (await do_load(plat, conn, release))["ok"]
     size = model_bytes(release)
-    small_disk(box, size * 3)
-    fake_cached_model(box, "rel-old", size)
+    small_disk(box, size * 4)
+    old = fake_cached_model(box, "rel-old", size)
 
     _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
 
     assert result["ok"], result
-    assert (box.runtime.config.data_dir / "models" / RID / "a.bin").is_file()
-    assert box.engine.stops == []
+    assert not (box.runtime.config.data_dir / "models" / RID).exists()
+    assert old.exists()
+    assert len(box.engine.stops) == 1

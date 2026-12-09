@@ -95,6 +95,15 @@ def test_the_serving_model_is_deleted_last_when_it_is_not_protected(cache: Model
     assert cache.plan_room(800, protected=set()) == ["other", "serving"]
 
 
+def test_folders_named_first_are_deleted_before_any_other(cache: ModelCache) -> None:
+    """K10: under `replace` the serving model goes first, room or not; others only if needed."""
+    put(cache, "old", 100, used_at=1)
+    put(cache, "serving", 300, used_at=2)
+
+    assert cache.plan_room(500, protected=set(), first=["serving"]) == ["serving"]
+    assert cache.plan_room(950, protected=set(), first=["serving"]) == ["serving", "old"]
+
+
 def test_remove_deletes_the_folders_and_frees_the_space(cache: ModelCache) -> None:
     put(cache, "a", 200, used_at=1)
     put(cache, "b", 200, used_at=2)
