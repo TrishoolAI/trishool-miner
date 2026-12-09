@@ -968,6 +968,114 @@ async def test_a_replace_reports_the_old_model_deleted_with_the_bytes_freed(
     assert deleting < steps.index("old_model_deleted") < steps.index("engine_starting", deleting)
 
 
+def delete_steps(conn: PlatConn) -> list[tuple[str, str, str]]:
+    """(state, step, error_code) from the unload up to the download or the end."""
+    sent = [(s["state"], s["step"], s.get("error_code", "")) for s in statuses(conn)]
+    start = [step for _, step, _ in sent].index("unloading_old_model")
+    out = []
+    for item in sent[start:]:
+        if item[1] in ("downloading", "ready", "checking"):
+            break
+        out.append(item)
+    return out
+
+
+async def test_a_replace_checks_its_delete_and_says_verified(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Loud delete (N40): start, result, then a check that the folder is gone, the free space
+    grew by what it held and the disk list no longer names it, then `delete_verified`."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    capacity = model_bytes(release) * 4
+    small_disk(box, capacity)
+    freed = box.runtime.cache.folder_bytes(RID)
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    assert delete_steps(conn) == [
+        ("starting", "unloading_old_model", ""),
+        ("starting", "deleting_old_model", ""),
+        ("starting", "old_model_deleted", ""),
+        ("starting", "delete_verified", ""),
+    ]
+    verified = next(s for s in statuses(conn) if s["step"] == "delete_verified")
+    assert verified["detail"] == {"bytes_freed": freed, "free_bytes": capacity}
+
+
+async def test_the_delete_and_its_check_are_logged_with_the_box_and_the_numbers(
+    plat: FakePlatform,
+    make_box: MakeBox,
+    release: Release,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Structured log lines name the box, the release being loaded and the bytes, so the
+    delete can be traced without the platform."""
+    caplog.set_level(logging.INFO)
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    capacity = model_bytes(release) * 4
+    small_disk(box, capacity)
+    freed = box.runtime.cache.folder_bytes(RID)
+
+    await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    fields = {
+        r.getMessage(): r.trishool_fields for r in caplog.records if hasattr(r, "trishool_fields")
+    }
+    ids = {"server_id": box.runtime.client.server_id, "release_id": "rel-2"}
+    assert fields["models_deleted"] == {**ids, "count": 1, "bytes_freed": freed}
+    assert fields["delete_verified"] == {**ids, "bytes_freed": freed, "free_bytes": capacity}
+
+
+async def test_a_folder_that_survives_its_delete_fails_the_check_and_the_load(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """The delete returned but the folder is still there: `delete_verify_failed`
+    folder_still_there, then the load fails `delete_failed`; nothing is downloaded."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 4)
+    box.runtime.cache.remove = lambda names: None  # type: ignore[method-assign]
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert not result["ok"]
+    assert delete_steps(conn) == [
+        ("starting", "unloading_old_model", ""),
+        ("starting", "deleting_old_model", ""),
+        ("starting", "old_model_deleted", ""),
+        ("starting", "delete_verify_failed", "folder_still_there"),
+        ("failed", "", "delete_failed"),
+    ]
+
+
+async def test_a_delete_that_frees_too_little_says_so_and_downloads_anyway(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """The folder is gone but the free space did not grow by what it held (a file still held
+    open, say): `delete_verify_failed` freed_less_than_expected, then the download goes on
+    (a real shortfall ends in disk_full)."""
+    from trishool_miner.agent.weights.cache import ModelCache
+
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    box.runtime.cache = ModelCache(
+        box.runtime.config.data_dir, usage=lambda _path: (10**12, 10**11)
+    )
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    assert delete_steps(conn)[-1] == (
+        "starting",
+        "delete_verify_failed",
+        "freed_less_than_expected",
+    )
+
+
 async def test_an_engine_that_will_not_stop_keeps_its_model_files(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
 ) -> None:

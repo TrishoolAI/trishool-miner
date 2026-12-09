@@ -7,6 +7,8 @@ STATUS_TO_STEP = {
     "unloading_old_model": "unloading",
     "deleting_old_model": "deleting",
     "old_model_deleted": "deleting",
+    "delete_verified": "deleting",
+    "delete_verify_failed": "deleting",
     "downloading": "downloading",
     "download_resuming": "downloading",
     "retrying_file": "downloading",

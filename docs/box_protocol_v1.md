@@ -675,7 +675,14 @@ the new model needs: the missing bytes plus 5 % of the model's size.
 - A box that deletes models sends `status` `starting` with step `deleting_old_model` first; under
   `replace` it sends `unloading_old_model` before that, and deletes only once the engine has exited.
   Once the folders are gone it sends `status` `starting` with step `old_model_deleted` and
-  `detail.bytes_freed` (int ≥ 0, the bytes the deleted folders held), then downloads.
+  `detail.bytes_freed` (int ≥ 0, the bytes the deleted folders held). It then checks the delete:
+  the folders are off its model list (measured afresh, so the next heartbeat's `disk_models` no
+  longer names them) and the free space grew by at least 90 % of what they held. Passed: step
+  `delete_verified` with `detail.bytes_freed` (the measured gain) and `detail.free_bytes`.
+  Failed: step `delete_verify_failed` with `error_code` `folder_still_there` (the load then fails
+  with `delete_failed`; nothing is downloaded) or `freed_less_than_expected` (the download goes
+  on; a real shortfall ends in `disk_full`), and `detail.bytes_expected` and `detail.bytes_freed`.
+  The heartbeat `step` is `deleting` from `deleting_old_model` until the download starts.
 
 `heartbeat` carries the data disk's size as `box_disk_total_gib` (next to `box_disk_free_gib`),
 and `disk_models`: `{model folder name: bytes}` for every model folder on the disk, at most 64
@@ -1269,7 +1276,9 @@ which release it names. The platform must recompute it.
   know, whatever its value (before, only numbers, true/false and short text were ignored, and an
   unknown object or list closed the line). New heartbeat fields no longer need the hub first.
 - Delete reported (9 Dec 2026): after deleting old models the box sends the status step
-  `old_model_deleted` with `detail.bytes_freed`, and `disk_models` follows a download as it grows
+  `old_model_deleted` with `detail.bytes_freed`, then `delete_verified` or
+  `delete_verify_failed` (a failed check of a folder still there fails the load `delete_failed`),
+  and `disk_models` follows a download as it grows
   (before, the list was measured only after a delete or a load, so it showed a new model's folder
   at its first size until the model loaded). Optional for the platform; older platforms ignore it.
 

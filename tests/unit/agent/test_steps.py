@@ -17,6 +17,8 @@ def test_every_heartbeat_step_the_box_sends_is_one_the_protocol_knows() -> None:
         ("unloading_old_model", "unloading"),
         ("deleting_old_model", "deleting"),
         ("old_model_deleted", "deleting"),
+        ("delete_verified", "deleting"),
+        ("delete_verify_failed", "deleting"),
         ("download_resuming", "downloading"),
         ("checking", "checking_files"),
         ("engine_starting", "loading"),
