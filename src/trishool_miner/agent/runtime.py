@@ -180,6 +180,10 @@ class AgentRuntime:
         register_secret(config.miner_key)
         self.state = BOOTED
         self.loaded_release: str | None = None
+        # The release the engine still serves while a load of another one runs (keep orders
+        # leave it running). A failed load keeps it, so the platform's roll back takes the
+        # engine back at once instead of checking files and starting again.
+        self._kept_release: str | None = None
         self._weight_report: dict[str, Any] = {}
         # Whether dstack took the weights RTMR3 event (dstack 0.6.x refuses it: EmitEvent removed).
         self.weights_event_recorded: bool | None = None
@@ -784,7 +788,9 @@ class AgentRuntime:
                 return _order_code(exc.code)
             private = args.weights is not None and args.weights.source in TICKET_SOURCES
 
-            same = self.loaded_release == release and await self._engine_ready()
+            same = await self._serves(release)
+            if same:
+                self.loaded_release, self._kept_release = release, None
             settings = dict(args.manifest.engine_settings)
             # The same release with new engine settings: restart only the engine, in place.
             new_settings = same and self.engine.engine_settings != settings
@@ -908,7 +914,7 @@ class AgentRuntime:
             # The old model is being replaced and the platform has moved this box to the new
             # release: a proof in this window (a recheck) names no model, never the old one,
             # which the platform would refuse for good.
-            self.loaded_release = None
+            self._kept_release, self.loaded_release = self.loaded_release, None
         files_id = args.weights_release_id or release
         key: bytes | None = None
         try:
@@ -943,7 +949,8 @@ class AgentRuntime:
         root). A private repo's token comes from the platform's ticket, in memory only."""
         release = args.model_release_id
         if self.loaded_release != release:
-            self.loaded_release = None  # as in _load_weights_and_start: never name the old model
+            # as in _load_weights_and_start: never name the old model
+            self._kept_release, self.loaded_release = self.loaded_release, None
         tokens = None
         if spec.source in TICKET_SOURCES:
             # A gated repo's token is for the account (resource), a private repo's for the repo.
@@ -994,6 +1001,7 @@ class AgentRuntime:
             except EngineError as exc:
                 raise WeightsError(exc.code) from exc
             self._model_dir = None
+            self._kept_release = None
             self.weights_root = None
             self.engine_started_at = None
         await self._status(STARTING, step="deleting_old_model")
@@ -1047,6 +1055,15 @@ class AgentRuntime:
             log, "delete_verify_failed", logging.WARNING, **ids, reason=reason, count=left, **detail
         )
         await self._status(STARTING, step="delete_verify_failed", error_code=reason, detail=detail)
+
+    async def _serves(self, release: str) -> bool:
+        """The engine is up and serving this release: the loaded one, or the one a failed
+        keep load left running."""
+        if self.loaded_release == release:
+            return await self._engine_ready()
+        if self.loaded_release is not None or self._kept_release != release:
+            return False
+        return await self._engine_ready() and await self.engine.served_model() == release
 
     def _running_model_dir(self) -> Path | None:
         """The folder the engine serves from: this process's load, or (after an agent restart)
@@ -1221,7 +1238,7 @@ class AgentRuntime:
             return "engine_error"
         # An adopted engine started before this agent: its start time comes from its metrics.
         self.engine_started_at = None if adopted else started
-        self.loaded_release = release
+        self.loaded_release, self._kept_release = release, None
         with contextlib.suppress(OSError):
             self.cache.mark_used(model_dir.name)
         self.state = ACTIVE
