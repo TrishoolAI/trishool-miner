@@ -248,7 +248,7 @@ class AgentRuntime:
                 weight_report=self._report,
                 served_model=self.engine.served_model,
                 expect_gpus=config.expect_gpus,
-                gpu_report=GpuReportReader(),
+                gpu_report=GpuReportReader() if config.gpu_report else None,
             )
         else:
             if dstack is None:

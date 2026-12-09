@@ -154,6 +154,19 @@ async def test_an_nvml_failure_gives_none_and_one_reason(failing: str) -> None:
     assert await GpuReportReader(nvml).read(NONCE) is None
 
 
+@pytest.mark.parametrize("error", [AttributeError, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "x")])
+async def test_any_other_error_while_reading_gives_none_never_a_broken_proof(
+    error: BaseException | type[BaseException],
+) -> None:
+    """The report is optional: whatever NVML or its binding throws, the proof still goes out."""
+
+    class Broken(FakeNvml):
+        def nvmlDeviceGetVbiosVersion(self, handle: Any) -> bytes:
+            raise error
+
+    assert await GpuReportReader(Broken()).read(NONCE) is None
+
+
 async def test_the_reader_reads_off_the_event_loop() -> None:
     assert await GpuReportReader(FakeNvml()).read(NONCE) == read_gpu_report(FakeNvml(), NONCE)
 

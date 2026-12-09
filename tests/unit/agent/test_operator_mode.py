@@ -39,10 +39,20 @@ async def test_operator_mode_never_builds_a_dstack_client(
     assert isinstance(runtime.collector, OperatorEvidenceCollector)
 
 
-async def test_operator_mode_signs_an_nvml_gpu_self_report(
+async def test_operator_mode_sends_no_gpu_self_report_by_default(
     plat: FakePlatform, tmp_path: Path
 ) -> None:
+    """A platform that doesn't know `gpu_report` refuses the whole statement (exact key set), so
+    the key stays absent until the image is switched on for a platform that accepts it."""
     runtime = operator_runtime(plat, tmp_path)
+
+    assert runtime.collector._gpu_report is None
+
+
+async def test_operator_mode_signs_an_nvml_gpu_self_report_when_switched_on(
+    plat: FakePlatform, tmp_path: Path
+) -> None:
+    runtime = operator_runtime(plat, tmp_path, gpu_report=True)
 
     assert isinstance(runtime.collector._gpu_report, GpuReportReader)
 

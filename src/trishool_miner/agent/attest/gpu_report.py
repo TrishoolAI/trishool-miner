@@ -17,6 +17,7 @@ log = logging.getLogger("trishool_miner.agent.attest")
 REPORT_VERSION = 1
 MIB = 1024 * 1024
 # The first nvmlInit can stall on a GPU busy serving; the recheck must still answer in time.
+BINDING_ERRORS = (ImportError, OSError, AttributeError, TypeError, ValueError, LookupError)
 READ_BUDGET_S = 20.0
 
 
@@ -99,6 +100,13 @@ class GpuReportReader:
             except nvml.NVMLError as error:
                 log_event(log, "gpu_report_unavailable", reason="nvml_failed", error=str(error))
                 return None
+        # The edge of an outside library (a missing or older binding, odd bytes from the driver):
+        # the report is optional, so the proof still goes out.
+        except BINDING_ERRORS as error:
+            log_event(
+                log, "gpu_report_unavailable", reason="nvml_failed", error=type(error).__name__
+            )
+            return None
         finally:
             self._busy.release()
 

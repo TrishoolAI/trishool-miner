@@ -543,7 +543,9 @@ signed by the box key with the rest of the statement and bound to the challenge 
 it is **not hardware-signed** (a GPU with confidential computing off signs nothing), so the platform
 checks it against the box's other facts and its box type and labels it "self-reported by box,
 checked by platform". A read that fails or takes over 20 s gives `null` and one log line
-`gpu_report_unavailable` (`nvml_failed`, `nvml_timeout`, `nvml_busy`), never a refusal.
+`gpu_report_unavailable` (`nvml_failed`, `nvml_timeout`, `nvml_busy`), never a refusal. The agent sends
+the key only when `TRISHOOL_GPU_REPORT=1` (default off): a platform that doesn't accept it refuses
+the whole statement.
 
 The box does not prove when an image digest is missing or not `sha256:<64 hex>`
 (`image_digest_missing`), or when it expects GPUs and NVML lists none (`no_gpus`). No GPU
