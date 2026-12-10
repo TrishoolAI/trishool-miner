@@ -29,6 +29,7 @@ class StubEngine:
         self.crash: dict[str, Any] | None = None
         # (the run's key, automatic restarts so far, the crash it last came back from), as read.
         self.restart_record: tuple[str, int, dict[str, Any]] | None = None
+        self.ready_waits: list[float] = []  # each wait_ready's timeout
 
     async def adopt(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
@@ -65,7 +66,7 @@ class StubEngine:
         self.exit_code = None
 
     async def wait_ready(self, timeout_s: float) -> None:
-        return None
+        self.ready_waits.append(timeout_s)
 
     async def start_progress(self) -> dict[str, Any]:
         return dict(self.progress)

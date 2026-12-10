@@ -634,3 +634,54 @@ def test_a_stood_down_box_still_reboots_for_a_local_fault(tmp_path: Path) -> Non
     wd.check()
 
     assert reboots == [1]
+
+
+# ---- design §12a B: a latched hardware XID is a confirmed GPU fault --------------------------
+
+HEALTHY = [{"index": 0, "ecc_errors": 0, "xid_errors": 0}]
+
+
+def test_a_latched_hardware_xid_reboots_though_the_gpus_look_fine(tmp_path: Path) -> None:
+    """XID 94 / 63 / 74 / 119 often leave nvidia-smi happy and the ECC count at 0: the latch
+    is the proof. The hourly reboot rule then applies as for any GPU fault."""
+    clock = Clock()
+    wd, _, reboots = make(tmp_path / "s.json", clock, expect_gpus=True)
+    wd.set_hardware_fault(lambda: True)
+
+    bad_samples(wd, HEALTHY)
+    wd.check()
+
+    assert reboots == [1]
+
+
+def test_a_latched_xid_during_a_load_never_reboots(tmp_path: Path) -> None:
+    clock = Clock()
+    wd, _, reboots = make(tmp_path / "s.json", clock, expect_gpus=True, busy_probe=lambda: True)
+    wd.set_hardware_fault(lambda: True)
+
+    bad_samples(wd, HEALTHY, GPU_FAULT_SAMPLES * 4)
+    wd.check()
+
+    assert reboots == []
+
+
+def test_no_latched_xid_and_healthy_gpus_never_reboot(tmp_path: Path) -> None:
+    clock = Clock()
+    wd, _, reboots = make(tmp_path / "s.json", clock, expect_gpus=True)
+    wd.set_hardware_fault(lambda: False)
+
+    bad_samples(wd, HEALTHY, GPU_FAULT_SAMPLES * 4)
+    wd.check()
+
+    assert reboots == []
+
+
+def test_a_box_that_expects_no_gpus_never_reboots_for_a_latch(tmp_path: Path) -> None:
+    clock = Clock()
+    wd, _, reboots = make(tmp_path / "s.json", clock, expect_gpus=False)
+    wd.set_hardware_fault(lambda: True)
+
+    bad_samples(wd, HEALTHY, GPU_FAULT_SAMPLES * 4)
+    wd.check()
+
+    assert reboots == []
