@@ -928,7 +928,9 @@ class AgentRuntime:
         self, args: LoadModelArgs, manifest: dict[str, Any], wk: dict[str, Any]
     ) -> str:
         release = args.model_release_id
-        if self.loaded_release != release:
+        # Only a model that was loaded moves aside: a re-sent order (loaded is already None)
+        # must not wipe which release the still-running engine serves (N62).
+        if self.loaded_release is not None and self.loaded_release != release:
             # The old model is being replaced and the platform has moved this box to the new
             # release: a proof in this window (a recheck) names no model, never the old one,
             # which the platform would refuse for good.
@@ -966,7 +968,9 @@ class AgentRuntime:
         """Hugging Face weights at the pinned commit (or the copy already on disk for this
         root). A private repo's token comes from the platform's ticket, in memory only."""
         release = args.model_release_id
-        if self.loaded_release != release:
+        # Only a model that was loaded moves aside: a re-sent order (loaded is already None)
+        # must not wipe which release the still-running engine serves (N62).
+        if self.loaded_release is not None and self.loaded_release != release:
             # as in _load_weights_and_start: never name the old model
             self._kept_release, self.loaded_release = self.loaded_release, None
         tokens = None
