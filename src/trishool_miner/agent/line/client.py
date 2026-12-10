@@ -472,6 +472,7 @@ class LineClient:
             feature_counts=getattr(self._handler, "feature_counts", None),
             disk_models=getattr(self._handler, "disk_models", None),
             step_report=getattr(self._handler, "step_report", None),
+            gpu_fault_xid=getattr(self._handler, "gpu_fault_xid", None),
         )
         hb_task = asyncio.create_task(hb.run())
         try:
@@ -482,6 +483,11 @@ class LineClient:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await hb_task
         return True
+
+    def _gpu_fault_xid(self) -> int | None:
+        """The handler's GPU fault for the join's `declared` (R17); None = it cannot tell."""
+        at_join = getattr(self._handler, "join_gpu_fault_xid", None)
+        return at_join() if at_join is not None else None
 
     def xid_watcher(self) -> XidWatcher | None:
         """The agent's XID watcher, once the first admission started it."""
@@ -501,12 +507,15 @@ class LineClient:
             agent_version=__version__,
             receipt_versions=[1, 2],
             box_state=1,
+            gpu_fault_xid=self._gpu_fault_xid(),
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:
             del declared_body["host_key"]
         if declared_body.get("receipt_versions") is None:
             del declared_body["receipt_versions"]
+        if declared_body.get("gpu_fault_xid") is None:
+            del declared_body["gpu_fault_xid"]
         await self.send(
             "hello",
             {

@@ -1193,7 +1193,13 @@ async def test_the_heartbeat_step_follows_a_replace_in_k12_order(
     for report in seen:
         if report.get("step") and (not order or order[-1] != report["step"]):
             order.append(report["step"])
-    assert order[:5] == ["finishing_requests", "unloading", "deleting", "downloading", "loading"]
+    assert order[:5] == [
+        "finishing_requests",
+        "unloading",
+        "deleting",
+        "downloading",
+        "engine_starting",
+    ]
     downloading = next(report for report in seen if report.get("step") == "downloading")
     assert downloading["bytes_total"] == model_bytes(release)
     assert box.runtime.step_report() == {}
@@ -1283,12 +1289,14 @@ async def test_a_gpu_fault_stays_known_across_an_agent_restart_in_the_same_boot(
     )
     conn = await plat.wait_admitted(2)
     box.engine.running = RID
-    assert (await do_load(plat, conn, release))["ok"]
-    box.engine.exit_code = "engine_crash"
-    await plat.wait_for(lambda: again.runtime.state == "failed", timeout=2)
-    await asyncio.sleep(0.1)
 
-    assert box.engine.restarts == []
+    result = await do_load(plat, conn, release)
+
+    # Vectors rev 12: the latch survives the restart, so model orders are refused and the
+    # join says the fault; nothing restarts the engine.
+    assert (result["ok"], result["code"]) == (False, "gpu_fault")
+    assert conn.hello["declared"]["gpu_fault_xid"] == 79
+    assert box.engine.restarts == [] and again.runtime.state == "failed"
 
 
 async def test_a_gpu_fault_from_an_earlier_boot_does_not_stop_the_self_heal(

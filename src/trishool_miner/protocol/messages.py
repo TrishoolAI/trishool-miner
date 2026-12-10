@@ -67,7 +67,9 @@ HEARTBEAT_STEPS = frozenset(
         "deleting",
         "downloading",
         "checking_files",
-        "loading",
+        "loading",  # retired (vectors rev 12): this box no longer sends it
+        "verifying",
+        "engine_starting",
         "self_test",
     }
 )
@@ -120,6 +122,8 @@ MESSAGES: dict[str, MessageSpec] = {
             "disk_models": "object",
             "step": "str",
             **dict.fromkeys(STEP_BYTES, "int"),
+            # The worst design §12a GPU fault XID latched in this boot; 0 = none (never lower).
+            "gpu_fault_xid": "int",
         },
         optional=frozenset(
             {
@@ -133,6 +137,7 @@ MESSAGES: dict[str, MessageSpec] = {
                 "disk_models",
                 "step",
                 *STEP_BYTES,
+                "gpu_fault_xid",
                 *HEALTH_FIELDS,
                 *FEATURE_FIELDS,
             }
@@ -399,6 +404,14 @@ def _check_inventory(inventory: dict[str, Any]) -> None:
             raise ProtocolError("bad_field", "inventory")
 
 
+def _check_declared_box_state(declared: dict[str, Any]) -> None:
+    """The box-state keys of `hello.declared` (vectors rev 12): whole numbers >= 0 when present.
+    The rest of `declared` is checked by its own shape on each side."""
+    for name in ("box_state", "gpu_fault_xid"):
+        if name in declared and not _has_type(declared[name], "int"):
+            raise ProtocolError("bad_field", f"declared.{name}")
+
+
 def _partial_name_ok(name: Any) -> bool:
     if not isinstance(name, str) or not name.endswith(".partial") or len(name) > MAX_PARTIAL_NAME:
         return False
@@ -430,6 +443,8 @@ def check_body(message_type: str, body: Any) -> None:
                 raise ProtocolError("bad_field", name)
         if "disk_models" in body:
             _check_disk_models(body["disk_models"])
+    if message_type == "hello":
+        _check_declared_box_state(body["declared"])
     if message_type == "cache_report":
         _check_fingerprints(body)
     if message_type == "status":

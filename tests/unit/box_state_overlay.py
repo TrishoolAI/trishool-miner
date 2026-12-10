@@ -37,8 +37,21 @@ def box_state() -> dict[str, Any]:
 
 
 def status_steps() -> dict[str, str | None]:
-    """{new status step: its heartbeat word}."""
-    return {row["step"]: row["heartbeat"] for row in box_state()["steps"]["new"]}
+    """{new status step: its heartbeat word}. Rows that name a group rather than one step
+    (a name with a space, e.g. "engine_starting (side paths)") are left out."""
+    return {
+        row["step"]: row["heartbeat"]
+        for row in box_state()["steps"]["new"]
+        if " " not in row["step"]
+    }
+
+
+def added_words() -> set[str]:
+    return set(box_state()["steps"].get("heartbeat_words_added", []))
+
+
+def retired_words() -> set[str]:
+    return set(box_state()["steps"].get("heartbeat_words_retired", []))
 
 
 def renamed_steps() -> set[str]:

@@ -408,3 +408,16 @@ async def test_the_hello_declares_box_state(
     _box, conn = await start_box(plat, make_box, release)
 
     assert conn.hello["declared"]["box_state"] == 1
+
+
+async def test_a_plain_drain_says_the_draining_step(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Vectors rev 12: `draining` (heartbeat `finishing_requests`); a switch keeps
+    `switching_model`."""
+    _box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 1))["ok"]
+
+    await order_and_wait(plat, conn, "drain", {"deadline_s": 1})
+
+    assert (last_status(conn)["state"], last_status(conn)["step"]) == ("draining", "draining")

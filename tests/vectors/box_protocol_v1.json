@@ -3058,7 +3058,7 @@
     ]
   },
   "box_state": {
-    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
     "messages": {
       "status": {
         "from": "box",
@@ -3077,6 +3077,94 @@
           "serving_release",
           "inventory",
           "proof_kind"
+        ]
+      },
+      "heartbeat": {
+        "from": "box",
+        "fields": {
+          "in_flight": "int",
+          "kv_cache_pct": "int",
+          "queued": "int",
+          "gpu_errors": "int",
+          "gpu_slowdown_ms": "int",
+          "gpu_util_pct": "int",
+          "gpu_mem_used_mib": "int",
+          "gpu_mem_total_mib": "int",
+          "gpu_temp_c": "int",
+          "gpu_power_w": "int",
+          "gpu_throttle_thermal": "int",
+          "gpu_throttle_power": "int",
+          "gpu_ecc_errors": "int",
+          "gpu_xid_errors": "int",
+          "engine_running": "int",
+          "engine_preemptions": "int",
+          "engine_gen_tps": "int",
+          "box_cpu_pct": "int",
+          "box_ram_used_mib": "int",
+          "box_disk_free_gib": "int",
+          "weights_root": "str",
+          "gpu_xid_last": "int",
+          "engine_started_at": "int",
+          "box_booted_at": "int",
+          "gpu_xid_source": "str",
+          "frames_dropped": "int",
+          "spec_drafted_tokens": "int",
+          "spec_accepted_tokens": "int",
+          "tool_requests": "int",
+          "tool_calls_parsed": "int",
+          "reasoning_replies": "int",
+          "image_requests": "int",
+          "image_failed": "int",
+          "proofs_made": "int",
+          "settings_digest": "str",
+          "box_disk_total_gib": "int",
+          "disk_models": "object",
+          "step": "str",
+          "bytes_done": "int",
+          "bytes_total": "int",
+          "gpu_fault_xid": "int"
+        },
+        "optional": [
+          "box_booted_at",
+          "box_cpu_pct",
+          "box_disk_free_gib",
+          "box_disk_total_gib",
+          "box_ram_used_mib",
+          "bytes_done",
+          "bytes_total",
+          "disk_models",
+          "engine_gen_tps",
+          "engine_preemptions",
+          "engine_running",
+          "engine_started_at",
+          "frames_dropped",
+          "gpu_ecc_errors",
+          "gpu_errors",
+          "gpu_fault_xid",
+          "gpu_mem_total_mib",
+          "gpu_mem_used_mib",
+          "gpu_power_w",
+          "gpu_slowdown_ms",
+          "gpu_temp_c",
+          "gpu_throttle_power",
+          "gpu_throttle_thermal",
+          "gpu_util_pct",
+          "gpu_xid_errors",
+          "gpu_xid_last",
+          "gpu_xid_source",
+          "image_failed",
+          "image_requests",
+          "kv_cache_pct",
+          "proofs_made",
+          "queued",
+          "reasoning_replies",
+          "settings_digest",
+          "spec_accepted_tokens",
+          "spec_drafted_tokens",
+          "step",
+          "tool_calls_parsed",
+          "tool_requests",
+          "weights_root"
         ]
       }
     },
@@ -3098,7 +3186,8 @@
     "order_result_codes_added": [
       "stale",
       "in_progress",
-      "gives_up_mismatch"
+      "gives_up_mismatch",
+      "gpu_fault"
     ],
     "proof_kinds": [
       "nras",
@@ -4151,6 +4240,22 @@
           "emitted_by": "hub",
           "label": "Order could not be sent",
           "meaning": "The hub refused to send an order that broke its shape (our bug, never the box's); the load failed at once"
+        },
+        {
+          "code": "gpu_fault",
+          "class": "trust",
+          "source": "\u00a712a",
+          "emitted_by": "box",
+          "label": "Box refused: GPU fault",
+          "meaning": "The box refuses model orders after a confirmed GPU fault; back only by a fresh join"
+        },
+        {
+          "code": "gpu_fault_since_boot",
+          "class": "trust",
+          "source": "\u00a712a",
+          "emitted_by": "platform",
+          "label": "Join refused: GPU fault",
+          "meaning": "The box joined reporting a GPU fault since its boot; it must reboot clean and re-prove"
         }
       ],
       "lookups": [
@@ -4225,7 +4330,8 @@
     },
     "model_folder_rule": "the same rule as heartbeat disk_models names (a release id or hf-<merkle root>)",
     "declared_added": {
-      "box_state?": "int; 1 = this box understands target_gen, clean and the new status fields. The platform sends target_gen and clean only to a box that declared box_state >= 1 (an order with target_gen refuses on an older box: its order args are strict)."
+      "box_state?": "int; 1 = this box understands target_gen, clean and the new status fields. The platform sends target_gen and clean only to a box that declared box_state >= 1 (an order with target_gen refuses on an older box: its order args are strict).",
+      "gpu_fault_xid?": "int >= 0: at join, the box's latch (from its data disk, same boot) or, without one, the since-boot kernel-log count reduced to the first severe XID; 0 = none seen (review R17). ABSENT = the box cannot tell (e.g. no readable source): the platform admits it as today, because the GPU proof (TEE: NRAS; non-TEE: GPU report) is the real check. A value other than 0 is refused (gpu_fault_since_boot, trust class, \u00a712a)."
     },
     "steps": {
       "about": "status.step words (free strings on the wire) and the heartbeat word each maps to. Heartbeat step stays the closed set it is today (finishing_requests, unloading, deleting, downloading, checking_files, loading, self_test): a new status step uses an existing heartbeat word until the hub accepts a new one. Receivers keep an unknown status.step as it is. `rename_of`: the platform accepts both words during rollout.",
@@ -4260,16 +4366,43 @@
           "step": "idle",
           "heartbeat": null,
           "meaning": "proven, no model"
+        },
+        {
+          "step": "draining",
+          "heartbeat": "finishing_requests",
+          "meaning": "a plain drain (no model switch follows); a switch keeps switching_model"
+        },
+        {
+          "step": "engine_starting (side paths)",
+          "heartbeat": "engine_starting",
+          "meaning": "engine_adopted, engine_settings and engine_restart map to the heartbeat word engine_starting"
         }
       ],
-      "open": [
-        "loading (heartbeat word for weights_verified, weights_reused, engine_starting, engine_adopted, engine_settings, engine_restart): Miner proposes retiring it (first two -> verifying, the engine ones -> engine_starting). Operator decision (design \u00a79 Q4)."
+      "open": [],
+      "heartbeat_words_added": [
+        "verifying",
+        "engine_starting"
+      ],
+      "heartbeat_words_retired": [
+        "loading"
       ]
     },
     "sweep": "Box only: at start-up the box deletes a .partial (+ .partial.json) inside models/ only when no download runs and it was last written more than 24 h ago; younger ones stay for download_resuming. clean still removes partials of folders not in keep.",
     "inventory_rule": "Inventory goes after `admitted` and on each `starting` step change, never on byte ticks (bytes stay in detail.bytes_done / bytes_total). At most 64 folders, 256 partials (R7). The hub keeps only observed_gen and serving_release in Redis box:{id}, never inventory (R6).",
     "stale_rule": "The platform treats order_result stale as an alert (the box's gen is ahead of the platform's: a restored database, a new row), never as a reason to retry (R2).",
     "bad_args_rule": "A box answers an order whose args break their shape with order_result refused (its args are strict); the hub never sends one (its outgoing check drops it as bad_field).",
+    "heartbeat_added": {
+      "gpu_fault_xid?": "int >= 0: the FIRST severe XID (design \u00a712a list: 48, 63, 64, 74, 79, 92, 94, 95, 119, 120) the box has latched since this boot; 0 = none. Latched: it never changes within one boot (a later XID cannot replace or hide it); only a new boot clears it (review R15).",
+      "step words added": [
+        "verifying",
+        "engine_starting"
+      ],
+      "step words retired": [
+        "loading"
+      ],
+      "rollout": "Hubs accept loading, verifying and engine_starting; a box built from rev 12 never sends loading. Mapping (operator \u00a79 Q4): weights_verified, weights_reused -> verifying; engine_starting, engine_adopted, engine_settings, engine_restart -> engine_starting."
+    },
+    "gpu_fault_rule": "After a confirmed GPU fault the box refuses load_model, restart_engine and clean without reset: order_result gpu_fault (ok false), deletes nothing, sends status failed with error_code gpu_broken or gpu_gone. Its own watchdog may reboot it at most once per hour (operator 10 Dec, \u00a712a); the platform never orders a reload, return or restart for it.",
     "valid": [
       {
         "name": "bs_order_load_model_target_gen",
@@ -4319,6 +4452,48 @@
         "signed_by": "control",
         "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20013,\"body\":{\"order_id\":\"o-bs-13\",\"action\":\"clean\",\"args\":{\"target_gen\":13,\"keep\":[],\"reset\":true,\"then\":\"empty\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"ItV6Udis-GIfPjcppZAmdCrlnVB0pwrIH8JajSLbElEzmKxEIQVcbTR8r5w4ZF-KwbJL5HKs0gPRArZAqq-YAA\"}",
         "canonical": "{\"body\":{\"action\":\"clean\",\"args\":{\"keep\":[],\"reset\":true,\"target_gen\":13,\"then\":\"empty\"},\"expires_at\":1800000060000,\"order_id\":\"o-bs-13\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20013,\"type\":\"order\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_result_gpu_fault",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"order_result\",\"seq\":20015,\"body\":{\"order_id\":\"o-bs-15\",\"ok\":false,\"code\":\"gpu_fault\"},\"sig\":\"FHKXvd5ubYtCDQBbgSEIlpdy6hQR9QUr5aXvYGYzr924MNfLjrkfn0NARl4sKWD-QZTB1Dbp1skFWftpUSz2Dw\"}",
+        "canonical": "{\"body\":{\"code\":\"gpu_fault\",\"ok\":false,\"order_id\":\"o-bs-15\"},\"seq\":20015,\"type\":\"order_result\",\"v\":1}"
+      },
+      {
+        "name": "bs_heartbeat_gpu_fault_xid",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20016,\"body\":{\"in_flight\":0,\"gpu_xid_last\":13,\"gpu_fault_xid\":79},\"sig\":\"Vvn9pEvVd19929s2qGuLZ4O_BY36iYRbjjNK1rsl6SgJwmV7oKFlY0Onjttyy6hob-oAdEBKijCQMoPPC-OdCQ\"}",
+        "canonical": "{\"body\":{\"gpu_fault_xid\":79,\"gpu_xid_last\":13,\"in_flight\":0},\"seq\":20016,\"type\":\"heartbeat\",\"v\":1}"
+      },
+      {
+        "name": "bs_heartbeat_step_verifying",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20017,\"body\":{\"in_flight\":0,\"step\":\"verifying\"},\"sig\":\"LvD2cGSN6IZFz8DnBsVXKz7ccwoYKvEQGNSlInQBg461E0iCU2r0D4pmqLiHfPI-a5WS-lz7jFrh14VXPi9eDg\"}",
+        "canonical": "{\"body\":{\"in_flight\":0,\"step\":\"verifying\"},\"seq\":20017,\"type\":\"heartbeat\",\"v\":1}"
+      },
+      {
+        "name": "bs_heartbeat_step_engine_starting",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20018,\"body\":{\"in_flight\":0,\"step\":\"engine_starting\"},\"sig\":\"We7PV4mLQpIOLApw8ldvyjKmnlIboFmg5dBcBUiq-Q7Q2w9r2PlBZTBMNOQGnZ97X9VJDF1Jlg4C1ZZmi_ghDQ\"}",
+        "canonical": "{\"body\":{\"in_flight\":0,\"step\":\"engine_starting\"},\"seq\":20018,\"type\":\"heartbeat\",\"v\":1}"
+      },
+      {
+        "name": "bs_hello_declares_gpu_fault_xid",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"max_in_flight\":8,\"profile\":\"profile-a\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"hardware\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"patch_id\":null,\"agent_version\":\"0.2.0\",\"box_state\":1,\"gpu_fault_xid\":0}},\"sig\":\"PsaN9l3qaMiRaLQbMzz_Vq8BFDvALZVr6SFwjvonrMbyRA1E7CdrsRlhCGFbMF7PN7DmvJ1SJ6vsFcWNpRn3Dw\"}",
+        "canonical": "{\"body\":{\"declared\":{\"agent_version\":\"0.2.0\",\"box_state\":1,\"gpu_fault_xid\":0,\"hardware\":[{\"cc_mode\":\"on\",\"index\":0,\"memory_mib\":143771,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\"}],\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"max_in_flight\":8,\"patch_id\":null,\"profile\":\"profile-a\"},\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":1,\"type\":\"hello\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_plain_drain",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20019,\"body\":{\"state\":\"draining\",\"step\":\"draining\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\"},\"sig\":\"DMrIHHFN0wohCuHcB7lofOkGWk-DlvbIghM9X2bZwnwhDwtNOT8WrFDNUPH1BI6G6bKJNgPI-ViGYe8XY5yaAQ\"}",
+        "canonical": "{\"body\":{\"detail\":{},\"error_code\":\"\",\"observed_gen\":7,\"serving_release\":\"rel-1\",\"state\":\"draining\",\"step\":\"draining\"},\"seq\":20019,\"type\":\"status\",\"v\":1}"
       },
       {
         "name": "bs_order_result_gives_up_mismatch",
@@ -4411,6 +4586,27 @@
         "sender": "platform",
         "signed_by": "control",
         "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20123,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"load_model\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]}},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":12,\"disk\":\"replace\",\"gives_up\":[\"rel-0\"]},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"sKnvA1dAtEOYh4g0bUNWmV4W5OStzK1JDuyw3MhuBD5A4Y3r8_rSnu7YmCQSsr3drxtV2HdIfwen57ukygECAA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_heartbeat_gpu_fault_xid_negative",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20131,\"body\":{\"in_flight\":0,\"gpu_fault_xid\":-1},\"sig\":\"0f8wGwEB0y75bUM-ImZ3dJM0LY97UAf26L9sBeosBNL3etNi0g6sEF_qmSjfZG8Y1_e8sW_lZAY0XvH1zkvDBQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_heartbeat_gpu_fault_xid_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20132,\"body\":{\"in_flight\":0,\"gpu_fault_xid\":\"79\"},\"sig\":\"cmEx6vP5DwmGv7xfH4k2FQUnk3f-nBnPjxXUAIAuicRsdG1WEOfysiNSPIeYh2U_9SGRECQJhBrf_qLumZkPAQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_hello_gpu_fault_xid_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"max_in_flight\":8,\"profile\":\"profile-a\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"hardware\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"patch_id\":null,\"agent_version\":\"0.2.0\",\"gpu_fault_xid\":\"0\"}},\"sig\":\"RcUWMHbhQqmYTWP9ZyQ0gpTyA-iWfB4mmknOPg87W3q4bP07E3wJvkPkuoG0qQp7OBfvBsnvzsT7FQVp2cgQAg\"}",
         "code": "bad_field"
       },
       {
