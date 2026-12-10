@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -179,8 +180,79 @@ def test_ready_output_hygiene_and_log_file(rig: Callable[[], Rig]) -> None:
     assert lines and all(ln.startswith("engine_") for ln in lines)
     assert "engine_state=ready" in out
     log = (r.data / "engine" / "logs" / "engine.log").read_text()
-    assert "SECRET-PROMPT" in log
-    assert "SECRET-PROMPT-ERR" in log  # stderr goes to the file too
+    assert "SECRET-PROMPT" not in log  # no raw engine line is ever written (allow-list only)
+    assert log.splitlines() == ["phase=process_started", "phase=api_up"]
+
+
+MARKER = "TRISHOOL-LEAK-MARKER-5d1c"
+
+
+def files_holding(root: Path, text: str) -> list[str]:
+    return [
+        str(path)
+        for path in root.rglob("*")
+        if path.is_file() and text.encode() in path.read_bytes()
+    ]
+
+
+def test_a_prompt_the_engine_logs_reaches_no_file_and_no_console(
+    rig: Callable[..., Rig], tmp_path: Path
+) -> None:
+    """Guard 3 (operator 10 Dec): even an engine that prints every request body (request
+    logging on, at any level) leaves the marker nowhere: engine log, state, control files,
+    console."""
+    r = rig(FAKE_VLLM_LOG_REQUESTS="1")
+    gen = r.request()
+    r.wait_state(gen, "ready")
+    body = json.dumps({"model": "m", "messages": [{"role": "user", "content": MARKER}]}).encode()
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{r.port}/v1/chat/completions", data=body, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=10) as answer:  # noqa: S310 (local fake)
+        answer.read()
+    time.sleep(0.5)  # the engine's print reaches the supervisor's pump
+
+    out = r.stop()
+
+    assert MARKER not in out
+    assert files_holding(tmp_path, MARKER) == []
+
+
+def test_a_crash_after_lines_with_a_prompt_leaves_it_out_of_the_report(
+    rig: Callable[..., Rig], tmp_path: Path
+) -> None:
+    """The crash reason reads raw start-up lines in memory only; what it writes is codes."""
+    r = rig(FAKE_VLLM_LOG_REQUESTS="1")
+    gen = r.request("oom")
+
+    r.wait_state(gen, "exited")
+    out = r.stop()
+
+    assert "SECRET-PROMPT" not in out
+    assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
+
+
+def test_the_engine_runs_at_info_without_any_logging_switch_from_outside() -> None:
+    """vLLM 0.34.0's environment switches that log or dump requests and responses are dropped,
+    whatever the container was given."""
+    inherited = {
+        "PATH": "/usr/bin",
+        "VLLM_LOGGING_LEVEL": "DEBUG",
+        "VLLM_SERVER_DEV_MODE": "1",
+        "VLLM_DEBUG_LOG_API_SERVER_RESPONSE": "1",
+        "VLLM_DEBUG_DUMP_PATH": "/data/dump",
+        "VLLM_LOGGING_CONFIG_PATH": "/data/logging.json",
+        "VLLM_REQUEST_BODY_LOG_LEVEL": "INFO",
+        "VLLM_CACHE_ROOT": "/data/engine/cache",
+    }
+
+    env = sup.engine_env(inherited)
+
+    assert env == {
+        "PATH": "/usr/bin",
+        "VLLM_CACHE_ROOT": "/data/engine/cache",
+        "VLLM_LOGGING_LEVEL": "INFO",
+    }
 
 
 def test_generation_bump_restarts(rig: Callable[[], Rig]) -> None:

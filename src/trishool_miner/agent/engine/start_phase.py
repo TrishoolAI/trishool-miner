@@ -2,9 +2,11 @@
 supervisor.py.
 
 Read from start-up output only, like crash_reason: after `ready()` no line is looked at. What
-leaves the box is a word from a fixed list and two counter numbers, never engine text. vLLM runs
-at WARNING level here, so mostly its progress bars (weight shards, CUDA graphs) are seen; the
-compile and KV-cache lines show only if a release raises the level. Unknown lines keep the phase.
+leaves the box is a word from a fixed list and two counter numbers, never engine text: the
+supervisor writes only this, never the line. The engine runs at INFO, so vLLM 0.34.0's own
+start-up lines are seen (wording read in its source at the tag): the weight-shard and CUDA-graph
+bars, "Model loading took", the torch.compile lines and "KV cache size". Unknown lines keep the
+phase.
 
     {"phase": "loading_weights", "done": 9, "total": 20}
 """
@@ -25,7 +27,8 @@ _PATTERNS: list[tuple[str, re.Pattern[str], bool]] = [
     ("loading_weights", re.compile(r"Loading safetensors checkpoint shards"), False),
     ("capturing_graphs", re.compile(r"Capturing CUDA graph" + _COUNTER), True),
     ("capturing_graphs", re.compile(r"Capturing CUDA graph"), False),
-    ("compiling", re.compile(r"torch\.compile|Compiling a graph"), False),
+    ("weights_loaded", re.compile(r"Model loading took|Loading weights took"), False),
+    ("compiling", re.compile(r"torch\.compile|Compiling a graph|Dynamo bytecode transform"), False),
     ("kv_cache_ready", re.compile(r"KV cache size|# GPU blocks"), False),
 ]
 

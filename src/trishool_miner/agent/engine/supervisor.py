@@ -6,9 +6,12 @@ the control dir (shared encrypted data volume), validates it, writes the checked
 and keeps `state.json` current. Ready = /health is 200 and /v1/models lists the served model name.
 
 Privacy: the VM console is host-readable, so this process prints ONLY state lines
-(`engine_state=...`, `engine_exit code=N`). vLLM's stdout/stderr go to a size-capped rotating file
-`<data>/engine/logs/engine.log` on the encrypted disk. `TRISHOOL_ENGINE_LOG=memory` (set by a
-confidential release) keeps those lines in a size-capped memory buffer and opens no log file.
+(`engine_state=...`, `engine_exit code=N`). vLLM runs at INFO with request logging forced off
+(engine_cmd) and its logging switches dropped from its environment (`engine_env`), and NO engine
+line is ever written anywhere: only the start-up phase it maps to (`phase=loading_weights 9/20`,
+an allow-list in start_phase) goes to a size-capped rotating file `<data>/engine/logs/engine.log`
+on the encrypted disk. `TRISHOOL_ENGINE_LOG=memory` (set by a confidential release) keeps those
+in a size-capped memory buffer and opens no log file.
 Start-up lines (never one after ready) also go through crash_reason, so a start-up crash leaves
 a safe reason (codes and numbers only) in `state.json`, and through start_phase, so a start in
 progress shows its phase, counter and the engine's CPU time there (`progress`, every
@@ -52,6 +55,17 @@ import engine_cmd  # type: ignore[import-not-found,unused-ignore]
 import start_phase  # type: ignore[import-not-found,unused-ignore]
 
 LOG_BACKUPS = 1  # engine.log + engine.log.1 -> 2 x cap
+# vLLM 0.34.0 environment switches that log or dump requests or responses (or move logging
+# elsewhere): never passed to the engine, whatever the container was given.
+ENGINE_ENV_DROPPED = frozenset(
+    {
+        "VLLM_SERVER_DEV_MODE",
+        "VLLM_DEBUG_LOG_API_SERVER_RESPONSE",
+        "VLLM_DEBUG_DUMP_PATH",
+        "VLLM_LOGGING_CONFIG_PATH",
+        "VLLM_REQUEST_BODY_LOG_LEVEL",
+    }
+)
 # Engine output with no line break is cut into pieces of at most this size (memory stays bounded).
 MAX_PENDING = 1024 * 1024
 KMSG_PATH = "/dev/kmsg"
@@ -85,6 +99,19 @@ def say(line: str) -> None:
 
 def _open_kmsg() -> Any:
     return open(KMSG_PATH, encoding="utf-8", errors="replace")
+
+
+def engine_env(environ: dict[str, str]) -> dict[str, str]:
+    """The engine's environment: INFO level (its start-up phases), no logging switch."""
+    env = {name: value for name, value in environ.items() if name not in ENGINE_ENV_DROPPED}
+    env["VLLM_LOGGING_LEVEL"] = "INFO"
+    return env
+
+
+def phase_line(report: dict[str, Any]) -> str:
+    """What engine.log keeps of a start: a list word and its counter, never engine text."""
+    counter = f" {report['done']}/{report['total']}" if "done" in report else ""
+    return f"phase={report['phase']}{counter}"
 
 
 class XidFollower:
@@ -239,8 +266,7 @@ class Supervisor:
         say("toploc=started")
 
     def _spawn(self, argv: list[str]) -> subprocess.Popen[bytes]:
-        env = dict(os.environ)
-        env["VLLM_LOGGING_LEVEL"] = "WARNING"
+        env = engine_env(dict(os.environ))
         proc = subprocess.Popen(  # noqa: S603
             argv,
             env=env,
@@ -254,12 +280,18 @@ class Supervisor:
         watch = self._watch = crash_reason.StartupWatch()
         phase = self._phase = start_phase.StartPhase()
 
+        self._logger.info(phase_line(phase.report()))
+
         def take(raw: bytes) -> None:
+            # Raw lines stay in memory: the crash reason and the phase read them; only the
+            # phase they map to is written.
             line = raw.decode("utf-8", "replace")
             if line:
-                self._logger.info(line)
                 watch.feed(line)
+                before = phase.report()
                 phase.feed(line)
+                if phase.report() != before:
+                    self._logger.info(phase_line(phase.report()))
 
         def pump() -> None:
             # Split on carriage returns too: a progress bar redraws its line without a newline.
@@ -404,6 +436,7 @@ class Supervisor:
                     ready = True
                     self._watch.ready()  # from here on no engine line is read for a reason
                     self._phase.ready()
+                    self._logger.info(phase_line(self._phase.report()))
                     retried = False  # recovered: a later crash gets a fresh automatic restart
                     self._state(gen, cf.READY, pid=self._proc.pid)
                     say(f"engine_state=ready generation={gen}")

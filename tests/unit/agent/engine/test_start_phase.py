@@ -31,6 +31,26 @@ def test_a_new_start_is_process_started() -> None:
         ),
         ("INFO torch.compile takes 12.3 s in total", {"phase": "compiling"}),
         ("INFO GPU KV cache size: 1,234,567 tokens", {"phase": "kv_cache_ready"}),
+        # vLLM 0.34.0's own INFO wording (read in its source at the tag)
+        (
+            "INFO [gpu_model_runner.py] Model loading took 51.24 GiB and 120.5 seconds",
+            {"phase": "weights_loaded"},
+        ),
+        (
+            "INFO [default_loader.py] Loading weights took 98.10 seconds",
+            {"phase": "weights_loaded"},
+        ),
+        ("INFO [backends.py] Dynamo bytecode transform time: 12.31 s", {"phase": "compiling"}),
+        (
+            "INFO [backends.py] Compiling a graph for compile range (1, 8192) takes 20.1 s",
+            {"phase": "compiling"},
+        ),
+        ("INFO [monitor.py] torch.compile took 41.20 s in total", {"phase": "compiling"}),
+        (
+            "INFO [kv_cache_utils.py] CUDA KV cache size: 1,234,567 tokens, "
+            "Maximum concurrency for 4,096 tokens per request: 301.41x",
+            {"phase": "kv_cache_ready"},
+        ),
     ],
 )
 def test_a_progress_line_sets_the_phase_and_its_counter(line: str, report: dict) -> None:

@@ -793,6 +793,15 @@ async def test_a_rehash_sends_its_hashed_bytes_in_the_status_and_the_heartbeat(
     box, conn = await start_box(plat, make_box, release)
     rt = box.runtime
     rt.state = "starting"  # a load runs: periodic statuses keep the step
+    beats: list[dict[str, Any]] = []
+    send = rt._send
+
+    async def send_and_look(kind: str, body: dict[str, Any]) -> None:
+        await send(kind, body)
+        if kind == "status" and body["step"] == "checking_disk":
+            beats.append(rt.step_report())  # what the next heartbeat carries
+
+    rt._send = send_and_look  # type: ignore[method-assign]
     rehash = ProgressEvent("checking_disk", 0, 100, "a", 0, 2, 40, 90, 1, 2)
 
     await rt._on_progress(rehash)
@@ -805,7 +814,7 @@ async def test_a_rehash_sends_its_hashed_bytes_in_the_status_and_the_heartbeat(
         "files_hashed": 1,
         "files_to_hash": 2,
     }
-    assert rt.step_report() == {"step": "checking_files", "bytes_hashed": 40, "bytes_to_hash": 90}
+    assert beats == [{"step": "checking_files", "bytes_hashed": 40, "bytes_to_hash": 90}]
 
 
 async def test_a_download_sends_no_hash_numbers(

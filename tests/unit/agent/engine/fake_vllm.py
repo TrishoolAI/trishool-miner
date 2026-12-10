@@ -5,12 +5,14 @@
 Env knobs: FAKE_VLLM_PORT (overrides --port), FAKE_VLLM_PRINT_SECRET=1 (print marker lines to
 stdout/stderr, for console-leak tests), FAKE_VLLM_ANSWER (text, default 'hello from fake vllm'),
 FAKE_VLLM_DELAY_FILE (file holding seconds to sleep before every streamed token; re-read each
-token, so a test can switch to slow mode mid-run). `<model_dir>/mode`: ok | crash | crash_once |
+token, so a test can switch to slow mode mid-run), FAKE_VLLM_LOG_REQUESTS=1 (the worst case:
+print every request body to stdout and stderr, as request logging at DEBUG would).
+`<model_dir>/mode`: ok | crash | crash_once |
 oom (a GPU out-of-memory line, exit 1) | oom_sigkill (the same line, then killed) |
 oom_after_ready_once (first run: ready, then the line and exit 1; later runs: an unknown line,
 exit 3) | slow_start (a weight-shard bar redrawn with carriage returns, then a wait in
 `<model_dir>/hold` seconds before serving).
-It never prints prompts or answers.
+It never prints prompts or answers, except with FAKE_VLLM_LOG_REQUESTS (a leak test).
 """
 
 import json
@@ -85,7 +87,11 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}"
+        if os.environ.get("FAKE_VLLM_LOG_REQUESTS"):
+            print(f"INFO Received request chatcmpl-1: prompt: {raw.decode()}", flush=True)
+            print(f"DEBUG Request body: {raw.decode()}", file=sys.stderr, flush=True)
+        req = json.loads(raw)
         prompt_tokens = sum(len(str(m.get("content", "")).split()) for m in req.get("messages", []))
         words = ANSWER.split()
         self.send_response(200)
