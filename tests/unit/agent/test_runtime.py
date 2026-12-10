@@ -82,9 +82,9 @@ def request_body(request_id: str, content: str = "hi") -> dict[str, Any]:
 
 
 async def start_box(
-    plat: FakePlatform, make_box: MakeBox, release: Release
+    plat: FakePlatform, make_box: MakeBox, release: Release, **kw: Any
 ) -> tuple[Box, PlatConn]:
-    box = make_box(plat, http=release.server.client())
+    box = make_box(plat, http=release.server.client(), **kw)
     return box, await plat.wait_admitted()
 
 

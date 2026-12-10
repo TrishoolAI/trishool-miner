@@ -1,0 +1,85 @@
+"""Engine start progress (out-of-step N2, N3, N5): what the box says while the engine starts, and
+how long nothing has moved. Readings are given; no GPU, no engine, no clock."""
+
+from __future__ import annotations
+
+from trishool_miner.agent.engine_progress import EngineStartWatch
+
+MIB = 1024 * 1024
+GPU = {"gpu_mem_used_mib": 1000, "gpu_mem_total_mib": 80_000, "gpu_util_pct": 0, "gpu_power_w": 70}
+
+
+def test_gpu_memory_loaded_counts_from_where_the_start_began() -> None:
+    watch = EngineStartWatch(now=0.0)
+    watch.observe(GPU, {}, now=0.0)
+
+    fields = watch.observe({**GPU, "gpu_mem_used_mib": 21_000}, {}, now=30.0)
+
+    assert fields["gpu_mem_loaded_bytes"] == 20_000 * MIB
+    assert fields["gpu_mem_total_bytes"] == 80_000 * MIB
+
+
+def test_memory_that_falls_below_the_start_is_zero_loaded_not_negative() -> None:
+    watch = EngineStartWatch(now=0.0)
+    watch.observe(GPU, {}, now=0.0)
+
+    fields = watch.observe({**GPU, "gpu_mem_used_mib": 500}, {}, now=30.0)
+
+    assert fields["gpu_mem_loaded_bytes"] == 0
+
+
+def test_the_engine_phase_and_its_counter_are_passed_on() -> None:
+    watch = EngineStartWatch(now=0.0)
+
+    fields = watch.observe(GPU, {"phase": "loading_weights", "done": 9, "total": 20}, now=0.0)
+
+    assert (fields["engine_phase"], fields["engine_phase_done"], fields["engine_phase_total"]) == (
+        "loading_weights",
+        9,
+        20,
+    )
+
+
+def test_a_phase_word_off_the_fixed_list_is_never_sent() -> None:
+    watch = EngineStartWatch(now=0.0)
+
+    fields = watch.observe(GPU, {"phase": "Loading model from /weights"}, now=0.0)
+
+    assert "engine_phase" not in fields
+
+
+def test_idle_counts_from_the_last_sign_of_life() -> None:
+    watch = EngineStartWatch(now=0.0)
+    watch.observe(GPU, {"cpu_ticks": 100}, now=0.0)
+    watch.observe(GPU, {"cpu_ticks": 100}, now=200.0)
+
+    fields = watch.observe(GPU, {"cpu_ticks": 100}, now=650.0)
+
+    assert fields["idle_s"] == 650
+
+
+def test_any_one_sign_of_life_resets_idle() -> None:
+    watch = EngineStartWatch(now=0.0)
+    watch.observe(GPU, {"cpu_ticks": 100}, now=0.0)
+
+    fields = watch.observe(GPU, {"cpu_ticks": 101}, now=400.0)
+
+    assert fields["idle_s"] == 0
+
+
+def test_with_no_reading_at_all_nothing_is_said_about_idle() -> None:
+    """An absent signal is no progress information, never stuck (out-of-step §1b-3)."""
+    watch = EngineStartWatch(now=0.0)
+
+    fields = watch.observe({}, {}, now=900.0)
+
+    assert fields == {}
+
+
+def test_would_give_up_says_so_once_the_window_passes() -> None:
+    """N5 ships log-only: the box says it would give up and keeps waiting."""
+    watch = EngineStartWatch(now=0.0, window_s=600.0)
+    watch.observe(GPU, {}, now=0.0)
+
+    assert not watch.would_give_up(now=599.0)
+    assert watch.would_give_up(now=600.0)

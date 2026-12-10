@@ -249,6 +249,26 @@ def test_heartbeat_takes_the_update_step_and_download_bytes() -> None:
     messages.check_body("heartbeat", body)
 
 
+def test_heartbeat_takes_an_engine_start_s_memory_loaded_and_phase() -> None:
+    body = {
+        "in_flight": 0,
+        "step": "engine_starting",
+        "gpu_mem_loaded_bytes": 2**34,
+        "engine_phase": "capturing_graphs",
+    }
+
+    messages.check_body("heartbeat", body)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"engine_phase": "Loading model from /weights"}, {"gpu_mem_loaded_bytes": -1}],
+)
+def test_heartbeat_refuses_a_phase_off_the_list_or_negative_memory(extra: dict) -> None:
+    with pytest.raises(ProtocolError):
+        messages.check_body("heartbeat", {"in_flight": 0, "step": "engine_starting", **extra})
+
+
 def test_heartbeat_takes_a_rehash_s_hashed_bytes() -> None:
     """Out-of-step N1: checking files on disk says how far the hash got."""
     body = {"in_flight": 0, "step": "checking_files", "bytes_hashed": 40, "bytes_to_hash": 90}
