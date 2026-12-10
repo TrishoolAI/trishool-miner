@@ -964,8 +964,10 @@ class AgentRuntime:
                 await self._status(error_code=exc.code)
                 return _order_code(exc.code)
             if self._gives_up_other(args):
+                # Load class (review U1): the box keeps serving as it was, nothing is deleted,
+                # and the platform re-sends with `gives_up` from the reported serving_release.
                 log_event(log, "replace_refused", reason="gives_up_not_served")
-                await self._status(error_code="bad_load_model")
+                await self._status(error_code="replace_gives_up_mismatch")
                 return "refused"
             private = args.weights is not None and args.weights.source in TICKET_SOURCES
 

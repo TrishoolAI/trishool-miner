@@ -19,6 +19,7 @@ from .test_runtime import (
     MakeBox,
     Release,
     order_and_wait,
+    request_body,
     start_box,
     statuses,
 )
@@ -340,17 +341,25 @@ async def test_a_resend_after_the_line_drops_mid_load_finds_the_job_still_runnin
 async def test_a_replace_that_gives_up_another_folder_is_refused_and_deletes_nothing(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
 ) -> None:
-    """R10: the platform approved deleting `gives_up`; the engine serves something else."""
+    """R10 + review U1: the platform approved deleting `gives_up`; the engine serves something
+    else. Nothing is deleted and the box keeps serving what it served: a bookkeeping difference
+    on a normal update must not take it Down. Its own load-class code lets the platform re-send
+    with `gives_up` from the reported `serving_release`."""
     box, conn = await start_box(plat, make_box, release)
     assert (await load(plat, conn, release, 1))["ok"]
     second = Release(tmp_path, plat, rid="rel-2")
     args = {**second.load_args(conn), "target_gen": 2, "disk": "replace", "gives_up": "rel-other"}
 
     result = await order_and_wait(plat, conn, "load_model", args)
+    await plat.send(conn, "request", request_body("r1"))
+    await plat.wait_for(lambda: len(conn.of("done")) == 1)
 
     assert (result["ok"], result["code"]) == (False, "refused")
-    assert box.engine.stops == [] and RID in box.runtime.cache.report()
-    assert box.runtime.state == "active"
+    said = last_status(conn)
+    assert (said["state"], said["error_code"]) == ("active", "replace_gives_up_mismatch")
+    assert said["serving_release"] == RID
+    assert box.engine.stops == [] and box.server.drains == []
+    assert RID in box.runtime.cache.report() and box.runtime.state == "active"
 
 
 async def test_a_replace_that_gives_up_the_served_folder_runs(
