@@ -1746,10 +1746,12 @@ class AgentRuntime:
         """A GPU hardware fault in this boot: latched here and on the data disk."""
         return bool(self._latch_gpu_fault()) or self._gpu_fault < 0
 
-    def gpu_fault_xid(self) -> int:
+    def gpu_fault_xid(self) -> int | None:
         """The first §12a GPU fault XID latched in this boot, 0 = none: in every heartbeat
-        (vectors rev 12.1, R15). It never changes within a boot."""
-        return self._latch_gpu_fault()
+        (vectors rev 12.1, R15). It never changes within a boot. None while a latch it could
+        not read hides what it was: the field is left out (rev 14)."""
+        latched = self._latch_gpu_fault()
+        return None if latched == 0 and self._gpu_fault < 0 else latched
 
     def join_gpu_fault_xid(self) -> int | None:
         """For the join's `declared` (R17): the latch of this boot, else the since-boot kernel
