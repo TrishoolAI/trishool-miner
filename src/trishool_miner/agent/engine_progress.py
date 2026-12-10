@@ -47,6 +47,13 @@ class EngineStartWatch:
             fields.get("engine_phase"),
             fields.get("engine_phase_done"),
         )
+        if self._signs is not None:
+            # A read that missed (NVML deadline, no engine report) is not a move: the last
+            # value it had carries forward.
+            signs = tuple(
+                earlier if sign is None else sign
+                for sign, earlier in zip(signs, self._signs, strict=True)
+            )
         if all(sign is None for sign in signs):
             return fields
         if signs != self._signs:

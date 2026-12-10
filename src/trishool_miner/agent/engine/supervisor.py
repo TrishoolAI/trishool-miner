@@ -52,6 +52,8 @@ import engine_cmd  # type: ignore[import-not-found,unused-ignore]
 import start_phase  # type: ignore[import-not-found,unused-ignore]
 
 LOG_BACKUPS = 1  # engine.log + engine.log.1 -> 2 x cap
+# Engine output with no line break is cut into pieces of at most this size (memory stays bounded).
+MAX_PENDING = 1024 * 1024
 KMSG_PATH = "/dev/kmsg"
 # Never printed: the root logger has no handler here and Python's last-resort one starts at WARNING.
 log = logging.getLogger("trishool_supervisor.xid")
@@ -267,6 +269,9 @@ class Supervisor:
                 *lines, pending = pending.replace(b"\r", b"\n").split(b"\n")
                 for raw in lines:
                     take(raw)
+                if len(pending) > MAX_PENDING:  # one endless line: read it in pieces
+                    take(pending)
+                    pending = b""
             take(pending)
 
         self._reader = threading.Thread(target=pump, daemon=True)

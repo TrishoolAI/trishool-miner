@@ -83,3 +83,24 @@ def test_would_give_up_says_so_once_the_window_passes() -> None:
 
     assert not watch.would_give_up(now=599.0)
     assert watch.would_give_up(now=600.0)
+
+
+def test_a_skipped_gpu_read_is_not_a_sign_of_life() -> None:
+    """NVML misses its deadline now and then and answers {}: the last values carry forward."""
+    watch = EngineStartWatch(now=0.0)
+    watch.observe(GPU, {"cpu_ticks": 100}, now=0.0)
+    watch.observe({}, {"cpu_ticks": 100}, now=300.0)
+
+    fields = watch.observe(GPU, {"cpu_ticks": 100}, now=650.0)
+
+    assert fields["idle_s"] == 650
+
+
+def test_a_missing_engine_report_is_not_a_sign_of_life() -> None:
+    watch = EngineStartWatch(now=0.0)
+    watch.observe(GPU, {"cpu_ticks": 100, "phase": "loading_weights"}, now=0.0)
+    watch.observe(GPU, {}, now=300.0)
+
+    fields = watch.observe(GPU, {"cpu_ticks": 100, "phase": "loading_weights"}, now=650.0)
+
+    assert fields["idle_s"] == 650
