@@ -22,8 +22,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from trishool_miner.bootstrap import release as rel
+from trishool_miner.protocol import signing
 
 ROOT = Path(__file__).resolve().parents[3]
 PROJECT = os.environ.get("TRISHOOL_TRAINING_TEST_PROJECT", "bsrtraining-p1")
@@ -103,7 +105,7 @@ def make_compose(folder: Path, miner_key_file: Path) -> dict[str, Any]:
         "ENGINE_IMAGE": f"registry.example/trishool-engine@{FAKE}",
         "TRAINING_IMAGE": f"registry.example/trishool-training@{FAKE}",
         "LINE_URL": "wss://line.invalid/v1/box/connect",
-        "CONTROL_PUBKEY": "AAAA",
+        "CONTROL_PUBKEY": signing.public_key_text(Ed25519PrivateKey.generate()),
         "SSH_CA_PUBKEYS": [_ca_public_key(folder)],
         "BOX_RELEASE_ID": "p1",
         "HARDWARE_PROFILE": "dev-cpu",
@@ -163,7 +165,10 @@ class Box:
         deadline = time.monotonic() + timeout_s
         while True:
             try:
-                if self.shell("id -u")["out"].strip() == "20001":
+                ready = self.agent_exec(
+                    "sh", "-c", "test -s /data/operator-attest/box_key && echo ready", check=False
+                )
+                if ready.strip() == "ready" and self.shell("id -u")["out"].strip() == "20001":
                     return
             except (AssertionError, json.JSONDecodeError):
                 pass
