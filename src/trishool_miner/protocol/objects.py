@@ -13,6 +13,7 @@ from pydantic import (
     ValidationInfo,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from trishool_miner.protocol import signing
@@ -215,6 +216,18 @@ class CleanArgs(Shape):
 
     target_gen: Annotated[int, Field(ge=1, strict=True)]
     keep: Annotated[list[ModelFolder], Field(max_length=64)]
+    # The staff action "Empty this box" only, in exactly this form: reset true, then "empty",
+    # keep []. It stops the engine and deletes every folder; without it the serving folder stays.
+    reset: Annotated[bool, Field(strict=True)] | None = None
+    then: Literal["empty"] | None = None
+
+    @model_validator(mode="after")
+    def _explicit_reset(self) -> "CleanArgs":
+        if (self.reset is None) != (self.then is None):
+            raise ValueError("reset and then go together")
+        if self.reset is not None and (self.reset is not True or self.keep):
+            raise ValueError("a reset is reset true with an empty keep-list")
+        return self
 
 
 ARGS: dict[str, type[Shape]] = {

@@ -3058,7 +3058,7 @@
     ]
   },
   "box_state": {
-    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
     "messages": {
       "status": {
         "from": "box",
@@ -3083,19 +3083,22 @@
     "order_args": {
       "load_model": {
         "target_gen?": "int >= 0",
-        "gives_up?": "model folder name: the release a `replace` load deletes (R10). Sent with disk = replace to a box that declared box_state; the box refuses a replace whose served folder differs from gives_up (refused, nothing deleted). The platform sends it only when gives_up is not in the server's keep_releases, or staff approved giving it up. The box refuses only when something serves and it is neither gives_up nor the new release's own folder (after a failed replace nothing serves, so a retry is not refused)."
+        "gives_up?": "model folder name: the release a `replace` load deletes (R10). Sent with disk = replace to a box that declared box_state. When something serves and it is neither gives_up nor the new release's own folder, the box deletes nothing, keeps serving, and answers order_result gives_up_mismatch (ok false) plus a status with its serving_release (review U1: a load-class answer, never a trust failure). The platform then re-sends the same load (same target_gen, new order_id) with gives_up = the serving_release the box reported. After a failed replace nothing serves, so a retry is never refused."
       },
       "restart_engine": {
         "target_gen?": "int >= 0"
       },
       "clean": {
         "target_gen": "int >= 1",
-        "keep": "list of model folder names, at most 64"
+        "keep": "list of model folder names, at most 64",
+        "reset?": "true only: the explicit full reset (staff 'Empty this box'); requires keep = [] and then = \"empty\"",
+        "then?": "\"empty\" only, required with reset"
       }
     },
     "order_result_codes_added": [
       "stale",
-      "in_progress"
+      "in_progress",
+      "gives_up_mismatch"
     ],
     "proof_kinds": [
       "nras",
@@ -3345,11 +3348,61 @@
             "rel-2"
           ],
           "note": "status step delete_verify_failed, error_code folder_still_there, first"
+        },
+        {
+          "name": "reset_empties_the_box",
+          "folders": [
+            "rel-1",
+            "rel-2"
+          ],
+          "serving": "rel-1",
+          "keep": [],
+          "reset": true,
+          "then": "empty",
+          "job_running": false,
+          "order_result": "ok",
+          "folders_after": [],
+          "state_after": "hardware_verified",
+          "step_after": "idle",
+          "serving_after": "",
+          "note": "steps unloading_old_model, deleting_old_model, old_model_deleted, delete_verified; the platform drains the box first (drain order)"
+        },
+        {
+          "name": "reset_with_a_keep_list_refused",
+          "folders": [
+            "rel-1"
+          ],
+          "serving": "rel-1",
+          "keep": [
+            "rel-1"
+          ],
+          "reset": true,
+          "then": "empty",
+          "job_running": false,
+          "order_result": "refused",
+          "folders_after": [
+            "rel-1"
+          ]
+        },
+        {
+          "name": "reset_while_a_model_job_runs_busy",
+          "folders": [
+            "rel-1",
+            "rel-2"
+          ],
+          "serving": "rel-1",
+          "keep": [],
+          "reset": true,
+          "then": "empty",
+          "job_running": true,
+          "order_result": "busy",
+          "folders_after": [
+            "rel-1",
+            "rel-2"
+          ]
         }
       ],
-      "open": [
-        "reset: true (unload the serving model; must name the next release) - operator \u00a79 Q3 (10 Dec): clean deletes only non-serving folders now; reset comes later."
-      ],
+      "open": [],
       "answers": [
         "ok",
         "busy",
@@ -3357,7 +3410,8 @@
         "stale",
         "in_progress",
         "engine_error"
-      ]
+      ],
+      "reset_rule": "reset: true is never sent by reconcile or any auto-fix rule: only by the staff action 'Empty this box' after its approval (operator, 10 Dec). It names what follows (then = \"empty\": the box stays Unassigned until the platform gives it a model by the normal path). The box stops its engine, deletes every model folder, verifies the space, then sends status hardware_verified / idle with an empty inventory."
     },
     "in_sync": {
       "about": "Platform reconcile (design \u00a73). in_sync = observed_gen == target_gen and serving_release == target_release and every keep release is on disk (or being downloaded under this gen). A status without observed_gen (old box) is never a mismatch: result `unknown`. observed_gen 0 with matching content is `adopt` (re-send the same target_gen, no work). Releases are compared by model folder name.",
@@ -4081,6 +4135,22 @@
           "emitted_by": "box",
           "label": "Reboots limited",
           "meaning": "The box hit its reboot limit"
+        },
+        {
+          "code": "gives_up_mismatch",
+          "class": "load",
+          "source": "review U1, 10 Dec",
+          "emitted_by": "box",
+          "label": "Replace named the wrong model",
+          "meaning": "A replace load named a model the box was not serving; nothing was deleted and the box kept serving"
+        },
+        {
+          "code": "order_unsendable",
+          "class": "load",
+          "source": "review U2, 10 Dec",
+          "emitted_by": "hub",
+          "label": "Order could not be sent",
+          "meaning": "The hub refused to send an order that broke its shape (our bug, never the box's); the load failed at once"
         }
       ],
       "lookups": [
@@ -4244,6 +4314,20 @@
         "canonical": "{\"body\":{\"action\":\"clean\",\"args\":{\"keep\":[],\"target_gen\":9},\"expires_at\":1800000060000,\"order_id\":\"o-bs-5\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20005,\"type\":\"order\",\"v\":1}"
       },
       {
+        "name": "bs_order_clean_reset_empty",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20013,\"body\":{\"order_id\":\"o-bs-13\",\"action\":\"clean\",\"args\":{\"target_gen\":13,\"keep\":[],\"reset\":true,\"then\":\"empty\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"ItV6Udis-GIfPjcppZAmdCrlnVB0pwrIH8JajSLbElEzmKxEIQVcbTR8r5w4ZF-KwbJL5HKs0gPRArZAqq-YAA\"}",
+        "canonical": "{\"body\":{\"action\":\"clean\",\"args\":{\"keep\":[],\"reset\":true,\"target_gen\":13,\"then\":\"empty\"},\"expires_at\":1800000060000,\"order_id\":\"o-bs-13\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20013,\"type\":\"order\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_result_gives_up_mismatch",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"order_result\",\"seq\":20014,\"body\":{\"order_id\":\"o-bs-12\",\"ok\":false,\"code\":\"gives_up_mismatch\"},\"sig\":\"zQsE3RrxZpxtgSmiCxn-rONAYxPgKWUWbO35CRncKu2NjvkVI0Y8V4Y0a3XQ_lxyVeujWr7h1OmUZbMbHr2PCA\"}",
+        "canonical": "{\"body\":{\"code\":\"gives_up_mismatch\",\"ok\":false,\"order_id\":\"o-bs-12\"},\"seq\":20014,\"type\":\"order_result\",\"v\":1}"
+      },
+      {
         "name": "bs_order_result_stale",
         "sender": "box",
         "signed_by": "box_session",
@@ -4361,7 +4445,42 @@
         "name": "bs_order_clean_unknown_arg",
         "sender": "platform",
         "signed_by": "control",
-        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20108,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":[],\"reset\":true},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"nH_Eb8oEvd1ZjcVvhAPhtytoIT4vK7nQWJDxPQH-FzDa8lBQZpjkd08aKSff17VcyGrnzK56vk-j26tCuIdTBg\"}",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20108,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":[],\"force\":true},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"z14uB28oqgX8d5vg8GCtdUVhj1mnF1GEhWt6Qm25j10jTgyHpmb69qfhs5hnjCtF68iBYz1KqFKP880vnBViDQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_clean_reset_without_then",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20126,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":[],\"reset\":true},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"DYWqHuTWfeeRWdPj58_M5gbOm6nmMJNnh-NrRILrtuvrEvy6rir77OeVsbsbDYyRGr4ISWXPyjChlPVsFxSQDw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_clean_reset_with_keep",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20127,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":[\"rel-1\"],\"reset\":true,\"then\":\"empty\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"ohWerAKjqzK03oQ-ZiDeGprCnhjeFGsItPupChDmgWUCvW9cJ16ivQS2pfHQmxNdQaX_EWzhKg1hDSk11jB8Cw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_clean_reset_false",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20128,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":[],\"reset\":false,\"then\":\"empty\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"2pBdUsIzngtEOfVQV5CHToyOifIeAWC4zbZCOKbdPm2k9rx1Bjv2jCW47a2i2KJkhKe6EYNNFnqrkO--9l5LAw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_clean_then_other",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20129,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":[],\"reset\":true,\"then\":\"rel-2\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"wOzLavsgtrNP7EvC6VMTt-aMNQxrzJ0wn4htiSv_kRyfLU3dksUc2OMq0CqDLJSPQDZ0j2RWOXU8gPo6_m6iBw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_clean_then_without_reset",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20130,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":[],\"then\":\"empty\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"jaOFGuoWqmmfOrmPYSAWY6JraSUif73yx0SJyHyjRqE9qy_QH_lnjU6lBHvmz0KRCakJQYTz3HuwpTgtCk2TCw\"}",
         "code": "bad_field"
       },
       {

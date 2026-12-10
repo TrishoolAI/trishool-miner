@@ -354,9 +354,9 @@ async def test_a_replace_that_gives_up_another_folder_is_refused_and_deletes_not
     await plat.send(conn, "request", request_body("r1"))
     await plat.wait_for(lambda: len(conn.of("done")) == 1)
 
-    assert (result["ok"], result["code"]) == (False, "refused")
+    assert (result["ok"], result["code"]) == (False, "gives_up_mismatch")
     said = last_status(conn)
-    assert (said["state"], said["error_code"]) == ("active", "replace_gives_up_mismatch")
+    assert (said["state"], said["error_code"]) == ("active", "gives_up_mismatch")
     assert said["serving_release"] == RID
     assert box.engine.stops == [] and box.server.drains == []
     assert RID in box.runtime.cache.report() and box.runtime.state == "active"

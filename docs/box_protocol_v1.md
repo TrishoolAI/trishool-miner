@@ -1239,9 +1239,12 @@ is. The hub keeps only `observed_gen` and `serving_release` in its live box reco
 
 **Replace loads name what they give up.** A `load_model` with `disk: replace` to a box that
 declared `box_state` carries `gives_up` (a model folder name): the release the replace deletes.
-The box refuses (`refused`, nothing deleted) when something serves and it is neither
-`gives_up` nor the new release's own folder (after a failed replace nothing serves, so a retry
-is not refused). The platform sends it only when that release is not one it keeps, or staff approved
+When something serves and it is neither `gives_up` nor the new release's own folder, the box
+deletes nothing, keeps serving and answers `order_result` `gives_up_mismatch` (`ok: false`) with a
+`status` carrying its `serving_release`. That is a load-class answer, never a trust failure: the
+platform re-sends the same load (same `target_gen`, new `order_id`) with `gives_up` set to the
+`serving_release` the box reported. After a failed replace nothing serves, so a retry is never
+refused. The platform sends it only when that release is not one it keeps, or staff approved
 giving it up.
 
 An order whose args break their shape is answered `refused` by the box; the hub never sends
@@ -1256,9 +1259,15 @@ runs. Answers: `ok`, `busy`, `refused`, `stale`, `in_progress` (the same gen re-
 deletes) and `engine_error` (a folder survives its delete: status step `delete_verify_failed`,
 `error_code` `folder_still_there` first). Cases: `box_state.clean_cases`. The
 platform's `keep` always holds its target release and every kept release, so a `clean` never
-races the download it ordered. Emptying a box whose engine serves (`reset: true`) is not in this
-version: the operator decided (10 Dec) that `clean` deletes only non-serving folders; a later
-`reset: true` must name the next release.
+races the download it ordered. **Full reset** (`reset: true`, operator 10 Dec): only the staff action "Empty this box", after its
+approval, ever sends it; no reconcile or auto-fix rule may. Args `{target_gen, keep: [], reset:
+true, then: "empty"}` exactly (`reset` without `then`, a non-empty `keep`, `reset: false` or
+another `then` are refused). The platform drains the box first (`drain`). The box stops its
+engine (`unloading_old_model`), deletes every model folder (`deleting_old_model`,
+`old_model_deleted`, `delete_verified`), then sends `status` `hardware_verified` / `idle` with
+`serving_release` `""` and an empty inventory, and answers `ok` (`busy` while a model job runs).
+The box stays Unassigned until the platform gives it a model by the normal path. Without
+`reset`, `clean` deletes only non-serving folders.
 
 **Platform side.** Reconcile compares each status/heartbeat with the desired state by
 `box_state.in_sync`: in sync when `observed_gen == target_gen`, `serving_release ==
@@ -1442,7 +1451,7 @@ which release it names. The platform must recompute it.
   and `disk_models` follows a download as it grows
   (before, the list was measured only after a delete or a load, so it showed a new model's folder
   at its first size until the model loaded). Optional for the platform; older platforms ignore it.
-- Box state and reconcile (10 Dec 2026): `hello.declared.box_state`, `target_gen` on model orders, `order_result` `stale` and `in_progress`, status `observed_gen`, `serving_release`, `inventory`, `proof_kind`, the `clean` action, the failure-cause table and (training stage) `key_rotated`; all optional during rollout. See [Box state and reconcile](#box-state-and-reconcile).
+- Box state and reconcile (10 Dec 2026): `hello.declared.box_state`, `target_gen` on model orders, `order_result` `stale`, `in_progress` and `gives_up_mismatch`, `clean` `reset` (staff full reset), status `observed_gen`, `serving_release`, `inventory`, `proof_kind`, the `clean` action, the failure-cause table and (training stage) `key_rotated`; all optional during rollout. See [Box state and reconcile](#box-state-and-reconcile).
 
 ## Test vectors
 

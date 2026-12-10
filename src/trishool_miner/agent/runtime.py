@@ -113,6 +113,7 @@ SHUTDOWN_REASON = "shutdown"
 # The hub ends a line whose recheck brings no evidence in 150 s: answer before that.
 RECHECK_BUDGET_S = 140.0
 TIMEOUT = "timeout"
+GIVES_UP_MISMATCH = "gives_up_mismatch"
 # The step a status says when nothing is in progress.
 RESTING_STEPS = {"active": "serving", "hardware_verified": "idle"}
 
@@ -967,8 +968,8 @@ class AgentRuntime:
                 # Load class (review U1): the box keeps serving as it was, nothing is deleted,
                 # and the platform re-sends with `gives_up` from the reported serving_release.
                 log_event(log, "replace_refused", reason="gives_up_not_served")
-                await self._status(error_code="replace_gives_up_mismatch")
-                return "refused"
+                await self._status(error_code=GIVES_UP_MISMATCH)
+                return GIVES_UP_MISMATCH
             private = args.weights is not None and args.weights.source in TICKET_SOURCES
 
             same = await self._serves(release)
@@ -1273,6 +1274,8 @@ class AgentRuntime:
         if self._lifecycle.locked():
             return "busy"
         async with self._lifecycle:
+            if args.reset:
+                return await self._empty_box()
             keep = set(args.keep)
             running = self._running_model_dir()
             if running is not None and running.name not in keep:
@@ -1293,6 +1296,45 @@ class AgentRuntime:
             except WeightsError:
                 return "engine_error"
             return OK
+
+    async def _empty_box(self) -> str:
+        """The staff full reset ("Empty this box"): stop the engine, delete every model folder,
+        then wait Unassigned (`hardware_verified` / `idle`) for a model by the normal path. Same
+        box, no re-join. The platform drains first; new requests stop here in any case."""
+        if self.state == ACTIVE:
+            self.state = DRAINING
+            await self.server.drain(MAX_DRAIN_S)
+        ids = {"server_id": self.client.server_id or "", "release_id": ""}
+        if self.serving_release or self._running_model_dir() is not None:
+            await self._status(step="unloading_old_model", observe=False)
+            try:
+                await self.engine.stop(ENGINE_STOP_S)
+            except EngineError as exc:
+                self.state = FAILED
+                await self._status(FAILED, error_code=exc.code)
+                return "engine_error"
+        self._forget_model()
+        victims = [model.name for model in await asyncio.to_thread(self.cache.models)]
+        if victims:
+            await self._status(step="deleting_old_model", observe=False)
+            free_before = (await asyncio.to_thread(self.cache.usage))[1]
+            held = await asyncio.to_thread(self._delete_models, victims)
+            log_event(log, "models_deleted", **ids, count=len(victims), bytes_freed=held)
+            await self._status(step="old_model_deleted", detail={"bytes_freed": held})
+            try:
+                await self._verify_delete(victims, held, free_before, ids, self.state)
+            except WeightsError:
+                return "engine_error"
+        self.state = HARDWARE_VERIFIED
+        log_event(log, "box_emptied", **ids, count=len(victims))
+        return OK
+
+    def _forget_model(self) -> None:
+        """The engine is stopped: nothing is loaded, kept or served any more."""
+        self.loaded_release, self._kept_release, self._model_dir = None, None, None
+        self.weights_root, self.engine_started_at = None, None
+        self._weight_report = {}
+        self.serving_release = ""
 
     async def _serves(self, release: str) -> bool:
         """The engine is up and serving this release: the loaded one, or the one a failed

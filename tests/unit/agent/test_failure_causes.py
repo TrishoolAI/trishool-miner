@@ -20,9 +20,9 @@ _FORMATTED = {"hf_ticket_timeout", "weights_urls_timeout"}
 _NOT_CAUSES = {"freed_less_than_expected", "chunk_corrupt", "emit_event_unavailable"}
 
 
-# Asked of the Platform chat (10 Dec 03:55 UTC) as a `load` row (review U1). Remove it when the
-# row lands; the box must not ship before it (rollout order, R8).
-ASKED_FOR = {"replace_gives_up_mismatch"}
+# Rows asked of the Platform chat and not landed yet (rollout order R8: the box must not ship
+# before them). Empty: every code has its row.
+ASKED_FOR: set[str] = set()
 
 
 def codes_in_code() -> set[str]:
