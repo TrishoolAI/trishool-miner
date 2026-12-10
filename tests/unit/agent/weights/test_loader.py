@@ -266,3 +266,31 @@ async def test_a_disk_that_fills_during_the_download_is_disk_full(
         await loader(tmp_path, published).load(published.manifest, published.data_key)
 
     assert ei.value.code == "disk_full"
+
+
+# ---- hash progress (out-of-step N1) -------------------------------------------------------------
+
+
+async def test_a_rehash_reports_each_file_and_inside_a_file(
+    tmp_path: Path, published: Published
+) -> None:
+    await loader(tmp_path, published).load(published.manifest, published.data_key)
+    events: list[ProgressEvent] = []
+
+    async def prog(e: ProgressEvent) -> None:
+        events.append(e)
+
+    await loader(tmp_path, published, progress=prog, hash_progress_bytes=CHUNK * 2).load(
+        published.manifest, published.data_key
+    )
+
+    sizes = [f["size"] for f in published.manifest["files"]]
+    total = sum(sizes)
+    seen = [
+        (e.bytes_hashed, e.bytes_to_hash, e.files_hashed, e.files_to_hash)
+        for e in events
+        if e.step == "checking_disk"
+    ]
+    assert seen[0] == (0, total, 0, len(sizes))
+    assert seen[-1] == (total, total, len(sizes), len(sizes))
+    assert (CHUNK * 2, total, 0, len(sizes)) in seen  # inside the first file

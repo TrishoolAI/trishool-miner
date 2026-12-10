@@ -70,6 +70,11 @@ class ProgressEvent:
     # Hugging Face loads: files whose hash matched so far, of how many.
     files_done: int | None = None
     files_total: int | None = None
+    # A re-hash of files already on disk (checking_disk, verifying): what has been read so far.
+    bytes_hashed: int | None = None
+    bytes_to_hash: int | None = None
+    files_hashed: int | None = None
+    files_to_hash: int | None = None
 
 
 @dataclass
@@ -101,6 +106,82 @@ def _hash_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _hash_piece(digest: Any, fh: Any, limit: int) -> int:
+    read = 0
+    while read < limit and (buf := fh.read(min(_READ_BUF, limit - read))):
+        digest.update(buf)
+        read += len(buf)
+    return read
+
+
+async def hash_file_in_pieces(
+    path: Path, size: int, piece_bytes: int, on_piece: Callable[[int], Awaitable[None]]
+) -> str:
+    """SHA-256 of a `size`-byte file, read in a worker thread `piece_bytes` at a time. After
+    each piece that leaves more to read, `on_piece(bytes read)`: a long re-hash shows it moves."""
+    digest = hashlib.sha256()
+    seen = 0
+    fh = await asyncio.to_thread(path.open, "rb")
+    try:
+        while read := await asyncio.to_thread(_hash_piece, digest, fh, piece_bytes):
+            seen += read
+            if seen < size:
+                await on_piece(read)
+    finally:
+        await asyncio.to_thread(fh.close)
+    return digest.hexdigest()
+
+
+# A re-hash of files on disk reports at least this often inside one file (out-of-step N1).
+HASH_PROGRESS_BYTES = 1024**3
+
+
+@dataclass
+class Hashing:
+    """A re-hash in progress: bytes and files read so far, of how many."""
+
+    to_hash: int
+    files_to_hash: int
+    bytes: int = 0
+    files: int = 0
+
+    def fields(self) -> dict[str, int]:
+        return {
+            "bytes_hashed": self.bytes,
+            "bytes_to_hash": self.to_hash,
+            "files_hashed": self.files,
+            "files_to_hash": self.files_to_hash,
+        }
+
+
+async def hash_reporting(
+    path: Path,
+    size: int,
+    hashing: Hashing,
+    piece_bytes: int,
+    report: Callable[[], Awaitable[None]],
+) -> str:
+    """Hash one cached file, moving `hashing` inside it (every `piece_bytes`) and at its end,
+    and calling `report` after each move."""
+    reported = 0
+
+    async def moved(read: int) -> None:
+        nonlocal reported
+        reported += read
+        hashing.bytes += read
+        await report()
+
+    digest = await hash_file_in_pieces(path, size, piece_bytes, moved)
+    hashing.bytes += size - reported
+    hashing.files += 1
+    await report()
+    return digest
+
+
+def _has_size(path: Path, size: int) -> bool:
+    return path.is_file() and path.stat().st_size == size
+
+
 def _hash_prefix(path: Path, nbytes: int) -> Any:
     h = hashlib.sha256()
     left = nbytes
@@ -129,6 +210,7 @@ class WeightsLoader:
         max_network_retries: int = 30,
         retry_backoff_s: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
+        hash_progress_bytes: int = HASH_PROGRESS_BYTES,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._http = http
@@ -142,6 +224,9 @@ class WeightsLoader:
         self._total = 0
         self._files_done = 0
         self._files_total = 0
+        self._hash_progress_bytes = hash_progress_bytes
+        self._hashing: Hashing | None = None
+        self._path: str | None = None
 
     # ---- helpers ----------------------------------------------------------------------------
 
@@ -152,9 +237,18 @@ class WeightsLoader:
         if self._progress is not None:
             await self._progress(
                 ProgressEvent(
-                    step, self._done, self._total, path, self._files_done, self._files_total
+                    step,
+                    self._done,
+                    self._total,
+                    path,
+                    self._files_done,
+                    self._files_total,
+                    **(self._hashing.fields() if self._hashing else {}),
                 )
             )
+
+    async def _emit_hashing(self) -> None:
+        await self._emit("checking_disk", self._path)
 
     async def _retrying(self, op: Callable[[str], Awaitable[T]], path: str, links: Links) -> T:
         """`op(url)` with the file's current link: a refused link is renewed, network errors
@@ -238,15 +332,20 @@ class WeightsLoader:
         self._watch = StallWatch(self._clock)
         report = WeightReport(manifest_hash(manifest))
 
-        # Pass 1: re-check files already on disk.
+        # Pass 1: re-check files already on disk, reporting as the hash moves (out-of-step N1).
         todo: list[ManifestFile] = []
+        same_size = [f for f in m.files if _has_size(root / f.path, f.size)]
+        self._hashing = Hashing(sum(f.size for f in same_size), len(same_size))
         for f in m.files:
             final = root / f.path
             if final.is_file():
+                self._path = f.path
                 await self._emit("checking_disk", f.path)
-                if (
-                    final.stat().st_size == f.size
-                    and await asyncio.to_thread(_hash_file, final) == f.sha256
+                if f in same_size and (
+                    await hash_reporting(
+                        final, f.size, self._hashing, self._hash_progress_bytes, self._emit_hashing
+                    )
+                    == f.sha256
                 ):
                     report.files[f.path] = f.sha256
                     self._done += f.size
@@ -255,6 +354,8 @@ class WeightsLoader:
                 log.debug("cached file failed check, removing: %s", f.path)
                 final.unlink()
             todo.append(f)
+
+        self._hashing, self._path = None, None
 
         # Disk space for what is left.
         need = sum(f.size for f in todo)

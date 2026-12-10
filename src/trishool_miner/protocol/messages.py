@@ -74,6 +74,8 @@ HEARTBEAT_STEPS = frozenset(
     }
 )
 STEP_BYTES = ("bytes_done", "bytes_total")
+# A re-hash of files on disk (step checking_files): bytes read so far, of how many (rev 14).
+HASH_BYTES = ("bytes_hashed", "bytes_to_hash")
 
 # Where a box reads GPU XIDs (heartbeat `gpu_xid_source`, sent once per line once known).
 XID_SOURCES = frozenset({"nvml", "kmsg", "none"})
@@ -122,6 +124,7 @@ MESSAGES: dict[str, MessageSpec] = {
             "disk_models": "object",
             "step": "str",
             **dict.fromkeys(STEP_BYTES, "int"),
+            **dict.fromkeys(HASH_BYTES, "int"),
             # The worst design §12a GPU fault XID latched in this boot; 0 = none (never lower).
             "gpu_fault_xid": "int",
         },
@@ -137,6 +140,7 @@ MESSAGES: dict[str, MessageSpec] = {
                 "disk_models",
                 "step",
                 *STEP_BYTES,
+                *HASH_BYTES,
                 "gpu_fault_xid",
                 *HEALTH_FIELDS,
                 *FEATURE_FIELDS,
@@ -437,7 +441,7 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", "settings_digest")
         if "step" in body and body["step"] not in HEARTBEAT_STEPS:
             raise ProtocolError("bad_field", "step")
-        for name in (*HEALTH_FIELDS, *FEATURE_FIELDS, *STEP_BYTES):
+        for name in (*HEALTH_FIELDS, *FEATURE_FIELDS, *STEP_BYTES, *HASH_BYTES):
             value = body.get(name)
             if isinstance(value, int) and (value < 0 or (name.endswith("_pct") and value > 100)):
                 raise ProtocolError("bad_field", name)

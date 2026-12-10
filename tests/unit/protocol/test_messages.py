@@ -249,6 +249,13 @@ def test_heartbeat_takes_the_update_step_and_download_bytes() -> None:
     messages.check_body("heartbeat", body)
 
 
+def test_heartbeat_takes_a_rehash_s_hashed_bytes() -> None:
+    """Out-of-step N1: checking files on disk says how far the hash got."""
+    body = {"in_flight": 0, "step": "checking_files", "bytes_hashed": 40, "bytes_to_hash": 90}
+
+    messages.check_body("heartbeat", body)
+
+
 @pytest.mark.parametrize(
     "extra",
     [
@@ -256,6 +263,8 @@ def test_heartbeat_takes_the_update_step_and_download_bytes() -> None:
         {"step": ""},
         {"bytes_done": -1},
         {"bytes_total": "760"},
+        {"bytes_hashed": -1},
+        {"bytes_to_hash": "760"},
     ],
 )
 def test_heartbeat_refuses_an_unknown_step_or_bad_bytes(extra: dict) -> None:

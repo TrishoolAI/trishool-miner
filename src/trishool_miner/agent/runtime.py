@@ -179,6 +179,20 @@ def _order_code(weights_code: str) -> str:
     return "engine_error"
 
 
+# The heartbeat's byte counters per heartbeat step: download bytes, or a re-hash's hashed bytes.
+_STEP_BYTES = {
+    "downloading": ("bytes_done", "bytes_total"),
+    "checking_files": ("bytes_hashed", "bytes_to_hash"),
+}
+
+
+def _step_bytes(step: str | None, detail: dict[str, Any]) -> dict[str, int] | None:
+    names = _STEP_BYTES.get(step or "")
+    if names is None or not all(isinstance(detail.get(name), int) for name in names):
+        return None
+    return {name: detail[name] for name in names}
+
+
 class AgentRuntime:
     def __init__(
         self,
@@ -266,7 +280,7 @@ class AgentRuntime:
         self._failure = ""
         # The heartbeat's step and download bytes, from the latest status.
         self._heartbeat_step: str | None = None
-        self._step_bytes: tuple[int, int] | None = None
+        self._step_bytes: dict[str, int] | None = None
         self._order_task: asyncio.Task[str] | None = None
         self._held_fault: str | None = None
         self._held_send: asyncio.Task[None] | None = None
@@ -493,19 +507,13 @@ class AgentRuntime:
         if not step:
             return  # a periodic status repeats the state: the step stays
         self._heartbeat_step = heartbeat_step(step)
-        done, total = detail.get("bytes_done"), detail.get("bytes_total")
-        downloading = self._heartbeat_step == "downloading"
-        has_bytes = isinstance(done, int) and isinstance(total, int)
-        self._step_bytes = (done, total) if downloading and has_bytes else None
+        self._step_bytes = _step_bytes(self._heartbeat_step, detail)
 
     def step_report(self) -> dict[str, Any]:
         """Heartbeat fields: the step while Draining or Updating, bytes while downloading."""
         if self._heartbeat_step is None:
             return {}
-        report: dict[str, Any] = {"step": self._heartbeat_step}
-        if self._step_bytes is not None:
-            report["bytes_done"], report["bytes_total"] = self._step_bytes
-        return report
+        return {"step": self._heartbeat_step, **(self._step_bytes or {})}
 
     async def _failed(self, request_id: str, code: str) -> None:
         with contextlib.suppress(LineDownError):
@@ -930,6 +938,11 @@ class AgentRuntime:
         if ev.files_total is not None:
             detail["files_done"] = ev.files_done or 0
             detail["files_total"] = ev.files_total
+        if ev.bytes_to_hash is not None:
+            detail["bytes_hashed"] = ev.bytes_hashed or 0
+            detail["bytes_to_hash"] = ev.bytes_to_hash
+            detail["files_hashed"] = ev.files_hashed or 0
+            detail["files_to_hash"] = ev.files_to_hash or 0
         await self._status(STARTING, step=ev.step, detail=detail)
 
     async def _progress_ticker(
