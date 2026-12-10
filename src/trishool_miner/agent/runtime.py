@@ -28,7 +28,13 @@ from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
 from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.client import LineClient
-from trishool_miner.agent.line.watchdog import Watchdog, make_reboot_fn, read_boot_id
+from trishool_miner.agent.line.watchdog import (
+    FAULT_GPU_BROKEN,
+    FAULT_GPU_GONE,
+    Watchdog,
+    make_reboot_fn,
+    read_boot_id,
+)
 from trishool_miner.agent.logs import event_extra, log_event, register_secret
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.serve.sealed import accept_e2e
@@ -51,6 +57,7 @@ from trishool_miner.agent.weights import (
 )
 from trishool_miner.agent.weights.cache import ModelCache, room_needed
 from trishool_miner.agent.weights.links import SignedLinks
+from trishool_miner.agent.xid import first_fault_since_boot, latch_fault
 from trishool_miner.protocol import keyset, signing
 from trishool_miner.protocol.e2e import E2EError, open_request
 from trishool_miner.protocol.objects import (
@@ -114,6 +121,7 @@ SHUTDOWN_REASON = "shutdown"
 RECHECK_BUDGET_S = 140.0
 TIMEOUT = "timeout"
 GIVES_UP_MISMATCH = "gives_up_mismatch"
+GPU_FAULT = "gpu_fault"
 # The step a status says when nothing is in progress.
 RESTING_STEPS = {"active": "serving", "hardware_verified": "idle"}
 
@@ -657,6 +665,13 @@ class AgentRuntime:
         after the next `admitted` says where the box is (`starting` with its step, or `active`).
         """
         await self._observe()
+        refused_for = self._gpu_fault_code() if _model_action(args) else None
+        if refused_for is not None:
+            # §12a: a model action can't fix a GPU; nothing is touched until a reboot.
+            log_event(log, "order_refused", level=logging.WARNING, reason=refused_for)
+            self.state = FAILED
+            await self._status(FAILED, error_code=refused_for, observe=False)
+            return GPU_FAULT
         if isinstance(args, LoadModelArgs | RestartEngineArgs | CleanArgs):
             gen = args.target_gen
             if gen is not None:
@@ -845,7 +860,7 @@ class AgentRuntime:
     async def _drain(self, args: DrainArgs) -> str:
         self.state = DRAINING
         log_event(log, "drain")
-        await self._status(DRAINING)
+        await self._status(DRAINING, step="draining")
         await self.server.drain(min(float(args.deadline_s), MAX_DRAIN_S))
         return OK
 
@@ -1303,7 +1318,8 @@ class AgentRuntime:
         box, no re-join. The platform drains first; new requests stop here in any case."""
         if self.state == ACTIVE:
             self.state = DRAINING
-            await self._status(DRAINING, observe=False)  # seen before the wait for answers
+            # Said before the wait for running answers.
+            await self._status(DRAINING, step="draining", observe=False)
             await self.server.drain(MAX_DRAIN_S)
         ids = {"server_id": self.client.server_id or "", "release_id": ""}
         if self.serving_release or self._running_model_dir() is not None:
@@ -1665,25 +1681,53 @@ class AgentRuntime:
 
     def _hardware_fault(self) -> bool:
         """A GPU hardware fault in this boot: latched here and on the data disk."""
-        if self._gpu_fault:
-            return True
+        return bool(self._latch_gpu_fault()) or self._gpu_fault < 0
+
+    def gpu_fault_xid(self) -> int:
+        """The first §12a GPU fault XID latched in this boot, 0 = none: in every heartbeat
+        (vectors rev 12.1, R15). It never changes within a boot."""
+        return self._latch_gpu_fault()
+
+    def join_gpu_fault_xid(self) -> int | None:
+        """For the join's `declared` (R17): the latch of this boot, else the since-boot kernel
+        log reduced to its first §12a XID (0 = none seen); None when the box cannot tell (no
+        readable since-boot source, or a latch it could not read): the field is then left out."""
+        if self._gpu_fault < 0:
+            return None
+        latched = self._latch_gpu_fault()
+        if latched:
+            return latched
         watcher = self.client.xid_watcher()
-        xid = watcher.hardware_fault() if watcher is not None else 0
-        if not xid:
-            return False
-        self._gpu_fault = xid
-        log_event(log, "gpu_fault_latched", level=logging.WARNING, code=str(xid))
-        try:
-            self._fault_file.parent.mkdir(parents=True, exist_ok=True)
-            self._fault_file.write_text(json.dumps({"boot_id": self._boot_id, "xid": xid}))
-        except OSError:
-            log.warning("gpu_fault_unwritable", exc_info=True)
-        return True
+        if watcher is not None and watcher.knows_since_boot():
+            return 0
+        return first_fault_since_boot(self.config.data_dir / "engine" / "control")
+
+    def _latch_gpu_fault(self) -> int:
+        watcher = self.client.xid_watcher()
+        seen = watcher.hardware_fault() if watcher is not None else 0
+        latched = max(self._gpu_fault, 0)
+        first = latch_fault(latched, seen)
+        if first != latched:
+            self._gpu_fault = first
+            log_event(log, "gpu_fault_latched", level=logging.WARNING, code=str(first))
+            try:
+                self._fault_file.parent.mkdir(parents=True, exist_ok=True)
+                self._fault_file.write_text(json.dumps({"boot_id": self._boot_id, "xid": first}))
+            except OSError:
+                log.warning("gpu_fault_unwritable", exc_info=True)
+        return first
+
+    def _gpu_fault_code(self) -> str | None:
+        """Why model orders are refused (§12a), or None: the watchdog's own GPU fault, else a
+        latched hardware XID. A latch that could not be read counts (fail closed)."""
+        if self._held_fault in (FAULT_GPU_GONE, FAULT_GPU_BROKEN):
+            return self._held_fault
+        return FAULT_GPU_BROKEN if self._hardware_fault() else None
 
     def _read_gpu_fault(self) -> int:
         """The fault latched earlier in this boot, else 0. A latch from another boot is
         dropped (the box rebooted, so its GPUs are proven again at join). One that can't be
-        read counts as a fault (fail closed)."""
+        read is -1: model orders are refused (fail closed), though no XID can be named."""
         try:
             text = self._fault_file.read_text()
         except FileNotFoundError:
@@ -1746,6 +1790,14 @@ class AgentRuntime:
         finally:
             with contextlib.suppress(Exception):
                 await self.on_line_down()
+
+
+def _model_action(args: Shape) -> bool:
+    """An order a GPU fault refuses: loads, engine restarts and cleans that keep folders. The
+    staff full reset still runs (it only deletes); drains and rechecks are always answered."""
+    if isinstance(args, LoadModelArgs | RestartEngineArgs):
+        return True
+    return isinstance(args, CleanArgs) and not args.reset
 
 
 def _crash_detail(exc: BaseException) -> dict[str, Any] | None:

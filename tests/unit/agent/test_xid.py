@@ -273,3 +273,44 @@ def test_application_xids_alone_are_not_a_hardware_fault() -> None:
     watcher.record("0000:02:00.0", 31)
 
     assert not watcher.hardware_fault()
+
+
+def test_a_hardware_fault_relayed_by_the_engine_stays_known_after_a_milder_xid(
+    tmp_path: Any,
+) -> None:
+    """The relay rewrites the table every poll from `xid.json`, which holds only each GPU's
+    last code: a fault followed by a mild XID must not vanish (design §12a)."""
+    import threading
+    import time
+
+    from trishool_miner.agent.engine import controlfile as cf
+
+    gpu = "0000:3b:00"
+    cf.write_xid(tmp_path, "kmsg", {gpu: {"count": 1, "last": 79, "seq": 1}})
+    w = relay_watcher(tmp_path)
+    thread = threading.Thread(target=w.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 5
+    while w.hardware_fault() != 79 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    cf.write_xid(tmp_path, "kmsg", {gpu: {"count": 2, "last": 13, "seq": 2}})
+    deadline = time.monotonic() + 5
+    while w.snapshot().get("gpu_xid_last") != 13 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    w.stop()
+    thread.join(5)
+
+    assert w.snapshot()["gpu_xid_last"] == 13
+    assert w.hardware_fault() == 79
+
+
+def test_the_first_fault_of_the_boot_stays_whatever_comes_later() -> None:
+    """Vectors rev 12.1: the first §12a XID is latched; a more severe one later doesn't
+    replace it."""
+    watcher = XidWatcher()
+
+    watcher.record("0000:01:00.0", 63)
+    watcher.record("0000:02:00.0", 79)
+    watcher.record("0000:01:00.0", 13)
+
+    assert watcher.hardware_fault() == 63

@@ -50,12 +50,36 @@ def severity(code: int) -> int:
     return _SEVERITY.get(code, 1)
 
 
+def latch_fault(latched: int, code: int) -> int:
+    """The latched fault after `code` (vectors rev 12.1): the first §12a XID stays; nothing
+    later replaces or hides it."""
+    if latched or code not in HARDWARE_FAULT_XIDS:
+        return latched
+    return code
+
+
+def first_fault_since_boot(control_dir: Path) -> int | None:
+    """The engine's since-boot kernel-log report reduced to the first §12a XID (by arrival), 0
+    = none; None when there is no readable since-boot report. It holds only each GPU's last
+    code, so it is a floor, used only at join before this agent's own watcher has started."""
+    doc = cf.read_xid(control_dir)
+    if doc is None or doc["source"] != KMSG:
+        return None
+    faults = sorted(
+        (entry["seq"], entry["last"])
+        for entry in doc["gpus"].values()
+        if entry["last"] in HARDWARE_FAULT_XIDS
+    )
+    return faults[0][1] if faults else 0
+
+
 @dataclass
 class _Gpu:
     count: int = 0
     last: int = 0
     seq: int = 0  # when `last` arrived, for ties between GPUs of the same severity
     fault: int = 0  # the first hardware-fault XID this GPU reported (latched; 0 = none)
+    fault_seq: int = 0  # when it arrived: across GPUs the earliest fault is the box's first
 
 
 class XidWatcher:
@@ -91,8 +115,9 @@ class XidWatcher:
             state = self._gpus.setdefault(gpu, _Gpu())
             state.count += 1
             state.last, state.seq = code, self._seq
-            if code in HARDWARE_FAULT_XIDS and not state.fault:
-                state.fault = code
+            if not state.fault and code in HARDWARE_FAULT_XIDS:
+                state.fault_seq = self._seq
+            state.fault = latch_fault(state.fault, code)
 
     def _decide(self, source: str) -> None:
         with self._lock:
@@ -113,10 +138,25 @@ class XidWatcher:
             }
 
     def hardware_fault(self) -> int:
-        """The XID of a GPU hardware fault seen since the agent started (latched), else 0. Then
+        """The first GPU hardware fault XID seen since the agent started (latched), else 0. Then
         nothing on the box retries: a restart or reload can't fix a GPU (design §12a)."""
         with self._lock:
-            return next((gpu.fault for gpu in self._gpus.values() if gpu.fault), 0)
+            latched = [(gpu.fault_seq, gpu.fault) for gpu in self._gpus.values() if gpu.fault]
+            return min(latched)[1] if latched else 0
+
+    def knows_since_boot(self) -> bool:
+        """Its XIDs cover the whole boot: the kernel log is read from boot (here or by the
+        engine). NVML events count only from when this agent started."""
+        with self._lock:
+            return self.source == KMSG
+
+    def _relayed(self, gpu: str, count: int, last: int, seq: int) -> _Gpu:
+        """One GPU from the engine's report, which holds only its last code: a hardware fault
+        seen on an earlier poll stays latched (called with the lock held)."""
+        earlier = self._gpus.get(gpu)
+        fault = latch_fault(earlier.fault if earlier is not None else 0, last)
+        fault_seq = earlier.fault_seq if earlier is not None and earlier.fault else seq
+        return _Gpu(count, last, seq, fault, fault_seq)
 
     # ---- the background thread ----------------------------------------------------------------
 
@@ -218,7 +258,8 @@ class XidWatcher:
             if doc is not None and doc["source"] == KMSG:
                 with self._lock:
                     self._gpus = {
-                        gpu: _Gpu(e["count"], e["last"], e["seq"]) for gpu, e in doc["gpus"].items()
+                        gpu: self._relayed(gpu, e["count"], e["last"], e["seq"])
+                        for gpu, e in doc["gpus"].items()
                     }
                 self._decide(KMSG)
             elif doc is not None or waited >= self._engine_wait_s:

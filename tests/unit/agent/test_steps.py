@@ -6,7 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.box_state_overlay import renamed_steps, status_steps
+from tests.unit.box_state_overlay import (
+    added_words,
+    renamed_steps,
+    retired_words,
+    status_steps,
+)
 from trishool_miner.agent.steps import STATUS_STEPS, heartbeat_step
 from trishool_miner.protocol.messages import HEARTBEAT_STEPS
 
@@ -39,7 +44,18 @@ def steps_in_doc() -> set[str]:
 
 
 def test_the_new_steps_name_the_heartbeat_word_the_vectors_give() -> None:
-    assert {step: heartbeat_step(step) for step in status_steps()} == status_steps()
+    """A row whose word the vectors retire (`returning` still says `loading`) is held to the
+    retirement instead: this box never sends a retired word (asked of the platform, rev 13)."""
+    expected = {step: word for step, word in status_steps().items() if word not in retired_words()}
+
+    assert {step: heartbeat_step(step) for step in expected} == expected
+
+
+def test_the_box_never_sends_a_retired_heartbeat_word() -> None:
+    words = {word for word, _meaning in STATUS_STEPS.values()}
+
+    assert words.isdisjoint(retired_words())
+    assert added_words() <= words
 
 
 def test_every_step_the_agent_sends_is_in_the_one_table() -> None:
@@ -63,9 +79,15 @@ def test_the_protocol_doc_lists_exactly_the_tables_steps() -> None:
         ("checking_disk", "checking_files"),
         ("making_room", "deleting"),
         ("verifying", "checking_files"),
-        ("returning", "loading"),
+        ("returning", "engine_starting"),
         ("serving", None),
-        ("engine_starting", "loading"),
+        ("engine_starting", "engine_starting"),
+        ("engine_adopted", "engine_starting"),
+        ("engine_settings", "engine_starting"),
+        ("engine_restart", "engine_starting"),
+        ("weights_verified", "verifying"),
+        ("weights_reused", "verifying"),
+        ("draining", "finishing_requests"),
         ("proof", None),
     ],
 )
