@@ -52,7 +52,7 @@ async def test_the_heartbeat_keeps_the_first_severe_xid_of_the_boot(
     box, conn = await start_box(plat, make_box, release)
 
     await faulty(plat, box, 63, 79, 13, 94)
-    await plat.wait_for(lambda: conn.of("heartbeat")[-1].get("gpu_fault_xid") == 63)
+    await plat.wait_for(lambda: any(b.get("gpu_fault_xid") == 63 for b in conn.of("heartbeat")))
 
     assert (await next_heartbeat(plat, conn))["gpu_fault_xid"] == 63
 
