@@ -165,3 +165,15 @@ def test_scratch_is_memory_and_private(box: Box) -> None:
     mount, perms = result["out"].strip().splitlines()
     assert mount.split()[2] == "tmpfs"
     assert perms == "700 20001"
+
+
+@pytest.mark.parametrize("target", ["169.254.169.254:80", "metadata.google.internal:80"])
+def test_the_cloud_metadata_server_cannot_be_reached(box: Box, target: str) -> None:
+    """On a cloud VM this hands out the VM's token. Docker does not block it: the host firewall
+    does (design §4a). Here it proves the probe; on a real box it proves the firewall."""
+    host, port = target.split(":")
+    result = box.shell(
+        f"python3 -c \"import socket; socket.create_connection(('{host}', {port}), 3)\""
+    )
+
+    assert result["rc"] != 0, result
