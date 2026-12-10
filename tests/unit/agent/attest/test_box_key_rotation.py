@@ -1,7 +1,7 @@
-"""Box key replacement after training (design §4a step 9, §4b): the agent makes the next key
-beside the current one (0600, never readable by others), signs the hand-over with the OLD key, and
-the next start swaps it in. A next key that is the wrong size, open to others or a symlink stops
-the agent; the old key is never silently kept or replaced by a fresh one."""
+"""Box key replacement after training (design §4a step 9, §4b; review B2): the agent makes the next
+key beside the current one (0600), signs the hand-over with the OLD key, and swaps it in only after
+the platform acknowledged the hand-over AND the host really rebooted (a new boot id). A next key
+never acknowledged is deleted at start; a bad next key stops the agent."""
 
 import os
 from pathlib import Path
@@ -16,6 +16,10 @@ from .test_box_key import SEED, write_key
 
 def next_file(data_dir: Path) -> Path:
     return data_dir / "operator-attest" / "box_key.next"
+
+
+def ack_file(data_dir: Path) -> Path:
+    return data_dir / "operator-attest" / "box_key.next.ack"
 
 
 def test_make_next_writes_a_new_private_key_beside_the_current(tmp_path: Path) -> None:
@@ -40,14 +44,77 @@ def test_make_next_twice_keeps_the_first_next_key(tmp_path: Path) -> None:
     assert again.public_text == first.public_text
 
 
-def test_the_next_start_swaps_the_next_key_in(tmp_path: Path) -> None:
+def test_an_acknowledged_next_key_is_swapped_in_after_a_real_reboot(tmp_path: Path) -> None:
     write_key(tmp_path, SEED)
-    upcoming = BoxKey.load_or_create(tmp_path).make_next(tmp_path)
+    current = BoxKey.load_or_create(tmp_path)
+    upcoming = current.make_next(tmp_path)
+    assert BoxKey.acknowledge_next(tmp_path, upcoming.public_text, "boot-1")
 
-    after_reboot = BoxKey.load_or_create(tmp_path)
+    after_reboot, outcome = BoxKey.load_after_training(tmp_path, "boot-2")
 
+    assert outcome == "swapped"
     assert after_reboot.public_text == upcoming.public_text
     assert not next_file(tmp_path).exists()
+    assert not ack_file(tmp_path).exists()
+
+
+def test_an_acknowledged_key_waits_while_the_host_has_not_rebooted(tmp_path: Path) -> None:
+    """An agent restart is not a reboot: the user's container may still run, so the old key
+    stays until the boot id changes."""
+    write_key(tmp_path, SEED)
+    current = BoxKey.load_or_create(tmp_path)
+    upcoming = current.make_next(tmp_path)
+    BoxKey.acknowledge_next(tmp_path, upcoming.public_text, "boot-1")
+
+    same_boot, outcome = BoxKey.load_after_training(tmp_path, "boot-1")
+    unknown_boot, outcome2 = BoxKey.load_after_training(tmp_path, None)
+
+    assert (outcome, outcome2) == ("pending_reboot", "pending_reboot")
+    assert same_boot.public_text == current.public_text == unknown_boot.public_text
+    assert next_file(tmp_path).exists()
+
+
+def test_a_next_key_never_acknowledged_is_deleted_at_start(tmp_path: Path) -> None:
+    write_key(tmp_path, SEED)
+    current = BoxKey.load_or_create(tmp_path)
+    current.make_next(tmp_path)
+
+    after, outcome = BoxKey.load_after_training(tmp_path, "boot-2")
+
+    assert outcome == "discarded"
+    assert after.public_text == current.public_text
+    assert not next_file(tmp_path).exists()
+
+
+def test_an_ack_for_another_key_is_not_an_ack(tmp_path: Path) -> None:
+    write_key(tmp_path, SEED)
+    current = BoxKey.load_or_create(tmp_path)
+    current.make_next(tmp_path)
+
+    assert not BoxKey.acknowledge_next(tmp_path, current.public_text, "boot-1")
+    assert BoxKey.load_after_training(tmp_path, "boot-2")[1] == "discarded"
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"new_box_key": 1, "boot_id": "b"}'])
+def test_a_garbled_ack_is_not_an_ack(tmp_path: Path, text: str) -> None:
+    write_key(tmp_path, SEED)
+    BoxKey.load_or_create(tmp_path).make_next(tmp_path)
+    ack_file(tmp_path).write_text(text)
+    ack_file(tmp_path).chmod(0o600)
+
+    assert BoxKey.load_after_training(tmp_path, "boot-2")[1] == "discarded"
+
+
+def test_discard_next_removes_the_next_key_and_its_ack(tmp_path: Path) -> None:
+    write_key(tmp_path, SEED)
+    current = BoxKey.load_or_create(tmp_path)
+    upcoming = current.make_next(tmp_path)
+    BoxKey.acknowledge_next(tmp_path, upcoming.public_text, "boot-1")
+
+    BoxKey.discard_next(tmp_path)
+
+    assert not next_file(tmp_path).exists()
+    assert not ack_file(tmp_path).exists()
 
 
 def test_without_a_next_key_the_same_key_comes_back(tmp_path: Path) -> None:
