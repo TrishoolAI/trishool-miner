@@ -3058,7 +3058,7 @@
     ]
   },
   "box_state": {
-    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
     "messages": {
       "status": {
         "from": "box",
@@ -4041,6 +4041,46 @@
           "emitted_by": "box",
           "label": "Image digest missing",
           "meaning": "The box's image digest is not set"
+        },
+        {
+          "code": "gpu_broken",
+          "class": "trust",
+          "source": "\u00a712a",
+          "emitted_by": "box",
+          "label": "GPU fault",
+          "meaning": "GPU hardware fault (\u00a712a): back only by a fresh join re-proving the GPUs"
+        },
+        {
+          "code": "gpu_gone",
+          "class": "trust",
+          "source": "\u00a712a",
+          "emitted_by": "box",
+          "label": "GPU missing",
+          "meaning": "A GPU disappeared (\u00a712a): back only by a fresh join re-proving the GPUs"
+        },
+        {
+          "code": "crash_loop",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Agent crash loop",
+          "meaning": "The agent crashed three times in an hour"
+        },
+        {
+          "code": "loop_frozen",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Agent froze",
+          "meaning": "The agent's event loop froze twice in an hour"
+        },
+        {
+          "code": "reboot_limited",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Reboots limited",
+          "meaning": "The box hit its reboot limit"
         }
       ],
       "lookups": [

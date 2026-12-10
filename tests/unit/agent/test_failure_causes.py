@@ -1,8 +1,7 @@
 """Every code the box can put in `status.error_code` has a row in the shared failure-cause table
 (box state vectors, design §6): a code with no row counts as `trust` and the box never comes back
 as itself, so a missing row must be a decision, never an accident. The codes are read from the
-source, so a new one fails here until it has a row (or is listed below while the row is asked
-for)."""
+source, so a new one fails here until it has a row in both repos (rollout order, R8)."""
 
 import re
 from pathlib import Path
@@ -20,10 +19,6 @@ _FORMATTED = {"hf_ticket_timeout", "weights_urls_timeout"}
 # loader; emit_event_unavailable is only logged (the weights event is extra evidence).
 _NOT_CAUSES = {"freed_less_than_expected", "chunk_corrupt", "emit_event_unavailable"}
 
-# The watchdog's held faults (sent as `failed` after the hour's one reboot): rows asked for in the
-# scratchpad (10 Dec 04:10 UTC). Remove each one as its row lands.
-ASKED_FOR = {"crash_loop", "gpu_broken", "gpu_gone", "loop_frozen", "reboot_limited"}
-
 
 def codes_in_code() -> set[str]:
     found = set(_FORMATTED)
@@ -38,8 +33,8 @@ def rows() -> set[str]:
     return {row["code"] for row in box_state()["failure_causes"]["rows"]}
 
 
-def test_every_code_the_box_can_send_has_a_failure_cause_row_or_is_asked_for() -> None:
-    assert codes_in_code() - rows() == ASKED_FOR
+def test_every_code_the_box_can_send_has_a_failure_cause_row() -> None:
+    assert codes_in_code() - rows() == set()
 
 
 def test_the_scan_sees_the_codes_it_must() -> None:
