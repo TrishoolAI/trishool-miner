@@ -3058,7 +3058,7 @@
     ]
   },
   "box_state": {
-    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
     "messages": {
       "status": {
         "from": "box",
@@ -3083,7 +3083,7 @@
     "order_args": {
       "load_model": {
         "target_gen?": "int >= 0",
-        "gives_up?": "model folder name: the release a `replace` load deletes (R10). Sent with disk = replace to a box that declared box_state; the box refuses a replace whose served folder differs from gives_up (refused, nothing deleted). The platform sends it only when gives_up is not in the server's keep_releases, or staff approved giving it up."
+        "gives_up?": "model folder name: the release a `replace` load deletes (R10). Sent with disk = replace to a box that declared box_state; the box refuses a replace whose served folder differs from gives_up (refused, nothing deleted). The platform sends it only when gives_up is not in the server's keep_releases, or staff approved giving it up. The box refuses only when something serves and it is neither gives_up nor the new release's own folder (after a failed replace nothing serves, so a retry is not refused)."
       },
       "restart_engine": {
         "target_gen?": "int >= 0"
@@ -3147,7 +3147,7 @@
           "box_gen_after": 7
         },
         {
-          "name": "same_gen_job_done_in_sync",
+          "name": "same_gen_job_done_content_matches",
           "box_gen": 7,
           "job_running": false,
           "order_gen": 7,
@@ -3156,13 +3156,27 @@
           "box_gen_after": 7
         },
         {
-          "name": "same_gen_job_failed",
+          "name": "same_gen_job_done_content_differs",
           "box_gen": 7,
           "job_running": false,
           "order_gen": 7,
-          "action": "report_only_send_status",
-          "order_result": "the failed job's code",
+          "last_job": "ok",
+          "content_matches": false,
+          "action": "new_job",
+          "order_result": "per action",
           "box_gen_after": 7
+        },
+        {
+          "name": "same_gen_job_failed_content_differs",
+          "box_gen": 7,
+          "job_running": false,
+          "order_gen": 7,
+          "action": "new_job_resume",
+          "order_result": "per action",
+          "box_gen_after": 7,
+          "last_job": "failed",
+          "content_matches": false,
+          "note": "design \u00a712: a stalled or failed load re-sent with the same gen resumes (kept .partial files), never restarts from zero"
         },
         {
           "name": "lower_gen",
@@ -3187,9 +3201,10 @@
           "box_gen": 0,
           "job_running": false,
           "order_gen": 7,
-          "action": "adopt_no_work",
+          "action": "adopt_check_disk_no_download",
           "order_result": "ok",
-          "box_gen_after": 7
+          "box_gen_after": 7,
+          "note": "re-hash the files on disk and take the running engine over: no download, no engine restart (D62 adopt); takes a disk hash pass"
         },
         {
           "name": "after_restart_content_differs",
@@ -3210,7 +3225,8 @@
           "order_result": "per action",
           "box_gen_after": 3
         }
-      ]
+      ],
+      "retry_rule": "Content is the truth (design \u00a72.1, \u00a712). Same gen while that job runs -> in_progress. Same gen after the job ended (ok or failed): content matches -> report ok at once; content differs -> run the job again under the same gen, resuming what is on disk. The box never refuses a same-gen re-send because an earlier try failed: loops are stopped on the platform side (corrections 5 -> 10 -> 20 min, stop after 3; design \u00a72.6, \u00a712), and the hub re-sends a load only while that load is still pending. A declare (new release, or a staff retry) raises the gen; a recovery never does."
     },
     "clean_cases": {
       "about": "What `clean` does. The box deletes every folder under models/ not in keep (and inactive partials inside them), verifies the space (delete steps as for a load), then sends status with inventory. It never deletes the folder its engine serves, never touches anything outside models/. The platform's keep always includes target_release and every release of keep_releases, so a clean never races the download it ordered (R3); `busy` while a model job runs. Emptying a box that serves (training \u00a74a step 3) needs the engine stopped first: `reset: true` is NOT in this version, pending design \u00a79 Q3.",
@@ -3295,10 +3311,52 @@
             "rel-1",
             "rel-2"
           ]
+        },
+        {
+          "name": "same_gen_resent_while_deleting",
+          "folders": [
+            "rel-1",
+            "rel-2"
+          ],
+          "serving": "rel-1",
+          "keep": [
+            "rel-1"
+          ],
+          "job_running": "this clean",
+          "order_result": "in_progress",
+          "folders_after": [
+            "rel-1"
+          ]
+        },
+        {
+          "name": "folder_survives_delete",
+          "folders": [
+            "rel-1",
+            "rel-2"
+          ],
+          "serving": "rel-1",
+          "keep": [
+            "rel-1"
+          ],
+          "job_running": false,
+          "order_result": "engine_error",
+          "folders_after": [
+            "rel-1",
+            "rel-2"
+          ],
+          "note": "status step delete_verify_failed, error_code folder_still_there, first"
         }
       ],
       "open": [
         "reset: true (unload the serving model; names the next release) \u2014 operator \u00a79 Q3 (R3)."
+      ],
+      "answers": [
+        "ok",
+        "busy",
+        "refused",
+        "stale",
+        "in_progress",
+        "engine_error"
       ]
     },
     "in_sync": {
@@ -3815,6 +3873,174 @@
           "emitted_by": "box",
           "label": "Box internal error",
           "meaning": "The box's handler broke"
+        },
+        {
+          "code": "bad_manifest",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Bad manifest",
+          "meaning": "The load order's manifest was refused"
+        },
+        {
+          "code": "bad_manifest_sig",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Bad manifest signature",
+          "meaning": "The manifest signature did not verify"
+        },
+        {
+          "code": "key_unwrap_failed",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Weights key did not open",
+          "meaning": "The wrapped weights key could not be opened"
+        },
+        {
+          "code": "ticket_unwrap_failed",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Hugging Face ticket did not open",
+          "meaning": "The wrapped Hugging Face ticket could not be opened"
+        },
+        {
+          "code": "urls_unwrap_failed",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Download links did not open",
+          "meaning": "The wrapped download links could not be opened"
+        },
+        {
+          "code": "private_needs_tee",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Private model needs a TEE",
+          "meaning": "A private model was sent to a box that cannot hold it"
+        },
+        {
+          "code": "engine_setting_not_allowed",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Engine setting not allowed",
+          "meaning": "An engine setting is not on the allowed list"
+        },
+        {
+          "code": "engine_control_unwritable",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Engine control file failed",
+          "meaning": "The engine control file could not be written"
+        },
+        {
+          "code": "engine_not_started",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Engine did not start",
+          "meaning": "The engine never started"
+        },
+        {
+          "code": "engine_stop_timeout",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Engine did not stop",
+          "meaning": "The engine did not stop in time"
+        },
+        {
+          "code": "bad_challenge",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Bad proof challenge",
+          "meaning": "A load proof's challenge was malformed"
+        },
+        {
+          "code": "challenge_expired",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Proof challenge expired",
+          "meaning": "A load proof's challenge expired"
+        },
+        {
+          "code": "challenge_reused",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Proof challenge reused",
+          "meaning": "A load proof's challenge was already answered"
+        },
+        {
+          "code": "dstack_unavailable",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "dstack unavailable",
+          "meaning": "The box could not reach dstack for its proof"
+        },
+        {
+          "code": "dstack_bad_response",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "dstack bad answer",
+          "meaning": "dstack answered the proof request wrongly"
+        },
+        {
+          "code": "report_data_mismatch",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Proof binding wrong",
+          "meaning": "The proof's report data did not match"
+        },
+        {
+          "code": "no_gpus",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "No GPUs",
+          "meaning": "The box saw no GPUs for its proof"
+        },
+        {
+          "code": "no_boot_gpu_evidence",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "No GPU boot proof",
+          "meaning": "dstack gave no boot GPU evidence"
+        },
+        {
+          "code": "no_prover",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "No prover",
+          "meaning": "The box has no way to prove itself"
+        },
+        {
+          "code": "host_facts_unavailable",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Host facts unavailable",
+          "meaning": "The box could not read its host facts"
+        },
+        {
+          "code": "image_digest_missing",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Image digest missing",
+          "meaning": "The box's image digest is not set"
         }
       ],
       "lookups": [
@@ -3929,6 +4155,7 @@
     "sweep": "Box only: at start-up the box deletes a .partial (+ .partial.json) inside models/ only when no download runs and it was last written more than 24 h ago; younger ones stay for download_resuming. clean still removes partials of folders not in keep.",
     "inventory_rule": "Inventory goes after `admitted` and on each `starting` step change, never on byte ticks (bytes stay in detail.bytes_done / bytes_total). At most 64 folders, 256 partials (R7). The hub keeps only observed_gen and serving_release in Redis box:{id}, never inventory (R6).",
     "stale_rule": "The platform treats order_result stale as an alert (the box's gen is ahead of the platform's: a restored database, a new row), never as a reason to retry (R2).",
+    "bad_args_rule": "A box answers an order whose args break their shape with order_result refused (its args are strict); the hub never sends one (its outgoing check drops it as bad_field).",
     "valid": [
       {
         "name": "bs_order_load_model_target_gen",
@@ -4175,6 +4402,20 @@
         "sender": "box",
         "signed_by": "box_session",
         "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20120,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"tpm\"},\"sig\":\"g1c7qsV77KRNBh4F7HcmKleL5FajDFtt1rw6cKgjzTOw6b2ZWNmxxIdgbGGH1oTLviBUR-KnP1tANzvVVgfrDQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_proof_kind_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20124,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":1},\"sig\":\"ED2KW3Na-RccumWY8SEW-2CS4JJI4LsgRSp_bwQof9hJ1EgYg4zlDd6QSji6BuUSeUDUJDXxnF7gERjOISVnDA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_serving_release_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20125,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":1,\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"nras\"},\"sig\":\"wtck0WuOZWQtWtv4QUOZAPyVb_Yw83abPGHx2Etk4YxnOANxUpQTgZZzvEMbvCNn59VKfq_SDlgqigWFib2wCg\"}",
         "code": "bad_field"
       },
       {

@@ -1206,8 +1206,13 @@ fine).
   `ok: false`, code `in_progress` (the job's own result follows when it ends, for the order that
   started it); same after it ended → `status` and the job's result at once (`ok` when in sync);
   lower → nothing, `status`, `order_result` code `stale` (the platform alerts on `stale`, never
-  retries). After a restart (gen 0) a higher gen whose content already matches is an adopt: no
-  work, `ok`. The box binds its gen to the `server_id` it was admitted as; admitted under another
+  retries). Content is the truth: the same gen after the job ended (`ok` or failed) reports `ok` at once
+  when the content matches, and otherwise runs the job again under the same gen, resuming what
+  is on disk. Every recovery re-sends the same gen; loops are stopped by the platform's rate
+  limit (5 → 10 → 20 min, stop after 3), never by the box refusing. Only a declare (a new release
+  or a staff retry) raises the gen. After a restart (gen 0) a higher gen
+  whose content already matches is an adopt: the box re-hashes the files on disk and takes the
+  running engine over (no download, no engine restart), then `ok`. The box binds its gen to the `server_id` it was admitted as; admitted under another
   `server_id`, its gen goes back to 0.
 - **Steps.** New sub-states travel in `status.step` (`box_state.steps`, with the heartbeat word
   each maps to). The heartbeat `step` keeps its closed set until the hub accepts new words.
@@ -1234,16 +1239,22 @@ is. The hub keeps only `observed_gen` and `serving_release` in its live box reco
 
 **Replace loads name what they give up.** A `load_model` with `disk: replace` to a box that
 declared `box_state` carries `gives_up` (a model folder name): the release the replace deletes.
-The box refuses (`refused`, nothing deleted) when the folder its engine serves is not
-`gives_up`. The platform sends it only when that release is not one it keeps, or staff approved
+The box refuses (`refused`, nothing deleted) when something serves and it is neither
+`gives_up` nor the new release's own folder (after a failed replace nothing serves, so a retry
+is not refused). The platform sends it only when that release is not one it keeps, or staff approved
 giving it up.
+
+An order whose args break their shape is answered `refused` by the box; the hub never sends
+one (its outgoing check drops it).
 
 **`clean`** (platform, control key): `args {target_gen: int ≥ 1, keep: [model folder names]}`,
 nothing else. The box deletes every folder under `models/` not in `keep` (with the delete steps
 and checks of [Making room on the disk](#making-room-on-the-disk)), then sends `status` with
 `inventory`. It never deletes the folder its engine serves (`refused`, nothing deleted, when
 `keep` leaves it out), never anything outside `models/`, and answers `busy` while a model job
-runs. Answers: `ok`, `busy`, `refused`, `stale`. Cases: `box_state.clean_cases`. The
+runs. Answers: `ok`, `busy`, `refused`, `stale`, `in_progress` (the same gen re-sent while it
+deletes) and `engine_error` (a folder survives its delete: status step `delete_verify_failed`,
+`error_code` `folder_still_there` first). Cases: `box_state.clean_cases`. The
 platform's `keep` always holds its target release and every kept release, so a `clean` never
 races the download it ordered. Emptying a box whose engine serves (`reset: true`) is not in this
 version: it waits for an operator decision.

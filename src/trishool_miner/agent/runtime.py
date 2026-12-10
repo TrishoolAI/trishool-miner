@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -104,6 +105,8 @@ ENGINE_STOP_S = 120.0
 # every check of the box. Rechecks come every 10 minutes.
 RECHECK_SWITCH_MS = 30_000
 SHUTDOWN_BUDGET_S = 25.0
+# The GPU-fault latch on the data disk: {boot_id, xid}.
+GPU_FAULT_FILE = "gpu_fault.json"
 # How long reading what the engine serves may take (two local HTTP calls).
 OBSERVE_S = 5.0
 SHUTDOWN_REASON = "shutdown"
@@ -207,8 +210,12 @@ class AgentRuntime:
         self.observed_gen = 0
         self._highest_gen = 0
         self._running_gen: int | None = None
-        self._last_job_code = OK  # the order_result of the last gen-carrying job
         self._gen_server_id: str | None = None
+        # A GPU hardware fault (design §12a) seen in this boot: kept on the data disk with the
+        # boot it happened in, so a restarted agent still never self-heals. A reboot clears it.
+        self._boot_id = read_boot_id(config.boot_id_file)
+        self._fault_file = config.data_dir / GPU_FAULT_FILE
+        self._gpu_fault = self._read_gpu_fault()
         # The model folder a download is writing into, so its partials show as active.
         self._load_folder: str | None = None
         self.loaded_release: str | None = None
@@ -679,8 +686,6 @@ class AgentRuntime:
             code = await self._lifecycle_order(action, args, expires_at)
         finally:
             self._running_gen = None
-        if gen is not None:
-            self._last_job_code = code
         if gen is not None and code == OK and self.observed_gen != gen:
             self.observed_gen = gen  # a job that ends without becoming active (clean)
             await self._status(inventory=isinstance(args, CleanArgs))
@@ -689,24 +694,23 @@ class AgentRuntime:
     async def _known_gen(
         self, args: LoadModelArgs | RestartEngineArgs | CleanArgs, gen: int
     ) -> str | None:
-        """The answer for a gen the box has seen (vectors `box_state.gen_decisions`), with a
-        status: lower is stale; the running job's gen is in progress; the last job's gen is
-        that job's result again, unless it ended well and the box is no longer where it left
-        it (content is the truth): then it runs again. None: run the order."""
+        """The answer for a gen the box has seen (vectors `box_state.gen_decisions`, rev 7), with
+        a status: lower is stale; the running job's gen is in progress; the gen of a job that
+        ended (well or not) is `ok` when the box already holds what it asked for, else the job
+        runs again under that gen, resuming what is on disk (every recovery re-sends the same
+        gen; the platform's rate limit stops loops). None: run the order. `run_order` has just
+        read the engine, so the statuses here don't read it again."""
+        step = self._step if self.state == STARTING else ""
         if gen < self._highest_gen:
             log_event(log, "order_stale", count=gen)
-            await self._status(step=self._step if self.state == STARTING else "")
+            await self._status(step=step, observe=False)
             return "stale"
         if gen == self._running_gen:
-            await self._status(step=self._step if self.state == STARTING else "")
+            await self._status(step=step, observe=False)
             return "in_progress"
-        if gen != self._highest_gen or self._highest_gen == 0:
-            return None
-        if self._last_job_code != OK:
-            await self._status(error_code=self._failure if self.state == FAILED else "")
-            return self._last_job_code
-        if gen == self.observed_gen and self._still_done(args):
-            await self._status()
+        if gen == self._highest_gen and gen > 0 and self._still_done(args):
+            self.observed_gen = gen
+            await self._status(observe=False)
             return OK
         return None
 
@@ -1195,6 +1199,7 @@ class AgentRuntime:
             except EngineError as exc:
                 raise WeightsError(exc.code) from exc
             self._model_dir = None
+            self.serving_release = ""  # stopped: nothing serves until the new release does
             self._kept_release = None
             self.weights_root = None
             self.engine_started_at = None
@@ -1574,6 +1579,7 @@ class AgentRuntime:
                 pass
             else:
                 return
+            self._hardware_fault()  # latch a GPU fault as soon as it is seen
             if self.state != ACTIVE:
                 continue
             code = self._engine_exit_code()
@@ -1607,8 +1613,41 @@ class AgentRuntime:
         await self._status(FAILED, error_code="engine_heal_gave_up")
 
     def _hardware_fault(self) -> bool:
+        """A GPU hardware fault in this boot: latched here and on the data disk."""
+        if self._gpu_fault:
+            return True
         watcher = self.client.xid_watcher()
-        return watcher is not None and watcher.hardware_fault()
+        xid = watcher.hardware_fault() if watcher is not None else 0
+        if not xid:
+            return False
+        self._gpu_fault = xid
+        log_event(log, "gpu_fault_latched", level=logging.WARNING, code=str(xid))
+        try:
+            self._fault_file.parent.mkdir(parents=True, exist_ok=True)
+            self._fault_file.write_text(json.dumps({"boot_id": self._boot_id, "xid": xid}))
+        except OSError:
+            log.warning("gpu_fault_unwritable", exc_info=True)
+        return True
+
+    def _read_gpu_fault(self) -> int:
+        """The fault latched earlier in this boot, else 0. A latch from another boot is
+        dropped (the box rebooted, so its GPUs are proven again at join). One that can't be
+        read counts as a fault (fail closed)."""
+        try:
+            text = self._fault_file.read_text()
+        except FileNotFoundError:
+            return 0
+        except OSError:
+            return -1
+        try:
+            saved = json.loads(text)
+            boot, xid = saved["boot_id"], int(saved["xid"])
+        except (ValueError, KeyError, TypeError):
+            return -1
+        if boot != self._boot_id:
+            self._fault_file.unlink(missing_ok=True)
+            return 0
+        return xid
 
     async def _stop_late_engine(self) -> None:
         """An engine that never got ready is stopped: it must not turn ready later, unreported."""

@@ -15,43 +15,14 @@ _RAISED = re.compile(r'\b(?:WeightsError|EngineError|AttestError)\(\s*"([a-z0-9_
 _SET = re.compile(r'(?:\berror_code=|\b_failure = |\berror=|^FAULT_[A-Z_]+ = )"([a-z0-9_]+)"', re.M)
 # Built from f"{answer}_timeout" for the two re-asks.
 _FORMATTED = {"hf_ticket_timeout", "weights_urls_timeout"}
-# Codes a status can carry that are not failure causes: the delete check's reasons travel with
-# the step `delete_verify_failed` while the load goes on (folder_still_there also fails the load
-# as `delete_failed`).
-_NOT_CAUSES = {"freed_less_than_expected"}
+# Codes the scan finds that never reach a status: the delete check's reason travels with the step
+# `delete_verify_failed` while the load goes on; chunk_corrupt is turned into a retry inside the
+# loader; emit_event_unavailable is only logged (the weights event is extra evidence).
+_NOT_CAUSES = {"freed_less_than_expected", "chunk_corrupt", "emit_event_unavailable"}
 
-# Asked for in the scratchpad (10 Dec 02:25 UTC): no row yet, so the platform treats them as
-# trust. Remove each one as its row lands; a code added here needs the same ask.
-ASKED_FOR = {
-    "bad_challenge",
-    "bad_manifest",
-    "bad_manifest_sig",
-    "challenge_expired",
-    "challenge_reused",
-    "chunk_corrupt",
-    "crash_loop",
-    "dstack_bad_response",
-    "dstack_unavailable",
-    "emit_event_unavailable",
-    "engine_control_unwritable",
-    "engine_not_started",
-    "engine_setting_not_allowed",
-    "engine_stop_timeout",
-    "gpu_broken",
-    "gpu_gone",
-    "host_facts_unavailable",
-    "image_digest_missing",
-    "key_unwrap_failed",
-    "loop_frozen",
-    "no_boot_gpu_evidence",
-    "no_gpus",
-    "no_prover",
-    "private_needs_tee",
-    "reboot_limited",
-    "report_data_mismatch",
-    "ticket_unwrap_failed",
-    "urls_unwrap_failed",
-}
+# The watchdog's held faults (sent as `failed` after the hour's one reboot): rows asked for in the
+# scratchpad (10 Dec 04:10 UTC). Remove each one as its row lands.
+ASKED_FOR = {"crash_loop", "gpu_broken", "gpu_gone", "loop_frozen", "reboot_limited"}
 
 
 def codes_in_code() -> set[str]:

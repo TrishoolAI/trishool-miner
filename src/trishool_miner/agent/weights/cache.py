@@ -145,9 +145,25 @@ class ModelCache:
             for suffix in ("", ".json"):
                 path.with_name(path.name + suffix).unlink(missing_ok=True)
             swept.append(partial.name)
+        for sidecar in self._orphan_sidecars():
+            if sidecar.stat().st_mtime <= cutoff:
+                sidecar.unlink(missing_ok=True)
+                swept.append(sidecar.relative_to(self.models_dir).as_posix())
         if swept:
             self.version += 1
         return swept
+
+    def _orphan_sidecars(self) -> list[Path]:
+        """`.partial.json` files whose `.partial` is gone (never followed through a link)."""
+        found: list[Path] = []
+        root = self.models_dir.resolve()
+        for folder in self._real_folders():
+            for path in folder.rglob("*.partial.json"):
+                partial = path.with_name(path.name.removesuffix(".json"))
+                inside = path.resolve().is_relative_to(root)
+                if inside and path.is_file() and not path.is_symlink() and not partial.exists():
+                    found.append(path)
+        return found
 
     def _real_folders(self) -> list[Path]:
         if not self.models_dir.is_dir():

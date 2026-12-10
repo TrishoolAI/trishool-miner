@@ -220,3 +220,13 @@ def test_a_partial_behind_a_link_out_of_models_is_never_listed_or_swept(
     assert cache.partials() == []
     assert cache.sweep_partials(now=NOW) == []
     assert (outside / "x.partial").exists()
+
+
+def test_the_sweep_also_deletes_an_old_sidecar_whose_partial_is_gone(cache: ModelCache) -> None:
+    """Review note 6: an orphaned `.partial.json` is swept too; a young one stays."""
+    old = partial(cache, "rel-1/a.bin.partial.json", 2, DAY + 1)
+    young = partial(cache, "rel-1/b.bin.partial.json", 2, 60)
+
+    cache.sweep_partials(now=NOW)
+
+    assert not old.exists() and young.exists()

@@ -169,23 +169,43 @@ async def test_a_lower_gen_is_answered_stale_and_nothing_is_done(
     assert len(box.engine.started) == 1
 
 
-async def test_the_same_gen_after_a_failure_answers_that_failure_and_a_new_gen_retries(
+async def test_the_same_gen_after_a_failure_runs_again(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
-    """Vectors `same_gen_job_failed`: a re-send only reports the failed job's code; the platform
-    raises the gen to try again."""
+    """Vectors rev 7 `same_gen_job_failed_content_differs`: every recovery re-sends the same
+    gen (design §12); the box runs the job again. Loops are the platform's to stop."""
     box, conn = await start_box(plat, make_box, release)
     box.engine.fail_start = RuntimeError("boom")
-    failed = await load(plat, conn, release, 5)
+    assert (await load(plat, conn, release, 5))["ok"] is False
     box.engine.fail_start = None
 
     again = await load(plat, conn, release, 5)
-    retry = await load(plat, conn, release, 6)
 
-    assert again == {**again, "ok": False, "code": failed["code"]}
-    assert len(box.engine.started) == 1  # only the retry started it
-    assert retry["ok"], retry
-    assert last_status(conn)["observed_gen"] == 6
+    assert again["ok"], again
+    assert last_status(conn)["observed_gen"] == 5
+    assert last_status(conn)["serving_release"] == RID
+
+
+async def test_serving_release_is_empty_once_a_replace_has_stopped_the_engine(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Review P1: from the unload on, the old release is not served; every later status says so
+    until the new one serves."""
+    _box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 1))["ok"]
+    second = Release(tmp_path, plat, rid="rel-2")
+    release.server.root = second.server.root
+    sent_before = len(statuses(conn))
+    args = {**second.load_args(conn), "target_gen": 2, "disk": "replace", "gives_up": RID}
+
+    assert (await order_and_wait(plat, conn, "load_model", args))["ok"]
+
+    after = statuses(conn)[sent_before:]
+    steps = [s["step"] for s in after]
+    unloaded = steps.index("unloading_old_model") + 1
+    served = steps.index("engine_ready")
+    assert all(s["serving_release"] == "" for s in after[unloaded:served])
+    assert after[served]["serving_release"] == "rel-2"
 
 
 async def test_the_same_gen_runs_again_when_the_engine_no_longer_serves_it(

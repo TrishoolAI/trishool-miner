@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import logging
@@ -1212,7 +1213,7 @@ async def test_an_engine_that_never_got_ready_is_stopped(
     assert len(box.engine.stops) == 1
 
 
-@pytest.mark.parametrize("xid", [48, 63, 79, 94, 119])
+@pytest.mark.parametrize("xid", [48, 63, 64, 74, 79, 92, 94, 95, 119, 120])
 async def test_an_engine_that_crashed_after_a_gpu_hardware_fault_is_never_restarted(
     plat: FakePlatform, make_box: MakeBox, release: Release, xid: int
 ) -> None:
@@ -1236,13 +1237,77 @@ async def test_an_engine_that_crashed_after_a_gpu_hardware_fault_is_never_restar
 async def test_an_application_xid_does_not_stop_the_self_heal(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
-    """XID 13 (a bad kernel, severity 1) is not a hardware fault: the engine heals as usual."""
+    """Only the design §12a list stops the self-heal: XID 13 (a bad kernel) and 61 (severe in
+    NVIDIA's catalogue, not on the list; the platform owns that list) heal as usual."""
     box = make_box(
         plat, http=release.server.client(), engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
     )
     conn = await plat.wait_admitted()
     assert (await do_load(plat, conn, release))["ok"]
     box.runtime.client.xid_watcher().record("0000:01:00.0", 13)
+    box.runtime.client.xid_watcher().record("0000:01:00.0", 61)
 
     box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: box.engine.restarts == ["self_heal"], timeout=2)
+
+
+async def test_a_gpu_fault_stays_known_across_an_agent_restart_in_the_same_boot(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Review P3: the fault is written to the data disk with the boot it happened in; a new
+    agent in that boot still never self-heals. Only a reboot (a fresh join) clears it."""
+    boot_id = tmp_path / "boot_id"
+    boot_id.write_text("boot-a\n")
+    box = make_box(
+        plat,
+        http=release.server.client(),
+        engine_watch_s=0.01,
+        heal_delays_s=(0.0, 0.0, 0.0),
+        boot_id_file=boot_id,
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    box.runtime.client.xid_watcher().record("0000:01:00.0", 79)
+    await plat.wait_for(lambda: (tmp_path / "data" / "gpu_fault.json").exists(), timeout=2)
+    box.task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await box.task
+
+    again = make_box(
+        plat,
+        http=release.server.client(),
+        engine_watch_s=0.01,
+        heal_delays_s=(0.0, 0.0, 0.0),
+        boot_id_file=boot_id,
+        engine=box.engine,
+    )
+    conn = await plat.wait_admitted(2)
+    box.engine.running = RID
+    assert (await do_load(plat, conn, release))["ok"]
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: again.runtime.state == "failed", timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert box.engine.restarts == []
+
+
+async def test_a_gpu_fault_from_an_earlier_boot_does_not_stop_the_self_heal(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    boot_id = tmp_path / "boot_id"
+    boot_id.write_text("boot-b\n")
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "gpu_fault.json").write_text('{"boot_id": "boot-a", "xid": 79}')
+    box = make_box(
+        plat,
+        http=release.server.client(),
+        engine_watch_s=0.01,
+        heal_delays_s=(0.0, 0.0, 0.0),
+        boot_id_file=boot_id,
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+
+    box.engine.exit_code = "engine_crash"
+
     await plat.wait_for(lambda: box.engine.restarts == ["self_heal"], timeout=2)
