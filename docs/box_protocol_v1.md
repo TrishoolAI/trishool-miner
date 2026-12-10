@@ -1352,7 +1352,8 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
   `auto_approval_checks` holds; any failure keeps the new key pending for a person, with the failed
   check named.
 - **Codes** (`box_state.training.rev1.failure_causes_rows`, all `trust`): `training_unavailable`,
-  `training_wipe_failed`, `key_rotation_failed` (box), `key_rotation_refused` (platform). They join
+  `training_wipe_failed`, `key_rotation_failed`, `training_network_open` (box),
+  `key_rotation_refused` (platform). They join
   the platform's `failure_causes` table with the training build's own migration.
 
 ## Changes from the tested draft

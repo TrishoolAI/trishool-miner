@@ -4915,7 +4915,7 @@
             "class": "trust",
             "emitted_by": "box",
             "label": "Wipe failed",
-            "meaning": "The scratch folder could not be wiped after training"
+            "meaning": "The box could not reboot after training (the reboot clears the scratch)"
           },
           {
             "code": "key_rotation_failed",
@@ -4930,6 +4930,13 @@
             "emitted_by": "platform",
             "label": "Key change refused",
             "meaning": "A key_rotated the platform did not order, or one that failed a check"
+          },
+          {
+            "code": "training_network_open",
+            "class": "trust",
+            "emitted_by": "box",
+            "label": "Training network open",
+            "meaning": "The training container can reach cloud metadata or the host; the host firewall must close it"
           }
         ],
         "ssh_principal": {
