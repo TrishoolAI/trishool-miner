@@ -23,6 +23,7 @@ from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
 from trishool_miner.agent.attest.gpu_report import GpuReportReader
 from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
 from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.engine import crash_reason
 from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
 from trishool_miner.agent.engine_progress import EngineStartWatch
@@ -118,6 +119,7 @@ RECHECK_SWITCH_MS = 30_000
 SHUTDOWN_BUDGET_S = 25.0
 # The GPU-fault latch on the data disk: {boot_id, xid}.
 GPU_FAULT_FILE = "gpu_fault.json"
+RESTART_SAID_FILE = "engine_restart_said.json"
 # How long reading what the engine serves may take (two local HTTP calls).
 OBSERVE_S = 5.0
 SHUTDOWN_REASON = "shutdown"
@@ -227,6 +229,13 @@ class AgentRuntime:
         # Whole-box NVML reads, shared with the heartbeat (one reader, never two at once).
         self.gpu_reader = gpu_reader or NvmlReader()
         self._engine_progress_s = engine_progress_s
+        # Whole-box GPU memory in use at the last read while the engine started (MiB): what a
+        # start-up crash report says it was when it failed.
+        self._engine_gpu_mib: int | None = None
+        # The automatic restart last said (supervisor run key, count), kept on the data disk:
+        # each is said exactly once, also across an agent restart (vectors rev 15).
+        self._restart_file = config.data_dir / RESTART_SAID_FILE
+        self._restart_said: tuple[str, int] | None = self._read_restart_said()
         self._clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.keys = keys or BoxKeys.generate(self._clock_ms())
         self._e2e_lock = asyncio.Lock()
@@ -454,8 +463,9 @@ class AgentRuntime:
         *,
         inventory: bool = False,
         observe: bool = True,
-    ) -> None:
-        """`inventory`: say what is on disk too. It also goes with every new `starting` step,
+    ) -> bool:
+        """Whether the status went out (False: the line was down). `inventory`: say what is on
+        disk too. It also goes with every new `starting` step,
         never with a download tick (the same step again). `observe`: read the engine afresh
         first (not for a download tick or the periodic GPU status, which a hung engine must
         not hold up)."""
@@ -486,8 +496,11 @@ class AgentRuntime:
             self._failure = error_code
         self._note_step(body["state"], step, body["detail"])
         log_event(log, "status", state=body["state"], step=step, code=error_code)
-        with contextlib.suppress(LineDownError):
+        try:
             await self._send("status", body)
+        except LineDownError:
+            return False
+        return True
 
     async def _observe(self) -> None:
         """What the engine serves now. An engine that does not answer in time serves nothing."""
@@ -622,6 +635,7 @@ class AgentRuntime:
         step = self._step if self.state == STARTING else ""
         code = self._failure if self.state == FAILED else ""
         await self._status(step=step, error_code=code, detail=detail, inventory=True)
+        await self._say_last_restart_again()
 
     async def on_line_down(self) -> None:
         close_all = getattr(self.gateway, "close_all", None)
@@ -922,7 +936,7 @@ class AgentRuntime:
                 await self._status(
                     FAILED,
                     error_code=getattr(exc, "code", "engine_failed"),
-                    detail=_crash_detail(exc),
+                    detail=self._crash_detail(exc),
                 )
                 return "engine_error"
             self.engine_started_at = started
@@ -1109,9 +1123,8 @@ class AgentRuntime:
             if getattr(exc, "code", "") == "engine_start_timeout":
                 await self._stop_late_engine()
             self.state = FAILED
-            await self._status(
-                FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
-            )
+            code = getattr(exc, "code", "engine_failed")
+            await self._status(FAILED, error_code=code, detail=self._crash_detail(exc))
             return "engine_error"
         self.engine_started_at = started
         self.state = ACTIVE
@@ -1138,13 +1151,14 @@ class AgentRuntime:
         nothing moved, in a status at once on a new phase and every 30 s otherwise (out-of-step
         N2, N3). Past the no-progress window it only logs that it would give up (N5 log-only)."""
         watch = EngineStartWatch(now=self._monotonic())
+        self._engine_gpu_mib = None
         # The memory in use before the engine loads anything is what "loaded" counts from.
-        watch.observe(await self.gpu_reader.read(), {}, self._monotonic())
+        watch.observe(await self._read_gpu(), {}, self._monotonic())
         sent_at, last_phase, warned = self._monotonic(), None, False
         while True:
             await asyncio.sleep(self._engine_progress_s)
             now = self._monotonic()
-            fields = watch.observe(await self.gpu_reader.read(), await self._start_progress(), now)
+            fields = watch.observe(await self._read_gpu(), await self._start_progress(), now)
             phase = (fields.get("engine_phase"), fields.get("engine_phase_done"))
             if phase != last_phase or now - sent_at >= PROGRESS_REPORT_S:
                 last_phase, sent_at = phase, now
@@ -1154,6 +1168,23 @@ class AgentRuntime:
                 log_event(
                     log, "engine_would_give_up", level=logging.WARNING, idle_s=fields["idle_s"]
                 )
+
+    async def _read_gpu(self) -> dict[str, int]:
+        gpu = await self.gpu_reader.read()
+        if isinstance(gpu.get("gpu_mem_used_mib"), int):
+            self._engine_gpu_mib = gpu["gpu_mem_used_mib"]
+        return gpu
+
+    def _crash_detail(self, exc: BaseException) -> dict[str, Any] | None:
+        """A crash report for `status.detail.crash` (box protocol, Status): the engine's codes
+        and numbers, plus the GPU memory in use at the last read before it failed."""
+        crash = getattr(exc, "crash", None)
+        if not isinstance(crash, dict):
+            return None
+        if self._engine_gpu_mib is not None:
+            numbers = {**crash.get("numbers", {}), "gpu_mem_used_mib": self._engine_gpu_mib}
+            crash = crash_reason.clean({**crash, "numbers": numbers}) or crash
+        return {"crash": crash}
 
     async def _start_progress(self) -> dict[str, Any]:
         read = getattr(self.engine, "start_progress", None)
@@ -1594,9 +1625,8 @@ class AgentRuntime:
             if getattr(exc, "code", "") == "engine_start_timeout":
                 await self._stop_late_engine()
             self.state = FAILED
-            await self._status(
-                FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
-            )
+            code = getattr(exc, "code", "engine_failed")
+            await self._status(FAILED, error_code=code, detail=self._crash_detail(exc))
             return "engine_error"
         finally:
             watcher.cancel()
@@ -1712,12 +1742,61 @@ class AgentRuntime:
             self._hardware_fault()  # latch a GPU fault as soon as it is seen
             if self.state != ACTIVE:
                 continue
+            await self._say_engine_restarted()
             code = self._engine_exit_code()
             if not code or self.state != ACTIVE:
                 continue
             self.state = FAILED
-            await self._status(FAILED, error_code=code)
+            await self._status(FAILED, error_code=code, detail=self._serving_crash())
             await self._heal_engine()
+
+    async def _say_engine_restarted(self) -> None:
+        """Operator 10 Dec (b): the engine crashed while serving and its automatic restart came
+        back: one status, "engine restarted after a crash", with the crash it recovered from
+        (codes only) and how many times this start restarted so far (vectors rev 15). The box
+        keeps serving; nothing is failed."""
+        report = getattr(self.engine, "restart_report", None)
+        seen = report() if report is not None else None
+        if seen is None or seen[:2] == self._restart_said:
+            return
+        run, count, crash = seen
+        detail = {"crash": crash, "restarts": count, "restart_id": run}
+        if not await self._status(ACTIVE, step="engine_restarted", detail=detail):
+            return  # the line was down: said on a later look, never lost
+        log_event(log, "engine_restarted", reason=crash["reason"], count=count)
+        self._restart_said = (run, count)
+        try:
+            self._restart_file.write_text(json.dumps({"run": run, "count": count}))
+        except OSError:
+            log.warning("engine_restart_unwritable", exc_info=True)
+
+    async def _say_last_restart_again(self) -> None:
+        """After admitted: the last restart said, once more. A status written into a line the
+        hub had already closed is lost and nothing acknowledges it (bsr-test crash-5); the
+        platform drops repeats by (restart_id, restarts). Only while the box is active and the
+        engine's record is still that restart."""
+        report = getattr(self.engine, "restart_report", None)
+        seen = report() if report is not None else None
+        if self.state != ACTIVE or seen is None or seen[:2] != self._restart_said:
+            return
+        run, count, crash = seen
+        detail = {"crash": crash, "restarts": count, "restart_id": run}
+        await self._status(ACTIVE, step="engine_restarted", detail=detail)
+
+    def _read_restart_said(self) -> tuple[str, int] | None:
+        """The last automatic restart said, from the data disk; None if none or unreadable
+        (then a restart may be said once more, never lost)."""
+        try:
+            saved = json.loads(self._restart_file.read_text())
+            return str(saved["run"]), int(saved["count"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _serving_crash(self) -> dict[str, Any] | None:
+        """The engine's own report of a crash while serving (codes only), if it has one."""
+        report = getattr(self.engine, "crash_report", None)
+        crash = report() if report is not None else None
+        return {"crash": crash} if isinstance(crash, dict) else None
 
     async def _heal_engine(self) -> None:
         """Restart only the engine (never the agent or the box), at each wait in turn. Stops as
@@ -1863,9 +1942,3 @@ def _model_action(args: Shape) -> bool:
     if isinstance(args, LoadModelArgs | RestartEngineArgs):
         return True
     return isinstance(args, CleanArgs) and not args.reset
-
-
-def _crash_detail(exc: BaseException) -> dict[str, Any] | None:
-    """A start-up crash's safe reason for `status.detail.crash` (box protocol, Status)."""
-    crash = getattr(exc, "crash", None)
-    return {"crash": crash} if isinstance(crash, dict) else None

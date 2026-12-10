@@ -25,6 +25,8 @@ from .errors import EngineError
 CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 log = logging.getLogger("trishool_miner.agent.engine")
+# The supervisor run id in a restarts record: what restart_id is built from.
+_RUN_ID = re.compile(r"[0-9a-f]{1,32}")
 
 
 class EngineController:
@@ -234,6 +236,42 @@ class EngineController:
         ):
             return None
         return "engine_crash"
+
+    def crash_report(self) -> dict[str, Any] | None:
+        """The supervisor's report for this start, cleaned (codes and numbers only): the crash
+        it exited with, or, while its automatic restart is still starting, the crash that restart
+        came from. Never an older crash for a later state; None otherwise."""
+        if self._generation is None:
+            return None
+        st = cf.read_state(self.control_dir)
+        if st is None or st.get("generation") != self._generation:
+            return None
+        if st.get("state") == cf.EXITED:
+            return crash_reason.clean(st.get("crash"))
+        if st.get("state") == cf.STARTING:
+            return crash_reason.clean(st.get("last_crash"))
+        return None
+
+    def restart_report(self) -> tuple[str, int, dict[str, Any]] | None:
+        """This start's automatic restarts that came back ready: (a key for this supervisor
+        run of this start, how many so far, the crash the last one came back from, cleaned);
+        None when none or malformed."""
+        if self._generation is None:
+            return None
+        st = cf.read_state(self.control_dir)
+        if st is None or st.get("generation") != self._generation:
+            return None
+        restarts = st.get("restarts")
+        if not isinstance(restarts, dict):
+            return None
+        run, count = restarts.get("run"), restarts.get("count")
+        crash = crash_reason.clean(restarts.get("crash"))
+        # restart_id on the wire is "<generation>:<run>", ^[0-9a-f:]{1,40}$ (vectors rev 15).
+        if not isinstance(run, str) or not _RUN_ID.fullmatch(run) or crash is None:
+            return None
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            return None
+        return f"{self._generation}:{run}", count, crash
 
     async def is_ready(self) -> bool:
         if self._generation is None:

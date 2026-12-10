@@ -437,8 +437,80 @@ def test_lines_after_ready_never_reach_the_reason(rig: Callable[[], Rig]) -> Non
 
     st = r.wait_state(gen, "exited")
 
-    assert st["crash"] == {"reason": "unknown", "exit_code": 3}
+    # the second run's own start-up failure: the first run's after-ready line is not carried
+    assert st["crash"] == {"reason": "unknown", "exit_code": 3, "phase": "process_started"}
     r.stop()
+
+
+def test_a_crash_while_serving_is_reported_as_a_code_with_phase_api_up(
+    rig: Callable[..., Rig], tmp_path: Path
+) -> None:
+    """Operator 10 Dec: after the API is up only crash markers are read; the code leaves, the
+    line (here with a prompt-like marker in it) never does."""
+    r = rig()
+    gen = r.request("oom_after_ready")
+    r.wait_state(gen, "ready")
+    end = time.time() + 20
+    st: dict[str, Any] = {}
+    while time.time() < end and "last_crash" not in st:
+        st = cf.read_state(r.control) or {}
+        time.sleep(0.1)
+
+    out = r.stop()
+
+    # The supervisor restarts it once by itself; the crash it restarted from is kept as codes.
+    assert st["last_crash"] == {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"}
+    assert "SECRET-PROMPT" not in out
+    assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
+
+
+def test_the_crash_a_restart_came_from_is_cleared_once_ready_again(rig: Callable[..., Rig]) -> None:
+    """Review of #79: last_crash is shown only while the automatic restart runs."""
+    r = rig()
+    gen = r.request("oom_after_ready")
+    r.wait_state(gen, "ready")
+
+    restarting = wait_for_state(r, lambda st: "last_crash" in st)
+    ready_again = wait_for_state(r, lambda st: st.get("state") == cf.READY)
+    r.stop()
+
+    assert restarting["last_crash"]["phase"] == "api_up"
+    assert "last_crash" not in ready_again
+
+
+def test_a_restart_that_recovered_stays_on_record_once_ready_again(
+    rig: Callable[..., Rig], tmp_path: Path
+) -> None:
+    """Operator 10 Dec (b): the box says "engine restarted after a crash". The supervisor keeps,
+    for this start, how many times it restarted by itself and the crash it last came back from
+    (codes only), also once the engine is ready again."""
+    r = rig()
+    gen = r.request("oom_after_ready")
+    r.wait_state(gen, "ready")
+
+    ready_again = wait_for_state(
+        r, lambda st: st.get("state") == cf.READY and st.get("restarts", {}).get("count", 0) >= 1
+    )
+    out = r.stop()
+
+    assert isinstance(ready_again["restarts"]["run"], str)  # one id per supervisor process
+    assert ready_again["restarts"]["crash"] == {
+        "reason": "cuda_error",
+        "exit_code": 1,
+        "phase": "api_up",
+    }
+    assert "SECRET-PROMPT" not in out
+    assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
+
+
+def wait_for_state(r: Rig, done: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+    end = time.time() + 20
+    while time.time() < end:
+        st = cf.read_state(r.control) or {}
+        if done(st):
+            return st
+        time.sleep(0.05)
+    raise AssertionError(f"state never matched; have {cf.read_state(r.control)}")
 
 
 def test_crash_once_recovers(rig: Callable[[], Rig]) -> None:

@@ -40,6 +40,7 @@ import logging
 import logging.handlers
 import os
 import resource
+import secrets
 import signal
 import subprocess
 import sys
@@ -247,6 +248,16 @@ class Supervisor:
         self._watch = crash_reason.StartupWatch()
         self._phase = start_phase.StartPhase()
         self.progress_s = progress_s
+        # The crash the engine was last restarted from by this process, for this generation.
+        self._last_crash: dict[str, Any] | None = None
+        self._last_crash_gen: int | None = None
+        # This generation's automatic restarts that came back ready, for "engine restarted after
+        # a crash" (operator 10 Dec): the count and the crash the last one came back from.
+        self._restarts: dict[str, Any] | None = None
+        self._restarts_gen: int | None = None
+        # One id per supervisor process: a restarted engine container counts from 1 again, and
+        # the agent must tell its first restart from one it already said.
+        self._run = secrets.token_hex(4)
         self.models_url = health_url.removesuffix("/health") + "/v1/models"
         self._served_name = ""
         self._stop = False
@@ -273,6 +284,10 @@ class Supervisor:
         return lg
 
     def _state(self, gen: int, state: str, **kw: Any) -> None:
+        if self._last_crash is not None and self._last_crash_gen == gen:
+            kw.setdefault("last_crash", self._last_crash)
+        if self._restarts is not None and self._restarts_gen == gen:
+            kw.setdefault("restarts", self._restarts)
         cf.write_state(self.control_dir, gen, state, **kw)
 
     def _ready(self) -> bool:
@@ -499,6 +514,15 @@ class Supervisor:
                     self._phase.ready()
                     self._logger.info(phase_line(self._phase.report()))
                     retried = False  # recovered: a later crash gets a fresh automatic restart
+                    if self._last_crash is not None and self._last_crash_gen == gen:
+                        count = self._restarts["count"] if self._restarts_gen == gen else 0
+                        self._restarts = {
+                            "run": self._run,
+                            "count": count + 1,
+                            "crash": self._last_crash,
+                        }
+                        self._restarts_gen = gen
+                    self._last_crash = None  # it belonged to that restart, never to a later one
                     self._state(gen, cf.READY, pid=self._proc.pid)
                     say(f"engine_state=ready generation={gen}")
                 time.sleep(self.poll_s)
@@ -506,11 +530,14 @@ class Supervisor:
                 return
             code = self._terminate()
             say(f"engine_exit code={code}")
+            # Codes and numbers only, also for a crash while serving (crash markers only are read
+            # after ready); the phase reached says which.
+            crash = self._watch.result(code, self._memory_peak_mib(), self._phase.report())
             if retried:
-                crash = None if ready else self._watch.result(code, self._memory_peak_mib())
                 self._state(gen, cf.EXITED, exit_code=code, crash=crash)
                 say(f"engine_state=exited generation={gen}")
                 return
+            self._last_crash, self._last_crash_gen = crash, gen  # shown while the restart runs
             retried = True  # one automatic restart
 
 

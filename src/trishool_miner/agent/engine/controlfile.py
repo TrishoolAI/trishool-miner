@@ -123,6 +123,8 @@ def write_state(
     error: str | None = None,
     crash: dict[str, Any] | None = None,
     progress: dict[str, Any] | None = None,
+    last_crash: dict[str, Any] | None = None,
+    restarts: dict[str, Any] | None = None,
 ) -> None:
     body: dict[str, Any] = {
         "generation": generation,
@@ -136,6 +138,11 @@ def write_state(
         body["crash"] = crash
     if progress is not None:
         body["progress"] = progress  # a start in progress: start_phase's report + cpu_ticks
+    if last_crash is not None:
+        body["last_crash"] = last_crash  # the crash an automatic restart came from (codes only)
+    if restarts is not None:
+        # This start's automatic restarts that came back: {"count", "crash" (the last one's)}.
+        body["restarts"] = restarts
     write_json_atomic(control_dir / STATE_FILE, body)
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -362,3 +363,76 @@ async def test_start_progress_of_an_older_start_or_none_is_empty(tmp_path: Path)
     cf.write_state(c.control_dir, 1, cf.STARTING, progress={"phase": "compiling"})
 
     assert before == {} and await c.start_progress() == {}
+
+
+async def test_crash_report_is_the_supervisor_s_cleaned_report_for_this_start(
+    tmp_path: Path,
+) -> None:
+    """A crash the engine was restarted from while serving (last_crash), or the one it exited
+    with: codes and numbers only, whatever the file held."""
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    serving = {"reason": "nccl_error", "exit_code": 1, "phase": "api_up", "text": "x"}
+    cf.write_state(c.control_dir, 1, cf.STARTING, last_crash=serving)
+
+    first = c.crash_report()
+    cf.write_state(c.control_dir, 1, cf.EXITED, crash={"reason": "cuda_error", "exit_code": 1})
+
+    assert first == {"reason": "nccl_error", "exit_code": 1, "phase": "api_up"}
+    assert c.crash_report() == {"reason": "cuda_error", "exit_code": 1}
+
+
+async def test_crash_report_of_another_start_is_none(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    await c.restart("settings")
+    cf.write_state(c.control_dir, 1, cf.EXITED, crash={"reason": "cuda_error", "exit_code": 1})
+
+    assert c.crash_report() is None
+
+
+@pytest.mark.parametrize("state", [cf.READY, cf.EXITED])
+async def test_an_old_crash_is_never_shown_as_the_cause_of_a_later_one(
+    tmp_path: Path, state: str
+) -> None:
+    """Review of #79: the crash an automatic restart came from belongs to that restart only."""
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    old = {"reason": "nccl_error", "exit_code": 1, "phase": "api_up"}
+    cf.write_state(c.control_dir, 1, state, last_crash=old)
+
+    assert c.crash_report() is None
+
+
+async def test_restart_report_is_this_start_s_count_and_last_crash_cleaned(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    crash = {"reason": "cuda_error", "exit_code": 1, "phase": "api_up", "text": "x"}
+    cf.write_state(c.control_dir, 1, cf.READY, restarts={"run": "a1", "count": 2, "crash": crash})
+
+    assert c.restart_report() == (
+        "1:a1",
+        2,
+        {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"},
+    )
+
+
+@pytest.mark.parametrize(
+    "restarts",
+    [
+        None,
+        {"run": "a1", "count": "2", "crash": {}},
+        {"run": "a1", "count": 1},
+        {"count": 1, "crash": {"reason": "cuda_error", "exit_code": 1}},
+        {"run": "not hex!", "count": 1, "crash": {"reason": "cuda_error", "exit_code": 1}},
+        {"run": "a" * 40, "count": 1, "crash": {"reason": "cuda_error", "exit_code": 1}},
+    ],
+)
+async def test_restart_report_of_none_or_a_bad_record_is_none(
+    tmp_path: Path, restarts: Any
+) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, restarts=restarts)
+
+    assert c.restart_report() is None

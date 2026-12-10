@@ -36,6 +36,7 @@ STATUS_STEPS: dict[str, tuple[str | None, str]] = {
     # nearest live word is engine_starting (its row still says loading: asked of the platform).
     "returning": ("engine_starting", "going back to the kept release its engine still serves"),
     "engine_ready": (None, "the engine serves; state active"),
+    "engine_restarted": (None, "the engine crashed while serving and came back by itself; active"),
     "serving": (None, "state active, nothing in progress"),
     "idle": (None, "state hardware_verified: proven, no model"),
 }

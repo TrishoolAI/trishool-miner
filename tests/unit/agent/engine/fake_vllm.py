@@ -12,7 +12,8 @@ print every request body to stdout and stderr, as request logging at DEBUG would
 `<model_dir>/mode`: ok | crash | crash_once |
 oom (a GPU out-of-memory line, exit 1) | oom_sigkill (the same line, then killed) |
 oom_after_ready_once (first run: ready, then the line and exit 1; later runs: an unknown line,
-exit 3) | slow_start (a weight-shard bar redrawn with carriage returns, then a wait in
+exit 3) | oom_after_ready (every run: ready, then a CUDA error with a prompt-like marker in it and
+exit 1) | slow_start (a weight-shard bar redrawn with carriage returns, then a wait in
 `<model_dir>/hold` seconds before serving).
 It never prints prompts or answers, except with FAKE_VLLM_LOG_REQUESTS (a leak test).
 """
@@ -59,11 +60,14 @@ if mode in ("oom", "oom_sigkill"):
 if mode == "oom_after_ready_once" and n > 0:
     print("SomeNewError: boom", flush=True)
     sys.exit(3)
-if mode == "oom_after_ready_once":
+if mode in ("oom_after_ready_once", "oom_after_ready"):
 
     def die_after_ready():
         time.sleep(1.5)
-        print(OOM_LINE, flush=True)
+        if mode == "oom_after_ready":
+            print("RuntimeError: CUDA error: illegal memory access SECRET-PROMPT", flush=True)
+        else:
+            print(OOM_LINE, flush=True)
         os._exit(1)
 
     threading.Thread(target=die_after_ready, daemon=True).start()

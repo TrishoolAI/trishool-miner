@@ -1316,6 +1316,34 @@ values even when nothing moved).
 - An absent signal means no progress information: the platform uses only the computed outer limit,
   and passing it gives one alert, never an order.
 
+**Engine crash report (rev 15, operator 10 Dec: no engine log at all; `box_state.crash`).** A
+`failed` / `engine_crash` status carries `detail.crash` and nothing else about the engine.
+- New `reason` codes (all sub-causes of `engine_crash`, class load): `cuda_error`, `nccl_error`,
+  `weights_corrupt`, `unsupported_gpu_arch`, `model_config_invalid`, `port_in_use`,
+  `engine_killed`; the earlier codes stay (`unknown` = no known cause).
+- New optional `phase` (the rev 14 engine phase reached; `api_up` = it crashed while serving) and
+  numbers `shards_loaded`, `shards_total`, `gpu_mem_used_mib`.
+- The report is also sent for a crash **after** the engine was ready, with `phase` `api_up`.
+- **Privacy:** the box never keeps, logs or sends engine text, only a code and numbers from the
+  fixed lists. After the engine is ready it matches only fixed crash markers (out of memory, CUDA,
+  NCCL) and otherwise uses the exit code, the signal and memory facts; no other line is read for
+  anything else, kept or forwarded. A crash of any other shape is dropped and the status kept.
+- A `cuda_error` with a §12a XID is a GPU fault: the hardware path wins.
+- **Engine restarted after a crash** (operator 10 Dec): when the engine crashes while serving and
+  the engine supervisor's own automatic restart brings it back (ready again), the box sends one
+  `status` per such restart: `state` `active`, `step` `engine_restarted`, `error_code` `""` (not a
+  failure), `detail.crash` = the report of the crash it came back from (`phase` `api_up`; codes and
+  numbers only), `detail.restart_id` (string matching `^[0-9a-f:]{1,40}$`, "<engine start
+  generation>:<supervisor run id>", always sent by a rev 15 box) and, optionally,
+  `detail.restarts` (int ≥ 1). A written frame is not a delivered one, so the box **re-sends** its
+  last `engine_restarted` once after every `admitted` while it is still `active` and that restart
+  is still on record (as it re-sends its last failure code). The platform counts **distinct**
+  (server, `restart_id`, `restarts`) and drops repeats: no second bell, not counted twice. The
+  agent's own heal after an engine exit is a separate, unchanged
+  path (`engine_crash` → heal → `engine_ready`, or `engine_heal_gave_up`). The platform raises a
+  staff line "engine restarted after a crash: <label>" with the next step and keeps its own
+  per-box count of distinct restarts over 24 hours (the count the caps read).
+
 **Platform side.** Reconcile compares each status/heartbeat with the desired state by
 `box_state.in_sync`: in sync when `observed_gen == target_gen`, `serving_release ==
 target_release` and every kept release is on disk or downloading under this gen. A box without
