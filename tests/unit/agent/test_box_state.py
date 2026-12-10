@@ -405,10 +405,12 @@ async def test_a_replace_that_gives_up_the_served_folder_runs(
 async def test_the_hello_declares_box_state(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
-    """The platform sends target_gen and clean only to a box that declares it."""
+    """Vectors rev 16: box_state is a level, the highest the box supports. This box also takes
+    clean with reset (staff Empty this box), so it declares 2; the platform sends that order only
+    at 2 or more."""
     _box, conn = await start_box(plat, make_box, release)
 
-    assert conn.hello["declared"]["box_state"] == 1
+    assert conn.hello["declared"]["box_state"] == 2
 
 
 async def test_a_plain_drain_says_the_draining_step(

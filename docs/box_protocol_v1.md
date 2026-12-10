@@ -1198,9 +1198,14 @@ fine).
 - `load_model`, `restart_engine` and `clean` carry `args.target_gen` (int ≥ 0; required and
   ≥ 1 on `clean`). Absent on `load_model` / `restart_engine`: a legacy order, run as today, the
   box's gen unchanged.
-- **Only to a box that says it understands it.** A box declares `box_state: 1` in
-  `hello.declared` (optional int). The platform sends `target_gen` and `clean` only to such a box:
-  an older box's order args are strict and it would refuse the order.
+- **Only to a box that says it understands it.** A box declares `box_state` in `hello.declared`
+  (optional int ≥ 1, a **level**: the box declares the highest level it supports). `1` = it
+  understands `target_gen`, `clean` and the new status fields; `2` = also `clean` with `reset`
+  (staff "Empty this box", rev 16). The platform sends `target_gen` and `clean` only to a box at
+  ≥ 1 (an older box's order args are strict and it would refuse the order), and `clean` with
+  `reset` only to a box at ≥ 2: a box below 2 is refused up front, never drained, and a reset the
+  hub cannot send answers `order_unsendable`. A receiver treats an unknown higher level as at
+  least what it knows, and a value below 1 (or no field) as no box state.
 - The box decides by `box_state.gen_decisions`: higher → new job (`busy` while another model job
   runs); same while that job runs → `status` repeating the current step and `order_result`
   `ok: false`, code `in_progress` (the job's own result follows when it ends, for the order that
@@ -1262,7 +1267,7 @@ deletes) and `engine_error` (a folder survives its delete: status step `delete_v
 `error_code` `folder_still_there` first). Cases: `box_state.clean_cases`. The
 platform's `keep` always holds its target release and every kept release, so a `clean` never
 races the download it ordered. **Full reset** (`reset: true`, operator 10 Dec): only the staff action "Empty this box", after its
-approval, ever sends it; no reconcile or auto-fix rule may. Args `{target_gen, keep: [], reset:
+approval, ever sends it, and only to a box that declared `box_state` ≥ 2 (rev 16); no reconcile or auto-fix rule may. Args `{target_gen, keep: [], reset:
 true, then: "empty"}` exactly (`reset` without `then`, a non-empty `keep`, `reset: false` or
 another `then` are refused). The platform drains the box first (`drain`). The box stops its
 engine (`unloading_old_model`), deletes every model folder (`deleting_old_model`,
@@ -1578,7 +1583,7 @@ which release it names. The platform must recompute it.
   and `disk_models` follows a download as it grows
   (before, the list was measured only after a delete or a load, so it showed a new model's folder
   at its first size until the model loaded). Optional for the platform; older platforms ignore it.
-- Box state and reconcile (10 Dec 2026): `hello.declared.box_state`, `target_gen` on model orders, `order_result` `stale`, `in_progress`, `gives_up_mismatch` and `gpu_fault`, `gpu_fault_xid` (heartbeat, declared), step `draining`, heartbeat words `verifying` / `engine_starting` replacing `loading`, `clean` `reset` (staff full reset), status `observed_gen`, `serving_release`, `inventory`, `proof_kind`, the `clean` action, the failure-cause table and (training stage) `key_rotated`; all optional during rollout. See [Box state and reconcile](#box-state-and-reconcile).
+- Box state and reconcile (10 Dec 2026): `hello.declared.box_state`, `target_gen` on model orders, `order_result` `stale`, `in_progress`, `gives_up_mismatch` and `gpu_fault`, `gpu_fault_xid` (heartbeat, declared), step `draining`, heartbeat words `verifying` / `engine_starting` replacing `loading`, `clean` `reset` (staff full reset; `box_state` level 2, rev 16), status `observed_gen`, `serving_release`, `inventory`, `proof_kind`, the `clean` action, the failure-cause table and (training stage) `key_rotated`; all optional during rollout. See [Box state and reconcile](#box-state-and-reconcile).
 
 ## Test vectors
 
