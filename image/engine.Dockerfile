@@ -29,6 +29,12 @@ COPY src/trishool_miner/agent/engine/supervisor.py src/trishool_miner/agent/engi
      src/trishool_miner/agent/engine/crash_reason.py src/trishool_miner/agent/engine/start_phase.py \
      /opt/trishool/
 
+# Every environment name the image sets must be reviewed: kept for the engine, fixed, or known to
+# be dropped (supervisor.py). A new base image that adds one fails here until someone looks.
+RUN python3 -c "import os, sys; sys.path.insert(0, '/opt/trishool'); import supervisor; \
+unseen = supervisor.unreviewed_env(dict(os.environ)); \
+sys.exit('unreviewed engine environment: ' + ' '.join(unseen) if unseen else 0)"
+
 # TOPLOC proofs (Prime Intellect's toploc, MIT), built from its source against this image's own
 # torch: the PyPI wheels are linked to the torch they were built with. Pinned by the sdist's
 # hash; no dependencies pulled (torch and numpy come with vLLM). Off unless TOPLOC=1.

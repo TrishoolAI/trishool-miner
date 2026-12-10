@@ -269,6 +269,29 @@ def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
     }
 
 
+def test_an_unreviewed_name_in_the_image_environment_is_found() -> None:
+    """The image build fails on an environment name that is neither kept, fixed nor known to
+    be dropped (review of #78): a new base image cannot add a name nobody looked at."""
+    image_env = {
+        "PATH": "/usr/bin",
+        "VLLM_NO_USAGE_STATS": "1",
+        "DEBIAN_FRONTEND": "noninteractive",
+        "VLLM_BUILD_COMMIT": "abc",
+        "LIBRARY_PATH": "/usr/local/cuda/lib64/stubs",
+        "NCCL_SOCKET_IFNAME": "eth0",
+    }
+
+    assert sup.unreviewed_env(image_env) == ["LIBRARY_PATH", "NCCL_SOCKET_IFNAME"]
+
+
+def test_the_engine_image_build_runs_the_environment_review() -> None:
+    dockerfile = (SUPERVISOR.parents[4] / "image" / "engine.Dockerfile").read_text()
+    check = dockerfile.index("supervisor.unreviewed_env(")
+
+    assert dockerfile.index("COPY src/trishool_miner/agent/engine/supervisor.py") < check
+    assert check < dockerfile.index("ARG TOPLOC")  # a build arg would show as a name
+
+
 def test_the_supervisor_and_its_engine_never_write_a_core_dump() -> None:
     """A crashed engine's memory holds prompts (review of #78): the core limit is 0, hard too,
     so the engine it starts cannot raise it."""

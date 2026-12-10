@@ -123,6 +123,40 @@ def _open_kmsg() -> Any:
     return open(KMSG_PATH, encoding="utf-8", errors="replace")
 
 
+# Names the vLLM 0.34.0 image (read in its config) or a build step sets that the engine does not
+# get, reviewed: package-manager settings, build labels, usage-stats source, shell bookkeeping.
+ENGINE_ENV_DROPPED_KNOWN = frozenset(
+    {
+        "DEBIAN_FRONTEND",
+        "CRIU_CUDA_PLUGIN_DIR",
+        "UV_HTTP_TIMEOUT",
+        "UV_INDEX_STRATEGY",
+        "UV_LINK_MODE",
+        "UV_PYTHON_INSTALL_DIR",
+        "UV_CACHE_DIR",
+        "UV_COMPILE_BYTECODE",
+        "UV_OVERRIDE",
+        "VLLM_USAGE_SOURCE",
+        "VLLM_BUILD_COMMIT",
+        "VLLM_BUILD_PIPELINE",
+        "VLLM_BUILD_URL",
+        "VLLM_IMAGE_TAG",
+        "HOSTNAME",
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+    }
+)
+
+
+def unreviewed_env(image_env: dict[str, str]) -> list[str]:
+    """Names in the image's environment nobody reviewed: neither kept, fixed nor known to be
+    dropped. The image build fails on any (a new base image must be looked at first)."""
+    reviewed = ENGINE_ENV_KEPT | set(ENGINE_ENV_FIXED) | ENGINE_ENV_DROPPED_KNOWN
+    return sorted(name for name in image_env if name not in reviewed)
+
+
 def engine_env(environ: dict[str, str]) -> dict[str, str]:
     """The engine's environment: the allow-listed names it was given, then the fixed ones."""
     kept = {name: value for name, value in environ.items() if name in ENGINE_ENV_KEPT}
