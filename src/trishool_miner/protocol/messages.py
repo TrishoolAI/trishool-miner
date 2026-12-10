@@ -247,6 +247,10 @@ MESSAGES: dict[str, MessageSpec] = {
     "ssh_open": MessageSpec("platform", {"session_id": "str"}),
     "ssh_data": MessageSpec("both", {"session_id": "str", "data": "str"}),
     "ssh_close": MessageSpec("both", {"session_id": "str", "reason": "str"}),
+    # Training (training_rev 1): the agent's new box key, signed by the old one (protocol/training).
+    "key_rotated": MessageSpec(
+        "box", {"new_box_key": "str", "target_gen": "int", "old_box_key_sig": "str"}
+    ),
     "ssh_recording": MessageSpec(
         "box", {"session_id": "str", "part": "int", "final": "bool", "data": "str"}
     ),

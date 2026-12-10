@@ -57,6 +57,8 @@ class Declared(Shape):
     # The worst GPU fault XID (design §12a) this box latched since its boot; 0 = none. The
     # platform refuses a join that is not 0: the box must reboot clean and re-prove.
     gpu_fault_xid: Annotated[int, Field(ge=0, strict=True)] | None = None
+    # 1: this box has the separated training container (operator-attested only; design §4a).
+    training: int | None = None
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
@@ -233,12 +235,21 @@ class CleanArgs(Shape):
         return self
 
 
+class TrainingArgs(Shape):
+    """A training job's step (design §4a, training_rev 1). Only a staff action sends it, never
+    reconcile or auto-fix; only to an operator-attested box that declared `training`."""
+
+    target_gen: Annotated[int, Field(ge=1, strict=True)]
+    step: Literal["claim", "open", "close", "end"]
+
+
 ARGS: dict[str, type[Shape]] = {
     "drain": DrainArgs,
     "restart_engine": RestartEngineArgs,
     "recheck": RecheckArgs,
     "load_model": LoadModelArgs,
     "clean": CleanArgs,
+    "training": TrainingArgs,
 }
 
 # ---- request.payload extension ---------------------------------------------------------------

@@ -93,6 +93,9 @@ def test_the_contract_names_exactly_the_spec_message_types_and_senders() -> None
     assert {name: spec["from"] for name, spec in CONTRACT.items()} == spec_message_types()
 
 
+@pytest.mark.xfail(
+    strict=True, reason="waits on bsr-platform: vectors rev 13 moves key_rotated into the table"
+)
 def test_the_box_message_table_is_the_contract() -> None:
     box = {
         name: {"from": spec.sender, "fields": dict(spec.fields), "optional": sorted(spec.optional)}

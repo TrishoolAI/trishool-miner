@@ -189,6 +189,9 @@ def test_order_vectors_carry_args_of_their_action(vector: dict) -> None:
     assert args.model_dump(mode="json", exclude_unset=True) == body["args"]
 
 
+@pytest.mark.xfail(
+    strict=True, reason="waits on bsr-platform: vectors rev 13 adds the `training` order frames"
+)
 def test_every_order_action_has_a_vector() -> None:
     actions = {json.loads(vector["frame"])["body"]["action"] for vector in ORDER_VECTORS}
 
