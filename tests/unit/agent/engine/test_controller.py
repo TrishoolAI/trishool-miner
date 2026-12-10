@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -401,3 +402,23 @@ async def test_an_old_crash_is_never_shown_as_the_cause_of_a_later_one(
     cf.write_state(c.control_dir, 1, state, last_crash=old)
 
     assert c.crash_report() is None
+
+
+async def test_restart_report_is_this_start_s_count_and_last_crash_cleaned(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    crash = {"reason": "cuda_error", "exit_code": 1, "phase": "api_up", "text": "x"}
+    cf.write_state(c.control_dir, 1, cf.READY, restarts={"count": 2, "crash": crash})
+
+    assert c.restart_report() == (1, 2, {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"})
+
+
+@pytest.mark.parametrize("restarts", [None, {"count": "2", "crash": {}}, {"count": 1}])
+async def test_restart_report_of_none_or_a_bad_record_is_none(
+    tmp_path: Path, restarts: Any
+) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, restarts=restarts)
+
+    assert c.restart_report() is None

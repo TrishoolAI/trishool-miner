@@ -1329,6 +1329,12 @@ values even when nothing moved).
   NCCL) and otherwise uses the exit code, the signal and memory facts; no other line is read for
   anything else, kept or forwarded. A crash of any other shape is dropped and the status kept.
 - A `cuda_error` with a §12a XID is a GPU fault: the hardware path wins.
+- **Engine restarted after a crash** (operator 10 Dec): when the engine crashes while serving and
+  the box's own heal restarts it, the box sends one `status`: `state` `active`, `step`
+  `engine_restarted`, `error_code` `""`, `detail.crash` = the report of the crash it recovered from
+  (`phase` `api_up`; codes and numbers only). The platform raises a staff line "engine restarted
+  after a crash: <label>" with the next step and counts repeats per box. A failed heal stays
+  `engine_heal_gave_up`.
 - `box_state.crash.crash_reasons` gives each reason a label and the next step a person takes.
 
 **Platform side.** Reconcile compares each status/heartbeat with the desired state by

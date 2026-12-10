@@ -231,6 +231,8 @@ class AgentRuntime:
         # Whole-box GPU memory in use at the last read while the engine started (MiB): what a
         # start-up crash report says it was when it failed.
         self._engine_gpu_mib: int | None = None
+        # The automatic restart last said (generation, count): each is said once.
+        self._restart_said: tuple[int, int] | None = None
         self._clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.keys = keys or BoxKeys.generate(self._clock_ms())
         self._e2e_lock = asyncio.Lock()
@@ -1732,12 +1734,26 @@ class AgentRuntime:
             self._hardware_fault()  # latch a GPU fault as soon as it is seen
             if self.state != ACTIVE:
                 continue
+            await self._say_engine_restarted()
             code = self._engine_exit_code()
             if not code or self.state != ACTIVE:
                 continue
             self.state = FAILED
             await self._status(FAILED, error_code=code, detail=self._serving_crash())
             await self._heal_engine()
+
+    async def _say_engine_restarted(self) -> None:
+        """Operator 10 Dec (b): the engine crashed while serving and its automatic restart came
+        back: one status, "engine restarted after a crash", with the crash it recovered from
+        (codes only). The box keeps serving; nothing is failed."""
+        report = getattr(self.engine, "restart_report", None)
+        seen = report() if report is not None else None
+        if seen is None or seen[:2] == self._restart_said:
+            return
+        generation, count, crash = seen
+        self._restart_said = (generation, count)
+        log_event(log, "engine_restarted", reason=crash["reason"], count=count)
+        await self._status(ACTIVE, step="engine_restarted", detail={"crash": crash})
 
     def _serving_crash(self) -> dict[str, Any] | None:
         """The engine's own report of a crash while serving (codes only), if it has one."""

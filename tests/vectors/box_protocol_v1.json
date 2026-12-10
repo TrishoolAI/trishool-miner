@@ -3058,7 +3058,7 @@
     ]
   },
   "box_state": {
-    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 15 (10 Dec): engine crash report (operator: no engine log at all; the crash report is the only debug signal) - new crash reasons, phase, numbers, after-ready crashes, crash_reasons lookup. Revision 14 (10 Dec): progress for every step (operator; out-of-step \u00a71b-3 N1-N5): job_gen, bytes_hashed/bytes_to_hash/files_hashed/files_to_hash, engine_phase(+done/total), gpu_mem_loaded_bytes/gpu_mem_total_bytes, idle_s, heartbeat progress, engine_start_stalled (names from the box owner). Revision 13 (10 Dec): training block, training_rev 1 (bsr-training; see box_state.training.rev1). Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 15 (10 Dec): engine crash report (operator: no engine log at all; the crash report is the only debug signal) - new crash reasons, phase, numbers, after-ready crashes, crash_reasons lookup, and engine restarted after a crash (operator (b)). Revision 14 (10 Dec): progress for every step (operator; out-of-step \u00a71b-3 N1-N5): job_gen, bytes_hashed/bytes_to_hash/files_hashed/files_to_hash, engine_phase(+done/total), gpu_mem_loaded_bytes/gpu_mem_total_bytes, idle_s, heartbeat progress, engine_start_stalled (names from the box owner). Revision 13 (10 Dec): training block, training_rev 1 (bsr-training; see box_state.training.rev1). Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
     "messages": {
       "status": {
         "from": "box",
@@ -4394,6 +4394,11 @@
           "step": "engine_starting (side paths)",
           "heartbeat": "engine_starting",
           "meaning": "engine_adopted, engine_settings and engine_restart map to the heartbeat word engine_starting"
+        },
+        {
+          "step": "engine_restarted",
+          "heartbeat": null,
+          "meaning": "the engine crashed while serving and the box's own heal restarted it; state active, detail.crash says why"
         }
       ],
       "open": [],
@@ -4554,7 +4559,8 @@
           "label": "Engine killed",
           "next_step": "Ended by a signal with no known line (often the host OOM killer): compare host_mem_peak_mib with host RAM, and GPU memory"
         }
-      ]
+      ],
+      "restarted_after_crash": "Operator 10 Dec (b): when the engine crashes while serving and the box's own heal restarts it successfully, the box sends ONE status: state active, step engine_restarted, error_code \"\", detail.crash = the crash report of the crash it recovered from (phase api_up; codes and numbers only, as for engine_crash). The platform raises a staff bell / Telegram line 'engine restarted after a crash: <label>' with the next step, and counts repeats per box (the out-of-step margin and caps read the count). A failed heal is engine_heal_gave_up as today."
     },
     "valid": [
       {
@@ -4696,6 +4702,13 @@
         "signed_by": "box_session",
         "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20026,\"body\":{\"state\":\"failed\",\"step\":\"\",\"error_code\":\"engine_crash\",\"detail\":{\"crash\":{\"reason\":\"engine_killed\",\"exit_code\":137,\"signal\":\"sigkill\",\"phase\":\"api_up\",\"numbers\":{\"gpu_mem_used_mib\":79000,\"host_mem_peak_mib\":500000}}},\"observed_gen\":14,\"serving_release\":\"\"},\"sig\":\"aC2PqfvJnNgBIMrSeJ30eRL7VeFfppPWCnq1wFD8QEq9dowPg4e8dcDaAJSw2evWrX8Aj2FlUgdkQnXL19DgDQ\"}",
         "canonical": "{\"body\":{\"detail\":{\"crash\":{\"exit_code\":137,\"numbers\":{\"gpu_mem_used_mib\":79000,\"host_mem_peak_mib\":500000},\"phase\":\"api_up\",\"reason\":\"engine_killed\",\"signal\":\"sigkill\"}},\"error_code\":\"engine_crash\",\"observed_gen\":14,\"serving_release\":\"\",\"state\":\"failed\",\"step\":\"\"},\"seq\":20026,\"type\":\"status\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_engine_restarted",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20027,\"body\":{\"state\":\"active\",\"step\":\"engine_restarted\",\"error_code\":\"\",\"detail\":{\"crash\":{\"reason\":\"gpu_out_of_memory\",\"exit_code\":137,\"signal\":\"sigkill\",\"phase\":\"api_up\",\"numbers\":{\"gpu_mem_used_mib\":79000}}},\"observed_gen\":14,\"serving_release\":\"rel-1\"},\"sig\":\"I0wytUwSfIcvehfdATQUAIPcplcRQQP1KaD8Q_mIdGCJ-w17tx_on3unFlKN6R9vk288KeD65_PZc18B_o_yBw\"}",
+        "canonical": "{\"body\":{\"detail\":{\"crash\":{\"exit_code\":137,\"numbers\":{\"gpu_mem_used_mib\":79000},\"phase\":\"api_up\",\"reason\":\"gpu_out_of_memory\",\"signal\":\"sigkill\"}},\"error_code\":\"\",\"observed_gen\":14,\"serving_release\":\"rel-1\",\"state\":\"active\",\"step\":\"engine_restarted\"},\"seq\":20027,\"type\":\"status\",\"v\":1}"
       },
       {
         "name": "bs_order_result_gives_up_mismatch",

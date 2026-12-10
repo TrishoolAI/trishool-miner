@@ -27,6 +27,8 @@ class StubEngine:
         self.progress: dict[str, Any] = {}
         # The supervisor's report of the last crash (codes and numbers), as the controller reads it.
         self.crash: dict[str, Any] | None = None
+        # (generation, automatic restarts so far, the crash it last came back from), as read.
+        self.restart_record: tuple[int, int, dict[str, Any]] | None = None
 
     async def adopt(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
@@ -85,6 +87,9 @@ class StubEngine:
 
     def crash_report(self) -> dict[str, Any] | None:
         return self.crash
+
+    def restart_report(self) -> tuple[int, int, dict[str, Any]] | None:
+        return self.restart_record
 
 
 class StubServer:

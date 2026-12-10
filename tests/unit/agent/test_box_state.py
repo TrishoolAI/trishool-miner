@@ -569,3 +569,34 @@ async def test_a_crash_while_serving_carries_the_engine_s_report(
 
     [failed] = [s for s in statuses(conn) if s["error_code"] == "engine_crash"][:1]
     assert failed["detail"]["crash"] == {"reason": "nccl_error", "exit_code": 1, "phase": "api_up"}
+
+
+async def test_a_crash_the_engine_recovered_from_is_said_once(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Operator 10 Dec (b): one status, "engine restarted after a crash", with the cause code;
+    the box keeps serving (state active, no error code)."""
+    box = make_box(plat, http=release.server.client(), engine_watch_s=0.01)
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    crash = {
+        "reason": "gpu_out_of_memory",
+        "exit_code": 137,
+        "signal": "sigkill",
+        "phase": "api_up",
+    }
+
+    box.engine.restart_record = (1, 1, crash)
+    await plat.wait_for(lambda: any(s["step"] == "engine_restarted" for s in statuses(conn)))
+    await asyncio.sleep(0.1)  # more watch polls: still one status for this restart
+    box.engine.restart_record = (1, 2, crash)
+    await plat.wait_for(
+        lambda: len([s for s in statuses(conn) if s["step"] == "engine_restarted"]) == 2
+    )
+
+    said = [s for s in statuses(conn) if s["step"] == "engine_restarted"]
+    assert [(s["state"], s["error_code"], s["detail"]) for s in said] == [
+        ("active", "", {"crash": crash}),
+        ("active", "", {"crash": crash}),
+    ]
+    assert box.runtime.state == "active"

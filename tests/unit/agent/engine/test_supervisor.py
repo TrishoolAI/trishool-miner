@@ -478,6 +478,30 @@ def test_the_crash_a_restart_came_from_is_cleared_once_ready_again(rig: Callable
     assert "last_crash" not in ready_again
 
 
+def test_a_restart_that_recovered_stays_on_record_once_ready_again(
+    rig: Callable[..., Rig], tmp_path: Path
+) -> None:
+    """Operator 10 Dec (b): the box says "engine restarted after a crash". The supervisor keeps,
+    for this start, how many times it restarted by itself and the crash it last came back from
+    (codes only), also once the engine is ready again."""
+    r = rig()
+    gen = r.request("oom_after_ready")
+    r.wait_state(gen, "ready")
+
+    ready_again = wait_for_state(
+        r, lambda st: st.get("state") == cf.READY and st.get("restarts", {}).get("count", 0) >= 1
+    )
+    out = r.stop()
+
+    assert ready_again["restarts"]["crash"] == {
+        "reason": "cuda_error",
+        "exit_code": 1,
+        "phase": "api_up",
+    }
+    assert "SECRET-PROMPT" not in out
+    assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
+
+
 def wait_for_state(r: Rig, done: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
     end = time.time() + 20
     while time.time() < end:
