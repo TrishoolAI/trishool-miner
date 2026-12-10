@@ -1333,11 +1333,16 @@ values even when nothing moved).
   the engine supervisor's own automatic restart brings it back (ready again), the box sends one
   `status` per such restart: `state` `active`, `step` `engine_restarted`, `error_code` `""` (not a
   failure), `detail.crash` = the report of the crash it came back from (`phase` `api_up`; codes and
-  numbers only) and, optionally, `detail.restarts` (int ≥ 1). Each restart is said exactly once,
-  also across an agent restart. The agent's own heal after an engine exit is a separate, unchanged
+  numbers only), `detail.restart_id` (string matching `^[0-9a-f:]{1,40}$`, "<engine start
+  generation>:<supervisor run id>", always sent by a rev 15 box) and, optionally,
+  `detail.restarts` (int ≥ 1). A written frame is not a delivered one, so the box **re-sends** its
+  last `engine_restarted` once after every `admitted` while it is still `active` and that restart
+  is still on record (as it re-sends its last failure code). The platform counts **distinct**
+  (server, `restart_id`, `restarts`) and drops repeats: no second bell, not counted twice. The
+  agent's own heal after an engine exit is a separate, unchanged
   path (`engine_crash` → heal → `engine_ready`, or `engine_heal_gave_up`). The platform raises a
   staff line "engine restarted after a crash: <label>" with the next step and keeps its own
-  per-box count over 24 hours (the count the caps read).
+  per-box count of distinct restarts over 24 hours (the count the caps read).
 
 **Platform side.** Reconcile compares each status/heartbeat with the desired state by
 `box_state.in_sync`: in sync when `observed_gen == target_gen`, `serving_release ==
