@@ -1303,6 +1303,7 @@ class AgentRuntime:
         box, no re-join. The platform drains first; new requests stop here in any case."""
         if self.state == ACTIVE:
             self.state = DRAINING
+            await self._status(DRAINING, observe=False)  # seen before the wait for answers
             await self.server.drain(MAX_DRAIN_S)
         ids = {"server_id": self.client.server_id or "", "release_id": ""}
         if self.serving_release or self._running_model_dir() is not None:
@@ -1310,6 +1311,7 @@ class AgentRuntime:
             try:
                 await self.engine.stop(ENGINE_STOP_S)
             except EngineError as exc:
+                log_event(log, "box_empty_failed", **ids, reason=exc.code)
                 self.state = FAILED
                 await self._status(FAILED, error_code=exc.code)
                 return "engine_error"
@@ -1323,7 +1325,12 @@ class AgentRuntime:
             await self._status(step="old_model_deleted", detail={"bytes_freed": held})
             try:
                 await self._verify_delete(victims, held, free_before, ids, self.state)
-            except WeightsError:
+            except WeightsError as exc:
+                # Every exit ends in a defined state with a status: never `draining` with the
+                # engine stopped and nothing to heal it.
+                log_event(log, "box_empty_failed", **ids, reason=exc.code)
+                self.state = FAILED
+                await self._status(FAILED, error_code=exc.code)
                 return "engine_error"
         self.state = HARDWARE_VERIFIED
         log_event(log, "box_emptied", **ids, count=len(victims))
