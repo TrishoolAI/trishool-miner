@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import re
 import signal
+import time
+from collections.abc import Callable
 from typing import Any
 
 UNKNOWN = "unknown"
@@ -165,6 +167,11 @@ REASONS = frozenset({UNKNOWN, ENGINE_KILLED} | {reason for reason, _, _ in _PATT
 # After the engine is ready only these are looked for (operator 10 Dec): a crash while serving,
 # never a request line. The code alone leaves the box, like every other reason.
 CRASH_MARKERS = frozenset({"gpu_out_of_memory", "cuda_error", "nccl_error"})
+# While serving, a line is only matched when it holds one of these words (a substring check, so
+# a flood of output costs next to nothing), and a match only names the crash if the engine exits
+# within MARKER_WINDOW_S of it: a customer who makes the engine print one cannot label a later exit.
+MARKER_WORDS = ("CUDA", "NCCL", "nccl", "OutOfMemory", "out of memory", "CUBLAS", "CUDNN", "cuda")
+MARKER_WINDOW_S = 10.0
 # The start-up phase reached (box protocol engine_phase list; a test keeps them equal).
 PHASES = frozenset(
     {
@@ -213,7 +220,9 @@ class StartupWatch:
     start-up facts. After it: crash markers only (CRASH_MARKERS), never facts or anything else.
     Only a code and named numbers ever leave, so nothing a customer sent can reach the report."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._marker_at: float | None = None
         self.reason = UNKNOWN
         self.numbers: dict[str, Any] = {}
         self.facts: dict[str, Any] = {}
@@ -224,12 +233,16 @@ class StartupWatch:
 
     def feed(self, line: str) -> None:
         line = line[:MAX_LINE]
+        if self.is_ready and not any(word in line for word in MARKER_WORDS):
+            return
         for reason, pattern, slots in _PATTERNS:
             if self.is_ready and reason not in CRASH_MARKERS:
                 continue
             match = pattern.search(line)
             if match:
                 self.reason, self.numbers = reason, _numbers(match, slots)
+                if self.is_ready:
+                    self._marker_at = self._clock()
                 return
         if self.is_ready:
             return
@@ -248,7 +261,12 @@ class StartupWatch:
         """The crash report for this run's exit (`returncode` as Popen gives it). `phase`: the
         start-up phase reached (start_phase's report), with the shards loaded if it counts them."""
         exited = exit_of(returncode)
-        reason = ENGINE_KILLED if self.reason == UNKNOWN and "signal" in exited else self.reason
+        reason = self.reason
+        stale = self._marker_at is not None and self._clock() - self._marker_at > MARKER_WINDOW_S
+        if stale:
+            reason, self.numbers = UNKNOWN, {}
+        if reason == UNKNOWN and "signal" in exited:
+            reason = ENGINE_KILLED
         report: dict[str, Any] = {"reason": reason, **exited}
         if phase and phase.get("phase") in PHASES:
             report["phase"] = phase["phase"]

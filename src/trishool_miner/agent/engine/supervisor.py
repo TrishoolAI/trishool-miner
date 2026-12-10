@@ -504,6 +504,7 @@ class Supervisor:
                     self._phase.ready()
                     self._logger.info(phase_line(self._phase.report()))
                     retried = False  # recovered: a later crash gets a fresh automatic restart
+                    self._last_crash = None  # it belonged to that restart, never to a later one
                     self._state(gen, cf.READY, pid=self._proc.pid)
                     say(f"engine_state=ready generation={gen}")
                 time.sleep(self.poll_s)

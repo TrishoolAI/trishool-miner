@@ -388,3 +388,16 @@ async def test_crash_report_of_another_start_is_none(tmp_path: Path) -> None:
     cf.write_state(c.control_dir, 1, cf.EXITED, crash={"reason": "cuda_error", "exit_code": 1})
 
     assert c.crash_report() is None
+
+
+@pytest.mark.parametrize("state", [cf.READY, cf.EXITED])
+async def test_an_old_crash_is_never_shown_as_the_cause_of_a_later_one(
+    tmp_path: Path, state: str
+) -> None:
+    """Review of #79: the crash an automatic restart came from belongs to that restart only."""
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    old = {"reason": "nccl_error", "exit_code": 1, "phase": "api_up"}
+    cf.write_state(c.control_dir, 1, state, last_crash=old)
+
+    assert c.crash_report() is None

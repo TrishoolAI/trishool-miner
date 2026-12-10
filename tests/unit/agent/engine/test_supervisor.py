@@ -464,6 +464,30 @@ def test_a_crash_while_serving_is_reported_as_a_code_with_phase_api_up(
     assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
 
 
+def test_the_crash_a_restart_came_from_is_cleared_once_ready_again(rig: Callable[..., Rig]) -> None:
+    """Review of #79: last_crash is shown only while the automatic restart runs."""
+    r = rig()
+    gen = r.request("oom_after_ready")
+    r.wait_state(gen, "ready")
+
+    restarting = wait_for_state(r, lambda st: "last_crash" in st)
+    ready_again = wait_for_state(r, lambda st: st.get("state") == cf.READY)
+    r.stop()
+
+    assert restarting["last_crash"]["phase"] == "api_up"
+    assert "last_crash" not in ready_again
+
+
+def wait_for_state(r: Rig, done: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+    end = time.time() + 20
+    while time.time() < end:
+        st = cf.read_state(r.control) or {}
+        if done(st):
+            return st
+        time.sleep(0.05)
+    raise AssertionError(f"state never matched; have {cf.read_state(r.control)}")
+
+
 def test_crash_once_recovers(rig: Callable[[], Rig]) -> None:
     r = rig()
     gen = r.request("crash_once")

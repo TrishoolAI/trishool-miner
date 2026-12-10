@@ -347,3 +347,59 @@ def test_a_line_read_after_ready_leaves_nothing_behind() -> None:
 
     assert MARKER not in repr(vars(watch))
     assert watch.reason == "cuda_error"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_after_ready_a_marker_counts_only_when_the_exit_follows_it_soon() -> None:
+    """A customer can make the engine print a marker-like line; it labels the crash only if
+    the engine exits within a few seconds of it (review of #79)."""
+    clock = Clock()
+    watch = StartupWatch(clock=clock)
+    watch.ready()
+    watch.feed("RuntimeError: CUDA error: illegal memory access")
+    clock.now += 60
+
+    assert watch.result(-9)["reason"] == "engine_killed"
+
+
+def test_after_ready_a_marker_just_before_the_exit_is_the_cause() -> None:
+    clock = Clock()
+    watch = StartupWatch(clock=clock)
+    watch.ready()
+    watch.feed("RuntimeError: CUDA error: illegal memory access")
+    clock.now += 2
+
+    assert watch.result(1)["reason"] == "cuda_error"
+
+
+@pytest.mark.parametrize(
+    "line", ["INFO request served in 1.2 s", "WARNING something " + "x" * 1500, ""]
+)
+def test_after_ready_a_line_with_no_marker_word_skips_the_patterns(
+    line: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The supervisor reads every output line while serving: most must cost a substring check,
+    never the regexes (review of #79)."""
+    from trishool_miner.agent.engine import crash_reason
+
+    def no_regex(*_: Any) -> None:
+        raise AssertionError("pattern run on a line with no marker word")
+
+    watch = StartupWatch()
+    watch.ready()
+    monkeypatch.setattr(
+        crash_reason,
+        "_PATTERNS",
+        [(r, type("P", (), {"search": no_regex})(), s) for r, _, s in crash_reason._PATTERNS],
+    )
+
+    watch.feed(line)
+
+    assert watch.reason == "unknown"
