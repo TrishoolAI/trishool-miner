@@ -27,6 +27,8 @@ KEY_DIR = "operator-attest"
 KEY_FILE = "box_key"
 NEXT_FILE = "box_key.next"
 ACK_FILE = "box_key.next.ack"
+# Left by a swap until the open job is cleared (review: crash between the swap and the clear).
+SWAPPED_FILE = "box_key.swapped"
 Outcome = Literal["kept", "swapped", "discarded", "pending_reboot"]
 SEED_BYTES = 32
 
@@ -79,11 +81,17 @@ class BoxKey:
             elif boot_id is None or acked["boot_id"] == boot_id:
                 outcome = "pending_reboot"
             else:
+                os.replace(ack, folder / SWAPPED_FILE)
                 os.replace(upcoming, path)
-                _remove(ack)
                 return next_key, "swapped"
         else:
             _remove(ack)
+            swapped = _read_ack(folder / SWAPPED_FILE)
+            if swapped is not None and _present(path):
+                current = cls.from_seed(_read_seed(path))
+                if swapped["new_box_key"] == current.public_text:
+                    return current, "swapped"  # the job's clear did not happen yet
+                _remove(folder / SWAPPED_FILE)
         if _present(path):
             return cls.from_seed(_read_seed(path)), outcome
         key = Ed25519PrivateKey.generate()
@@ -109,6 +117,11 @@ class BoxKey:
         except OSError as exc:
             raise BoxKeyError("key_rotation_failed") from exc
         return True
+
+    @staticmethod
+    def swap_settled(data_dir: Path) -> None:
+        """The open job was cleared after a swap: forget the swap."""
+        _remove(Path(data_dir) / KEY_DIR / SWAPPED_FILE)
 
     @staticmethod
     def next_public(data_dir: Path) -> str | None:

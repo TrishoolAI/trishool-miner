@@ -360,6 +360,7 @@ class AgentRuntime:
         store = JobStore(config.data_dir)
         if self._key_outcome == "swapped":
             store.clear()  # the job's reboot happened and its new key is in: the job is over
+            BoxKey.swap_settled(config.data_dir)
         self._reboot = make_reboot_fn(config.reboot_command, config.data_dir)
         self.training = TrainingJob(
             relay=config.training_relay if can_train else None,

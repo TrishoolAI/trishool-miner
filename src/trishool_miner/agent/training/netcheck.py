@@ -3,9 +3,10 @@ let in, it tries cloud metadata and the host (the container's default gateway) o
 matter. Anything that answers refuses the claim or the opening. Docker cannot block these inside
 the compose; the host firewall does, and this proves it per job.
 
-The check runs where no user has been since the last reboot (claim) or where the user may have
-been (re-open after close): a lying relay can only make the box refuse, never let a user in
-early, because the agent decides and an empty or garbled answer counts as open.
+At a claim no user has been in the container since the last reboot, so its answer is trusted.
+A re-open after `close` runs where the user has been: a relay the user replaced can answer an
+empty list, so that run only catches a firewall that drifted, it proves nothing. A garbled or
+missing answer counts as open either way.
 """
 
 from __future__ import annotations
@@ -15,8 +16,16 @@ import json
 from trishool_miner.agent.training import relay_client
 
 TIMEOUT_S = 30.0
-METADATA = ("169.254.169.254", "metadata.google.internal", "metadata")
-HOST_PORTS = (22, 80, 443, 2375, 2376, 10250)
+# GCP/AWS/Azure/OCI metadata (IPv4 and AWS's IPv6), Azure's wire server.
+METADATA = (
+    "169.254.169.254",
+    "metadata.google.internal",
+    "metadata",
+    "fd00:ec2::254",
+    "168.63.129.16",
+)
+# On the host: SSH, web, Docker, kubelet and API server, node exporter, rpcbind/NFS, databases.
+HOST_PORTS = (22, 80, 111, 443, 2049, 2375, 2376, 3306, 5432, 6379, 6443, 8080, 9100, 10250)
 MARK = "trishool-netcheck:"
 
 # Python 3 is in the training image (vLLM). No user input reaches this text.
