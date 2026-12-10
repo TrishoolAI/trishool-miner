@@ -1330,11 +1330,13 @@ values even when nothing moved).
   anything else, kept or forwarded. A crash of any other shape is dropped and the status kept.
 - A `cuda_error` with a §12a XID is a GPU fault: the hardware path wins.
 - **Engine restarted after a crash** (operator 10 Dec): when the engine crashes while serving and
-  the box's own heal restarts it, the box sends one `status`: `state` `active`, `step`
-  `engine_restarted`, `error_code` `""`, `detail.crash` = the report of the crash it recovered from
-  (`phase` `api_up`; codes and numbers only). The platform raises a staff line "engine restarted
-  after a crash: <label>" with the next step and counts repeats per box. A failed heal stays
-  `engine_heal_gave_up`.
+  the box's own heal restarts it, the box sends one `status` per automatic restart, after the
+  engine is ready and serving again: `state` `active`, `step` `engine_restarted`, `error_code` `""`
+  (not a failure), `detail.crash` = the report of the crash it recovered from (`phase` `api_up`;
+  codes and numbers only) and `detail.restarts` (int ≥ 1, this engine start's automatic restarts so
+  far). The platform raises a staff line "engine restarted after a crash: <label>" with the next
+  step and keeps its own per-box count over 24 hours. A restart that fails takes the `failed` /
+  `engine_crash` path as today (`engine_heal_gave_up` after three).
 - `box_state.crash.crash_reasons` gives each reason a label and the next step a person takes.
 
 **Platform side.** Reconcile compares each status/heartbeat with the desired state by

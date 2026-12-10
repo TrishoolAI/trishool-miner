@@ -4560,7 +4560,7 @@
           "next_step": "Ended by a signal with no known line (often the host OOM killer): compare host_mem_peak_mib with host RAM, and GPU memory"
         }
       ],
-      "restarted_after_crash": "Operator 10 Dec (b): when the engine crashes while serving and the box's own heal restarts it successfully, the box sends ONE status: state active, step engine_restarted, error_code \"\", detail.crash = the crash report of the crash it recovered from (phase api_up; codes and numbers only, as for engine_crash). The platform raises a staff bell / Telegram line 'engine restarted after a crash: <label>' with the next step, and counts repeats per box (the out-of-step margin and caps read the count). A failed heal is engine_heal_gave_up as today."
+      "restarted_after_crash": "Operator 10 Dec (b): when the engine crashes while serving and the box's own heal restarts it, the box sends ONE status per automatic restart, AFTER the engine is ready again and serving: state active, step engine_restarted, error_code \"\" (not a failure; no failure-cause class), detail.crash = the crash report of the crash it recovered from (phase api_up; codes and numbers only), detail.restarts = int >= 1, the automatic restarts of this engine start (generation) so far. If the restart fails, the failed / engine_crash path applies unchanged (then engine_heal_gave_up after three). The platform raises a staff bell / Telegram line 'engine restarted after a crash: <label>' with the next step and keeps its own per-box count over 24 h from stored statuses (the out-of-step caps read it)."
     },
     "valid": [
       {
@@ -4707,8 +4707,8 @@
         "name": "bs_status_engine_restarted",
         "sender": "box",
         "signed_by": "box_session",
-        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20027,\"body\":{\"state\":\"active\",\"step\":\"engine_restarted\",\"error_code\":\"\",\"detail\":{\"crash\":{\"reason\":\"gpu_out_of_memory\",\"exit_code\":137,\"signal\":\"sigkill\",\"phase\":\"api_up\",\"numbers\":{\"gpu_mem_used_mib\":79000}}},\"observed_gen\":14,\"serving_release\":\"rel-1\"},\"sig\":\"I0wytUwSfIcvehfdATQUAIPcplcRQQP1KaD8Q_mIdGCJ-w17tx_on3unFlKN6R9vk288KeD65_PZc18B_o_yBw\"}",
-        "canonical": "{\"body\":{\"detail\":{\"crash\":{\"exit_code\":137,\"numbers\":{\"gpu_mem_used_mib\":79000},\"phase\":\"api_up\",\"reason\":\"gpu_out_of_memory\",\"signal\":\"sigkill\"}},\"error_code\":\"\",\"observed_gen\":14,\"serving_release\":\"rel-1\",\"state\":\"active\",\"step\":\"engine_restarted\"},\"seq\":20027,\"type\":\"status\",\"v\":1}"
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20027,\"body\":{\"state\":\"active\",\"step\":\"engine_restarted\",\"error_code\":\"\",\"detail\":{\"crash\":{\"reason\":\"gpu_out_of_memory\",\"exit_code\":137,\"signal\":\"sigkill\",\"phase\":\"api_up\",\"numbers\":{\"gpu_mem_used_mib\":79000}},\"restarts\":1},\"observed_gen\":14,\"serving_release\":\"rel-1\"},\"sig\":\"oQhhgDaTYiHKyRdvKsaWlPtUeezk0E_QJUU8g_-0Hx_H_5GoFNwO0MSPYk5l-ZnR0KOSOqQQLMxYiRw814IACg\"}",
+        "canonical": "{\"body\":{\"detail\":{\"crash\":{\"exit_code\":137,\"numbers\":{\"gpu_mem_used_mib\":79000},\"phase\":\"api_up\",\"reason\":\"gpu_out_of_memory\",\"signal\":\"sigkill\"},\"restarts\":1},\"error_code\":\"\",\"observed_gen\":14,\"serving_release\":\"rel-1\",\"state\":\"active\",\"step\":\"engine_restarted\"},\"seq\":20027,\"type\":\"status\",\"v\":1}"
       },
       {
         "name": "bs_order_result_gives_up_mismatch",

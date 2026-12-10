@@ -1745,7 +1745,8 @@ class AgentRuntime:
     async def _say_engine_restarted(self) -> None:
         """Operator 10 Dec (b): the engine crashed while serving and its automatic restart came
         back: one status, "engine restarted after a crash", with the crash it recovered from
-        (codes only). The box keeps serving; nothing is failed."""
+        (codes only) and how many times this start restarted so far (vectors rev 15). The box
+        keeps serving; nothing is failed."""
         report = getattr(self.engine, "restart_report", None)
         seen = report() if report is not None else None
         if seen is None or seen[:2] == self._restart_said:
@@ -1753,7 +1754,8 @@ class AgentRuntime:
         generation, count, crash = seen
         self._restart_said = (generation, count)
         log_event(log, "engine_restarted", reason=crash["reason"], count=count)
-        await self._status(ACTIVE, step="engine_restarted", detail={"crash": crash})
+        detail = {"crash": crash, "restarts": count}
+        await self._status(ACTIVE, step="engine_restarted", detail=detail)
 
     def _serving_crash(self) -> dict[str, Any] | None:
         """The engine's own report of a crash while serving (codes only), if it has one."""

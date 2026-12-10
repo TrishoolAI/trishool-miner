@@ -596,7 +596,7 @@ async def test_a_crash_the_engine_recovered_from_is_said_once(
 
     said = [s for s in statuses(conn) if s["step"] == "engine_restarted"]
     assert [(s["state"], s["error_code"], s["detail"]) for s in said] == [
-        ("active", "", {"crash": crash}),
-        ("active", "", {"crash": crash}),
+        ("active", "", {"crash": crash, "restarts": 1}),
+        ("active", "", {"crash": crash, "restarts": 2}),
     ]
     assert box.runtime.state == "active"
