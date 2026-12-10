@@ -335,13 +335,14 @@ class WeightsLoader:
         # Pass 1: re-check files already on disk, reporting as the hash moves (out-of-step N1).
         todo: list[ManifestFile] = []
         same_size = [f for f in m.files if _has_size(root / f.path, f.size)]
+        same_size_paths = {f.path for f in same_size}
         self._hashing = Hashing(sum(f.size for f in same_size), len(same_size))
         for f in m.files:
             final = root / f.path
             if final.is_file():
                 self._path = f.path
                 await self._emit("checking_disk", f.path)
-                if f in same_size and (
+                if f.path in same_size_paths and (
                     await hash_reporting(
                         final, f.size, self._hashing, self._hash_progress_bytes, self._emit_hashing
                     )

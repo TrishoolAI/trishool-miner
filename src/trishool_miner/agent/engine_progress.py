@@ -24,6 +24,7 @@ class EngineStartWatch:
         self._baseline_mib: int | None = None
         self._signs: tuple[Any, ...] | None = None
         self._moved_at = now
+        self._fresh = False
 
     def observe(self, gpu: dict[str, int], engine: dict[str, Any], now: float) -> dict[str, Any]:
         """`gpu`: the NVML reader's whole-box fields ({} when unread). `engine`: the
@@ -47,9 +48,12 @@ class EngineStartWatch:
             fields.get("engine_phase"),
             fields.get("engine_phase_done"),
         )
+        # A reading with no sign at all (every read missed) says nothing: no idle_s, and no
+        # give-up while it lasts. A sign missing from one read alone carries its last value.
+        self._fresh = any(sign is not None for sign in signs)
+        if not self._fresh:
+            return fields
         if self._signs is not None:
-            # A read that missed (NVML deadline, no engine report) is not a move: the last
-            # value it had carries forward.
             signs = tuple(
                 earlier if sign is None else sign
                 for sign, earlier in zip(signs, self._signs, strict=True)
@@ -64,7 +68,7 @@ class EngineStartWatch:
         return fields
 
     def would_give_up(self, now: float) -> bool:
-        return self._signs is not None and now - self._moved_at >= self._window_s
+        return self._fresh and now - self._moved_at >= self._window_s
 
 
 def _count(value: Any) -> bool:

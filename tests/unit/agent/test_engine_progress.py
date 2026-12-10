@@ -104,3 +104,14 @@ def test_a_missing_engine_report_is_not_a_sign_of_life() -> None:
     fields = watch.observe(GPU, {"cpu_ticks": 100, "phase": "loading_weights"}, now=650.0)
 
     assert fields["idle_s"] == 650
+
+
+def test_a_reading_with_no_sign_at_all_says_nothing_about_idle() -> None:
+    """Absent = no information, never stuck: values carried forward must not age into idle."""
+    watch = EngineStartWatch(now=0.0, window_s=600.0)
+    watch.observe(GPU, {"cpu_ticks": 100}, now=0.0)
+
+    fields = watch.observe({}, {}, now=900.0)
+
+    assert "idle_s" not in fields
+    assert not watch.would_give_up(now=900.0)

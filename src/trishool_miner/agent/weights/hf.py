@@ -294,6 +294,7 @@ class HfLoader:
         limit = asyncio.Semaphore(self._concurrency)
         todo: list[WeightsFile] = []
         same_size = [f for f in files if _has_size(root_dir / f.path, f.size)]
+        same_size_paths = {f.path for f in same_size}
         hashing = self._hashing = Hashing(sum(f.size for f in same_size), len(same_size))
 
         async def check(f: WeightsFile) -> None:
@@ -301,7 +302,7 @@ class HfLoader:
             if not final.is_file():
                 todo.append(f)
                 return
-            if f in same_size:
+            if f.path in same_size_paths:
                 async with limit:
                     digest = await hash_reporting(
                         final, f.size, hashing, self._hash_progress_bytes, self._emit_hashing
