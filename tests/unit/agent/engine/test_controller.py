@@ -408,12 +408,24 @@ async def test_restart_report_is_this_start_s_count_and_last_crash_cleaned(tmp_p
     c = make(tmp_path)
     await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
     crash = {"reason": "cuda_error", "exit_code": 1, "phase": "api_up", "text": "x"}
-    cf.write_state(c.control_dir, 1, cf.READY, restarts={"count": 2, "crash": crash})
+    cf.write_state(c.control_dir, 1, cf.READY, restarts={"run": "r1", "count": 2, "crash": crash})
 
-    assert c.restart_report() == (1, 2, {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"})
+    assert c.restart_report() == (
+        "1:r1",
+        2,
+        {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"},
+    )
 
 
-@pytest.mark.parametrize("restarts", [None, {"count": "2", "crash": {}}, {"count": 1}])
+@pytest.mark.parametrize(
+    "restarts",
+    [
+        None,
+        {"run": "r1", "count": "2", "crash": {}},
+        {"run": "r1", "count": 1},
+        {"count": 1, "crash": {"reason": "cuda_error", "exit_code": 1}},
+    ],
+)
 async def test_restart_report_of_none_or_a_bad_record_is_none(
     tmp_path: Path, restarts: Any
 ) -> None:

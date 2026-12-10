@@ -40,6 +40,7 @@ import logging
 import logging.handlers
 import os
 import resource
+import secrets
 import signal
 import subprocess
 import sys
@@ -254,6 +255,9 @@ class Supervisor:
         # a crash" (operator 10 Dec): the count and the crash the last one came back from.
         self._restarts: dict[str, Any] | None = None
         self._restarts_gen: int | None = None
+        # One id per supervisor process: a restarted engine container counts from 1 again, and
+        # the agent must tell its first restart from one it already said.
+        self._run = secrets.token_hex(4)
         self.models_url = health_url.removesuffix("/health") + "/v1/models"
         self._served_name = ""
         self._stop = False
@@ -512,7 +516,11 @@ class Supervisor:
                     retried = False  # recovered: a later crash gets a fresh automatic restart
                     if self._last_crash is not None and self._last_crash_gen == gen:
                         count = self._restarts["count"] if self._restarts_gen == gen else 0
-                        self._restarts = {"count": count + 1, "crash": self._last_crash}
+                        self._restarts = {
+                            "run": self._run,
+                            "count": count + 1,
+                            "crash": self._last_crash,
+                        }
                         self._restarts_gen = gen
                     self._last_crash = None  # it belonged to that restart, never to a later one
                     self._state(gen, cf.READY, pid=self._proc.pid)

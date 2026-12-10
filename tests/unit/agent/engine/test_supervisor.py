@@ -493,6 +493,7 @@ def test_a_restart_that_recovered_stays_on_record_once_ready_again(
     )
     out = r.stop()
 
+    assert isinstance(ready_again["restarts"]["run"], str)  # one id per supervisor process
     assert ready_again["restarts"]["crash"] == {
         "reason": "cuda_error",
         "exit_code": 1,

@@ -586,10 +586,10 @@ async def test_a_crash_the_engine_recovered_from_is_said_once(
         "phase": "api_up",
     }
 
-    box.engine.restart_record = (1, 1, crash)
+    box.engine.restart_record = ("1:r1", 1, crash)
     await plat.wait_for(lambda: any(s["step"] == "engine_restarted" for s in statuses(conn)))
     await asyncio.sleep(0.1)  # more watch polls: still one status for this restart
-    box.engine.restart_record = (1, 2, crash)
+    box.engine.restart_record = ("1:r1", 2, crash)
     await plat.wait_for(
         lambda: len([s for s in statuses(conn) if s["step"] == "engine_restarted"]) == 2
     )
@@ -600,3 +600,57 @@ async def test_a_crash_the_engine_recovered_from_is_said_once(
         ("active", "", {"crash": crash, "restarts": 2}),
     ]
     assert box.runtime.state == "active"
+
+
+async def test_a_restart_said_before_the_agent_restarted_is_not_said_again(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Vectors rev 15 (a291e143): each restart is said exactly once, also across an agent
+    restart. The box keeps the last one it said on the data disk."""
+    (tmp_path / "data").mkdir(exist_ok=True)
+    said_file = tmp_path / "data" / "engine_restart_said.json"
+    said_file.write_text('{"run": "1:r1", "count": 1}')
+    box = make_box(plat, http=release.server.client(), engine_watch_s=0.01)
+    conn = await plat.wait_admitted()
+    crash = {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"}
+    box.engine.restart_record = ("1:r1", 1, crash)  # said by the agent process before this one
+    assert (await do_load(plat, conn, release))["ok"]
+    await asyncio.sleep(0.1)  # several watch polls while active
+
+    box.engine.restart_record = ("1:r1", 2, crash)
+    await plat.wait_for(lambda: any(s["step"] == "engine_restarted" for s in statuses(conn)))
+
+    said = [s["detail"]["restarts"] for s in statuses(conn) if s["step"] == "engine_restarted"]
+    assert said == [2]
+    assert said_file.read_text() == '{"run": "1:r1", "count": 2}'
+
+
+async def test_a_restart_while_the_agent_was_down_is_still_said(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box = make_box(plat, http=release.server.client(), engine_watch_s=0.01)
+    conn = await plat.wait_admitted()
+    box.engine.restart_record = (
+        "1:r1",
+        1,
+        {"reason": "nccl_error", "exit_code": 1, "phase": "api_up"},
+    )
+
+    assert (await do_load(plat, conn, release))["ok"]
+
+    await plat.wait_for(lambda: any(s["step"] == "engine_restarted" for s in statuses(conn)))
+
+
+async def test_a_new_supervisor_run_s_first_restart_is_said(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """The engine container restarted: its count starts at 1 again, but it is another run."""
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "engine_restart_said.json").write_text('{"run": "1:r1", "count": 1}')
+    box = make_box(plat, http=release.server.client(), engine_watch_s=0.01)
+    conn = await plat.wait_admitted()
+    box.engine.restart_record = ("1:r2", 1, {"reason": "cuda_error", "exit_code": 1})
+
+    assert (await do_load(plat, conn, release))["ok"]
+
+    await plat.wait_for(lambda: any(s["step"] == "engine_restarted" for s in statuses(conn)))

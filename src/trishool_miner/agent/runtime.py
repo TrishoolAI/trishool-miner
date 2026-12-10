@@ -119,6 +119,7 @@ RECHECK_SWITCH_MS = 30_000
 SHUTDOWN_BUDGET_S = 25.0
 # The GPU-fault latch on the data disk: {boot_id, xid}.
 GPU_FAULT_FILE = "gpu_fault.json"
+RESTART_SAID_FILE = "engine_restart_said.json"
 # How long reading what the engine serves may take (two local HTTP calls).
 OBSERVE_S = 5.0
 SHUTDOWN_REASON = "shutdown"
@@ -231,8 +232,10 @@ class AgentRuntime:
         # Whole-box GPU memory in use at the last read while the engine started (MiB): what a
         # start-up crash report says it was when it failed.
         self._engine_gpu_mib: int | None = None
-        # The automatic restart last said (generation, count): each is said once.
-        self._restart_said: tuple[int, int] | None = None
+        # The automatic restart last said (supervisor run key, count), kept on the data disk:
+        # each is said exactly once, also across an agent restart (vectors rev 15).
+        self._restart_file = config.data_dir / RESTART_SAID_FILE
+        self._restart_said: tuple[str, int] | None = self._read_restart_said()
         self._clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.keys = keys or BoxKeys.generate(self._clock_ms())
         self._e2e_lock = asyncio.Lock()
@@ -1751,11 +1754,24 @@ class AgentRuntime:
         seen = report() if report is not None else None
         if seen is None or seen[:2] == self._restart_said:
             return
-        generation, count, crash = seen
-        self._restart_said = (generation, count)
+        run, count, crash = seen
+        self._restart_said = (run, count)
+        try:
+            self._restart_file.write_text(json.dumps({"run": run, "count": count}))
+        except OSError:
+            log.warning("engine_restart_unwritable", exc_info=True)
         log_event(log, "engine_restarted", reason=crash["reason"], count=count)
         detail = {"crash": crash, "restarts": count}
         await self._status(ACTIVE, step="engine_restarted", detail=detail)
+
+    def _read_restart_said(self) -> tuple[str, int] | None:
+        """The last automatic restart said, from the data disk; None if none or unreadable
+        (then a restart may be said once more, never lost)."""
+        try:
+            saved = json.loads(self._restart_file.read_text())
+            return str(saved["run"]), int(saved["count"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
     def _serving_crash(self) -> dict[str, Any] | None:
         """The engine's own report of a crash while serving (codes only), if it has one."""

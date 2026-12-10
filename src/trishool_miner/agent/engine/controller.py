@@ -250,9 +250,10 @@ class EngineController:
             return crash_reason.clean(st.get("last_crash"))
         return None
 
-    def restart_report(self) -> tuple[int, int, dict[str, Any]] | None:
-        """This start's automatic restarts that came back ready: (generation, how many so far,
-        the crash the last one came back from, cleaned); None when none or malformed."""
+    def restart_report(self) -> tuple[str, int, dict[str, Any]] | None:
+        """This start's automatic restarts that came back ready: (a key for this supervisor
+        run of this start, how many so far, the crash the last one came back from, cleaned);
+        None when none or malformed."""
         if self._generation is None:
             return None
         st = cf.read_state(self.control_dir)
@@ -261,10 +262,13 @@ class EngineController:
         restarts = st.get("restarts")
         if not isinstance(restarts, dict):
             return None
-        count, crash = restarts.get("count"), crash_reason.clean(restarts.get("crash"))
-        if isinstance(count, bool) or not isinstance(count, int) or count < 1 or crash is None:
+        run, count = restarts.get("run"), restarts.get("count")
+        crash = crash_reason.clean(restarts.get("crash"))
+        if not isinstance(run, str) or not run or crash is None:
             return None
-        return self._generation, count, crash
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            return None
+        return f"{self._generation}:{run}", count, crash
 
     async def is_ready(self) -> bool:
         if self._generation is None:
