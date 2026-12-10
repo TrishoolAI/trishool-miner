@@ -403,3 +403,25 @@ def test_after_ready_a_line_with_no_marker_word_skips_the_patterns(
     watch.feed(line)
 
     assert watch.reason == "unknown"
+
+
+@pytest.mark.parametrize(
+    "warning",
+    [
+        "WARNING FlashInfer is not supported on the current GPU, falling back to another backend",
+        "WARNING CUDA out of memory while profiling, retrying with a smaller batch",
+    ],
+)
+def test_a_start_up_warning_is_never_the_cause_of_a_later_crash(warning: str) -> None:
+    """Review of #79: at INFO the engine prints warnings that match a cause yet start fine. Once
+    ready they are forgotten; a signal exit 20 minutes later is engine_killed, not the warning."""
+    clock = Clock()
+    watch = StartupWatch(clock=clock)
+    watch.feed("INFO Model loading took 51.2 GiB and 120 seconds")
+    watch.feed(warning)
+    watch.ready()
+    clock.now += 20 * 60
+
+    report = watch.result(-9)
+
+    assert report["reason"] == "engine_killed"

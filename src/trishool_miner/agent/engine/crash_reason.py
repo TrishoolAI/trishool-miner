@@ -35,7 +35,6 @@ _PATTERNS: list[tuple[str, re.Pattern[str], tuple[tuple[str, int, str], ...]]] =
         re.compile(
             r"no kernel image is available for execution on the device"
             r"|is only supported on GPUs with compute capability"
-            r"|not supported on (?:this|the current) (?:GPU|device)"
         ),
         (),
     ),
@@ -229,7 +228,10 @@ class StartupWatch:
         self.is_ready = False
 
     def ready(self) -> None:
+        """The start worked: a cause seen so far was a warning it survived, never the cause of a
+        later crash. Start-up facts (memory numbers) stay."""
         self.is_ready = True
+        self.reason, self.numbers = UNKNOWN, {}
 
     def feed(self, line: str) -> None:
         line = line[:MAX_LINE]
