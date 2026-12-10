@@ -758,3 +758,21 @@ async def test_a_reload_waits_as_long_as_the_release_allows(
     ]
 
     assert box.engine.ready_waits == [7200.0, 7200.0]  # the load's wait, then the reload's
+
+
+async def test_a_taken_over_engine_s_reload_waits_as_long_as_its_release_allows(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Review of #80 (N1): after an agent restart the engine is taken over (model resume) by the
+    re-sent load, which reads the release's wait; a reload then waits as long."""
+    release.manifest["engine_settings"] = {"ready_timeout_s": 7200}
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.running = RID  # an engine still serving from before this agent process
+    assert (await load(plat, conn, release, 5))["ok"]
+    assert box.engine.adopted == [RID]
+
+    assert (await order_and_wait(plat, conn, "restart_engine", {"reason": "c", "target_gen": 6}))[
+        "ok"
+    ]
+
+    assert box.engine.ready_waits[-1] == 7200.0

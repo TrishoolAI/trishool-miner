@@ -232,11 +232,11 @@ class AgentRuntime:
         # Whole-box GPU memory in use at the last read while the engine started (MiB): what a
         # start-up crash report says it was when it failed.
         self._engine_gpu_mib: int | None = None
-        # The automatic restart last said (supervisor run key, count), kept on the data disk:
-        # each is said exactly once, also across an agent restart (vectors rev 15).
         # The engine wait of the release loaded last (its signed manifest's ready_timeout_s,
         # computed from the model's size): a restart or reload of it waits as long.
         self._ready_timeout_s = DEFAULT_ENGINE_READY_S
+        # The automatic restart last said (supervisor run key, count), kept on the data disk:
+        # each is said exactly once, also across an agent restart (vectors rev 15).
         self._restart_file = config.data_dir / RESTART_SAID_FILE
         self._restart_said: tuple[str, int] | None = self._read_restart_said()
         self._clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
