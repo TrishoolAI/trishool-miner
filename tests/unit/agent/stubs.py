@@ -122,3 +122,9 @@ class StubGateway:
 
     async def close_all(self, reason: str) -> None:
         self.calls.append(("close_all", (reason,)))
+
+    async def open_training(self, relay: str) -> None:
+        self.calls.append(("open_training", (relay,)))
+
+    async def close_training(self, reason: str) -> None:
+        self.calls.append(("close_training", (reason,)))
