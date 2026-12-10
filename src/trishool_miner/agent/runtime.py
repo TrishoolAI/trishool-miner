@@ -635,6 +635,7 @@ class AgentRuntime:
         step = self._step if self.state == STARTING else ""
         code = self._failure if self.state == FAILED else ""
         await self._status(step=step, error_code=code, detail=detail, inventory=True)
+        await self._say_last_restart_again()
 
     async def on_line_down(self) -> None:
         close_all = getattr(self.gateway, "close_all", None)
@@ -1759,7 +1760,7 @@ class AgentRuntime:
         if seen is None or seen[:2] == self._restart_said:
             return
         run, count, crash = seen
-        detail = {"crash": crash, "restarts": count}
+        detail = {"crash": crash, "restarts": count, "restart_id": run}
         if not await self._status(ACTIVE, step="engine_restarted", detail=detail):
             return  # the line was down: said on a later look, never lost
         log_event(log, "engine_restarted", reason=crash["reason"], count=count)
@@ -1768,6 +1769,19 @@ class AgentRuntime:
             self._restart_file.write_text(json.dumps({"run": run, "count": count}))
         except OSError:
             log.warning("engine_restart_unwritable", exc_info=True)
+
+    async def _say_last_restart_again(self) -> None:
+        """After admitted: the last restart said, once more. A status written into a line the
+        hub had already closed is lost and nothing acknowledges it (bsr-test crash-5); the
+        platform drops repeats by (restart_id, restarts). Only while the box is active and the
+        engine's record is still that restart."""
+        report = getattr(self.engine, "restart_report", None)
+        seen = report() if report is not None else None
+        if self.state != ACTIVE or seen is None or seen[:2] != self._restart_said:
+            return
+        run, count, crash = seen
+        detail = {"crash": crash, "restarts": count, "restart_id": run}
+        await self._status(ACTIVE, step="engine_restarted", detail=detail)
 
     def _read_restart_said(self) -> tuple[str, int] | None:
         """The last automatic restart said, from the data disk; None if none or unreadable
