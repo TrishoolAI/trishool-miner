@@ -65,9 +65,6 @@ def _declared() -> tuple[set[str], set[str]]:
     return frames, actions
 
 
-@pytest.mark.xfail(
-    strict=True, reason="waits on bsr-platform: rev 13 spec text lists training and key_rotated"
-)
 def test_every_spec_message_and_order_has_an_end_to_end_case() -> None:
     frames, actions = _declared()
     assert not set(doc_messages()) - frames, "spec message types with no harness case"
@@ -76,9 +73,6 @@ def test_every_spec_message_and_order_has_an_end_to_end_case() -> None:
     assert not order_actions() - actions, "order actions with no harness case"
 
 
-@pytest.mark.xfail(
-    strict=True, reason="waits on bsr-platform: rev 13 spec text lists training and key_rotated"
-)
 def test_box_messages_in_the_spec_table_match_the_code() -> None:
     """The class of Bug A: a field one side allows and the other refuses. What the box sends
     must match the spec row exactly; what it receives may be more lenient than the row (an

@@ -1305,6 +1305,55 @@ that emits a new code; a box adds its code here (both repos) before it may send 
 box key's signature over the canonical statement `{purpose: "trishool.box_key.rotated.v1",
 old_box_key, new_box_key, session_key, target_gen}`. The hub refuses it until then.
 
+### Training (`box_state.training.rev1`, training_rev 1)
+
+Design §4a/§4b. Its own revision counter (`training_rev`), so it never clashes with the box state
+revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` frames in
+`box_state.training.valid` / `.invalid`. Built by the training chat (separate PRs, after the demo).
+
+- **Declared:** `hello.declared.training: 1` (optional int). Only an operator-attested box with the
+  training container declares it. The platform claims only such boxes; the hub sends the
+  `training` order only to them.
+- **Never automatic:** no reconcile or auto-fix rule may send `training` (the same rule as "Empty
+  this box"); only a staff action does.
+- **TEE boxes:** the platform refuses a claim up front (not operator-attested, or no
+  `declared.training`), and a TEE box that still receives one answers `training_unavailable`, until
+  P2 (SSH on TEE) passes.
+- **Order `training`:** `args` exactly `{target_gen: int >= 1, step: "claim" | "open" | "close" |
+  "end" | "reboot"}`; anything else is `bad_field`. Answers `ok`, `refused` (no training container,
+  step out of order), `stale` (lower gen), `in_progress`, `busy`, and `training_network_open`,
+  `training_unavailable`, `key_rotation_failed`, `training_wipe_failed`; a same-gen re-send of a
+  step already done is answered at once.
+  - `claim` → status `state: "training"`, steps `claimed` → `emptying` → `empty` (engine stopped,
+    every model folder deleted, as the staff full reset does; `inventory` empty).
+  - `open` (after `empty`) → `access_open`: SSH certificates with principal **`trishool-train`** land
+    in the training container (non-root, no Docker socket, no data folder, GPUs + scratch only);
+    `in_use` while one is connected. `trishool-ops` is unchanged.
+  - `close` → `access_closed`: every training session closed, new ones refused.
+  - `end` (implies `close`) → `wiping`: scratch wiped, the **agent** makes the new box key and sends
+    `key_rotated`, answers `ok`, and stays in `wiping` **without rebooting**.
+  - `reboot` (only from `wiping` after a recorded `key_rotated`): the platform's signed
+    acknowledgement. The box writes its acknowledgement marker and reboots; it swaps in the new key
+    only after a real reboot (a different boot id) with that marker present. Without it, the next key
+    is deleted at start and the box keeps the old key (the platform sends it to a person). Elsewhere
+    `refused`; `key_rotation_failed` if the next key is gone. An agent restart during a training job
+    keeps the job open: model orders and claims are refused until it ends with a reboot.
+- **`key_rotated`** (box): `new_box_key: str` (Ed25519 key text), `target_gen: int >= 1`,
+  `old_box_key_sig: str` (64 bytes), nothing else; it joins each side's message table **with the
+  training build** (an overlay in `box_state.training.messages`; until then the hub refuses it). The
+  hub checks the envelope (session key) and passes it to the platform with the line's session key.
+  The platform checks `old_box_key_sig` against the box key the server was admitted with and that
+  session key, and records it only for its open training claim with that `target_gen` and the
+  session key it saw at the claim; anything else is refused (`key_rotation_refused`) and told to a
+  person.
+- **Automatic re-approval** (platform setting `auto_approve_ordered_key_rotation`, **off** until P1
+  passes): the join with the new key is approved without a person only when every check in
+  `auto_approval_checks` holds; any failure keeps the new key pending for a person, with the failed
+  check named.
+- **Codes** (`box_state.training.rev1.failure_causes_rows`, all `trust`): `training_unavailable`,
+  `training_wipe_failed`, `key_rotation_failed` (box), `key_rotation_refused` (platform). They join
+  the platform's `failure_causes` table with the training build's own migration.
+
 ## Changes from the tested draft
 
 The vectors of the tested draft are unchanged and every one of them still passes. What the

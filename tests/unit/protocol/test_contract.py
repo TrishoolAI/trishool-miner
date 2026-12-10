@@ -49,7 +49,10 @@ def spec_message_types() -> dict[str, str]:
     """Type → sender from the spec's Messages table (the rows between its heading and the next)."""
     section = SPEC.split("\n## Messages\n", 1)[1].split("\n## ", 1)[0]
     rows = re.findall(r"^\| `([a-z_0-9]+)`†? \| ([a-z ]+) \|", section, flags=re.MULTILINE)
-    return {name: _SPEC_FROM[sender] for name, sender in rows}
+    found = {name: _SPEC_FROM[sender] for name, sender in rows}
+    # Training (training_rev 1): key_rotated is an overlay until the training build lands.
+    training = raw_vectors()["box_state"].get("training", {}).get("messages", {})
+    return found | {name: row["from"] for name, row in training.items()}
 
 
 def frames_of(kind: str, message_type: str) -> list[dict[str, Any]]:
@@ -93,9 +96,6 @@ def test_the_contract_names_exactly_the_spec_message_types_and_senders() -> None
     assert {name: spec["from"] for name, spec in CONTRACT.items()} == spec_message_types()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="waits on bsr-platform: vectors rev 13 moves key_rotated into the table"
-)
 def test_the_box_message_table_is_the_contract() -> None:
     box = {
         name: {"from": spec.sender, "fields": dict(spec.fields), "optional": sorted(spec.optional)}

@@ -23,13 +23,26 @@ def overlaid(vectors: dict[str, Any]) -> dict[str, Any]:
         out["messages"][name] = {**row, "optional": sorted(row["optional"])}
     for kind in ("valid", "invalid"):
         out[kind] = [*out[kind], *box_state.get(kind, [])]
+    # Training (training_rev 1): key_rotated joins the table with the training build; its frames
+    # and the rev1 frames join the lists. Of `training.invalid` only the shape refusals: the old
+    # box key's signature is the platform's check (tests/unit/protocol/test_training.py), the
+    # envelope signature the line's.
+    training = box_state.get("training", {})
+    rev1 = training.get("rev1", {})
+    for name, row in training.get("messages", {}).items():
+        out["messages"][name] = {**row, "optional": sorted(row["optional"])}
+    out["valid"] = [*out["valid"], *training.get("valid", []), *rev1.get("valid", [])]
+    shape_refusals = [v for v in training.get("invalid", []) if v["code"] == "bad_field"]
+    out["invalid"] = [*out["invalid"], *shape_refusals, *rev1.get("invalid", [])]
     return out
 
 
 def bad_order_args() -> list[dict[str, Any]]:
     """Box-state order frames whose args break their shape. The hub drops them (bad_field); the
     box, which checks args by each order's strict shape, answers them `refused`."""
-    return [v for v in box_state()["invalid"] if json.loads(v["frame"])["type"] == "order"]
+    rev1 = box_state().get("training", {}).get("rev1", {})
+    frames = [*box_state()["invalid"], *rev1.get("invalid", [])]
+    return [v for v in frames if json.loads(v["frame"])["type"] == "order"]
 
 
 def box_state() -> dict[str, Any]:

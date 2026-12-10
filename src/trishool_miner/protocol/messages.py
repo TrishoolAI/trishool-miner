@@ -5,6 +5,7 @@ Floats are refused everywhere: they have no single canonical text, so the same m
 could sign differently in two languages. Customer request bodies travel as a JSON string.
 """
 
+import base64
 import json
 import re
 from dataclasses import dataclass
@@ -464,6 +465,8 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", "proof_kind")
     if message_type == "admitted":
         _check_admitted(body)
+    if message_type == "key_rotated":
+        _check_key_rotated(body)
     if message_type == "attest_result":
         _check_attest_result(body)
 
@@ -508,6 +511,26 @@ def _check_fingerprints(body: dict[str, Any]) -> None:
         items = body[name]
         if len(items) > MAX_FINGERPRINTS or any(pattern.fullmatch(item) is None for item in items):
             raise ProtocolError("bad_field", name)
+
+
+def _check_key_rotated(body: dict[str, Any]) -> None:
+    """training_rev 1: a 32-byte Ed25519 key, a 64-byte signature, a gen of at least 1."""
+    if body["target_gen"] < 1:
+        raise ProtocolError("bad_field", "target_gen")
+    for name, size in (("new_box_key", 32), ("old_box_key_sig", 64)):
+        if len(_raw_bytes(body[name])) != size:
+            raise ProtocolError("bad_field", name)
+
+
+def _raw_bytes(text: str) -> bytes:
+    """Unpadded URL-safe base64 as signing.from_text reads it (signing imports this module);
+    anything else is no bytes."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]*", text):
+        return b""
+    try:
+        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except ValueError:
+        return b""
 
 
 def _check_admitted(body: dict[str, Any]) -> None:

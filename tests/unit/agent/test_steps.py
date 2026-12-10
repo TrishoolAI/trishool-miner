@@ -8,6 +8,7 @@ import pytest
 
 from tests.unit.box_state_overlay import (
     added_words,
+    box_state,
     renamed_steps,
     retired_words,
     status_steps,
@@ -40,7 +41,8 @@ def steps_in_doc() -> set[str]:
     doc = (ROOT / "docs" / "box_protocol_v1.md").read_text()
     table = doc.split("**Status steps.**", 1)[1].split("\n\n", 2)[1]
     listed = set(re.findall(r"^\| `([a-z_]+)` \|", table, re.MULTILINE))
-    return listed - renamed_steps() | set(status_steps())
+    training = box_state().get("training", {}).get("rev1", {}).get("steps", [])
+    return listed - renamed_steps() | set(status_steps()) | {row["step"] for row in training}
 
 
 def test_the_new_steps_name_the_heartbeat_word_the_vectors_give() -> None:
@@ -62,9 +64,6 @@ def test_every_step_the_agent_sends_is_in_the_one_table() -> None:
     assert steps_in_code() - STATUS_STEPS.keys() == set()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="waits on bsr-platform: rev 13 spec text lists the training steps"
-)
 def test_the_protocol_doc_lists_exactly_the_tables_steps() -> None:
     assert steps_in_doc() == STATUS_STEPS.keys()
 

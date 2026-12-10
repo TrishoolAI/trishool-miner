@@ -24,6 +24,7 @@ from devplatform.admission import (
     check_challenge,
     verify_evidence,
 )
+from trishool_miner.agent.attest.operator_attest import FORMAT as OPERATOR_FORMAT
 from trishool_miner.agent.weights import wrap_key, wrap_ticket, wrap_urls
 from trishool_miner.protocol import linecrypt, messages, orders, signing
 from trishool_miner.protocol.errors import ProtocolError
@@ -410,7 +411,11 @@ class FakePlatform:
         if self.refuse_with is not None:
             await self._refuse(conn, self.refuse_with)
             return
-        if raw:
+        if raw and raw.get("format") == OPERATOR_FORMAT:
+            # An operator-attested box (no TEE quote to verify here): the challenge and session
+            # only. The real check (box key approval, images, GPUs) is the platform's.
+            verdict = check_challenge(ch, conn.session_pubkey) or Verdict(None)
+        elif raw:
             verdict = verify_evidence(
                 EvidenceObject.model_validate(raw),
                 ch,
