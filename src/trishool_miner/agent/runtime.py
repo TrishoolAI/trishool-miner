@@ -464,6 +464,8 @@ class AgentRuntime:
         if inventory or new_step:
             body["inventory"] = await asyncio.to_thread(self._inventory)
         body["observed_gen"] = self.observed_gen
+        if self._running_gen is not None:
+            body["job_gen"] = self._running_gen
         body["serving_release"] = self.serving_release
         body["proof_kind"] = self.proof_kind
         if body["state"] == ACTIVE and self.weights_root:

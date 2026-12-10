@@ -212,8 +212,12 @@ MESSAGES: dict[str, MessageSpec] = {
             "serving_release": "str",
             "inventory": "object",
             "proof_kind": "str",
+            # The gen the running job works on (rev 14); left out when no job runs.
+            "job_gen": "int",
         },
-        optional=frozenset({"observed_gen", "serving_release", "inventory", "proof_kind"}),
+        optional=frozenset(
+            {"observed_gen", "serving_release", "inventory", "proof_kind", "job_gen"}
+        ),
     ),
     # `urls` / `urls_expires_at`: short-lived signed links to the release's ciphertext, wrapped to
     # the box (then `ciphertext_base_url` is not used); `weights_urls` renews them when the box
@@ -462,6 +466,8 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", "serving_release")
         if body.get("proof_kind", "nras") not in PROOF_KINDS:
             raise ProtocolError("bad_field", "proof_kind")
+        if body.get("job_gen", 0) < 0:
+            raise ProtocolError("bad_field", "job_gen")
     if message_type == "admitted":
         _check_admitted(body)
     if message_type == "attest_result":

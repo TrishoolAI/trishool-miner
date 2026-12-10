@@ -270,3 +270,16 @@ def test_heartbeat_takes_a_rehash_s_hashed_bytes() -> None:
 def test_heartbeat_refuses_an_unknown_step_or_bad_bytes(extra: dict) -> None:
     with pytest.raises(ProtocolError):
         messages.check_body("heartbeat", {"in_flight": 0, **extra})
+
+
+STATUS = {"state": "starting", "step": "downloading", "error_code": "", "detail": {}}
+
+
+def test_a_status_may_name_the_gen_its_job_works_on() -> None:
+    messages.check_body("status", {**STATUS, "job_gen": 5})
+
+
+@pytest.mark.parametrize("bad", [-1, "5", 5.0, True])
+def test_a_status_refuses_a_job_gen_that_is_not_a_whole_number_of_zero_or_more(bad: object) -> None:
+    with pytest.raises(ProtocolError):
+        messages.check_body("status", {**STATUS, "job_gen": bad})
