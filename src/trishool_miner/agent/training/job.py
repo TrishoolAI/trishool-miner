@@ -28,6 +28,12 @@ log = logging.getLogger("trishool_miner.agent.training")
 
 TRAINING = "training"
 OK = "ok"
+# The box's training refusals (training_rev 1): the order_result code AND the status error_code,
+# so the platform hands the job to a person with the reason (review B1 on hub #411).
+NETWORK_OPEN = "training_network_open"
+UNAVAILABLE = "training_unavailable"
+ROTATION_FAILED = "key_rotation_failed"
+WIPE_FAILED = "training_wipe_failed"
 # What each step needs the job to be at already (None = no job yet).
 ALLOWED_FROM: dict[str, frozenset[str | None]] = {
     "claim": frozenset({None}),
@@ -82,8 +88,8 @@ class TrainingJob:
 
     async def order(self, args: TrainingArgs) -> str:
         if self._relay is None and self.step is None:
-            await self._report("hardware_verified", "idle", "training_unavailable")
-            return "refused"
+            await self._report("hardware_verified", "idle", UNAVAILABLE)
+            return UNAVAILABLE
         if args.target_gen < self.gen:
             return "stale"
         if self._last == (args.target_gen, args.step):
@@ -122,16 +128,16 @@ class TrainingJob:
             reachable = ["check_failed"]
         if not reachable:
             return True
-        log_event(log, "training_network_open", step=step, reachable=",".join(reachable))
+        log_event(log, NETWORK_OPEN, step=step, reachable=",".join(reachable))
         if self.step is None:
-            await self._report("hardware_verified", "idle", "training_network_open")
+            await self._report("hardware_verified", "idle", NETWORK_OPEN)
         else:
-            await self._say(self.step, "training_network_open")
+            await self._say(self.step, NETWORK_OPEN)
         return False
 
     async def _claim(self) -> str:
         if not await self._network_is_closed("claim"):
-            return "refused"
+            return NETWORK_OPEN
         await self._at("claimed")
         await self._say("emptying")
         answer = await self._empty_box()
@@ -145,7 +151,7 @@ class TrainingJob:
     async def _open(self) -> str:
         assert self._relay is not None  # noqa: S101  (a restored job has no relay only if unset)
         if not await self._network_is_closed("open"):
-            return "refused"
+            return NETWORK_OPEN
         await self._open_access(self._relay)
         await self._at("in_use" if self._sessions else "access_open")
         return OK
@@ -160,17 +166,17 @@ class TrainingJob:
         await self._at("wiping")
         if not await self._rotate_key(self.gen):
             self._discard_key()
-            await self._say("wiping", "key_rotation_failed")
-            return "engine_error"
+            await self._say("wiping", ROTATION_FAILED)
+            return ROTATION_FAILED
         return OK
 
     async def _reboot_after_ack(self) -> str:
         if not self._acknowledge_key():
-            await self._say("wiping", "key_rotation_failed")
-            return "engine_error"
+            await self._say("wiping", ROTATION_FAILED)
+            return ROTATION_FAILED
         if not self._reboot():
-            await self._say("wiping", "training_wipe_failed")
-            return "engine_error"
+            await self._say("wiping", WIPE_FAILED)
+            return WIPE_FAILED
         return OK
 
     async def _at(self, step: str) -> None:
