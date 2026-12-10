@@ -17,6 +17,7 @@ from .test_runtime import (
     do_load,
     fake_cached_model,
     order_and_wait,
+    small_disk,
     start_box,
     statuses,
 )
@@ -30,6 +31,12 @@ def release(tmp_path: Path, plat: FakePlatform) -> Release:
 
 async def clean(plat: FakePlatform, conn: PlatConn, keep: list[str], gen: int) -> dict[str, Any]:
     return await order_and_wait(plat, conn, "clean", {"target_gen": gen, "keep": keep})
+
+
+def measured_disk(box: Any) -> None:
+    """The delete check compares free space before and after: on the real disk other writers
+    move it, so tests that assert `delete_verified` use a disk holding only the models."""
+    small_disk(box, 10**9)
 
 
 def folders(box: Any) -> set[str]:
@@ -64,6 +71,7 @@ async def test_clean_says_its_delete_and_check_without_leaving_the_state(
     """A clean on a serving box never reports `starting`: the box keeps serving meanwhile."""
     box, conn = await start_box(plat, make_box, release)
     assert (await do_load(plat, conn, release))["ok"]
+    measured_disk(box)
     fake_cached_model(box, "rel-old", 100)
     sent_before = len(statuses(conn))
 
