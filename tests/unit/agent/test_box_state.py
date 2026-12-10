@@ -654,3 +654,33 @@ async def test_a_new_supervisor_run_s_first_restart_is_said(
     assert (await do_load(plat, conn, release))["ok"]
 
     await plat.wait_for(lambda: any(s["step"] == "engine_restarted" for s in statuses(conn)))
+
+
+async def test_a_restart_whose_status_did_not_go_out_is_said_on_the_next_look(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Review of #79 (N3): marked as said only after the status went out; a line that was down
+    means it is said again on the next look, never lost."""
+    from trishool_miner.agent.interfaces import LineDownError
+
+    box = make_box(plat, http=release.server.client(), engine_watch_s=0.01)
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    send, failed = box.runtime._send, []
+
+    async def first_one_fails(kind: str, body: dict[str, Any]) -> None:
+        if kind == "status" and body["step"] == "engine_restarted" and not failed:
+            failed.append(body)
+            raise LineDownError("line_down")
+        await send(kind, body)
+
+    box.runtime._send = first_one_fails  # type: ignore[method-assign]
+    crash = {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"}
+    box.engine.restart_record = ("1:r1", 1, crash)
+
+    await plat.wait_for(lambda: any(s["step"] == "engine_restarted" for s in statuses(conn)))
+
+    assert failed and len([s for s in statuses(conn) if s["step"] == "engine_restarted"]) == 1
+    assert (tmp_path / "data" / "engine_restart_said.json").read_text() == (
+        '{"run": "1:r1", "count": 1}'
+    )

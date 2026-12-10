@@ -463,8 +463,9 @@ class AgentRuntime:
         *,
         inventory: bool = False,
         observe: bool = True,
-    ) -> None:
-        """`inventory`: say what is on disk too. It also goes with every new `starting` step,
+    ) -> bool:
+        """Whether the status went out (False: the line was down). `inventory`: say what is on
+        disk too. It also goes with every new `starting` step,
         never with a download tick (the same step again). `observe`: read the engine afresh
         first (not for a download tick or the periodic GPU status, which a hung engine must
         not hold up)."""
@@ -495,8 +496,11 @@ class AgentRuntime:
             self._failure = error_code
         self._note_step(body["state"], step, body["detail"])
         log_event(log, "status", state=body["state"], step=step, code=error_code)
-        with contextlib.suppress(LineDownError):
+        try:
             await self._send("status", body)
+        except LineDownError:
+            return False
+        return True
 
     async def _observe(self) -> None:
         """What the engine serves now. An engine that does not answer in time serves nothing."""
@@ -1755,14 +1759,15 @@ class AgentRuntime:
         if seen is None or seen[:2] == self._restart_said:
             return
         run, count, crash = seen
+        detail = {"crash": crash, "restarts": count}
+        if not await self._status(ACTIVE, step="engine_restarted", detail=detail):
+            return  # the line was down: said on a later look, never lost
+        log_event(log, "engine_restarted", reason=crash["reason"], count=count)
         self._restart_said = (run, count)
         try:
             self._restart_file.write_text(json.dumps({"run": run, "count": count}))
         except OSError:
             log.warning("engine_restart_unwritable", exc_info=True)
-        log_event(log, "engine_restarted", reason=crash["reason"], count=count)
-        detail = {"crash": crash, "restarts": count}
-        await self._status(ACTIVE, step="engine_restarted", detail=detail)
 
     def _read_restart_said(self) -> tuple[str, int] | None:
         """The last automatic restart said, from the data disk; None if none or unreadable
