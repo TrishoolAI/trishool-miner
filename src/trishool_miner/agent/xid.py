@@ -118,6 +118,15 @@ class XidWatcher:
         with self._lock:
             return next((gpu.fault for gpu in self._gpus.values() if gpu.fault), 0)
 
+    def _relayed(self, gpu: str, count: int, last: int, seq: int) -> _Gpu:
+        """One GPU from the engine's report, which holds only its last code: a hardware fault
+        seen on an earlier poll stays latched (called with the lock held)."""
+        earlier = self._gpus.get(gpu)
+        fault = earlier.fault if earlier is not None and earlier.fault else 0
+        if not fault and last in HARDWARE_FAULT_XIDS:
+            fault = last
+        return _Gpu(count, last, seq, fault)
+
     # ---- the background thread ----------------------------------------------------------------
 
     def start(self) -> None:
@@ -218,7 +227,8 @@ class XidWatcher:
             if doc is not None and doc["source"] == KMSG:
                 with self._lock:
                     self._gpus = {
-                        gpu: _Gpu(e["count"], e["last"], e["seq"]) for gpu, e in doc["gpus"].items()
+                        gpu: self._relayed(gpu, e["count"], e["last"], e["seq"])
+                        for gpu, e in doc["gpus"].items()
                     }
                 self._decide(KMSG)
             elif doc is not None or waited >= self._engine_wait_s:
