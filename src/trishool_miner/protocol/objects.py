@@ -240,7 +240,7 @@ class TrainingArgs(Shape):
     reconcile or auto-fix; only to an operator-attested box that declared `training`."""
 
     target_gen: Annotated[int, Field(ge=1, strict=True)]
-    step: Literal["claim", "open", "close", "end"]
+    step: Literal["claim", "open", "close", "end", "reboot"]
 
 
 ARGS: dict[str, type[Shape]] = {

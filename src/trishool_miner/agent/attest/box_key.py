@@ -3,17 +3,20 @@ first start and kept on the data disk. It signs the box's operator-attestation s
 never logged, sent, copied or put in repr. A key file that is unreadable, the wrong size or
 readable by others stops the agent: the box never makes a second key over a bad one.
 
-After a training job (design §4a/§4b) the agent makes the NEXT key beside it (`box_key.next`),
-hands it over signed by the current one, and the next start swaps it in. The training user's
-container never mounts this folder."""
+After a training job (design §4a/§4b) the agent makes the NEXT key beside it (`box_key.next`) and
+hands it over signed by the current one. It is swapped in only once the platform acknowledged the
+hand-over (`box_key.next.ack`, written on its signed `reboot` order) AND the host really rebooted
+(a new boot id): an agent restart is not a reboot, the user's container may still run. A next key
+never acknowledged is deleted at start. The training user's container never mounts this folder."""
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import stat
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -23,6 +26,8 @@ from trishool_miner.protocol import signing, training
 KEY_DIR = "operator-attest"
 KEY_FILE = "box_key"
 NEXT_FILE = "box_key.next"
+ACK_FILE = "box_key.next.ack"
+Outcome = Literal["kept", "swapped", "discarded", "pending_reboot"]
 SEED_BYTES = 32
 
 
@@ -47,7 +52,14 @@ class BoxKey:
 
     @classmethod
     def load_or_create(cls, data_dir: Path) -> BoxKey:
-        """The key at `<data_dir>/operator-attest/box_key`; made (0600 in 0700) if absent."""
+        """The key at `<data_dir>/operator-attest/box_key`; made (0600 in 0700) if absent. A next
+        key is never swapped in here (no boot id): see `load_after_training`."""
+        return cls.load_after_training(data_dir, None)[0]
+
+    @classmethod
+    def load_after_training(cls, data_dir: Path, boot_id: str | None) -> tuple[BoxKey, Outcome]:
+        """The box key at start, settling a training hand-over: swapped in only when acknowledged
+        and the boot id (None = unknown) differs from the one at the acknowledgement."""
         folder = Path(data_dir) / KEY_DIR
         path = folder / KEY_FILE
         if not _present(folder):
@@ -56,19 +68,62 @@ class BoxKey:
             except OSError as exc:
                 raise BoxKeyError("box_key_unwritable") from exc
         _check_private(folder, stat.S_ISDIR)
-        upcoming = folder / NEXT_FILE
+        upcoming, ack = folder / NEXT_FILE, folder / ACK_FILE
+        outcome: Outcome = "kept"
         if _present(upcoming):
-            seed = _read_seed(upcoming)  # refuses a bad next key before touching the current one
-            os.replace(upcoming, path)
-            return cls.from_seed(seed)
+            next_key = cls.from_seed(_read_seed(upcoming))  # a bad next key stops the agent
+            acked = _read_ack(ack)
+            if acked is None or acked["new_box_key"] != next_key.public_text:
+                cls.discard_next(data_dir)
+                outcome = "discarded"
+            elif boot_id is None or acked["boot_id"] == boot_id:
+                outcome = "pending_reboot"
+            else:
+                os.replace(upcoming, path)
+                _remove(ack)
+                return next_key, "swapped"
+        else:
+            _remove(ack)
         if _present(path):
-            return cls.from_seed(_read_seed(path))
+            return cls.from_seed(_read_seed(path)), outcome
         key = Ed25519PrivateKey.generate()
         try:
             _write_seed(path, signing.private_key_bytes(key))
         except OSError as exc:
             raise BoxKeyError("box_key_unwritable") from exc
-        return cls(key)
+        return cls(key), outcome
+
+    @staticmethod
+    def acknowledge_next(data_dir: Path, new_box_key: str, boot_id: str) -> bool:
+        """Record the platform's acknowledgement of `new_box_key` (its signed `reboot` order) and
+        the boot it came in. False when the next key is absent or another key."""
+        folder = Path(data_dir) / KEY_DIR
+        upcoming = folder / NEXT_FILE
+        if not _present(upcoming):
+            return False
+        if BoxKey.from_seed(_read_seed(upcoming)).public_text != new_box_key:
+            return False
+        body = json.dumps({"new_box_key": new_box_key, "boot_id": boot_id}).encode()
+        try:
+            _write_seed(folder / ACK_FILE, body)
+        except OSError as exc:
+            raise BoxKeyError("key_rotation_failed") from exc
+        return True
+
+    @staticmethod
+    def next_public(data_dir: Path) -> str | None:
+        """The public half of the next key, if one is waiting."""
+        upcoming = Path(data_dir) / KEY_DIR / NEXT_FILE
+        if not _present(upcoming):
+            return None
+        return BoxKey.from_seed(_read_seed(upcoming)).public_text
+
+    @staticmethod
+    def discard_next(data_dir: Path) -> None:
+        """Forget a next key whose hand-over failed: the box keeps its current key."""
+        folder = Path(data_dir) / KEY_DIR
+        _remove(folder / NEXT_FILE)
+        _remove(folder / ACK_FILE)
 
     def make_next(self, data_dir: Path) -> BoxKey:
         """The key the box joins with after its next start; the same one if already made."""
@@ -110,6 +165,25 @@ class BoxKey:
 
     def __deepcopy__(self, memo: Any) -> NoReturn:
         raise TypeError("BoxKey cannot be copied")
+
+
+def _remove(path: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        path.unlink()
+
+
+def _read_ack(path: Path) -> dict[str, str] | None:
+    """The acknowledgement, or None when absent, unreadable, open to others or garbled."""
+    try:
+        _check_private(path, stat.S_ISREG)
+        ack = json.loads(path.read_bytes())
+    except (BoxKeyError, OSError, ValueError):
+        return None
+    if not isinstance(ack, dict) or set(ack) != {"new_box_key", "boot_id"}:
+        return None
+    if not all(isinstance(ack[k], str) and ack[k] for k in ack):
+        return None
+    return ack
 
 
 def _present(path: Path) -> bool:

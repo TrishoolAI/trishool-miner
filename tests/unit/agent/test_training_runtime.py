@@ -1,7 +1,8 @@
-"""The training order in the runtime (design §4a/§4b): only an operator-attested box with the
-training service trains; the whole job runs claim → open → close → end; model orders are refused
-while it trains; `end` hands over a new box key on this line, signed by the old key and this
-session (verifiable by the platform), and asks for a reboot. The key itself is never sent."""
+"""The training order in the runtime (design §4a/§4b, review B1 to B3): only an operator-attested
+box with the training service trains; the whole job runs claim → open → close → end → reboot;
+model orders are refused while it trains, also after an agent restart; `end` hands over a new box
+key signed by the old key and this session; the new key is used only after the platform's
+acknowledgement and a real reboot. The key itself is never sent."""
 
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ import pytest
 
 from trishool_miner.agent.config import ConfigError
 from trishool_miner.agent.runtime import AgentRuntime
+from trishool_miner.agent.training import netcheck
 from trishool_miner.protocol import signing, training
 from trishool_miner.protocol.objects import RestartEngineArgs, TrainingArgs
 
@@ -21,9 +23,25 @@ RELAY = "training:7022"
 LATER = 2**62
 
 
+@pytest.fixture(autouse=True)
+def _closed_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def closed(relay: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(netcheck, "reachable", closed)
+
+
+def boot(tmp_path: Path, boot_id: str) -> Path:
+    path = tmp_path / "boot_id"
+    path.write_text(boot_id)
+    return path
+
+
 def runtime(plat: FakePlatform, tmp_path: Path, **kw: Any) -> tuple[AgentRuntime, list[Any]]:
     kw.setdefault("tee_mode", "operator")
     kw.setdefault("training_relay", RELAY)
+    if "boot_id_file" not in kw:
+        kw["boot_id_file"] = boot(tmp_path, "boot-1")
     config = make_config(plat, tmp_path, reboot_command="true", **kw)
     box = AgentRuntime(config, StubEngine(), StubServer(), ssh_gateway=StubGateway())
     sent: list[Any] = []
@@ -106,11 +124,85 @@ async def test_the_handover_never_carries_the_private_key(
     plat: FakePlatform, tmp_path: Path
 ) -> None:
     box, sent = runtime(plat, tmp_path)
-    for g, s in ((5, "claim"), (6, "end")):
-        await step(box, g, s)
+    for gen, name in ((5, "claim"), (6, "end")):
+        await step(box, gen, name)
     seed = (tmp_path / "data" / "operator-attest" / "box_key.next").read_bytes()
 
     text = repr(sent)
 
     assert signing.to_text(seed) not in text
     assert seed.hex() not in text
+
+
+async def test_the_new_key_is_used_only_after_the_acknowledged_reboot(
+    plat: FakePlatform, tmp_path: Path
+) -> None:
+    box, sent = runtime(plat, tmp_path)
+    old = box.box_key.public_text  # type: ignore[union-attr]
+    for gen, name in ((5, "claim"), (6, "end"), (7, "reboot")):
+        await step(box, gen, name)
+    new = next(body for kind, body in sent if kind == "key_rotated")["new_box_key"]
+
+    restarted, _ = runtime(plat, tmp_path, boot_id_file=boot(tmp_path, "boot-1"))
+    rebooted, _ = runtime(plat, tmp_path, boot_id_file=boot(tmp_path, "boot-2"))
+
+    assert restarted.box_key.public_text == old  # type: ignore[union-attr]
+    assert restarted.training.active
+    assert rebooted.box_key.public_text == new  # type: ignore[union-attr]
+    assert not rebooted.training.active
+    assert rebooted.state != "training"
+
+
+async def test_without_the_acknowledgement_the_old_key_stays(
+    plat: FakePlatform, tmp_path: Path
+) -> None:
+    box, _ = runtime(plat, tmp_path)
+    old = box.box_key.public_text  # type: ignore[union-attr]
+    for gen, name in ((5, "claim"), (6, "end")):
+        await step(box, gen, name)
+
+    rebooted, _ = runtime(plat, tmp_path, boot_id_file=boot(tmp_path, "boot-2"))
+
+    assert rebooted.box_key.public_text == old  # type: ignore[union-attr]
+    assert not (tmp_path / "data" / "operator-attest" / "box_key.next").exists()
+    assert rebooted.training.active  # the job is not over: a person ends it
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [(5, "claim")],
+        [(5, "claim"), (6, "open")],
+        [(5, "claim"), (6, "open"), (7, "close")],
+        [(5, "claim"), (6, "end")],
+        [(5, "claim"), (6, "end"), (7, "reboot")],
+    ],
+)
+async def test_an_agent_restart_in_any_step_keeps_refusing_model_orders(
+    plat: FakePlatform, tmp_path: Path, steps: list[tuple[int, str]]
+) -> None:
+    box, _ = runtime(plat, tmp_path)
+    for gen, name in steps:
+        await step(box, gen, name)
+
+    again, _ = runtime(plat, tmp_path, boot_id_file=boot(tmp_path, "boot-1"))
+
+    assert again.state == "training"
+    assert await again.run_order("restart_engine", RestartEngineArgs(reason="x"), LATER) == (
+        "refused"
+    )
+    assert await step(again, 50, "claim") == "refused"
+
+
+async def test_a_claim_is_refused_when_the_training_network_is_open(
+    plat: FakePlatform, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def open_(relay: str) -> list[str]:
+        return ["169.254.169.254:80"]
+
+    monkeypatch.setattr(netcheck, "reachable", open_)
+    box, sent = runtime(plat, tmp_path)
+
+    assert await step(box, 5, "claim") == "refused"
+    assert sent[-1][1]["error_code"] == "training_network_open"
+    assert not box.training.active

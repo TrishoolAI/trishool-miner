@@ -39,7 +39,9 @@ from trishool_miner.agent.logs import event_extra, log_event, register_secret
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.steps import heartbeat_step
+from trishool_miner.agent.training import netcheck
 from trishool_miner.agent.training.job import TRAINING, TrainingJob
+from trishool_miner.agent.training.store import JobStore
 from trishool_miner.agent.weights import (
     TICKET_SOURCES,
     HfLoader,
@@ -181,6 +183,16 @@ def _order_code(weights_code: str) -> str:
     return "engine_error"
 
 
+def _host_boot_id(path: Path | None) -> str | None:
+    """The host's boot id, or None if it can't be read. Never a per-process stand-in: an agent
+    restart must not look like a reboot (review B2)."""
+    try:
+        text = Path(path or "/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return None
+    return text or None
+
+
 class AgentRuntime:
     def __init__(
         self,
@@ -278,9 +290,16 @@ class AgentRuntime:
         self.gpu_tools = GpuTools(gpu_runner)
         # Operator mode (a Trishool-run box with no TEE) never opens the dstack socket.
         self.box_key: BoxKey | None = None
+        self._key_outcome = "kept"
         self.collector: EvidenceCollector | OperatorEvidenceCollector
         if config.tee_mode == "operator":
-            self.box_key = box_key or BoxKey.load_or_create(config.data_dir)
+            if box_key is None:
+                # A training hand-over is settled here: the new key only after the platform's
+                # acknowledgement and a real reboot (review B2).
+                box_key, self._key_outcome = BoxKey.load_after_training(
+                    config.data_dir, _host_boot_id(config.boot_id_file)
+                )
+            self.box_key = box_key
             dstack = None
             self.collector = OperatorEvidenceCollector(
                 self.keys,
@@ -338,15 +357,25 @@ class AgentRuntime:
         # Training (design §4a): only an operator-attested box with the training service and an
         # SSH gateway can train; any other box answers every training order `refused`.
         can_train = bool(config.training_relay) and None not in (self.gateway, self.box_key)
+        store = JobStore(config.data_dir)
+        if self._key_outcome == "swapped":
+            store.clear()  # the job's reboot happened and its new key is in: the job is over
+        self._reboot = make_reboot_fn(config.reboot_command, config.data_dir)
         self.training = TrainingJob(
             relay=config.training_relay if can_train else None,
+            store=store,
             empty_box=self._training_empty,
             report=self._training_report,
+            check_network=lambda: netcheck.reachable(config.training_relay),
             open_access=self._open_training,
             close_access=self._close_training,
             rotate_key=self._rotate_box_key,
-            reboot=make_reboot_fn(config.reboot_command, config.data_dir),
+            discard_key=lambda: BoxKey.discard_next(config.data_dir),
+            acknowledge_key=self._acknowledge_box_key,
+            reboot=self._reboot,
         )
+        if self.training.active:
+            self.state = TRAINING  # an open job survives an agent restart (review B3)
         if self.gateway is not None and can_train:
             self.gateway.on_training_sessions = self.training.sessions_changed
         self.watchdog.set_report(self._on_watchdog_fault)
@@ -918,6 +947,17 @@ class AgentRuntime:
             return False
         log_event(log, "key_rotated", target_gen=gen)
         return True
+
+    def _acknowledge_box_key(self) -> bool:
+        """The platform's signed `reboot` order: record it for the next key, with this boot."""
+        upcoming = BoxKey.next_public(self.config.data_dir)
+        boot_id = _host_boot_id(self.config.boot_id_file)
+        if upcoming is None or boot_id is None:
+            return False
+        try:
+            return BoxKey.acknowledge_next(self.config.data_dir, upcoming, boot_id)
+        except BoxKeyError:
+            return False
 
     async def _drain(self, args: DrainArgs) -> str:
         self.state = DRAINING
@@ -1649,6 +1689,10 @@ class AgentRuntime:
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
+        if self._key_outcome == "pending_reboot":
+            # Acknowledged, but this is the same boot: the user's container may still run.
+            log_event(log, "training_reboot_again")
+            self._reboot()
         await self._sweep()
         if self._held_fault:
             self._held_send = asyncio.create_task(self._send_held_fault())
