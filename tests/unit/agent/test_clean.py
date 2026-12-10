@@ -183,8 +183,9 @@ async def test_a_reset_stops_the_engine_empties_the_disk_and_goes_idle(
     assert result["ok"], result
     assert folders(box) == set() and not partial.exists()
     assert box.engine.stops != [] and box.engine.started[-1][1] == RID
-    steps = [s["step"] for s in statuses(conn)[sent_before:]]
-    assert steps[:4] == [
+    steps = [(s["state"], s["step"]) for s in statuses(conn)[sent_before:]]
+    assert [step for _, step in steps[:5]] == [
+        "",  # draining, before the wait for running answers
         "unloading_old_model",
         "deleting_old_model",
         "old_model_deleted",
@@ -273,3 +274,41 @@ async def test_a_reset_whose_engine_will_not_stop_deletes_nothing(
     assert (result["ok"], result["code"]) == (False, "engine_error")
     assert RID in folders(box)
     assert statuses(conn)[-1]["error_code"] == "engine_stop_timeout"
+
+
+async def test_a_reset_whose_delete_check_fails_ends_failed_with_the_cause(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Review (#74): no exit leaves the box `draining` with its engine stopped. A folder that
+    survives its delete ends `failed` with `delete_failed`, said in a status."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    measured_disk(box)
+    box.runtime.cache.remove = lambda names: None  # type: ignore[method-assign]
+
+    result = await order_and_wait(plat, conn, "clean", reset_args(4))
+
+    assert (result["ok"], result["code"]) == (False, "engine_error")
+    last = statuses(conn)[-1]
+    assert (last["state"], last["error_code"], last["serving_release"]) == (
+        "failed",
+        "delete_failed",
+        "",
+    )
+    assert box.runtime.state == "failed"
+
+
+async def test_a_reset_of_a_serving_box_says_draining_before_it_waits(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Review (#74): the platform sees the drain before the wait for running answers."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    measured_disk(box)
+    sent_before = len(statuses(conn))
+
+    assert (await order_and_wait(plat, conn, "clean", reset_args(4)))["ok"]
+
+    first = statuses(conn)[sent_before]
+    assert first["state"] == "draining"
+    assert box.server.drains != []
