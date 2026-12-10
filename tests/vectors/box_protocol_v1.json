@@ -5108,7 +5108,7 @@
           }
         ],
         "reboot_rule": "reboot: the platform's signed acknowledgement that it recorded key_rotated. After end the box sends key_rotated, answers ok and stays in wiping WITHOUT rebooting; the platform records the rotation and sends training step reboot (same gen rules). The box writes its ack marker and reboots; it swaps in the new key only after a real reboot (a different boot id) with that ack present. With no ack, the next key is deleted at start and the box keeps the old key (the platform sends it to a person). reboot is allowed only from wiping after a successful key_rotated: refused otherwise, key_rotation_failed if the next key is gone. An agent restart during a training job keeps the job open: model orders and claims are refused until the job ends with a reboot.",
-        "never_automatic": "No reconcile or auto-fix rule may send training (same rule as Empty this box); only a staff action does.",
+        "never_automatic": "Only a staff action, or the platform carrying out a staff-approved end time (close then end) or acknowledging a recorded hand-over (reboot), sends training; no reconcile or auto-fix rule ever does.",
         "tee_rule": "TEE boxes: the platform refuses a claim up front (box not operator-attested, or no declared.training); a TEE box that still receives one answers training_unavailable, until P2 (SSH on TEE) passes."
       }
     }

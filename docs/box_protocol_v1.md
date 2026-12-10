@@ -1314,8 +1314,9 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
 - **Declared:** `hello.declared.training: 1` (optional int). Only an operator-attested box with the
   training container declares it. The platform claims only such boxes; the hub sends the
   `training` order only to them.
-- **Never automatic:** no reconcile or auto-fix rule may send `training` (the same rule as "Empty
-  this box"); only a staff action does.
+- **Never automatic:** only a staff action, or the platform carrying out a staff-approved end time
+  (`close` then `end`) or acknowledging a recorded hand-over (`reboot`), sends `training`; no
+  reconcile or auto-fix rule ever does.
 - **TEE boxes:** the platform refuses a claim up front (not operator-attested, or no
   `declared.training`), and a TEE box that still receives one answers `training_unavailable`, until
   P2 (SSH on TEE) passes.
