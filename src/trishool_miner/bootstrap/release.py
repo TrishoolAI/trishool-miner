@@ -442,6 +442,8 @@ def _find_placeholders(obj: Any) -> list[str]:
 def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[str, Any]:
     """Substitute values into the canonical compose dict. Fails on any unreplaced placeholder."""
     placeholders, options = normalize_values(values)
+    if str(values.get("TRAINING_IMAGE") or "").strip():
+        raise ReleaseError("TRAINING_IMAGE is for operator-attested boxes only (TEE: after P2)")
     check_image_ref("AGENT_IMAGE", placeholders["AGENT_IMAGE"], allow_tags)
     check_image_ref("ENGINE_IMAGE", placeholders["ENGINE_IMAGE"], allow_tags)
     compose = _substitute(compose_dict(gpu=bool(options["GPU"])), placeholders)
@@ -659,7 +661,7 @@ OPERATOR_SERVICE_KEYS = ALLOWED_SERVICE_KEYS | {"secrets"}
 OPERATOR_DEV_ONLY = ("DEV_MINER_KEY", "PRELOAD_IMAGES", *DEV_TIMER_ENV)
 
 
-def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
+def operator_compose_dict(gpu: bool = True, training: bool = False) -> dict[str, Any]:
     compose = compose_dict(gpu)
     agent = compose["services"][AGENT]
     env = agent["environment"]
@@ -672,8 +674,141 @@ def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
     agent["volumes"] = [f"{DATA_VOLUME}:/data"]  # the box key lives here (operator-attest/box_key)
     agent["secrets"] = [MINER_KEY_SECRET]
     compose["secrets"] = {MINER_KEY_SECRET: {"file": ph("MINER_KEY_FILE")}}
+    if training:
+        _add_training(compose, gpu)
     # A fixed project name, so the data volume is always `<name>_trishool-data`.
     return {"name": ph("NAME"), **compose}
+
+
+# ---- training service (design §4a): operator-attested boxes only, opt-in by TRAINING_IMAGE -------
+# A training user's shell runs here, never in the agent. What makes the box key, the Miner Key and
+# the agent unreachable is this service's shape, so the lint below pins every part of it: its own
+# uid (not root, not the agent's 10001), read-only root, no capabilities, no-new-privileges, no
+# volumes at all (no data volume, no socket), no secrets, no environment, and its own networks.
+# /scratch is memory only: a restart or reboot (after every job, P4) leaves nothing behind. The
+# agent reaches the image's relay (trishool_miner/training/relay.py) over the internal
+# training-ctl network; the agent listens on nothing, so the user cannot reach it back.
+
+TRAINING = "training"
+TRAINING_USER = "20001:20001"
+TRAINING_CTL = "training-ctl"
+TRAINING_EGRESS = "training-egress"
+TRAINING_RELAY_ENV = "TRISHOOL_TRAINING_RELAY"
+TRAINING_RELAY = "training:7022"
+TRAINING_SCRATCH_DEFAULT = "64g"
+TRAINING_SCRATCH_SIZE_RE = re.compile(r"^[1-9][0-9]{0,5}[kmg]$")
+
+
+def _training_tmpfs(size: str) -> str:
+    return f"/scratch:uid=20001,gid=20001,mode=0700,size={size}"
+
+
+def _add_training(compose: dict[str, Any], gpu: bool) -> None:
+    service: dict[str, Any] = {
+        "image": ph("TRAINING_IMAGE"),
+        "restart": "always",
+        "user": TRAINING_USER,
+        "read_only": True,
+        "tmpfs": [_training_tmpfs(ph("TRAINING_SCRATCH_SIZE"))],
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "networks": [TRAINING_CTL, TRAINING_EGRESS],
+        "shm_size": "16gb",  # PyTorch data loaders; memory only, gone at the reboot
+        "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "2"}},
+    }
+    if gpu:
+        service["deploy"] = _gpu_reservation(["gpu", "compute", "utility"])
+    compose["services"][TRAINING] = service
+    agent = compose["services"][AGENT]
+    agent["networks"] = [*agent["networks"], TRAINING_CTL]
+    agent["environment"][TRAINING_RELAY_ENV] = TRAINING_RELAY
+    compose["networks"][TRAINING_CTL] = {"driver": "bridge", "internal": True}
+    compose["networks"][TRAINING_EGRESS] = {"driver": "bridge"}
+
+
+def _without_training(compose: Mapping[str, Any]) -> dict[str, Any]:
+    """The compose minus the training parts, for the rules every box follows."""
+    rest = copy.deepcopy(dict(compose))
+    services = rest.get("services") or {}
+    services.pop(TRAINING, None)
+    for net in (TRAINING_CTL, TRAINING_EGRESS):
+        (rest.get("networks") or {}).pop(net, None)
+    agent = services.get(AGENT) or {}
+    if isinstance(agent.get("networks"), list):
+        agent["networks"] = [n for n in agent["networks"] if n != TRAINING_CTL]
+    (agent.get("environment") or {}).pop(TRAINING_RELAY_ENV, None)
+    return rest
+
+
+def _training_violations(compose: Mapping[str, Any]) -> list[str]:
+    services = compose.get("services") or {}
+    nets = compose.get("networks") or {}
+    svc = services.get(TRAINING)
+    agent = services.get(AGENT) or {}
+    if svc is None:
+        errors = []
+        if (
+            TRAINING_CTL in nets
+            or TRAINING_EGRESS in nets
+            or TRAINING_CTL in (agent.get("networks") or [])
+        ):
+            errors.append("training networks without a training service")
+        if TRAINING_RELAY_ENV in (agent.get("environment") or {}):
+            errors.append(f"{TRAINING_RELAY_ENV} without a training service")
+        return errors
+    errors = []
+    vols = json.dumps(svc.get("volumes") or [])
+    if DATA_VOLUME in vols:
+        errors.append("training: data volume mounted")
+    if "docker.sock" in vols:
+        errors.append("training: docker socket mounted")
+    if svc.get("volumes"):
+        errors.append("training: volumes are not allowed (scratch is memory only)")
+    if svc.get("user") != TRAINING_USER:
+        errors.append(f"training: user must be {TRAINING_USER}")
+    if svc.get("read_only") is not True:
+        errors.append("training: read_only must be true")
+    if svc.get("cap_drop") != ["ALL"]:
+        errors.append("training: cap_drop must be [ALL]")
+    if svc.get("security_opt") != ["no-new-privileges:true"]:
+        errors.append("training: security_opt must be [no-new-privileges:true]")
+    tmpfs = svc.get("tmpfs") or []
+    size = str(tmpfs[0]).rsplit("size=", 1)[-1] if len(tmpfs) == 1 else ""
+    if not TRAINING_SCRATCH_SIZE_RE.match(size) or tmpfs != [_training_tmpfs(size)]:
+        errors.append("training: tmpfs must be exactly the private /scratch")
+    if "environment" in svc:
+        errors.append("training: environment is not allowed")
+    if "secrets" in svc:
+        errors.append("training: secrets are not allowed")
+    if svc.get("networks") != [TRAINING_CTL, TRAINING_EGRESS]:
+        errors.append(f"training: networks must be [{TRAINING_CTL}, {TRAINING_EGRESS}]")
+    if nets.get(TRAINING_CTL) != {"driver": "bridge", "internal": True}:
+        errors.append(f"network {TRAINING_CTL} must be internal: true")
+    if (nets.get(TRAINING_EGRESS) or {}).get("internal"):
+        errors.append(f"network {TRAINING_EGRESS} must not be internal")
+    if sorted(agent.get("networks") or []) != sorted(["egress", "box", TRAINING_CTL]):
+        errors.append(f"{AGENT} must be on networks egress, box and {TRAINING_CTL}")
+    if (agent.get("environment") or {}).get(TRAINING_RELAY_ENV) != TRAINING_RELAY:
+        errors.append(f"{TRAINING_RELAY_ENV} must be {TRAINING_RELAY}")
+    for key in FORBIDDEN_SERVICE_KEYS:
+        if key in svc:
+            errors.append(f"training: forbidden key '{key}'")
+    for key in set(svc) - ALLOWED_SERVICE_KEYS - set(FORBIDDEN_SERVICE_KEYS):
+        errors.append(f"training: key '{key}' is not in the allow-list")
+    if not DIGEST_REF_RE.match(str(svc.get("image", ""))):
+        errors.append(f"training: image {svc.get('image')!r} is not referenced by digest")
+    for dev in _devices(svc):
+        caps = set(dev.get("capabilities") or [])
+        if dev.get("driver") != "nvidia" or not caps or not caps <= GPU_CAPABILITIES:
+            errors.append(f"training: device reservation other than nvidia: {dev}")
+    if svc.get("restart") != "always":
+        errors.append("training: restart must be 'always'")
+    for name, other in services.items():
+        if name not in (AGENT, TRAINING) and TRAINING_CTL in (other.get("networks") or []):
+            errors.append(f"{name} must not join {TRAINING_CTL}")
+        if name != TRAINING and TRAINING_EGRESS in (other.get("networks") or []):
+            errors.append(f"{name} must not join {TRAINING_EGRESS}")
+    return errors
 
 
 def _image_digest(ref: str) -> str:
@@ -701,7 +836,20 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
         "ENGINE_DIGEST": _image_digest(placeholders["ENGINE_IMAGE"]),
         "MINER_KEY_FILE": key_file,
     }
-    compose = _substitute(operator_compose_dict(gpu=bool(options["GPU"])), filled)
+    training_image = str(values.get("TRAINING_IMAGE") or "").strip()
+    if training_image:
+        if not DIGEST_REF_RE.match(training_image):
+            raise ReleaseError(
+                f"TRAINING_IMAGE={training_image!r} must be a digest reference"
+                " name@sha256:<64 hex> (tags are refused)"
+            )
+        size = str(values.get("TRAINING_SCRATCH_SIZE", TRAINING_SCRATCH_DEFAULT)).strip()
+        if not TRAINING_SCRATCH_SIZE_RE.match(size):
+            raise ReleaseError(f"TRAINING_SCRATCH_SIZE={size!r} must be like 64g, 512m")
+        filled |= {"TRAINING_IMAGE": training_image, "TRAINING_SCRATCH_SIZE": size}
+    compose = _substitute(
+        operator_compose_dict(gpu=bool(options["GPU"]), training=bool(training_image)), filled
+    )
     left = _find_placeholders(compose)
     if left:
         raise ReleaseError(f"unreplaced placeholders: {sorted(set(left))}")
@@ -714,7 +862,10 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
 
 def lint_operator_compose(compose: Mapping[str, Any]) -> None:
     """The operator-attested box rules; raise ReleaseError listing every violation."""
-    errors = _shared_violations(compose, False, OPERATOR_TOP_KEYS, OPERATOR_SERVICE_KEYS)
+    errors = _shared_violations(
+        _without_training(compose), False, OPERATOR_TOP_KEYS, OPERATOR_SERVICE_KEYS
+    )
+    errors += _training_violations(compose)
     if DSTACK_SOCKET in json.dumps(compose):
         errors.append("an operator-attested box must not mount or name the dstack socket")
     services = compose.get("services") or {}
@@ -752,12 +903,12 @@ OPERATOR_RENDER_HELP = (
 )
 
 
-def render_operator_template() -> str:
-    """The committed operator-attested template, generated from operator_compose_dict (see test)."""
+def render_operator_template(training: bool = False) -> str:
+    """The committed operator-attested templates, made from operator_compose_dict (see test)."""
     return (
         "# GENERATED by src/trishool_miner/bootstrap/release.py (`make compose-template`); "
         "do not edit.\n# {{PLACEHOLDERS}} are filled by `release.py render-operator`.\n"
-        + to_yaml(operator_compose_dict())
+        + to_yaml(operator_compose_dict(training=training))
     )
 
 
@@ -893,6 +1044,9 @@ def main(argv: list[str] | None = None) -> int:
             (args.dir / "docker-compose.cpu.template.yml").write_text(render_template(False))
             (args.dir / "docker-compose.operator.template.yml").write_text(
                 render_operator_template()
+            )
+            (args.dir / "docker-compose.operator-training.template.yml").write_text(
+                render_operator_template(training=True)
             )
     except (ReleaseError, OSError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
