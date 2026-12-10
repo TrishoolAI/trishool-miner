@@ -15,7 +15,7 @@ import httpx
 
 from trishool_miner.agent import ssh
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
-from trishool_miner.agent.attest.box_key import BoxKey
+from trishool_miner.agent.attest.box_key import BoxKey, BoxKeyError
 from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
@@ -39,6 +39,7 @@ from trishool_miner.agent.logs import event_extra, log_event, register_secret
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.steps import heartbeat_step
+from trishool_miner.agent.training.job import TRAINING, TrainingJob
 from trishool_miner.agent.weights import (
     TICKET_SOURCES,
     HfLoader,
@@ -67,6 +68,7 @@ from trishool_miner.protocol.objects import (
     RecheckArgs,
     RestartEngineArgs,
     Shape,
+    TrainingArgs,
     WeightHashes,
     WeightsSpec,
 )
@@ -333,6 +335,20 @@ class AgentRuntime:
                 ),
                 self._send,
             )
+        # Training (design §4a): only an operator-attested box with the training service and an
+        # SSH gateway can train; any other box answers every training order `refused`.
+        can_train = bool(config.training_relay) and None not in (self.gateway, self.box_key)
+        self.training = TrainingJob(
+            relay=config.training_relay if can_train else None,
+            empty_box=self._training_empty,
+            report=self._training_report,
+            open_access=self._open_training,
+            close_access=self._close_training,
+            rotate_key=self._rotate_box_key,
+            reboot=make_reboot_fn(config.reboot_command, config.data_dir),
+        )
+        if self.gateway is not None and can_train:
+            self.gateway.on_training_sessions = self.training.sessions_changed
         self.watchdog.set_report(self._on_watchdog_fault)
         self.attestor = CustomerAttestor(
             dstack, self.keys, self._clock_ms, self._attest_subject, box_key=self.box_key
@@ -672,6 +688,10 @@ class AgentRuntime:
             self.state = FAILED
             await self._status(FAILED, error_code=refused_for, observe=False)
             return GPU_FAULT
+        if isinstance(args, TrainingArgs):
+            return await self._training_order(args)
+        if self.training.active:
+            return "refused"  # a training box never gets a model the platform sent (§4a)
         if isinstance(args, LoadModelArgs | RestartEngineArgs | CleanArgs):
             gen = args.target_gen
             if gen is not None:
@@ -856,6 +876,48 @@ class AgentRuntime:
                 extra=event_extra("request_failed", request_id=rid),
             )
             await self._failed(rid, "engine_error")
+
+    # ---- training (design §4a/§4b) -----------------------------------------------------------
+
+    async def _training_order(self, args: TrainingArgs) -> str:
+        if self._order_task is not None and not self._order_task.done():
+            return "busy"
+        return await self.training.order(args)
+
+    async def _training_empty(self) -> str:
+        if self._lifecycle.locked():
+            return "busy"
+        async with self._lifecycle:
+            return await self._empty_box()
+
+    async def _training_report(self, state: str, step: str, error_code: str = "") -> None:
+        if state == TRAINING:
+            self.state = TRAINING
+        await self._status(state, step=step, error_code=error_code, inventory=step == "empty")
+
+    async def _open_training(self, relay: str) -> None:
+        assert self.gateway is not None  # noqa: S101  (no gateway: training is never offered)
+        await self.gateway.open_training(relay)
+
+    async def _close_training(self, reason: str) -> None:
+        assert self.gateway is not None  # noqa: S101
+        await self.gateway.close_training(reason)
+
+    async def _rotate_box_key(self, gen: int) -> bool:
+        """Make the next box key and hand it over on this line, signed by the old key and this
+        session. The key itself is never logged or sent; only its public half."""
+        assert self.box_key is not None  # noqa: S101
+        try:
+            upcoming = await asyncio.to_thread(self.box_key.make_next, self.config.data_dir)
+            session = signing.to_text(self.keys.session_pubkey)
+            await self._send(
+                "key_rotated", self.box_key.key_rotated_body(upcoming.public_text, session, gen)
+            )
+        except (BoxKeyError, LineDownError) as exc:
+            log_event(log, "key_rotation_failed", reason=type(exc).__name__)
+            return False
+        log_event(log, "key_rotated", target_gen=gen)
+        return True
 
     async def _drain(self, args: DrainArgs) -> str:
         self.state = DRAINING

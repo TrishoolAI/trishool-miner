@@ -2,6 +2,10 @@
 
 No listening socket: the gateway hands asyncssh one end of a socketpair per session
 (``asyncssh.run_server``). Authentication is OpenSSH user certificates signed by our CA only.
+
+Training (design §4a): while training access is open, a certificate naming `trishool-train` is also
+accepted, and its shell runs in the training container through the relay, never here: a training
+user must never get the agent's own shell (it can read the box key).
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ from asyncssh.public_key import decode_ssh_certificate
 
 from trishool_miner.agent.ssh.config import SshConfig
 from trishool_miner.agent.ssh.recording import Recorder
+from trishool_miner.agent.training import relay_client
+from trishool_miner.protocol.training import PRINCIPAL as TRAINING_PRINCIPAL
 
 log = logging.getLogger("trishool_miner.agent.ssh.server")
 
@@ -34,14 +40,16 @@ def generate_host_key() -> asyncssh.SSHKey:
     return asyncssh.generate_private_key("ssh-ed25519")
 
 
-def authorized_keys_text(config: SshConfig) -> str:
-    """One `cert-authority,principals="..."` line per CA key."""
+def authorized_keys_text(config: SshConfig, training: bool = False) -> str:
+    """One `cert-authority,principals="..."` line per CA key (and per principal)."""
+    principals = [config.principal, TRAINING_PRINCIPAL] if training else [config.principal]
     lines = []
     for ca in config.ca_public_keys:
         parts = ca.strip().split()
         if len(parts) < 2:
             raise ValueError("invalid CA public key")
-        lines.append(f'cert-authority,principals="{config.principal}" {parts[0]} {parts[1]}')
+        for principal in principals:
+            lines.append(f'cert-authority,principals="{principal}" {parts[0]} {parts[1]}')
     if not lines:
         raise ValueError("at least one CA public key is required")
     return "\n".join(lines) + "\n"
@@ -83,6 +91,11 @@ class ConnState:
     conn: asyncssh.SSHServerConnection | None = None
     connected: bool = False
     lost: asyncio.Event = field(default_factory=asyncio.Event)
+    # Training: the relay while access is open (fixed for this connection), and whether this
+    # connection authenticated as a training user.
+    training_relay: str | None = None
+    is_training: bool = False
+    on_training: Callable[[], None] = lambda: None
 
     def kill_all(self) -> None:
         for pid in list(self.pids):
@@ -145,6 +158,11 @@ class OpsServer(asyncssh.SSHServer):
                     meta = _cert_meta(key_data)
                     if meta:
                         state.recorder.meta.update(meta)
+                        # A training certificate always goes to the training container, even
+                        # if it also names the engineers' principal.
+                        if state.training_relay and TRAINING_PRINCIPAL in meta["principals"]:
+                            state.is_training = True
+                            state.on_training()
                 return True
             reason = _classify(state, key_data, bool(msg))
             # clients retry with the bare key after a cert is refused; keep the specific reason
@@ -225,12 +243,16 @@ def server_options(
     config: SshConfig, host_key: asyncssh.SSHKey, state: ConnState
 ) -> dict[str, Any]:
     async def process_factory(process: asyncssh.SSHServerProcess[bytes]) -> None:
-        await run_ops_process(process, state)
+        if state.is_training:
+            await run_training_process(process, state)
+        else:
+            await run_ops_process(process, state)
 
+    keys = authorized_keys_text(config, training=bool(state.training_relay))
     return {
         "server_factory": lambda: OpsServer(state),
         "server_host_keys": [host_key],
-        "authorized_client_keys": asyncssh.import_authorized_keys(authorized_keys_text(config)),
+        "authorized_client_keys": asyncssh.import_authorized_keys(keys),
         "password_auth": False,
         "kbdint_auth": False,
         "host_based_auth": False,
@@ -278,6 +300,74 @@ async def run_ops_process(process: asyncssh.SSHServerProcess[bytes], state: Conn
         state.recorder.output(msg)
         (process.stdout if term else process.stderr).write(msg)
         status = 127
+    process.exit(status)
+
+
+async def run_training_process(process: asyncssh.SSHServerProcess[bytes], state: ConnState) -> None:
+    """Bridge this session to a shell in the training container. Recorded like an ops session;
+    if the relay cannot be reached the session ends: there is never a local fallback."""
+    rec = state.recorder
+    term = process.get_terminal_type()
+    width, height, _, _ = process.get_terminal_size()
+    if term:
+        rec.set_size(width, height)
+    log.info("training process start session=%s pty=%s", state.session_id, bool(term))
+    assert state.training_relay is not None  # noqa: S101  (is_training implies it)
+    try:
+        session = await relay_client.open_session(
+            state.training_relay, term, height or 24, width or 80, process.command
+        )
+    except relay_client.RelayError as exc:
+        log.warning("training relay failed session=%s code=%s", state.session_id, exc.code)
+        msg = b"trishool: training environment unavailable\r\n"
+        rec.output(msg)
+        (process.stdout if term else process.stderr).write(msg)
+        process.exit(255)
+        return
+
+    async def feed_in() -> None:
+        try:
+            while True:
+                try:
+                    data = await process.stdin.read(65536)
+                except asyncssh.TerminalSizeChanged as size:
+                    rec.resize(size.width, size.height)
+                    await session.resize(size.height, size.width)
+                    continue
+                except asyncssh.BreakReceived:
+                    continue
+                if not data:
+                    await session.end_stdin()
+                    return
+                state.on_activity()
+                rec.input(data)
+                await session.send_stdin(data)
+        except (asyncssh.Error, ConnectionError, OSError):
+            session.close()
+
+    async def emit(sink: Any, data: bytes) -> None:
+        state.on_activity()
+        rec.output(data)
+        sink.write(data)
+        await sink.drain()
+
+    async def to_stdout(data: bytes) -> None:
+        await emit(process.stdout, data)
+
+    async def to_stderr(data: bytes) -> None:
+        await emit(process.stderr, data)
+
+    in_task = asyncio.create_task(feed_in())
+    try:
+        status = await session.pump(to_stdout, to_stderr)
+    except relay_client.RelayError as exc:
+        log.warning("training relay broke session=%s code=%s", state.session_id, exc.code)
+        status = 255
+    finally:
+        in_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await in_task
+        session.close()
     process.exit(status)
 
 

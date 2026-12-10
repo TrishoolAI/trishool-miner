@@ -62,6 +62,9 @@ def test_every_step_the_agent_sends_is_in_the_one_table() -> None:
     assert steps_in_code() - STATUS_STEPS.keys() == set()
 
 
+@pytest.mark.xfail(
+    strict=True, reason="waits on bsr-platform: rev 13 spec text lists the training steps"
+)
 def test_the_protocol_doc_lists_exactly_the_tables_steps() -> None:
     assert steps_in_doc() == STATUS_STEPS.keys()
 
