@@ -1243,8 +1243,10 @@ When something serves and it is neither `gives_up` nor the new release's own fol
 deletes nothing, keeps serving and answers `order_result` `gives_up_mismatch` (`ok: false`) with a
 `status` carrying its `serving_release`. That is a load-class answer, never a trust failure: the
 platform re-sends the same load (same `target_gen`, new `order_id`) with `gives_up` set to the
-`serving_release` the box reported. After a failed replace nothing serves, so a retry is never
-refused. The platform sends it only when that release is not one it keeps, or staff approved
+`serving_release` the box reported. The box sends that `status` **before** the
+`gives_up_mismatch` answer, so the re-send names what it really serves; a `gives_up_mismatch`
+from a box that never reported a `serving_release` is not re-sent (the load fails, load class).
+After a failed replace nothing serves, so a retry is never refused. The platform sends it only when that release is not one it keeps, or staff approved
 giving it up.
 
 An order whose args break their shape is answered `refused` by the box; the hub never sends

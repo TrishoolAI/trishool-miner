@@ -362,6 +362,30 @@ async def test_a_replace_that_gives_up_another_folder_is_refused_and_deletes_not
     assert RID in box.runtime.cache.report() and box.runtime.state == "active"
 
 
+async def test_the_status_naming_what_serves_goes_out_before_the_gives_up_mismatch_answer(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Vectors rev 11: the hub re-sends once with the last serving_release it holds, so the
+    status must reach it before the order_result."""
+    _box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 1))["ok"]
+    second = Release(tmp_path, plat, rid="rel-2")
+    args = {**second.load_args(conn), "target_gen": 2, "disk": "replace", "gives_up": "rel-other"}
+
+    body = await plat.order(conn, "load_model", args)
+    await plat.wait_for(lambda: plat.result_of(conn, body["order_id"]) is not None)
+
+    sent = [(t, b) for t, b in conn.received if t in ("status", "order_result")]
+    answer = next(
+        n
+        for n, (t, b) in enumerate(sent)
+        if t == "order_result" and b == plat.result_of(conn, body["order_id"])
+    )
+    kind, before = sent[answer - 1]
+    assert kind == "status" and before["serving_release"] == RID
+    assert before["error_code"] == "gives_up_mismatch"
+
+
 async def test_a_replace_that_gives_up_the_served_folder_runs(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
 ) -> None:
