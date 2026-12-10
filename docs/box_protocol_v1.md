@@ -1205,7 +1205,9 @@ fine).
   ≥ 1 (an older box's order args are strict and it would refuse the order), and `clean` with
   `reset` only to a box at ≥ 2: a box below 2 is refused up front, never drained, and a reset the
   hub cannot send answers `order_unsendable`. A receiver treats an unknown higher level as at
-  least what it knows, and a value below 1 (or no field) as no box state.
+  least what it knows, and a value below 1 (or no field) as no box state. The hub keeps the
+  level per line (its own send check) and passes it to the platform with the box's admission;
+  the platform keeps it beside the box's report (the level of its latest admission).
 - The box decides by `box_state.gen_decisions`: higher → new job (`busy` while another model job
   runs); same while that job runs → `status` repeating the current step and `order_result`
   `ok: false`, code `in_progress` (the job's own result follows when it ends, for the order that
