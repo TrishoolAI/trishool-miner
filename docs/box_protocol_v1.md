@@ -1316,6 +1316,21 @@ values even when nothing moved).
 - An absent signal means no progress information: the platform uses only the computed outer limit,
   and passing it gives one alert, never an order.
 
+**Engine crash report (rev 15, operator 10 Dec: no engine log at all; `box_state.crash`).** A
+`failed` / `engine_crash` status carries `detail.crash` and nothing else about the engine.
+- New `reason` codes (all sub-causes of `engine_crash`, class load): `cuda_error`, `nccl_error`,
+  `weights_corrupt`, `unsupported_gpu_arch`, `model_config_invalid`, `port_in_use`,
+  `engine_killed`; the earlier codes stay (`unknown` = no known cause).
+- New optional `phase` (the rev 14 engine phase reached; `api_up` = it crashed while serving) and
+  numbers `shards_loaded`, `shards_total`, `gpu_mem_used_mib`.
+- The report is also sent for a crash **after** the engine was ready, with `phase` `api_up`.
+- **Privacy:** the box never keeps, logs or sends engine text, only a code and numbers from the
+  fixed lists. After the engine is ready it matches only fixed crash markers (out of memory, CUDA,
+  NCCL) and otherwise uses the exit code, the signal and memory facts; no other line is read for
+  anything else, kept or forwarded. A crash of any other shape is dropped and the status kept.
+- A `cuda_error` with a §12a XID is a GPU fault: the hardware path wins.
+- `box_state.crash.crash_reasons` gives each reason a label and the next step a person takes.
+
 **Platform side.** Reconcile compares each status/heartbeat with the desired state by
 `box_state.in_sync`: in sync when `observed_gen == target_gen`, `serving_release ==
 target_release` and every kept release is on disk or downloading under this gen. A box without

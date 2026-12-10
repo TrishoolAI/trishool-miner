@@ -3058,7 +3058,7 @@
     ]
   },
   "box_state": {
-    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 14 (10 Dec): progress for every step (operator; out-of-step \u00a71b-3 N1-N5): job_gen, bytes_hashed/bytes_to_hash/files_hashed/files_to_hash, engine_phase(+done/total), gpu_mem_loaded_bytes/gpu_mem_total_bytes, idle_s, heartbeat progress, engine_start_stalled (names from the box owner). Revision 13 (10 Dec): training block, training_rev 1 (bsr-training; see box_state.training.rev1). Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 15 (10 Dec): engine crash report (operator: no engine log at all; the crash report is the only debug signal) - new crash reasons, phase, numbers, after-ready crashes, crash_reasons lookup. Revision 14 (10 Dec): progress for every step (operator; out-of-step \u00a71b-3 N1-N5): job_gen, bytes_hashed/bytes_to_hash/files_hashed/files_to_hash, engine_phase(+done/total), gpu_mem_loaded_bytes/gpu_mem_total_bytes, idle_s, heartbeat progress, engine_start_stalled (names from the box owner). Revision 13 (10 Dec): training block, training_rev 1 (bsr-training; see box_state.training.rev1). Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
     "messages": {
       "status": {
         "from": "box",
@@ -4448,6 +4448,114 @@
       },
       "unknown_rule": "'Unknown' is always shown by leaving a field out, never by a sentinel: every wire integer is >= 0 (a -1 is refused). A box that cannot read its GPU fault latch leaves gpu_fault_xid out, in the heartbeat and at join."
     },
+    "crash": {
+      "about": "Engine crash report (operator 10 Dec: 'no full log \u2026 we will not read the customer requests'). There is no engine log; status failed / engine_crash carries detail.crash and nothing else. Every reason is a sub-cause of error_code engine_crash (class load per \u00a76), so reasons do not change a server's class; people read them through crash_reasons.",
+      "reasons_added": [
+        "cuda_error",
+        "nccl_error",
+        "weights_corrupt",
+        "unsupported_gpu_arch",
+        "model_config_invalid",
+        "port_in_use",
+        "engine_killed"
+      ],
+      "reasons_existing": [
+        "gpu_out_of_memory",
+        "kv_cache_too_small",
+        "max_model_len_too_large",
+        "unsupported_architecture",
+        "unknown_setting",
+        "bad_setting_value",
+        "weights_missing",
+        "unknown"
+      ],
+      "phase?": "str: the start-up phase reached, from the rev 14 engine_phase list; api_up = it crashed while serving. An unknown name is kept as unknown",
+      "numbers_added": [
+        "shards_loaded",
+        "shards_total",
+        "gpu_mem_used_mib"
+      ],
+      "after_ready": "The crash report is also sent for a crash after the engine was ready (phase api_up), on the failed / engine_crash status that already exists.",
+      "privacy_rule": "The box never keeps, logs or sends engine text: only a reason code from the fixed list and numbers from the fixed list. After the engine is ready it matches only fixed crash markers (out of memory, CUDA error, NCCL error) and otherwise uses the exit code, the signal and memory facts (NVML, host memory); no other line is matched, kept or forwarded. A crash of any other shape is dropped by the receiver and the status is kept.",
+      "with_xid": "A cuda_error together with a \u00a712a XID is a GPU fault: the \u00a712a hardware path wins (gpu_fault / gpu_broken), never the load ladder.",
+      "crash_reasons": [
+        {
+          "code": "gpu_out_of_memory",
+          "label": "GPU out of memory",
+          "next_step": "Lower max_model_len or gpu_memory_utilization in the engine settings, or use a box type with more GPU memory"
+        },
+        {
+          "code": "kv_cache_too_small",
+          "label": "KV cache too small",
+          "next_step": "Raise gpu_memory_utilization or lower max_model_len"
+        },
+        {
+          "code": "max_model_len_too_large",
+          "label": "Context length too large",
+          "next_step": "Lower max_model_len to what the engine says fits"
+        },
+        {
+          "code": "unsupported_architecture",
+          "label": "Model architecture not supported",
+          "next_step": "Check the engine version supports this model's architecture"
+        },
+        {
+          "code": "unknown_setting",
+          "label": "Unknown engine setting",
+          "next_step": "Remove or rename the setting in the release's engine settings"
+        },
+        {
+          "code": "bad_setting_value",
+          "label": "Bad engine setting value",
+          "next_step": "Fix the value in the release's engine settings"
+        },
+        {
+          "code": "weights_missing",
+          "label": "Weights missing",
+          "next_step": "Check the release's files are complete; the box re-checks them on the next load"
+        },
+        {
+          "code": "unknown",
+          "label": "Unknown engine failure",
+          "next_step": "No known cause: look at the exit code and signal, then try the release on another box"
+        },
+        {
+          "code": "cuda_error",
+          "label": "CUDA error",
+          "next_step": "Check the release's dtype / quantisation against the GPU, and the engine settings (with an XID the GPU-fault path wins)"
+        },
+        {
+          "code": "nccl_error",
+          "label": "Multi-GPU communication failed",
+          "next_step": "Check tensor_parallel_size against the box's GPU count, P2P / NVLink, and shm_size"
+        },
+        {
+          "code": "weights_corrupt",
+          "label": "Weights file corrupt",
+          "next_step": "A packaging fault: check the release's files (it matched its signed hash but does not parse); expect every box of the release to fail"
+        },
+        {
+          "code": "unsupported_gpu_arch",
+          "label": "GPU not supported",
+          "next_step": "Check the release's GPU requirements (kernels, bf16 / fp8) against the box's GPU model"
+        },
+        {
+          "code": "model_config_invalid",
+          "label": "Model config rejected",
+          "next_step": "Check the release's config.json and engine settings"
+        },
+        {
+          "code": "port_in_use",
+          "label": "Engine port in use",
+          "next_step": "A leftover engine holds the port: restart the engine container; it should never repeat"
+        },
+        {
+          "code": "engine_killed",
+          "label": "Engine killed",
+          "next_step": "Ended by a signal with no known line (often the host OOM killer): compare host_mem_peak_mib with host RAM, and GPU memory"
+        }
+      ]
+    },
     "valid": [
       {
         "name": "bs_order_load_model_target_gen",
@@ -4574,6 +4682,20 @@
         "signed_by": "box_session",
         "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20024,\"body\":{\"in_flight\":0,\"step\":\"engine_starting\",\"gpu_mem_loaded_bytes\":42949672960,\"engine_phase\":\"capturing_graphs\"},\"sig\":\"-o3P-8JMqfzNrDtr21jt29pJnil8vt5lwZMg6LJb9H6brJDvllc8UQQOYJ_wfwznbtqyuJv6TSbEE8cb0TwgAg\"}",
         "canonical": "{\"body\":{\"engine_phase\":\"capturing_graphs\",\"gpu_mem_loaded_bytes\":42949672960,\"in_flight\":0,\"step\":\"engine_starting\"},\"seq\":20024,\"type\":\"heartbeat\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_crash_nccl",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20025,\"body\":{\"state\":\"failed\",\"step\":\"engine_starting\",\"error_code\":\"engine_crash\",\"detail\":{\"crash\":{\"reason\":\"nccl_error\",\"exit_code\":1,\"phase\":\"loading_weights\",\"numbers\":{\"shards_loaded\":12,\"shards_total\":64,\"gpu_mem_used_mib\":40960}}},\"observed_gen\":14,\"serving_release\":\"\"},\"sig\":\"EyCp1mK-1lQZRTWQ12soOAOi0TzFRl8J8gY0zVa1HADq1g0tj_mMHi9-pJB18RlOpX9mwi5XXmRyq-8ZH_WDCQ\"}",
+        "canonical": "{\"body\":{\"detail\":{\"crash\":{\"exit_code\":1,\"numbers\":{\"gpu_mem_used_mib\":40960,\"shards_loaded\":12,\"shards_total\":64},\"phase\":\"loading_weights\",\"reason\":\"nccl_error\"}},\"error_code\":\"engine_crash\",\"observed_gen\":14,\"serving_release\":\"\",\"state\":\"failed\",\"step\":\"engine_starting\"},\"seq\":20025,\"type\":\"status\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_crash_after_ready",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20026,\"body\":{\"state\":\"failed\",\"step\":\"\",\"error_code\":\"engine_crash\",\"detail\":{\"crash\":{\"reason\":\"engine_killed\",\"exit_code\":137,\"signal\":\"sigkill\",\"phase\":\"api_up\",\"numbers\":{\"gpu_mem_used_mib\":79000,\"host_mem_peak_mib\":500000}}},\"observed_gen\":14,\"serving_release\":\"\"},\"sig\":\"aC2PqfvJnNgBIMrSeJ30eRL7VeFfppPWCnq1wFD8QEq9dowPg4e8dcDaAJSw2evWrX8Aj2FlUgdkQnXL19DgDQ\"}",
+        "canonical": "{\"body\":{\"detail\":{\"crash\":{\"exit_code\":137,\"numbers\":{\"gpu_mem_used_mib\":79000,\"host_mem_peak_mib\":500000},\"phase\":\"api_up\",\"reason\":\"engine_killed\",\"signal\":\"sigkill\"}},\"error_code\":\"engine_crash\",\"observed_gen\":14,\"serving_release\":\"\",\"state\":\"failed\",\"step\":\"\"},\"seq\":20026,\"type\":\"status\",\"v\":1}"
       },
       {
         "name": "bs_order_result_gives_up_mismatch",

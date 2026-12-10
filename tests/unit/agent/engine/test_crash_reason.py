@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit.box_state_overlay import raw_vectors
 from trishool_miner.agent.engine.crash_reason import (
     NUMBER_SLOTS,
     REASONS,
@@ -313,10 +314,36 @@ def _spec_list(field: str) -> set[str]:
     return set(re.findall(r"`([a-z_0-9]+)`", doc[start:end])) - {field}
 
 
+def _crash_overlay() -> dict[str, Any]:
+    """Vectors rev 15's `box_state.crash`: the reasons and numbers added since the docs list."""
+    return dict(raw_vectors()["box_state"]["crash"])
+
+
 def test_every_crash_reason_the_box_sends_is_one_the_protocol_lists() -> None:
     """The hub drops a reason it does not list: a new code ships only after the vectors."""
-    assert _spec_list("reason") >= REASONS
+    listed = {row["code"] for row in _crash_overlay()["crash_reasons"]}
+
+    assert listed == REASONS
+
+
+def test_every_crash_reason_has_a_next_step_for_a_person() -> None:
+    assert all(row["label"] and row["next_step"] for row in _crash_overlay()["crash_reasons"])
 
 
 def test_every_crash_number_the_box_sends_is_one_the_protocol_lists() -> None:
-    assert _spec_list("numbers") >= NUMBER_SLOTS
+    listed = _spec_list("numbers") | set(_crash_overlay()["numbers_added"])
+
+    assert listed >= NUMBER_SLOTS
+
+
+def test_a_line_read_after_ready_leaves_nothing_behind() -> None:
+    """Vectors rev 15 privacy rule: after ready a line that is no crash marker is discarded,
+    and even a marker leaves only its code: no text is held anywhere in the reader."""
+    watch = StartupWatch()
+    watch.ready()
+
+    watch.feed(f"INFO request {MARKER} served")
+    watch.feed(f"RuntimeError: CUDA error: illegal memory access {MARKER}")
+
+    assert MARKER not in repr(vars(watch))
+    assert watch.reason == "cuda_error"
