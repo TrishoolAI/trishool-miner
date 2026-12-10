@@ -1,7 +1,11 @@
 """The operator-attested box key (TRISHOOL_TEE_MODE=operator only): one Ed25519 key per box, made on
 first start and kept on the data disk. It signs the box's operator-attestation statements. It is
 never logged, sent, copied or put in repr. A key file that is unreadable, the wrong size or
-readable by others stops the agent: the box never makes a second key over a bad one."""
+readable by others stops the agent: the box never makes a second key over a bad one.
+
+After a training job (design §4a/§4b) the agent makes the NEXT key beside it (`box_key.next`),
+hands it over signed by the current one, and the next start swaps it in. The training user's
+container never mounts this folder."""
 
 from __future__ import annotations
 
@@ -14,10 +18,11 @@ from typing import Any, NoReturn
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from trishool_miner.agent.config import ConfigError
-from trishool_miner.protocol import signing
+from trishool_miner.protocol import signing, training
 
 KEY_DIR = "operator-attest"
 KEY_FILE = "box_key"
+NEXT_FILE = "box_key.next"
 SEED_BYTES = 32
 
 
@@ -51,6 +56,11 @@ class BoxKey:
             except OSError as exc:
                 raise BoxKeyError("box_key_unwritable") from exc
         _check_private(folder, stat.S_ISDIR)
+        upcoming = folder / NEXT_FILE
+        if _present(upcoming):
+            seed = _read_seed(upcoming)  # refuses a bad next key before touching the current one
+            os.replace(upcoming, path)
+            return cls.from_seed(seed)
         if _present(path):
             return cls.from_seed(_read_seed(path))
         key = Ed25519PrivateKey.generate()
@@ -59,6 +69,24 @@ class BoxKey:
         except OSError as exc:
             raise BoxKeyError("box_key_unwritable") from exc
         return cls(key)
+
+    def make_next(self, data_dir: Path) -> BoxKey:
+        """The key the box joins with after its next start; the same one if already made."""
+        path = Path(data_dir) / KEY_DIR / NEXT_FILE
+        if _present(path):
+            return BoxKey.from_seed(_read_seed(path))
+        key = Ed25519PrivateKey.generate()
+        try:
+            _write_seed(path, signing.private_key_bytes(key))
+        except OSError as exc:
+            raise BoxKeyError("key_rotation_failed") from exc
+        return BoxKey(key)
+
+    def key_rotated_body(
+        self, new_box_key: str, session_key: str, target_gen: int
+    ) -> dict[str, Any]:
+        """The `key_rotated` body: the hand-over of `new_box_key`, signed by this (old) key."""
+        return training.key_rotated_body(self._private, new_box_key, session_key, target_gen)
 
     @property
     def public_text(self) -> str:
