@@ -45,6 +45,32 @@ async def test_every_heartbeat_says_no_gpu_fault_on_a_healthy_box(
     assert beat["gpu_fault_xid"] == 0
 
 
+async def test_a_latch_it_cannot_read_leaves_the_field_out_of_the_heartbeat(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Vectors rev 14 (I7): every wire integer is >= 0, so "unknown" is the field left out,
+    never 0 (which says "no fault")."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "gpu_fault.json").write_text("not json")
+    _box, conn = await start_box(plat, make_box, release)
+
+    beat = await next_heartbeat(plat, conn)
+
+    assert "gpu_fault_xid" not in beat
+
+
+async def test_a_fault_seen_after_an_unreadable_latch_is_named(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "gpu_fault.json").write_text("not json")
+    box, conn = await start_box(plat, make_box, release)
+
+    await faulty(plat, box, 79)
+
+    await plat.wait_for(lambda: any(b.get("gpu_fault_xid") == 79 for b in conn.of("heartbeat")))
+
+
 async def test_the_heartbeat_keeps_the_first_severe_xid_of_the_boot(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

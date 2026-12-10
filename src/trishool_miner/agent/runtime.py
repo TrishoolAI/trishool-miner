@@ -25,6 +25,8 @@ from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollecto
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
+from trishool_miner.agent.engine_progress import EngineStartWatch
+from trishool_miner.agent.health import NvmlReader
 from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.client import LineClient
@@ -91,6 +93,8 @@ DEFAULT_ENGINE_READY_S = 3600.0
 # Download progress: a step change goes out at once; the same step at most every 30 s, and at
 # least every 30 s while a load runs (even when no byte moved).
 PROGRESS_REPORT_S = 30.0
+# While the engine starts: how often GPU memory and the supervisor's progress are read.
+ENGINE_PROGRESS_S = 5.0
 # An exit is noticed on the next poll, so this stays well under the 30 s bound.
 ENGINE_WATCH_S = 5.0
 WATCHER_RETRY_S = 5.0
@@ -179,6 +183,21 @@ def _order_code(weights_code: str) -> str:
     return "engine_error"
 
 
+# The heartbeat's progress fields per heartbeat step (taken from the step's status detail):
+# download bytes, a re-hash's hashed bytes, or an engine start's GPU memory and phase.
+_STEP_FIELDS = {
+    "downloading": ("bytes_done", "bytes_total"),
+    "checking_files": ("bytes_hashed", "bytes_to_hash"),
+    "engine_starting": ("gpu_mem_loaded_bytes", "engine_phase"),
+}
+
+
+def _step_fields(step: str | None, detail: dict[str, Any]) -> dict[str, Any] | None:
+    names = _STEP_FIELDS.get(step or "", ())
+    fields = {name: detail[name] for name in names if isinstance(detail.get(name), int | str)}
+    return fields or None
+
+
 class AgentRuntime:
     def __init__(
         self,
@@ -199,10 +218,15 @@ class AgentRuntime:
         heal_delays_s: tuple[float, ...] = ENGINE_HEAL_DELAYS_S,
         recheck_budget_s: float = RECHECK_BUDGET_S,
         clock_ms: Callable[[], int] | None = None,
+        gpu_reader: Any = None,
+        engine_progress_s: float = ENGINE_PROGRESS_S,
     ) -> None:
         self.config = config
         self.engine = engine
         self.server = server
+        # Whole-box NVML reads, shared with the heartbeat (one reader, never two at once).
+        self.gpu_reader = gpu_reader or NvmlReader()
+        self._engine_progress_s = engine_progress_s
         self._clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.keys = keys or BoxKeys.generate(self._clock_ms())
         self._e2e_lock = asyncio.Lock()
@@ -266,7 +290,7 @@ class AgentRuntime:
         self._failure = ""
         # The heartbeat's step and download bytes, from the latest status.
         self._heartbeat_step: str | None = None
-        self._step_bytes: tuple[int, int] | None = None
+        self._step_bytes: dict[str, Any] | None = None
         self._order_task: asyncio.Task[str] | None = None
         self._held_fault: str | None = None
         self._held_send: asyncio.Task[None] | None = None
@@ -450,6 +474,8 @@ class AgentRuntime:
         if inventory or new_step:
             body["inventory"] = await asyncio.to_thread(self._inventory)
         body["observed_gen"] = self.observed_gen
+        if self._running_gen is not None:
+            body["job_gen"] = self._running_gen
         body["serving_release"] = self.serving_release
         body["proof_kind"] = self.proof_kind
         if body["state"] == ACTIVE and self.weights_root:
@@ -493,19 +519,13 @@ class AgentRuntime:
         if not step:
             return  # a periodic status repeats the state: the step stays
         self._heartbeat_step = heartbeat_step(step)
-        done, total = detail.get("bytes_done"), detail.get("bytes_total")
-        downloading = self._heartbeat_step == "downloading"
-        has_bytes = isinstance(done, int) and isinstance(total, int)
-        self._step_bytes = (done, total) if downloading and has_bytes else None
+        self._step_bytes = _step_fields(self._heartbeat_step, detail)
 
     def step_report(self) -> dict[str, Any]:
         """Heartbeat fields: the step while Draining or Updating, bytes while downloading."""
         if self._heartbeat_step is None:
             return {}
-        report: dict[str, Any] = {"step": self._heartbeat_step}
-        if self._step_bytes is not None:
-            report["bytes_done"], report["bytes_total"] = self._step_bytes
-        return report
+        return {"step": self._heartbeat_step, **(self._step_bytes or {})}
 
     async def _failed(self, request_id: str, code: str) -> None:
         with contextlib.suppress(LineDownError):
@@ -930,6 +950,11 @@ class AgentRuntime:
         if ev.files_total is not None:
             detail["files_done"] = ev.files_done or 0
             detail["files_total"] = ev.files_total
+        if ev.bytes_to_hash is not None:
+            detail["bytes_hashed"] = ev.bytes_hashed or 0
+            detail["bytes_to_hash"] = ev.bytes_to_hash
+            detail["files_hashed"] = ev.files_hashed or 0
+            detail["files_to_hash"] = ev.files_to_hash or 0
         await self._status(STARTING, step=ev.step, detail=detail)
 
     async def _progress_ticker(
@@ -1107,6 +1132,38 @@ class AgentRuntime:
         except Exception:
             log.warning("engine_adopt_failed", exc_info=True)
             return False
+
+    async def _watch_engine_start(self, step: str) -> None:
+        """While the engine starts: GPU memory loaded, the supervisor's phase and how long
+        nothing moved, in a status at once on a new phase and every 30 s otherwise (out-of-step
+        N2, N3). Past the no-progress window it only logs that it would give up (N5 log-only)."""
+        watch = EngineStartWatch(now=self._monotonic())
+        # The memory in use before the engine loads anything is what "loaded" counts from.
+        watch.observe(await self.gpu_reader.read(), {}, self._monotonic())
+        sent_at, last_phase, warned = self._monotonic(), None, False
+        while True:
+            await asyncio.sleep(self._engine_progress_s)
+            now = self._monotonic()
+            fields = watch.observe(await self.gpu_reader.read(), await self._start_progress(), now)
+            phase = (fields.get("engine_phase"), fields.get("engine_phase_done"))
+            if phase != last_phase or now - sent_at >= PROGRESS_REPORT_S:
+                last_phase, sent_at = phase, now
+                await self._status(STARTING, step=step, detail=fields)
+            if watch.would_give_up(now) and not warned:
+                warned = True
+                log_event(
+                    log, "engine_would_give_up", level=logging.WARNING, idle_s=fields["idle_s"]
+                )
+
+    async def _start_progress(self) -> dict[str, Any]:
+        read = getattr(self.engine, "start_progress", None)
+        if read is None:
+            return {}
+        try:
+            return dict(await read())
+        except Exception:
+            log.debug("engine_progress_failed", exc_info=True)
+            return {}
 
     async def _engine_ready(self) -> bool:
         try:
@@ -1524,6 +1581,8 @@ class AgentRuntime:
         adopted = await self._adopt_engine(model_dir, release, settings)
         await self._status(STARTING, step="engine_adopted" if adopted else "engine_starting")
         started = self._now_s()
+        step = "engine_adopted" if adopted else "engine_starting"
+        watcher = asyncio.create_task(self._watch_engine_start(step))
         try:
             if not adopted:
                 await self.engine.start(model_dir, release, settings)
@@ -1539,6 +1598,10 @@ class AgentRuntime:
                 FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
             )
             return "engine_error"
+        finally:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
         # An adopted engine started before this agent: its start time comes from its metrics.
         self.engine_started_at = None if adopted else started
         self.loaded_release, self._kept_release = release, None
@@ -1683,10 +1746,12 @@ class AgentRuntime:
         """A GPU hardware fault in this boot: latched here and on the data disk."""
         return bool(self._latch_gpu_fault()) or self._gpu_fault < 0
 
-    def gpu_fault_xid(self) -> int:
+    def gpu_fault_xid(self) -> int | None:
         """The first §12a GPU fault XID latched in this boot, 0 = none: in every heartbeat
-        (vectors rev 12.1, R15). It never changes within a boot."""
-        return self._latch_gpu_fault()
+        (vectors rev 12.1, R15). It never changes within a boot. None while a latch it could
+        not read hides what it was: the field is left out (rev 14)."""
+        latched = self._latch_gpu_fault()
+        return None if latched == 0 and self._gpu_fault < 0 else latched
 
     def join_gpu_fault_xid(self) -> int | None:
         """For the join's `declared` (R17): the latch of this boot, else the since-boot kernel

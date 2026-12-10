@@ -23,6 +23,8 @@ class StubEngine:
         # A release an engine started by an earlier agent process still serves (model resume).
         self.running: str | None = None
         self.adopted: list[str] = []
+        # What the supervisor says about a start in progress (phase, counter, CPU ticks).
+        self.progress: dict[str, Any] = {}
 
     async def adopt(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
@@ -60,6 +62,9 @@ class StubEngine:
 
     async def wait_ready(self, timeout_s: float) -> None:
         return None
+
+    async def start_progress(self) -> dict[str, Any]:
+        return dict(self.progress)
 
     async def is_ready(self) -> bool:
         return self.ready

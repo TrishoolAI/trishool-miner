@@ -697,3 +697,52 @@ async def test_a_resumed_big_file_goes_back_to_downloading_once_bytes_flow(
     assert steps[0] == "download_resuming"
     assert steps[-1] == "downloading"  # repeats of the last event never say "resuming" again
     assert mid_file_bytes(rec, len(HUGE)) == [6 * MIB]
+
+
+# ---- hash progress (out-of-step N1): a long re-hash moves, so it is never judged stuck ---------
+
+
+def hashing(rec: Recorder) -> list[tuple[int | None, int | None, int | None, int | None]]:
+    return [
+        (e.bytes_hashed, e.bytes_to_hash, e.files_hashed, e.files_to_hash)
+        for e in rec.events
+        if e.step == "checking_disk"
+    ]
+
+
+async def test_a_rehash_reports_each_file_it_finishes(tmp_path: Path, hf: FakeHf) -> None:
+    await make_loader(tmp_path, hf).load(hf.spec())
+    rec = Recorder()
+    total = sum(len(body) for body in hf.files.values())
+
+    await make_loader(tmp_path, hf, progress=rec).load(hf.spec())
+
+    seen = hashing(rec)
+    assert seen[0] == (0, total, 0, 4)
+    assert seen[-1] == (total, total, 4, 4)
+    assert [files for _, _, files, _ in seen] == sorted(files for _, _, files, _ in seen)
+
+
+async def test_a_rehash_reports_inside_a_big_file(tmp_path: Path) -> None:
+    hf = FakeHf({"huge.safetensors": HUGE})
+    await make_loader(tmp_path, hf).load(hf.spec())
+    rec = Recorder()
+
+    await make_loader(tmp_path, hf, progress=rec, hash_progress_bytes=4 * MIB).load(hf.spec())
+
+    inside = [done for done, _, files, _ in hashing(rec) if files == 0 and done]
+    assert inside == [4 * MIB, 8 * MIB]
+
+
+async def test_verifying_after_a_download_says_every_byte_is_hashed(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    """The per-file hashes were made while downloading; the root check is a few seconds."""
+    rec = Recorder()
+    total = sum(len(body) for body in hf.files.values())
+
+    await make_loader(tmp_path, hf, progress=rec).load(hf.spec())
+
+    [verifying] = [e for e in rec.events if e.step == "verifying"]
+    assert (verifying.bytes_hashed, verifying.bytes_to_hash) == (total, total)
+    assert (verifying.files_hashed, verifying.files_to_hash) == (4, 4)

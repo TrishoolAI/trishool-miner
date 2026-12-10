@@ -39,6 +39,9 @@ STATES = (IDLE, STARTING, READY, EXITED)
 START_FILE = "start.json"
 STATE_FILE = "state.json"
 XID_FILE = "xid.json"
+# GPU hardware-fault XIDs (design §12a). Each GPU's first one is kept in xid.json as `fault`
+# (with `fault_seq`): the engine sees every kernel line, the agent only polls the file.
+HARDWARE_FAULT_XIDS = frozenset({48, 63, 64, 74, 79, 92, 94, 95, 119, 120})
 XID_LINE = re.compile(r"NVRM: Xid \(PCI:(?P<gpu>[0-9A-Fa-f:.]+)\): (?P<code>\d+)")
 
 
@@ -119,6 +122,7 @@ def write_state(
     exit_code: int | None = None,
     error: str | None = None,
     crash: dict[str, Any] | None = None,
+    progress: dict[str, Any] | None = None,
 ) -> None:
     body: dict[str, Any] = {
         "generation": generation,
@@ -130,6 +134,8 @@ def write_state(
     }
     if crash is not None:
         body["crash"] = crash
+    if progress is not None:
+        body["progress"] = progress  # a start in progress: start_phase's report + cpu_ticks
     write_json_atomic(control_dir / STATE_FILE, body)
 
 
@@ -179,8 +185,14 @@ def read_xid(control_dir: Path) -> dict[str, Any] | None:
         return None
     for entry in gpus.values():
         if not isinstance(entry, dict) or not all(
-            isinstance(entry.get(k), int) and not isinstance(entry.get(k), bool) and entry[k] >= 0
-            for k in ("count", "last", "seq")
+            _count(entry.get(k)) for k in ("count", "last", "seq")
         ):
             return None
+        # `fault` / `fault_seq`: absent from engine images before the latch moved here.
+        if not all(_count(entry[k]) for k in ("fault", "fault_seq") if k in entry):
+            return None
     return doc
+
+
+def _count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0

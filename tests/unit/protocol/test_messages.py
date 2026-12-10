@@ -249,6 +249,33 @@ def test_heartbeat_takes_the_update_step_and_download_bytes() -> None:
     messages.check_body("heartbeat", body)
 
 
+def test_heartbeat_takes_an_engine_start_s_memory_loaded_and_phase() -> None:
+    body = {
+        "in_flight": 0,
+        "step": "engine_starting",
+        "gpu_mem_loaded_bytes": 2**34,
+        "engine_phase": "capturing_graphs",
+    }
+
+    messages.check_body("heartbeat", body)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"engine_phase": "Loading model from /weights"}, {"gpu_mem_loaded_bytes": -1}],
+)
+def test_heartbeat_refuses_a_phase_off_the_list_or_negative_memory(extra: dict) -> None:
+    with pytest.raises(ProtocolError):
+        messages.check_body("heartbeat", {"in_flight": 0, "step": "engine_starting", **extra})
+
+
+def test_heartbeat_takes_a_rehash_s_hashed_bytes() -> None:
+    """Out-of-step N1: checking files on disk says how far the hash got."""
+    body = {"in_flight": 0, "step": "checking_files", "bytes_hashed": 40, "bytes_to_hash": 90}
+
+    messages.check_body("heartbeat", body)
+
+
 @pytest.mark.parametrize(
     "extra",
     [
@@ -256,8 +283,23 @@ def test_heartbeat_takes_the_update_step_and_download_bytes() -> None:
         {"step": ""},
         {"bytes_done": -1},
         {"bytes_total": "760"},
+        {"bytes_hashed": -1},
+        {"bytes_to_hash": "760"},
     ],
 )
 def test_heartbeat_refuses_an_unknown_step_or_bad_bytes(extra: dict) -> None:
     with pytest.raises(ProtocolError):
         messages.check_body("heartbeat", {"in_flight": 0, **extra})
+
+
+STATUS = {"state": "starting", "step": "downloading", "error_code": "", "detail": {}}
+
+
+def test_a_status_may_name_the_gen_its_job_works_on() -> None:
+    messages.check_body("status", {**STATUS, "job_gen": 5})
+
+
+@pytest.mark.parametrize("bad", [-1, "5", 5.0, True])
+def test_a_status_refuses_a_job_gen_that_is_not_a_whole_number_of_zero_or_more(bad: object) -> None:
+    with pytest.raises(ProtocolError):
+        messages.check_body("status", {**STATUS, "job_gen": bad})

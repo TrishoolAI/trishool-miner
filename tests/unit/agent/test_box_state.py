@@ -421,3 +421,108 @@ async def test_a_plain_drain_says_the_draining_step(
     await order_and_wait(plat, conn, "drain", {"deadline_s": 1})
 
     assert (last_status(conn)["state"], last_status(conn)["step"]) == ("draining", "draining")
+
+
+# ---- job_gen (out-of-step N4 = Q11): which gen the running job works on -----------------------
+
+
+async def test_every_status_while_a_job_runs_names_its_gen(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """The platform tells "behind" (the job runs) from "lost" (no job) without guessing."""
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.start_gate = asyncio.Event()
+    sent_before = len(statuses(conn))
+    first = await plat.order(conn, "load_model", {**release.load_args(conn), "target_gen": 5})
+    await plat.wait_for(lambda: any(s["step"] == "engine_starting" for s in statuses(conn)))
+
+    box.engine.start_gate.set()
+    await plat.wait_for(lambda: plat.result_of(conn, first["order_id"]) is not None)
+
+    during = [s for s in statuses(conn)[sent_before:] if s["state"] == "starting"]
+    assert during and all(s["job_gen"] == 5 for s in during)
+
+
+async def test_a_status_with_no_job_running_leaves_job_gen_out(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 5))["ok"]
+    await box.runtime.report_status({})
+    await plat.wait_for(lambda: statuses(conn)[-1]["step"] == "serving")
+
+    assert "job_gen" not in statuses(conn)[-1]
+
+
+# ---- engine start progress (out-of-step N2, N3, N5) --------------------------------------------
+
+
+class FakeGpu:
+    """Whole-box NVML fields as the heartbeat reads them; `used` moves as a test says."""
+
+    def __init__(self) -> None:
+        self.used = 1000
+
+    async def read(self) -> dict[str, int]:
+        return {"gpu_mem_used_mib": self.used, "gpu_mem_total_mib": 80_000, "gpu_power_w": 70}
+
+
+async def test_an_engine_start_reports_gpu_memory_loaded_and_its_phase(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """A long start says it is moving, so the platform never judges it on a clock."""
+    gpu = FakeGpu()
+    box, conn = await start_box(plat, make_box, release, gpu_reader=gpu, engine_progress_s=0.01)
+    box.engine.start_gate = asyncio.Event()
+    order = await plat.order(conn, "load_model", release.load_args(conn))
+    await plat.wait_for(lambda: any(s["step"] == "engine_starting" for s in statuses(conn)))
+
+    gpu.used = 21_000
+    box.engine.progress = {"phase": "loading_weights", "done": 9, "total": 20, "cpu_ticks": 5}
+    await plat.wait_for(
+        lambda: any(s["detail"].get("engine_phase") == "loading_weights" for s in statuses(conn))
+    )
+    heartbeat = box.runtime.step_report()
+    box.engine.start_gate.set()
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+
+    [detail] = [
+        s["detail"] for s in statuses(conn) if s["detail"].get("engine_phase") == "loading_weights"
+    ][:1]
+    assert detail["gpu_mem_loaded_bytes"] == 20_000 * 1024 * 1024
+    assert (detail["engine_phase_done"], detail["engine_phase_total"]) == (9, 20)
+    assert detail["idle_s"] == 0
+    assert heartbeat == {
+        "step": "engine_starting",
+        "gpu_mem_loaded_bytes": 20_000 * 1024 * 1024,
+        "engine_phase": "loading_weights",
+    }
+    assert plat.result_of(conn, order["order_id"])["ok"]  # type: ignore[index]
+
+
+async def test_an_engine_quiet_past_the_window_is_only_logged_never_failed(
+    plat: FakePlatform, make_box: MakeBox, release: Release, caplog: pytest.LogCaptureFixture
+) -> None:
+    """N5 ships log-only: the box says it would give up and the start still finishes."""
+    caplog.set_level("WARNING", logger="trishool_miner.agent.runtime")
+    box, conn = await start_box(
+        plat, make_box, release, gpu_reader=FakeGpu(), engine_progress_s=0.01
+    )
+    clock = [0.0]
+
+    def tick() -> float:
+        clock[0] += 120.0  # every read is two minutes later; nothing moves
+        return clock[0]
+
+    box.runtime._monotonic = tick  # type: ignore[method-assign]
+    box.engine.start_gate = asyncio.Event()
+    order = await plat.order(conn, "load_model", release.load_args(conn))
+    await plat.wait_for(
+        lambda: any(r.getMessage() == "engine_would_give_up" for r in caplog.records)
+    )
+
+    box.engine.start_gate.set()
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+
+    assert plat.result_of(conn, order["order_id"])["ok"]  # type: ignore[index]
+    assert [r.getMessage() for r in caplog.records].count("engine_would_give_up") == 1

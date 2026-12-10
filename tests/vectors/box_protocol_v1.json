@@ -3058,7 +3058,7 @@
     ]
   },
   "box_state": {
-    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 14 (10 Dec): progress for every step (operator; out-of-step \u00a71b-3 N1-N5): job_gen, bytes_hashed/bytes_to_hash/files_hashed/files_to_hash, engine_phase(+done/total), gpu_mem_loaded_bytes/gpu_mem_total_bytes, idle_s, heartbeat progress, engine_start_stalled (names from the box owner). Revision 13 (10 Dec): training block, training_rev 1 (bsr-training; see box_state.training.rev1). Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
     "messages": {
       "status": {
         "from": "box",
@@ -3070,13 +3070,15 @@
           "observed_gen": "int",
           "serving_release": "str",
           "inventory": "object",
-          "proof_kind": "str"
+          "proof_kind": "str",
+          "job_gen": "int"
         },
         "optional": [
-          "observed_gen",
-          "serving_release",
           "inventory",
-          "proof_kind"
+          "job_gen",
+          "observed_gen",
+          "proof_kind",
+          "serving_release"
         ]
       },
       "heartbeat": {
@@ -3122,7 +3124,11 @@
           "step": "str",
           "bytes_done": "int",
           "bytes_total": "int",
-          "gpu_fault_xid": "int"
+          "gpu_fault_xid": "int",
+          "bytes_hashed": "int",
+          "bytes_to_hash": "int",
+          "gpu_mem_loaded_bytes": "int",
+          "engine_phase": "str"
         },
         "optional": [
           "box_booted_at",
@@ -3131,9 +3137,12 @@
           "box_disk_total_gib",
           "box_ram_used_mib",
           "bytes_done",
+          "bytes_hashed",
+          "bytes_to_hash",
           "bytes_total",
           "disk_models",
           "engine_gen_tps",
+          "engine_phase",
           "engine_preemptions",
           "engine_running",
           "engine_started_at",
@@ -3141,6 +3150,7 @@
           "gpu_ecc_errors",
           "gpu_errors",
           "gpu_fault_xid",
+          "gpu_mem_loaded_bytes",
           "gpu_mem_total_mib",
           "gpu_mem_used_mib",
           "gpu_power_w",
@@ -4256,6 +4266,14 @@
           "emitted_by": "platform",
           "label": "Join refused: GPU fault",
           "meaning": "The box joined reporting a GPU fault since its boot; it must reboot clean and re-prove"
+        },
+        {
+          "code": "engine_start_stalled",
+          "class": "load",
+          "source": "out-of-step \u00a71b-3 N5, 10 Dec",
+          "emitted_by": "box",
+          "label": "Engine start stalled",
+          "meaning": "No sign of life from the starting engine for 10 minutes (memory, use, power, CPU time or phase)"
         }
       ],
       "lookups": [
@@ -4403,6 +4421,33 @@
       "rollout": "Hubs accept loading, verifying and engine_starting; a box built from rev 12 never sends loading. Mapping (operator \u00a79 Q4): weights_verified, weights_reused -> verifying; engine_starting, engine_adopted, engine_settings, engine_restart -> engine_starting."
     },
     "gpu_fault_rule": "After a confirmed GPU fault the box refuses load_model, restart_engine and clean without reset: order_result gpu_fault (ok false), deletes nothing, sends status failed with error_code gpu_broken or gpu_gone. Its own watchdog may reboot it at most once per hour (operator 10 Dec, \u00a712a); the platform never orders a reload, return or restart for it.",
+    "progress": {
+      "about": "Progress for every step (operator 10 Dec: the next box image reports progress for every step; out-of-step doc \u00a71b-3 N1-N5). The platform compares VALUES, not arrivals: the 30 s ticker re-sends the latest values even when nothing moved. A signal that is absent (older agent, NVML read missed) means 'no progress information': the platform then uses only the computed outer limit, and passing it gives one alert, never an order.",
+      "status_added": {
+        "job_gen?": "int >= 0, top level: the target_gen of the model job running now; present on every status while a job runs, left out when none does (N4 / Q11). Strict: the hub must accept it before any box sends it."
+      },
+      "detail_keys": {
+        "bytes_hashed?": "int >= 0: bytes hashed so far in checking_disk, the adopt re-hash, or verifying where a hash pass exists (N1; operator's 'bytes hashed'). After each file and at least every 1 GB inside one file. Separate from bytes_done so download and re-hash never mix. HF verifying (a Merkle over hashes already made) sends bytes_hashed = bytes_to_hash at once; wenc reports during checking_disk only",
+        "bytes_to_hash?": "int >= 0: total bytes of this hash pass",
+        "files_hashed?": "int >= 0: files hashed so far",
+        "files_to_hash?": "int >= 0: files in this hash pass",
+        "gpu_mem_loaded_bytes?": "int >= 0: whole-box NVML memory used now minus at the moment the engine start began (floor 0), while engine_starting (N3; operator's 'GPU memory loaded'). A failed NVML read leaves it out",
+        "gpu_mem_total_bytes?": "int >= 0: whole-box GPU memory, with gpu_mem_loaded_bytes",
+        "engine_phase?": "str, one of process_started, loading_weights, weights_loaded, compiling, capturing_graphs, kv_cache_ready, api_up, while engine_starting (N2). A receiver keeps a name it does not know as 'unknown phase' (never refuses it); compiling and unknown phases are judged only by the outer limit. A phase change always sends a status",
+        "engine_phase_done?": "int >= 0: the engine's own counter where it prints one (shards 12/64, graph shapes 45/67)",
+        "engine_phase_total?": "int >= 0, with engine_phase_done",
+        "idle_s?": "int >= 0: seconds since the last sign of life of the starting engine (GPU memory, use or power change, engine CPU time rising, phase or counter change), while engine_starting (N5 log-only: the box does not fail on it yet; the platform judges stuck from it)"
+      },
+      "detail_rule": "status.detail keys are read loosely: a key of the wrong shape is dropped (never a refused frame). Same rate as download bytes: at most one status per 30 s per step plus the 30 s ticker re-send; a phase change is sent at once.",
+      "n5_rule": "N5 ships log-only (idle_s). When it goes live later the box fails a start engine_start_stalled (class load; the row exists now) only when no sign of life changed for 10 min, never during compiling, NCCL / Ray start-up, memory profiling or an unknown phase.",
+      "heartbeat_added": {
+        "bytes_hashed?": "int >= 0, while the heartbeat step is checking_files (hash)",
+        "bytes_to_hash?": "int >= 0, with bytes_hashed",
+        "gpu_mem_loaded_bytes?": "int >= 0, while engine_starting",
+        "engine_phase?": "str, while engine_starting (same list; unknown kept)"
+      },
+      "unknown_rule": "'Unknown' is always shown by leaving a field out, never by a sentinel: every wire integer is >= 0 (a -1 is refused). A box that cannot read its GPU fault latch leaves gpu_fault_xid out, in the heartbeat and at join."
+    },
     "valid": [
       {
         "name": "bs_order_load_model_target_gen",
@@ -4496,6 +4541,41 @@
         "canonical": "{\"body\":{\"detail\":{},\"error_code\":\"\",\"observed_gen\":7,\"serving_release\":\"rel-1\",\"state\":\"draining\",\"step\":\"draining\"},\"seq\":20019,\"type\":\"status\",\"v\":1}"
       },
       {
+        "name": "bs_status_checking_progress",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20020,\"body\":{\"state\":\"starting\",\"step\":\"verifying\",\"error_code\":\"\",\"detail\":{\"bytes_hashed\":6000000000,\"bytes_to_hash\":19560000000,\"files_hashed\":4,\"files_to_hash\":13},\"observed_gen\":14,\"serving_release\":\"\",\"job_gen\":14},\"sig\":\"yPydIwJYDZez83TnbYNaDrMrLfbp_TxrqWlAEvcXcvc102NoJlj8omNYtRRrdvULBTrwqmmb3Ha92hifBxgJBQ\"}",
+        "canonical": "{\"body\":{\"detail\":{\"bytes_hashed\":6000000000,\"bytes_to_hash\":19560000000,\"files_hashed\":4,\"files_to_hash\":13},\"error_code\":\"\",\"job_gen\":14,\"observed_gen\":14,\"serving_release\":\"\",\"state\":\"starting\",\"step\":\"verifying\"},\"seq\":20020,\"type\":\"status\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_engine_phase",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20021,\"body\":{\"state\":\"starting\",\"step\":\"engine_starting\",\"error_code\":\"\",\"detail\":{\"engine_phase\":\"loading_weights\",\"engine_phase_done\":12,\"engine_phase_total\":64,\"gpu_mem_loaded_bytes\":42949672960,\"gpu_mem_total_bytes\":85899345920,\"idle_s\":4},\"observed_gen\":14,\"serving_release\":\"\",\"job_gen\":14},\"sig\":\"1HoS0XiefupW8TcN3NROwV4wtb5qLoVS0kdCf0zE2cex15sR45fO84uqNIOosh5oqqreFtoxgOYQevJjPeZEDA\"}",
+        "canonical": "{\"body\":{\"detail\":{\"engine_phase\":\"loading_weights\",\"engine_phase_done\":12,\"engine_phase_total\":64,\"gpu_mem_loaded_bytes\":42949672960,\"gpu_mem_total_bytes\":85899345920,\"idle_s\":4},\"error_code\":\"\",\"job_gen\":14,\"observed_gen\":14,\"serving_release\":\"\",\"state\":\"starting\",\"step\":\"engine_starting\"},\"seq\":20021,\"type\":\"status\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_engine_phase_unknown_kept",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20022,\"body\":{\"state\":\"starting\",\"step\":\"engine_starting\",\"error_code\":\"\",\"detail\":{\"engine_phase\":\"warming_tea\",\"gpu_mem_loaded_bytes\":42949672960},\"observed_gen\":14,\"serving_release\":\"\",\"job_gen\":14},\"sig\":\"ZVrEdzRYCbeqBBDhblwAqoHHsDCsE6mLjkoeWGAZROUIo9SBSfgsAHFVFAOZc-XubGLGtzO5VhbTyY-ehBvPAQ\"}",
+        "canonical": "{\"body\":{\"detail\":{\"engine_phase\":\"warming_tea\",\"gpu_mem_loaded_bytes\":42949672960},\"error_code\":\"\",\"job_gen\":14,\"observed_gen\":14,\"serving_release\":\"\",\"state\":\"starting\",\"step\":\"engine_starting\"},\"seq\":20022,\"type\":\"status\",\"v\":1}"
+      },
+      {
+        "name": "bs_heartbeat_hash_progress",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20023,\"body\":{\"in_flight\":0,\"step\":\"checking_files\",\"bytes_hashed\":6000000000,\"bytes_to_hash\":19560000000},\"sig\":\"EliujpwCFgumP_BlMhkHE1rcueUUZfIHFu_T1zu784SL8lgVvWk3BCmpWph9rX8HozHafE25_cffWDhvHLvQDw\"}",
+        "canonical": "{\"body\":{\"bytes_hashed\":6000000000,\"bytes_to_hash\":19560000000,\"in_flight\":0,\"step\":\"checking_files\"},\"seq\":20023,\"type\":\"heartbeat\",\"v\":1}"
+      },
+      {
+        "name": "bs_heartbeat_engine_progress",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20024,\"body\":{\"in_flight\":0,\"step\":\"engine_starting\",\"gpu_mem_loaded_bytes\":42949672960,\"engine_phase\":\"capturing_graphs\"},\"sig\":\"-o3P-8JMqfzNrDtr21jt29pJnil8vt5lwZMg6LJb9H6brJDvllc8UQQOYJ_wfwznbtqyuJv6TSbEE8cb0TwgAg\"}",
+        "canonical": "{\"body\":{\"engine_phase\":\"capturing_graphs\",\"gpu_mem_loaded_bytes\":42949672960,\"in_flight\":0,\"step\":\"engine_starting\"},\"seq\":20024,\"type\":\"heartbeat\",\"v\":1}"
+      },
+      {
         "name": "bs_order_result_gives_up_mismatch",
         "sender": "box",
         "signed_by": "box_session",
@@ -4586,6 +4666,62 @@
         "sender": "platform",
         "signed_by": "control",
         "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20123,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"load_model\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]}},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":12,\"disk\":\"replace\",\"gives_up\":[\"rel-0\"]},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"sKnvA1dAtEOYh4g0bUNWmV4W5OStzK1JDuyw3MhuBD5A4Y3r8_rSnu7YmCQSsr3drxtV2HdIfwen57ukygECAA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_heartbeat_bytes_hashed_negative",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20135,\"body\":{\"in_flight\":0,\"bytes_hashed\":-1},\"sig\":\"cKBZ3xbTU8E9HL2rB7cYTDe6gKe9i9BZ0eSQWFUc0F8Z1VCDhEtvrevuQVgACB_FO5Fh5VI81sexguN8EJlYAQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_heartbeat_bytes_hashed_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20137,\"body\":{\"in_flight\":0,\"bytes_hashed\":\"6000000000\"},\"sig\":\"9r3SoEt_3_-_RoYYs0uy1bNJw9ZbSYkpibDzpwbAxP9GGEBF_zatAenaEyBmaj3PR6OAH-l-m5WM9Uzy226ZAw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_heartbeat_bytes_to_hash_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20138,\"body\":{\"in_flight\":0,\"bytes_to_hash\":\"19560000000\"},\"sig\":\"S1foheGUbh6y9sSQBGdxGY4YyPRTmCDKiE9-gp-HtpfkuPRB-G4JJer-xsiio78yr7djpMaY7PkvsNnLmNDMCQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_heartbeat_gpu_mem_loaded_bytes_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20139,\"body\":{\"in_flight\":0,\"gpu_mem_loaded_bytes\":\"1\"},\"sig\":\"rfJTjUjOnWaH9AZwy57ihsUfi9LwMXnUI9B5awJi-Ng4VbuFA2eaifKwbXp-ODxRfOF-s8DtkmZ_MYAKzjMiDQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_heartbeat_engine_phase_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20140,\"body\":{\"in_flight\":0,\"engine_phase\":3},\"sig\":\"KNXrdaxEOBIuZ7V48r49d2zxKGzKPGogTVBOlBlTh9BsAMOhUdpb1tegTdACrxDxM9EVD8ftrLUZ7qeg59HxAg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_heartbeat_gpu_fault_xid_minus_one",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":20136,\"body\":{\"in_flight\":0,\"gpu_fault_xid\":-1},\"sig\":\"CnPL8d8LI69oZVB03JnljcOdDapRMSfVlEualspOxmBqqLah2KDCZ1LbTK4sTfs3o24o3PZA0oerl6jaNHYIAA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_job_gen_negative",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20133,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"nras\",\"job_gen\":-1},\"sig\":\"6vpliDDcCqtmiHocCi-kjTxbkLbiJJe1LDF0F_D29Olr94gZTou_nP_-IxET6aJ9CsA0HcnVAo70WOIVNFsvBw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_job_gen_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20134,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"nras\",\"job_gen\":\"14\"},\"sig\":\"F08wr4rFrVCBN0irZvitgNDrvcE1JAZiiyl0FRM_agKg4DnW7SwJuEaKUNpZr3GYp2olc7ktxFXGJyQWdcfSAg\"}",
         "code": "bad_field"
       },
       {
@@ -4845,7 +4981,272 @@
           "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20204,\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"target_gen\":11,\"old_box_key_sig\":\"51irfUK09qY5urvXIGdJZHGb_gPExr-WIvekcqEVsRYuZW2dK57Bxq17JB22j9eNu7PGe9Qn7zZrOqU1psQmBA\"},\"sig\":\"Q5ipoy2uzW7jBJNjNxMHIEY-OPwK1-BHOEPCO1f7JGik3lL_hCxjNzw5CETLZQUAdEA_paMOT0FRszbWfCXuDg\"}",
           "code": "bad_signature"
         }
-      ]
+      ],
+      "rev1": {
+        "training_rev": 1,
+        "about": "Training stage (design \u00a74a/\u00a74b), its own counter so it never clashes with the box_state revisions. Revision 1 (10 Dec 2026, bsr-training): declared flag, the training order, steps, codes, the SSH principal and key_rotated in the message table. Every frame here runs through the same incoming/outgoing checks as the main lists. Codes in `platform_codes` are the platform's checks (the hub cannot know the old box key) and are not hub refusals.",
+        "declared_added": {
+          "training?": "int; 1 = this box has the training container and understands the training order and key_rotated. Only an operator-attested (non-TEE) box declares it until P2 (SSH on TEE) passes. The platform claims only boxes that declared it; the hub sends the training order only to them."
+        },
+        "order_args": {
+          "training": {
+            "target_gen": "int >= 1",
+            "step": "\"claim\" | \"open\" | \"close\" | \"end\" | \"reboot\"",
+            "nothing_else": "any other arg is refused (bad_field)"
+          }
+        },
+        "steps_rule": "claim (any state but failed) -> claimed, emptying, empty (inventory empty, engine stopped, every model folder deleted as the staff full reset does). open (after empty) -> access_open; in_use while a trishool-train SSH session is up. close -> access_closed (every training session closed, new ones refused). end (after claim; implies close) -> wiping: sessions closed, the AGENT makes the new box key, sends key_rotated, answers order_result ok and waits for step reboot (no reboot of its own); scratch is memory (tmpfs in the training container), so the job's reboot clears it, and the box then joins with the new key. A step out of order answers refused; a same-gen re-send of the step already done answers at once (report only); a lower gen answers stale.",
+        "steps": [
+          {
+            "step": "claimed",
+            "meaning": "out of routing, claimed for training"
+          },
+          {
+            "step": "emptying",
+            "meaning": "engine stopped, model folders being deleted"
+          },
+          {
+            "step": "empty",
+            "meaning": "no model on disk, no engine running"
+          },
+          {
+            "step": "access_open",
+            "meaning": "a named user may connect (principal trishool-train)"
+          },
+          {
+            "step": "in_use",
+            "meaning": "a training session is connected"
+          },
+          {
+            "step": "access_closed",
+            "meaning": "every training session closed"
+          },
+          {
+            "step": "wiping",
+            "meaning": "sessions closed, new box key sent in key_rotated, waiting for step reboot (scratch is memory; the reboot clears it)"
+          }
+        ],
+        "status_state": "training",
+        "order_result_codes": [
+          "busy",
+          "in_progress",
+          "key_rotation_failed",
+          "ok",
+          "refused",
+          "stale",
+          "training_network_open",
+          "training_unavailable",
+          "training_wipe_failed"
+        ],
+        "failure_causes_rows": [
+          {
+            "code": "training_unavailable",
+            "class": "trust",
+            "emitted_by": "box",
+            "label": "Training not available",
+            "meaning": "The box has no training container or is not operator-attested"
+          },
+          {
+            "code": "training_wipe_failed",
+            "class": "trust",
+            "emitted_by": "box",
+            "label": "Wipe failed",
+            "meaning": "The box could not reboot after training (the reboot clears the scratch)"
+          },
+          {
+            "code": "key_rotation_failed",
+            "class": "trust",
+            "emitted_by": "box",
+            "label": "Box key not replaced",
+            "meaning": "The box could not make or hand over its new box key"
+          },
+          {
+            "code": "key_rotation_refused",
+            "class": "trust",
+            "emitted_by": "platform",
+            "label": "Key change refused",
+            "meaning": "A key_rotated the platform did not order, or one that failed a check"
+          },
+          {
+            "code": "training_network_open",
+            "class": "trust",
+            "emitted_by": "box",
+            "label": "Training network open",
+            "meaning": "The training container can reach cloud metadata or the host; the host firewall must close it"
+          }
+        ],
+        "ssh_principal": {
+          "trishool-ops": "unchanged: the agent's shell (engineers)",
+          "trishool-train": "lands in the training container; refused unless the box is in access_open or in_use"
+        },
+        "key_rotated_rule": "Envelope signed by the current session key (hub checks); old_box_key_sig is the old box key over statement_canonical with session_key = the line's session key (platform checks: old key = the box key the server was admitted with). new_box_key: an Ed25519 key text (32 bytes); old_box_key_sig: 64 bytes; target_gen >= 1. Only a box that declared training may send it; the platform records it only for its open training claim with that target_gen and the session key it saw at the claim, else refuses it (key_rotation_refused) and tells a person.",
+        "platform_codes": [
+          "old_box_key_sig_invalid",
+          "key_rotation_refused"
+        ],
+        "auto_approval_checks": [
+          "ordered: a training claim exists for this server, its target_gen matches, it reached end",
+          "same_session: the key_rotated came from the session key recorded at the claim",
+          "same_gpus: GPU UUIDs, model and count identical to the approved facts",
+          "same_images: image digests an allowed build and equal to the approved ones",
+          "same_miner: same hotkey / miner",
+          "new_key_proof: the join statement (fresh challenge) is signed by the new key"
+        ],
+        "valid": [
+          {
+            "name": "tr_hello_declares_training",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"max_in_flight\":8,\"profile\":\"profile-a\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"hardware\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"patch_id\":null,\"agent_version\":\"0.2.0\",\"box_state\":1,\"training\":1}},\"sig\":\"FaUOsJ3kSKZN0nrmnW7n0z5wk7jBZ95KDmSLQ8-QuSj-jL-ZBppJZ4ro2DnQ3PBUoFZDQBuVvkLJz_4UAw45CQ\"}",
+            "canonical": "{\"body\":{\"declared\":{\"agent_version\":\"0.2.0\",\"box_state\":1,\"hardware\":[{\"cc_mode\":\"on\",\"index\":0,\"memory_mib\":143771,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\"}],\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"max_in_flight\":8,\"patch_id\":null,\"profile\":\"profile-a\",\"training\":1},\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":1,\"type\":\"hello\",\"v\":1}"
+          },
+          {
+            "name": "tr_order_claim",
+            "sender": "platform",
+            "signed_by": "control",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20210,\"body\":{\"order_id\":\"o-tr-claim\",\"action\":\"training\",\"args\":{\"target_gen\":21,\"step\":\"claim\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"p6AqvGk-P9BpPo6bFCJzBb0-jiCydXF3XNFTHdAwRHr7h0zezz7UaDXD7_PvGj8NiWkV65bQYBS1wURhQHh5CA\"}",
+            "canonical": "{\"body\":{\"action\":\"training\",\"args\":{\"step\":\"claim\",\"target_gen\":21},\"expires_at\":1800000060000,\"order_id\":\"o-tr-claim\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20210,\"type\":\"order\",\"v\":1}"
+          },
+          {
+            "name": "tr_order_open",
+            "sender": "platform",
+            "signed_by": "control",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20211,\"body\":{\"order_id\":\"o-tr-open\",\"action\":\"training\",\"args\":{\"target_gen\":21,\"step\":\"open\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"mGmfMXL73j8IueNvJmyfiYhqTmZy4cpI-s0wiLYwJMXFF86LJNl5r1TIcz8Yiji7Y0MNNICc2Au-nk-BYpcQDw\"}",
+            "canonical": "{\"body\":{\"action\":\"training\",\"args\":{\"step\":\"open\",\"target_gen\":21},\"expires_at\":1800000060000,\"order_id\":\"o-tr-open\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20211,\"type\":\"order\",\"v\":1}"
+          },
+          {
+            "name": "tr_order_close",
+            "sender": "platform",
+            "signed_by": "control",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20212,\"body\":{\"order_id\":\"o-tr-close\",\"action\":\"training\",\"args\":{\"target_gen\":21,\"step\":\"close\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"SEkXD0HRRrYnGG5sf6GSmhZq3DTigi7uDjUcljy63ellHY4Vlhf4cY4MaVMpj_dp_McUdsa-bSEB6nqo26uiAA\"}",
+            "canonical": "{\"body\":{\"action\":\"training\",\"args\":{\"step\":\"close\",\"target_gen\":21},\"expires_at\":1800000060000,\"order_id\":\"o-tr-close\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20212,\"type\":\"order\",\"v\":1}"
+          },
+          {
+            "name": "tr_order_end",
+            "sender": "platform",
+            "signed_by": "control",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20213,\"body\":{\"order_id\":\"o-tr-end\",\"action\":\"training\",\"args\":{\"target_gen\":21,\"step\":\"end\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"SqzSvFgP0rrtmihBM3cSSTm7n4muDzdxzhK0pcrXZLCJNm4j7p9V_qTP-IiQroGxPxh54MB2_PS7PF6VTg1xBw\"}",
+            "canonical": "{\"body\":{\"action\":\"training\",\"args\":{\"step\":\"end\",\"target_gen\":21},\"expires_at\":1800000060000,\"order_id\":\"o-tr-end\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20213,\"type\":\"order\",\"v\":1}"
+          },
+          {
+            "name": "tr_status_empty",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20214,\"body\":{\"state\":\"training\",\"step\":\"empty\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":21,\"serving_release\":\"\",\"inventory\":{\"folders\":{},\"partials\":[],\"free_bytes\":327000000000}},\"sig\":\"goVp9jy78qqXmlZTsBmjlsvRbKBxU1BfBnPG5cQl4zyqlqFcyI6XXXUe4YLNwZB3L3rfBuIWdWSPhWFFUDmyCQ\"}",
+            "canonical": "{\"body\":{\"detail\":{},\"error_code\":\"\",\"inventory\":{\"folders\":{},\"free_bytes\":327000000000,\"partials\":[]},\"observed_gen\":21,\"serving_release\":\"\",\"state\":\"training\",\"step\":\"empty\"},\"seq\":20214,\"type\":\"status\",\"v\":1}"
+          },
+          {
+            "name": "tr_status_wiping",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20215,\"body\":{\"state\":\"training\",\"step\":\"wiping\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":21},\"sig\":\"Z_JZ1Yssyy2vFxQXysJLvXHAVZOFoLgA7l_hxCMOE7y4AoWpRzMr_t_4eCOBerCvWQk6QayhMNDe3-DsHjiSCw\"}",
+            "canonical": "{\"body\":{\"detail\":{},\"error_code\":\"\",\"observed_gen\":21,\"state\":\"training\",\"step\":\"wiping\"},\"seq\":20215,\"type\":\"status\",\"v\":1}"
+          },
+          {
+            "name": "tr_order_result_training_ok",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"order_result\",\"seq\":20216,\"body\":{\"order_id\":\"o-tr-end\",\"ok\":true,\"code\":\"ok\"},\"sig\":\"bmwnV3VRPF8RF-2ddx9__p63PGwb2jq32646OrRTb45Z7sFHiCDGJJsAEFIXZNRjsCoVQgBgKBsPcliRfXH7Dg\"}",
+            "canonical": "{\"body\":{\"code\":\"ok\",\"ok\":true,\"order_id\":\"o-tr-end\"},\"seq\":20216,\"type\":\"order_result\",\"v\":1}"
+          },
+          {
+            "name": "tr_order_reboot",
+            "sender": "platform",
+            "signed_by": "control",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20313,\"body\":{\"order_id\":\"o-tr-end-reboot\",\"action\":\"training\",\"args\":{\"target_gen\":21,\"step\":\"reboot\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"9J08bAVDPtelIl3kKUIhGEr2Zc7NV5SgHyP-JHOikgmAftae5iNJMII0DbGeuxc76NqbYA6X_qOg42RD9y1sDg\"}",
+            "canonical": "{\"body\":{\"action\":\"training\",\"args\":{\"step\":\"reboot\",\"target_gen\":21},\"expires_at\":1800000060000,\"order_id\":\"o-tr-end-reboot\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20313,\"type\":\"order\",\"v\":1}"
+          }
+        ],
+        "invalid": [
+          {
+            "name": "tr_order_step_unknown",
+            "sender": "platform",
+            "signed_by": "control",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20220,\"body\":{\"order_id\":\"o-tr-step_unknown\",\"action\":\"training\",\"args\":{\"target_gen\":21,\"step\":\"wipe\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"-2XPKV2nQV3iaqliIJtvb43Ix7pP-flhvatKlBKVvJgL2y0zZ8QnxOFOQsQ13QcDgXGIXTRJi5-KxXUkQeVRCg\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_order_gen_zero",
+            "sender": "platform",
+            "signed_by": "control",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20221,\"body\":{\"order_id\":\"o-tr-gen_zero\",\"action\":\"training\",\"args\":{\"target_gen\":0,\"step\":\"claim\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"5a8SJCbr04wNoJFAZjKzd68jz3XHmHGqMXn4iN0oCspLuRHJS0o6uq672hKsdljYk7U121uP7mhvUJakbgMcCA\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_order_missing_step",
+            "sender": "platform",
+            "signed_by": "control",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20222,\"body\":{\"order_id\":\"o-tr-missing_step\",\"action\":\"training\",\"args\":{\"target_gen\":21},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"ZbsDez-bcdP-lgk67UXg74iSIg_NcDk26GB1mY5frEg24yixYyPVmk7TIN4xOTULHgrO5biVDacl77ESVk69CA\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_order_extra_arg",
+            "sender": "platform",
+            "signed_by": "control",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20223,\"body\":{\"order_id\":\"o-tr-extra_arg\",\"action\":\"training\",\"args\":{\"target_gen\":21,\"step\":\"open\",\"user\":\"someone\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"qEWoQBx_rPYXUaY3QOColRradKvIm97TOR4FMQMRGVlR2d9v1Z5dSjn5b6uq4V6UpzMvMaAocTMODk8ukKI0Ag\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_order_gen_string",
+            "sender": "platform",
+            "signed_by": "control",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20224,\"body\":{\"order_id\":\"o-tr-gen_string\",\"action\":\"training\",\"args\":{\"target_gen\":\"21\",\"step\":\"claim\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"jZy7zqTJjXGsBqeBAX7jrJn4HNP_j3V2wYr2886_QZ4JIabtwqtu_sIeSpZv_O-3sRCwPpGaTyfERHE34MphBg\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_key_rotated_short_new_key",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20225,\"body\":{\"new_box_key\":\"AAAA\",\"target_gen\":11,\"old_box_key_sig\":\"51irfUK09qY5urvXIGdJZHGb_gPExr-WIvekcqEVsRYuZW2dK57Bxq17JB22j9eNu7PGe9Qn7zZrOqU1psQmBA\"},\"sig\":\"b7M4AUv2BeIMYb0jz2LaNL2_eajWncJA8Grf71wui65QMcBqIJGCaTrr1hHfCFwdDSoGgb4Pxr1mr1B7_5e6AA\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_key_rotated_short_sig",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20226,\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"target_gen\":11,\"old_box_key_sig\":\"AAAA\"},\"sig\":\"j38ugzZnR8fHgIu9YFYX_J9coCzD00T4uht1UaItiWHS_xy-h8hvTLtVkJJxS1fkOpjfXVLrTZHOYb7gEUdaBA\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_key_rotated_gen_zero",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20227,\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"target_gen\":0,\"old_box_key_sig\":\"51irfUK09qY5urvXIGdJZHGb_gPExr-WIvekcqEVsRYuZW2dK57Bxq17JB22j9eNu7PGe9Qn7zZrOqU1psQmBA\"},\"sig\":\"qwqh1rki7jGAIL6qN-2i65aC0S6ykvHO_8fy7bw7QrjHSdQPnOupEYlRILv18USdIan5d1XxVMz3u02QIZqCDg\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_key_rotated_extra_field",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20228,\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"target_gen\":11,\"old_box_key_sig\":\"51irfUK09qY5urvXIGdJZHGb_gPExr-WIvekcqEVsRYuZW2dK57Bxq17JB22j9eNu7PGe9Qn7zZrOqU1psQmBA\",\"old_box_key\":\"cV5aV2xojay90dRcjgQWBZRzeEB051FS5op9bGVYhgI\"},\"sig\":\"Ozlev65URXvJdPQx65XG0OPS8tSKBBwXlZxQxOukrnxgbMHbUWMw-XVAFBGiTOh870i5cjJh_ax0URI_mfPjAg\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_key_rotated_new_key_wrong_type",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20229,\"body\":{\"new_box_key\":7,\"target_gen\":11,\"old_box_key_sig\":\"51irfUK09qY5urvXIGdJZHGb_gPExr-WIvekcqEVsRYuZW2dK57Bxq17JB22j9eNu7PGe9Qn7zZrOqU1psQmBA\"},\"sig\":\"luFmTflhe5o_JmLAxvAHJLMCNyubnLYBzTQjYQI_FMALANNDSkwIrcnYF3vq1j5fDTfdwtn8GbpXKwVwms6MDA\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_key_rotated_gen_wrong_type",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20230,\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"target_gen\":\"11\",\"old_box_key_sig\":\"51irfUK09qY5urvXIGdJZHGb_gPExr-WIvekcqEVsRYuZW2dK57Bxq17JB22j9eNu7PGe9Qn7zZrOqU1psQmBA\"},\"sig\":\"xt6CsYkzHYngiTSvIsNt9qWXXya3b7JOsLn4Rmy5m4LAhIL06p1qX8N8yMSsL4fIqEar_jTUw5WnY0lyS-IEDw\"}",
+            "code": "bad_field"
+          },
+          {
+            "name": "tr_key_rotated_sig_wrong_type",
+            "sender": "box",
+            "signed_by": "box_session",
+            "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20231,\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"target_gen\":11,\"old_box_key_sig\":true},\"sig\":\"-_B3JtnMefYw8u_dQxJ7wuFkJV2tFdhdEWdZK9Hi2Re8ZsSj7LXnrr4b7NMdfmAsKji2JlDmOl_VocDsx_W2AA\"}",
+            "code": "bad_field"
+          }
+        ],
+        "reboot_rule": "reboot: the platform's signed acknowledgement that it recorded key_rotated. After end the box sends key_rotated, answers ok and stays in wiping WITHOUT rebooting; the platform records the rotation and sends training step reboot (same gen rules). The box writes its ack marker and reboots; it swaps in the new key only after a real reboot (a different boot id) with that ack present. With no ack, the next key is deleted at start and the box keeps the old key (the platform sends it to a person). reboot is allowed only from wiping after a successful key_rotated: refused otherwise, key_rotation_failed if the next key is gone. An agent restart during a training job keeps the job open: model orders and claims are refused until the job ends with a reboot.",
+        "never_automatic": "Only a staff action, or the platform carrying out a staff-approved end time (close then end) or acknowledging a recorded hand-over (reboot), sends training; no reconcile or auto-fix rule ever does.",
+        "tee_rule": "TEE boxes: the platform refuses a claim up front (box not operator-attested, or no declared.training); a TEE box that still receives one answers training_unavailable, until P2 (SSH on TEE) passes."
+      }
     }
   }
 }

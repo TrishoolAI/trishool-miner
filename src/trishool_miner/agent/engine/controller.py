@@ -132,6 +132,15 @@ class EngineController:
         self._generation = gen
         log_event(log, "engine_restart_requested", reason=reason, count=gen)
 
+    async def start_progress(self) -> dict[str, Any]:
+        """The supervisor's progress for the start in hand (phase, counter, CPU ticks: numbers
+        and list words only); {} when it has none or it is about another start."""
+        state = cf.read_state(self.control_dir)
+        if state is None or state.get("generation") != self._generation:
+            return {}
+        progress = state.get("progress")
+        return dict(progress) if isinstance(progress, dict) else {}
+
     async def serving_release(self) -> str:
         """The model folder the engine really serves, read from the engine, never from this
         process's memory: the supervisor reports the last start's generation ready and

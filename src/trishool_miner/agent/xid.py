@@ -43,7 +43,7 @@ _SEVERITY: dict[int, int] = {
 
 # Design §12a's hardware faults: never self-healed, back only through a fresh join. The platform
 # owns this list; it is not the severity table above (which only picks the XID to report).
-HARDWARE_FAULT_XIDS = frozenset({48, 63, 64, 74, 79, 92, 94, 95, 119, 120})
+HARDWARE_FAULT_XIDS = cf.HARDWARE_FAULT_XIDS
 
 
 def severity(code: int) -> int:
@@ -60,17 +60,22 @@ def latch_fault(latched: int, code: int) -> int:
 
 def first_fault_since_boot(control_dir: Path) -> int | None:
     """The engine's since-boot kernel-log report reduced to the first §12a XID (by arrival), 0
-    = none; None when there is no readable since-boot report. It holds only each GPU's last
-    code, so it is a floor, used only at join before this agent's own watcher has started."""
+    = none; None when there is no readable since-boot report. Used only at join, before this
+    agent's own watcher has started. An older engine keeps no latch, only each GPU's last code:
+    then it is a floor."""
     doc = cf.read_xid(control_dir)
     if doc is None or doc["source"] != KMSG:
         return None
-    faults = sorted(
-        (entry["seq"], entry["last"])
-        for entry in doc["gpus"].values()
-        if entry["last"] in HARDWARE_FAULT_XIDS
-    )
-    return faults[0][1] if faults else 0
+    faults = sorted(_engine_fault(entry) for entry in doc["gpus"].values())
+    found = [(seq, fault) for seq, fault in faults if fault]
+    return found[0][1] if found else 0
+
+
+def _engine_fault(entry: dict[str, int]) -> tuple[int, int]:
+    """(when, which) of one GPU's first fault in the engine's report; fault 0 = none."""
+    if entry.get("fault"):
+        return entry.get("fault_seq", entry["seq"]), entry["fault"]
+    return entry["seq"], latch_fault(0, entry["last"])
 
 
 @dataclass
@@ -150,13 +155,16 @@ class XidWatcher:
         with self._lock:
             return self.source == KMSG
 
-    def _relayed(self, gpu: str, count: int, last: int, seq: int) -> _Gpu:
-        """One GPU from the engine's report, which holds only its last code: a hardware fault
-        seen on an earlier poll stays latched (called with the lock held)."""
+    def _relayed(self, gpu: str, entry: dict[str, int]) -> _Gpu:
+        """One GPU from the engine's report. A fault seen on an earlier poll stays latched; else
+        the engine's own latch, which saw every line; else its last code (an older engine)
+        (called with the lock held)."""
         earlier = self._gpus.get(gpu)
-        fault = latch_fault(earlier.fault if earlier is not None else 0, last)
-        fault_seq = earlier.fault_seq if earlier is not None and earlier.fault else seq
-        return _Gpu(count, last, seq, fault, fault_seq)
+        if earlier is not None and earlier.fault:
+            fault_seq, fault = earlier.fault_seq, earlier.fault
+        else:
+            fault_seq, fault = _engine_fault(entry)
+        return _Gpu(entry["count"], entry["last"], entry["seq"], fault, fault_seq)
 
     # ---- the background thread ----------------------------------------------------------------
 
@@ -257,10 +265,7 @@ class XidWatcher:
             doc = cf.read_xid(control_dir)
             if doc is not None and doc["source"] == KMSG:
                 with self._lock:
-                    self._gpus = {
-                        gpu: self._relayed(gpu, e["count"], e["last"], e["seq"])
-                        for gpu, e in doc["gpus"].items()
-                    }
+                    self._gpus = {gpu: self._relayed(gpu, e) for gpu, e in doc["gpus"].items()}
                 self._decide(KMSG)
             elif doc is not None or waited >= self._engine_wait_s:
                 self._decide(NONE)

@@ -60,6 +60,9 @@ class Release:
         }
 
 
+HASH_KEYS = ("bytes_hashed", "bytes_to_hash", "files_hashed", "files_to_hash")
+
+
 @pytest.fixture
 def release(tmp_path: Path, plat: FakePlatform) -> Release:
     return Release(tmp_path, plat)
@@ -79,9 +82,9 @@ def request_body(request_id: str, content: str = "hi") -> dict[str, Any]:
 
 
 async def start_box(
-    plat: FakePlatform, make_box: MakeBox, release: Release
+    plat: FakePlatform, make_box: MakeBox, release: Release, **kw: Any
 ) -> tuple[Box, PlatConn]:
-    box = make_box(plat, http=release.server.client())
+    box = make_box(plat, http=release.server.client(), **kw)
     return box, await plat.wait_admitted()
 
 
@@ -780,6 +783,50 @@ async def test_download_progress_goes_out_at_least_every_30_seconds(
         for n in (10, 20)
     )
     assert sent == [first, latest, latest]  # at once, then every 30 s with the latest numbers
+
+
+async def test_a_rehash_sends_its_hashed_bytes_in_the_status_and_the_heartbeat(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Out-of-step N1: a re-hash of files on disk says how far it got, so a long one is never
+    judged stuck; download numbers keep their own names."""
+    box, conn = await start_box(plat, make_box, release)
+    rt = box.runtime
+    rt.state = "starting"  # a load runs: periodic statuses keep the step
+    beats: list[dict[str, Any]] = []
+    send = rt._send
+
+    async def send_and_look(kind: str, body: dict[str, Any]) -> None:
+        await send(kind, body)
+        if kind == "status" and body["step"] == "checking_disk":
+            beats.append(rt.step_report())  # what the next heartbeat carries
+
+    rt._send = send_and_look  # type: ignore[method-assign]
+    rehash = ProgressEvent("checking_disk", 0, 100, "a", 0, 2, 40, 90, 1, 2)
+
+    await rt._on_progress(rehash)
+    await plat.wait_for(lambda: any(s["step"] == "checking_disk" for s in statuses(conn)))
+
+    [detail] = [s["detail"] for s in statuses(conn) if s["step"] == "checking_disk"]
+    assert {key: detail[key] for key in HASH_KEYS} == {
+        "bytes_hashed": 40,
+        "bytes_to_hash": 90,
+        "files_hashed": 1,
+        "files_to_hash": 2,
+    }
+    assert beats == [{"step": "checking_files", "bytes_hashed": 40, "bytes_to_hash": 90}]
+
+
+async def test_a_download_sends_no_hash_numbers(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+
+    await box.runtime._on_progress(ProgressEvent("downloading", 10, 100, "a", 0, 2))
+    await plat.wait_for(lambda: any(s["step"] == "downloading" for s in statuses(conn)))
+
+    [detail] = [s["detail"] for s in statuses(conn) if s["step"] == "downloading"]
+    assert not set(HASH_KEYS) & set(detail)
 
 
 async def test_the_settings_digest_is_of_the_settings_the_engine_started_with(

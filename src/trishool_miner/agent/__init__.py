@@ -3,7 +3,8 @@ Dials out to the network, reports load, relays requests, signs every receipt, an
 challenges.
 
 Map: `runtime` wires everything; `config` reads the environment; `steps` the update step a
-heartbeat names; `line/` the dial-out connection, heartbeat and watchdog; `serve/` request
-relay and receipts; `attest/` TEE and GPU evidence; `weights/` encrypted weight loading;
-`engine/` the engine supervisor; `ssh/` the recorded operator gateway.
+heartbeat names; `engine_progress` what an engine start reports while it runs; `line/` the
+dial-out connection, heartbeat and watchdog; `serve/` request relay and receipts; `attest/` TEE
+and GPU evidence; `weights/` encrypted weight loading; `engine/` the engine supervisor; `ssh/` the
+recorded operator gateway.
 """

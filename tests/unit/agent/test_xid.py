@@ -314,3 +314,43 @@ def test_the_first_fault_of_the_boot_stays_whatever_comes_later() -> None:
     watcher.record("0000:01:00.0", 13)
 
     assert watcher.hardware_fault() == 63
+
+
+def test_a_fault_the_engine_latched_is_known_on_the_first_poll(tmp_path: Any) -> None:
+    """The engine saw 79 then 13 within one poll: its latch carries the fault."""
+    from trishool_miner.agent.engine import controlfile as cf
+
+    gpu = {"count": 2, "last": 13, "seq": 2, "fault": 79, "fault_seq": 1}
+    cf.write_xid(tmp_path, "kmsg", {"0000:3b:00": gpu})
+    w = relay_watcher(tmp_path)
+
+    run_until(w, lambda: w.source is not None)
+
+    assert w.hardware_fault() == 79
+
+
+def test_the_join_reads_the_engine_s_latched_fault(tmp_path: Any) -> None:
+    from trishool_miner.agent.engine import controlfile as cf
+    from trishool_miner.agent.xid import first_fault_since_boot
+
+    cf.write_xid(
+        tmp_path,
+        "kmsg",
+        {
+            "0000:3b:00": {"count": 2, "last": 13, "seq": 4, "fault": 94, "fault_seq": 3},
+            "0000:5e:00": {"count": 1, "last": 13, "seq": 1},
+        },
+    )
+
+    assert first_fault_since_boot(tmp_path) == 94
+
+
+@pytest.mark.parametrize("fault", [-1, True, "79"])
+def test_a_malformed_engine_latch_makes_the_report_unreadable(tmp_path: Any, fault: Any) -> None:
+    from trishool_miner.agent.engine import controlfile as cf
+
+    cf.write_xid(
+        tmp_path, "kmsg", {"0000:3b:00": {"count": 1, "last": 79, "seq": 1, "fault": fault}}
+    )
+
+    assert cf.read_xid(tmp_path) is None

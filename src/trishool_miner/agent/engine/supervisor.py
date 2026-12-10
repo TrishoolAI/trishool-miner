@@ -6,11 +6,16 @@ the control dir (shared encrypted data volume), validates it, writes the checked
 and keeps `state.json` current. Ready = /health is 200 and /v1/models lists the served model name.
 
 Privacy: the VM console is host-readable, so this process prints ONLY state lines
-(`engine_state=...`, `engine_exit code=N`). vLLM's stdout/stderr go to a size-capped rotating file
-`<data>/engine/logs/engine.log` on the encrypted disk. `TRISHOOL_ENGINE_LOG=memory` (set by a
-confidential release) keeps those lines in a size-capped memory buffer and opens no log file.
+(`engine_state=...`, `engine_exit code=N`). vLLM runs at INFO with request logging forced off
+(engine_cmd), an allow-listed environment (`engine_env`), no core dumps, and NO engine
+line is ever written anywhere: only the start-up phase it maps to (`phase=loading_weights 9/20`,
+an allow-list in start_phase) goes to a size-capped rotating file `<data>/engine/logs/engine.log`
+on the encrypted disk. `TRISHOOL_ENGINE_LOG=memory` (set by a confidential release) keeps those
+in a size-capped memory buffer and opens no log file.
 Start-up lines (never one after ready) also go through crash_reason, so a start-up crash leaves
-a safe reason (codes and numbers only) in `state.json`.
+a safe reason (codes and numbers only) in `state.json`, and through start_phase, so a start in
+progress shows its phase, counter and the engine's CPU time there (`progress`, every
+TRISHOOL_ENGINE_PROGRESS_S, 5 s). Output is split on carriage returns too: progress bars redraw.
 
 Env: TRISHOOL_DATA_DIR (/data), TRISHOOL_CONTROL_DIR (<data>/engine/control),
 TRISHOOL_ENGINE_LOG_DIR (<data>/engine/logs), TRISHOOL_ENGINE_LOG (unset: the file above;
@@ -34,6 +39,7 @@ import json
 import logging
 import logging.handlers
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -47,8 +53,43 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import controlfile as cf  # type: ignore[import-not-found,unused-ignore]
 import crash_reason  # type: ignore[import-not-found,unused-ignore]
 import engine_cmd  # type: ignore[import-not-found,unused-ignore]
+import start_phase  # type: ignore[import-not-found,unused-ignore]
 
 LOG_BACKUPS = 1  # engine.log + engine.log.1 -> 2 x cap
+# The engine's environment is an allow-list (vLLM 0.34.0 image, read in its config, plus ours):
+# what it needs to find CUDA, its GPUs and its cache. Anything else, among it every switch that
+# logs, traces, profiles, dumps or sends data (VLLM_*, OTEL_*, NCCL_DEBUG_FILE, CUDA core dumps),
+# is left out because it is not named. The privacy switches below are fixed, whatever was given.
+ENGINE_ENV_KEPT = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "LD_LIBRARY_PATH",
+        "CUDA_HOME",
+        "CUDA_VERSION",
+        "CUDA_VISIBLE_DEVICES",
+        "NVIDIA_VISIBLE_DEVICES",
+        "NVIDIA_DRIVER_CAPABILITIES",
+        "NVIDIA_REQUIRE_CUDA",
+        "NVARCH",
+        "NV_CUDA_CUDART_VERSION",
+        "TORCH_CUDA_ARCH_LIST",
+        "VLLM_ENABLE_CUDA_COMPATIBILITY",
+        "VLLM_CACHE_ROOT",
+    }
+)
+ENGINE_ENV_FIXED = {
+    "VLLM_LOGGING_LEVEL": "INFO",  # start-up phases; nothing the engine prints is written
+    "VLLM_NO_USAGE_STATS": "1",
+    "DO_NOT_TRACK": "1",
+    "HF_HUB_OFFLINE": "1",
+    "PYTHONUNBUFFERED": "1",
+}
+# Engine output with no line break is cut into pieces of at most this size (memory stays bounded).
+MAX_PENDING = 1024 * 1024
 KMSG_PATH = "/dev/kmsg"
 # Never printed: the root logger has no handler here and Python's last-resort one starts at WARNING.
 log = logging.getLogger("trishool_supervisor.xid")
@@ -82,9 +123,61 @@ def _open_kmsg() -> Any:
     return open(KMSG_PATH, encoding="utf-8", errors="replace")
 
 
+# Names the vLLM 0.34.0 image (read in its config) or a build step sets that the engine does not
+# get, reviewed: package-manager settings, build labels, usage-stats source, shell bookkeeping.
+ENGINE_ENV_DROPPED_KNOWN = frozenset(
+    {
+        "DEBIAN_FRONTEND",
+        "CRIU_CUDA_PLUGIN_DIR",
+        "UV_HTTP_TIMEOUT",
+        "UV_INDEX_STRATEGY",
+        "UV_LINK_MODE",
+        "UV_PYTHON_INSTALL_DIR",
+        "UV_CACHE_DIR",
+        "UV_COMPILE_BYTECODE",
+        "UV_OVERRIDE",
+        "VLLM_USAGE_SOURCE",
+        "VLLM_BUILD_COMMIT",
+        "VLLM_BUILD_PIPELINE",
+        "VLLM_BUILD_URL",
+        "VLLM_IMAGE_TAG",
+        "HOSTNAME",
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+    }
+)
+
+
+def unreviewed_env(image_env: dict[str, str]) -> list[str]:
+    """Names in the image's environment nobody reviewed: neither kept, fixed nor known to be
+    dropped. The image build fails on any (a new base image must be looked at first)."""
+    reviewed = ENGINE_ENV_KEPT | set(ENGINE_ENV_FIXED) | ENGINE_ENV_DROPPED_KNOWN
+    return sorted(name for name in image_env if name not in reviewed)
+
+
+def engine_env(environ: dict[str, str]) -> dict[str, str]:
+    """The engine's environment: the allow-listed names it was given, then the fixed ones."""
+    kept = {name: value for name, value in environ.items() if name in ENGINE_ENV_KEPT}
+    return {**kept, **ENGINE_ENV_FIXED}
+
+
+def no_core_dumps() -> None:
+    """A crashed engine's memory holds prompts: no core file, ever. Soft and hard limit 0, so
+    nothing this process starts can raise it (the compose sets the same, the lint requires it)."""
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def phase_line(report: dict[str, Any]) -> str:
+    """What engine.log keeps of a start: a list word and its counter, never engine text."""
+    counter = f" {report['done']}/{report['total']}" if "done" in report else ""
+    return f"phase={report['phase']}{counter}"
+
+
 class XidFollower:
-    """Follows the kernel log and keeps `xid.json` current: per GPU, the XID count and latest code.
-    The log is read from boot, so XIDs from before this process started count too."""
+    """Follows the kernel log and keeps `xid.json` current: per GPU, the XID count, the latest code
+    and the first hardware fault. The log is read from boot, so earlier XIDs count too."""
 
     def __init__(self, control_dir: Path, open_kmsg: Any = _open_kmsg) -> None:
         self.control_dir = control_dir
@@ -116,6 +209,8 @@ class XidFollower:
                 entry = self.gpus.setdefault(gpu, {"count": 0, "last": 0, "seq": 0})
                 entry["count"] += 1
                 entry["last"], entry["seq"] = code, self._seq
+                if code in cf.HARDWARE_FAULT_XIDS and "fault" not in entry:
+                    entry["fault"], entry["fault_seq"] = code, self._seq  # the first one stays
                 cf.write_xid(self.control_dir, "kmsg", self.gpus)
 
     def guarded(self) -> None:
@@ -142,6 +237,7 @@ class Supervisor:
         log_max_bytes: int = 50 * 1024 * 1024,
         log_memory: bool = False,
         memory_peak_file: Path = Path("/sys/fs/cgroup/memory.peak"),
+        progress_s: float = 5.0,
     ) -> None:
         self.data_dir, self.control_dir, self.log_dir = data_dir, control_dir, log_dir
         self.engine_file, self.weights_dir = engine_file, weights_dir
@@ -149,6 +245,8 @@ class Supervisor:
         self.log_memory = log_memory
         self.memory_peak_file = memory_peak_file
         self._watch = crash_reason.StartupWatch()
+        self._phase = start_phase.StartPhase()
+        self.progress_s = progress_s
         self.models_url = health_url.removesuffix("/health") + "/v1/models"
         self._served_name = ""
         self._stop = False
@@ -229,8 +327,7 @@ class Supervisor:
         say("toploc=started")
 
     def _spawn(self, argv: list[str]) -> subprocess.Popen[bytes]:
-        env = dict(os.environ)
-        env["VLLM_LOGGING_LEVEL"] = "WARNING"
+        env = engine_env(dict(os.environ))
         proc = subprocess.Popen(  # noqa: S603
             argv,
             env=env,
@@ -242,16 +339,44 @@ class Supervisor:
         assert proc.stdout is not None  # noqa: S101
         stream = proc.stdout
         watch = self._watch = crash_reason.StartupWatch()
+        phase = self._phase = start_phase.StartPhase()
+
+        self._logger.info(phase_line(phase.report()))
+
+        def take(raw: bytes) -> None:
+            # Raw lines stay in memory: the crash reason and the phase read them; only the
+            # phase they map to is written.
+            line = raw.decode("utf-8", "replace")
+            if line:
+                watch.feed(line)
+                before = phase.report()
+                phase.feed(line)
+                if phase.report() != before:
+                    self._logger.info(phase_line(phase.report()))
 
         def pump() -> None:
-            for raw in iter(stream.readline, b""):
-                line = raw.decode("utf-8", "replace").rstrip("\n")
-                self._logger.info(line)
-                watch.feed(line)
+            # Split on carriage returns too: a progress bar redraws its line without a newline.
+            pending = b""
+            while chunk := stream.read1(65536):  # type: ignore[attr-defined]
+                pending += chunk
+                *lines, pending = pending.replace(b"\r", b"\n").split(b"\n")
+                for raw in lines:
+                    take(raw)
+                if len(pending) > MAX_PENDING:  # one endless line: read it in pieces
+                    take(pending)
+                    pending = b""
+            take(pending)
 
         self._reader = threading.Thread(target=pump, daemon=True)
         self._reader.start()
         return proc
+
+    def _progress(self) -> dict[str, Any]:
+        report = self._phase.report()
+        if self._proc is not None:
+            with contextlib.suppress(OSError):
+                report["cpu_ticks"] = start_phase.engine_cpu_ticks(self._proc.pid)
+        return report
 
     def _terminate(self) -> int | None:
         proc = self._proc
@@ -353,6 +478,7 @@ class Supervisor:
                 say(f"engine_state=exited generation={gen} error=spawn_failed")
                 return
             ready = False
+            progress_at = 0.0
             while not self._stop:
                 cur = cf.read_start(self.control_dir)
                 if cur is not None and cur.get("generation") != gen:
@@ -364,9 +490,14 @@ class Supervisor:
                 code = self._proc.poll()
                 if code is not None:
                     break
+                if not ready and time.monotonic() - progress_at >= self.progress_s:
+                    progress_at = time.monotonic()
+                    self._state(gen, cf.STARTING, progress=self._progress())
                 if not ready and self._ready():
                     ready = True
                     self._watch.ready()  # from here on no engine line is read for a reason
+                    self._phase.ready()
+                    self._logger.info(phase_line(self._phase.report()))
                     retried = False  # recovered: a later crash gets a fresh automatic restart
                     self._state(gen, cf.READY, pid=self._proc.pid)
                     say(f"engine_state=ready generation={gen}")
@@ -384,6 +515,7 @@ class Supervisor:
 
 
 def main() -> int:
+    no_core_dumps()
     data = Path(os.environ.get("TRISHOOL_DATA_DIR", "/data"))
     sup = Supervisor(
         data,
@@ -399,6 +531,7 @@ def main() -> int:
         memory_peak_file=Path(
             os.environ.get("TRISHOOL_MEMORY_PEAK_FILE", "/sys/fs/cgroup/memory.peak")
         ),
+        progress_s=float(os.environ.get("TRISHOOL_ENGINE_PROGRESS_S", "5.0")),
     )
     signal.signal(signal.SIGTERM, lambda *_: sup.stop())
     signal.signal(signal.SIGINT, lambda *_: sup.stop())

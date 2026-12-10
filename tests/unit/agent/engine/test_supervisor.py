@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -94,13 +95,14 @@ def rig(tmp_path: Path) -> Iterator[Callable[..., Rig]]:
         )
         fake.chmod(0o755)
         port = free_port()
+        knobs = {"FAKE_VLLM_PRINT_SECRET": "1", "FAKE_VLLM_PORT": str(port)}
+        knobs.update({name: value for name, value in extra.items() if name.startswith("FAKE_")})
+        (bin_dir / "fake_vllm.json").write_text(json.dumps(knobs))
         weights = tmp_path / "weights"
         weights.symlink_to(data / "models")
         env = {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-            "FAKE_VLLM_PRINT_SECRET": "1",
-            "FAKE_VLLM_PORT": str(port),
             "TRISHOOL_DATA_DIR": str(data),
             "TRISHOOL_ENGINE_FILE": str(tmp_path / "run" / "engine.json"),
             "TRISHOOL_WEIGHTS_DIR": str(weights),
@@ -108,7 +110,7 @@ def rig(tmp_path: Path) -> Iterator[Callable[..., Rig]]:
             "TRISHOOL_SUPERVISOR_POLL_S": "0.05",
             "TRISHOOL_ENGINE_KILL_AFTER_S": "5",
         }
-        env.update(extra)
+        env.update({name: value for name, value in extra.items() if not name.startswith("FAKE_")})
         proc = subprocess.Popen(  # noqa: S603
             [sys.executable, str(SUPERVISOR)],
             env=env,
@@ -179,8 +181,133 @@ def test_ready_output_hygiene_and_log_file(rig: Callable[[], Rig]) -> None:
     assert lines and all(ln.startswith("engine_") for ln in lines)
     assert "engine_state=ready" in out
     log = (r.data / "engine" / "logs" / "engine.log").read_text()
-    assert "SECRET-PROMPT" in log
-    assert "SECRET-PROMPT-ERR" in log  # stderr goes to the file too
+    assert "SECRET-PROMPT" not in log  # no raw engine line is ever written (allow-list only)
+    assert log.splitlines() == ["phase=process_started", "phase=api_up"]
+
+
+MARKER = "TRISHOOL-LEAK-MARKER-5d1c"
+
+
+def files_holding(root: Path, text: str) -> list[str]:
+    return [
+        str(path)
+        for path in root.rglob("*")
+        if path.is_file() and text.encode() in path.read_bytes()
+    ]
+
+
+def test_a_prompt_the_engine_logs_reaches_no_file_and_no_console(
+    rig: Callable[..., Rig], tmp_path: Path
+) -> None:
+    """Guard 3 (operator 10 Dec): even an engine that prints every request body (request
+    logging on, at any level) leaves the marker nowhere: engine log, state, control files,
+    console."""
+    r = rig(FAKE_VLLM_LOG_REQUESTS="1")
+    gen = r.request()
+    r.wait_state(gen, "ready")
+    body = json.dumps({"model": "m", "messages": [{"role": "user", "content": MARKER}]}).encode()
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{r.port}/v1/chat/completions", data=body, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=10) as answer:  # noqa: S310 (local fake)
+        answer.read()
+    time.sleep(0.5)  # the engine's print reaches the supervisor's pump
+
+    out = r.stop()
+
+    assert MARKER not in out
+    assert files_holding(tmp_path, MARKER) == []
+
+
+def test_a_crash_after_lines_with_a_prompt_leaves_it_out_of_the_report(
+    rig: Callable[..., Rig], tmp_path: Path
+) -> None:
+    """The crash reason reads raw start-up lines in memory only; what it writes is codes."""
+    r = rig(FAKE_VLLM_LOG_REQUESTS="1")
+    gen = r.request("oom")
+
+    r.wait_state(gen, "exited")
+    out = r.stop()
+
+    assert "SECRET-PROMPT" not in out
+    assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
+
+
+def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
+    """An allow-list, not a deny-list (review of #78): anything that could log, trace, profile,
+    dump or send data is left out because it is not named; privacy switches are fixed."""
+    inherited = {
+        "PATH": "/usr/bin",
+        "LD_LIBRARY_PATH": "/usr/local/cuda/lib64",
+        "NVIDIA_VISIBLE_DEVICES": "all",
+        "VLLM_CACHE_ROOT": "/data/engine/cache",
+        "VLLM_LOGGING_LEVEL": "DEBUG",
+        "VLLM_NO_USAGE_STATS": "0",
+        "HF_HUB_OFFLINE": "0",
+        "VLLM_SERVER_DEV_MODE": "1",
+        "VLLM_DEBUG_LOG_API_SERVER_RESPONSE": "1",
+        "VLLM_TORCH_PROFILER_DIR": "/data/prof",
+        "VLLM_TRACE_FUNCTION": "1",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://collector:4317",
+        "CUDA_ENABLE_COREDUMP_ON_EXCEPTION": "1",
+        "NCCL_DEBUG_FILE": "/data/nccl.%h.%p",
+        "TRISHOOL_DATA_DIR": "/data",
+    }
+
+    env = sup.engine_env(inherited)
+
+    assert env == {
+        "PATH": "/usr/bin",
+        "LD_LIBRARY_PATH": "/usr/local/cuda/lib64",
+        "NVIDIA_VISIBLE_DEVICES": "all",
+        "VLLM_CACHE_ROOT": "/data/engine/cache",
+        "VLLM_LOGGING_LEVEL": "INFO",
+        "VLLM_NO_USAGE_STATS": "1",
+        "DO_NOT_TRACK": "1",
+        "HF_HUB_OFFLINE": "1",
+        "PYTHONUNBUFFERED": "1",
+    }
+
+
+def test_an_unreviewed_name_in_the_image_environment_is_found() -> None:
+    """The image build fails on an environment name that is neither kept, fixed nor known to
+    be dropped (review of #78): a new base image cannot add a name nobody looked at."""
+    image_env = {
+        "PATH": "/usr/bin",
+        "VLLM_NO_USAGE_STATS": "1",
+        "DEBIAN_FRONTEND": "noninteractive",
+        "VLLM_BUILD_COMMIT": "abc",
+        "LIBRARY_PATH": "/usr/local/cuda/lib64/stubs",
+        "NCCL_SOCKET_IFNAME": "eth0",
+    }
+
+    assert sup.unreviewed_env(image_env) == ["LIBRARY_PATH", "NCCL_SOCKET_IFNAME"]
+
+
+def test_the_engine_image_build_runs_the_environment_review() -> None:
+    dockerfile = (SUPERVISOR.parents[4] / "image" / "engine.Dockerfile").read_text()
+    check = dockerfile.index("supervisor.unreviewed_env(")
+
+    assert dockerfile.index("COPY src/trishool_miner/agent/engine/supervisor.py") < check
+    assert check < dockerfile.index("ARG TOPLOC")  # a build arg would show as a name
+
+
+def test_the_supervisor_and_its_engine_never_write_a_core_dump() -> None:
+    """A crashed engine's memory holds prompts (review of #78): the core limit is 0, hard too,
+    so the engine it starts cannot raise it."""
+    code = (
+        "import resource, sys; sys.path.insert(0, sys.argv[1]); import supervisor;"
+        " supervisor.no_core_dumps(); print(resource.getrlimit(resource.RLIMIT_CORE))"
+    )
+
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code, str(SUPERVISOR.parent)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+    assert out.strip() == "(0, 0)"
 
 
 def test_generation_bump_restarts(rig: Callable[[], Rig]) -> None:
@@ -251,6 +378,44 @@ def test_startup_crash_reports_its_reason_in_state(rig: Callable[[], Rig]) -> No
     assert st["crash"]["numbers"]["weights_mib"] == 52470
     out = r.stop()
     assert "CUDA" not in out and "SECRET-PROMPT" not in out
+
+
+def watch_start(r: Rig, gen: int, until: Callable[[list[dict[str, Any]]], bool]) -> list:
+    """The `progress` reports state.json shows while generation `gen` starts."""
+    end = time.time() + 10
+    seen: list[dict[str, Any]] = []
+    while time.time() < end and not until(seen):
+        st = cf.read_state(r.control) or {}
+        if st.get("generation") == gen and st.get("state") == cf.STARTING and "progress" in st:
+            seen.append(st["progress"])
+        time.sleep(0.1)
+    return seen
+
+
+def test_a_start_in_progress_reports_its_phase(rig: Callable[..., Rig]) -> None:
+    """Out-of-step N2: a progress bar redrawn with carriage returns still counts."""
+    r = rig(TRISHOOL_ENGINE_PROGRESS_S="0.05")
+    (r.model_dir / "hold").write_text("2")
+    gen = r.request("slow_start")
+
+    seen = watch_start(r, gen, lambda seen: any(p.get("done") == 1 for p in seen))
+    st = r.wait_state(gen, "ready")
+
+    assert {"phase": "loading_weights", "done": 1, "total": 2}.items() <= seen[-1].items()
+    assert "progress" not in st
+    assert "shards" not in r.stop()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs Linux /proc")
+def test_a_working_engine_s_cpu_time_moves(rig: Callable[..., Rig]) -> None:
+    """Out-of-step N5: a sign of life that needs no engine line."""
+    r = rig(TRISHOOL_ENGINE_PROGRESS_S="0.05")
+    (r.model_dir / "hold").write_text("3")
+    gen = r.request("slow_start")
+
+    seen = watch_start(r, gen, lambda seen: len({p.get("cpu_ticks") for p in seen}) >= 3)
+
+    assert len({p["cpu_ticks"] for p in seen}) >= 3
 
 
 def test_startup_kill_reports_exit_137_and_the_signal(rig: Callable[[], Rig]) -> None:
@@ -464,11 +629,36 @@ def test_the_follower_writes_codes_and_gpus_only(tmp_path: Path) -> None:
     assert doc is not None and doc["source"] == "kmsg"
     assert doc["gpus"] == {
         "0000:3b:00": {"count": 2, "last": 13, "seq": 3},
-        "0000:5e:00": {"count": 1, "last": 79, "seq": 2},
+        "0000:5e:00": {"count": 1, "last": 79, "seq": 2, "fault": 79, "fault_seq": 2},
     }
     raw = (tmp_path / cf.XID_FILE).read_text()
     assert "python3" not in raw and "4242" not in raw and "fallen" not in raw
     assert (tmp_path / cf.XID_FILE).stat().st_mode & 0o777 == 0o644  # the agent reads it
+
+
+def test_the_follower_keeps_each_gpu_s_first_hardware_fault(tmp_path: Path) -> None:
+    """#75's known gap: a fault then a mild XID inside one agent poll must not vanish; the
+    engine, which sees every line, keeps the first fault per GPU (design §12a)."""
+    import io
+
+    lines = [
+        "3,1,1,-;NVRM: Xid (PCI:0000:3b:00): 63, Row remap\n",
+        "3,2,2,-;NVRM: Xid (PCI:0000:3b:00): 79, GPU has fallen off the bus.\n",
+        "3,3,3,-;NVRM: Xid (PCI:0000:3b:00): 13, Graphics Exception\n",
+    ]
+    follower = sup.XidFollower(tmp_path, open_kmsg=lambda: io.StringIO("".join(lines)))
+
+    follower.run()
+
+    doc = cf.read_xid(tmp_path)
+    assert doc is not None
+    assert doc["gpus"]["0000:3b:00"] == {
+        "count": 3,
+        "last": 13,
+        "seq": 3,
+        "fault": 63,
+        "fault_seq": 1,
+    }
 
 
 def test_an_unreadable_kernel_log_reports_none(tmp_path: Path) -> None:

@@ -343,3 +343,22 @@ async def test_a_ready_state_of_an_older_generation_serves_nothing(tmp_path: Pat
 
 async def test_nothing_is_served_before_any_start(tmp_path: Path) -> None:
     assert await make(tmp_path).serving_release() == ""
+
+
+async def test_start_progress_is_the_supervisor_s_report_for_this_start(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    report = {"phase": "loading_weights", "done": 3, "total": 8, "cpu_ticks": 40}
+    cf.write_state(c.control_dir, 1, cf.STARTING, progress=report)
+
+    assert await c.start_progress() == report
+
+
+async def test_start_progress_of_an_older_start_or_none_is_empty(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    before = await c.start_progress()
+    await c.restart("settings")
+    cf.write_state(c.control_dir, 1, cf.STARTING, progress={"phase": "compiling"})
+
+    assert before == {} and await c.start_progress() == {}

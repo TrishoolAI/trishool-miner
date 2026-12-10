@@ -450,7 +450,8 @@ class LineClient:
         log_event(log, "admitted", server_id=self.server_id)
         if getattr(self, "_health_readers", None) is None:
             # Once per agent: NVML handles and the CPU baseline survive reconnects.
-            self._health_readers = (NvmlReader(), MachineReader(str(self.config.data_dir)))
+            nvml = getattr(self._handler, "gpu_reader", None) or NvmlReader()
+            self._health_readers = (nvml, MachineReader(str(self.config.data_dir)))
             # XIDs: one watcher thread for the agent's life, whatever the line does.
             self._xid = XidWatcher(control_dir=self.config.data_dir / "engine" / "control")
             self._xid.start()
