@@ -4348,7 +4348,7 @@
     },
     "model_folder_rule": "the same rule as heartbeat disk_models names (a release id or hf-<merkle root>)",
     "declared_added": {
-      "box_state?": "int >= 1, a level: the box declares the HIGHEST level it supports. 1 = this box understands target_gen, clean and the new status fields. 2 = also clean with reset (staff 'Empty this box', rev 16). The platform sends target_gen and clean only to a box that declared box_state >= 1 (an order with target_gen refuses on an older box: its order args are strict), and clean with reset only to a box that declared box_state >= 2: a box below 2 is refused up front (never drained), and a clean reset the hub cannot send answers order_unsendable. A receiver treats an unknown higher level as at least what it knows, and a value below 1 (or no field) as no box state.",
+      "box_state?": "int >= 1, a level: the box declares the HIGHEST level it supports. 1 = this box understands target_gen, clean and the new status fields. 2 = also clean with reset (staff 'Empty this box', rev 16). The platform sends target_gen and clean only to a box that declared box_state >= 1 (an order with target_gen refuses on an older box: its order args are strict), and clean with reset only to a box that declared box_state >= 2: a box below 2 is refused up front (never drained), and a clean reset the hub cannot send answers order_unsendable. A receiver treats an unknown higher level as at least what it knows, and a value below 1 (or no field) as no box state. Who keeps it: the hub keeps the level per line (its own send check) and passes it to the platform with the box's admission; the platform keeps it beside the box's report (the level of its latest admission), which the Empty this box gate reads.",
       "gpu_fault_xid?": "int >= 0: at join, the box's latch (from its data disk, same boot) or, without one, the since-boot kernel-log count reduced to the first severe XID; 0 = none seen (review R17). ABSENT = the box cannot tell (e.g. no readable source): the platform admits it as today, because the GPU proof (TEE: NRAS; non-TEE: GPU report) is the real check. A value other than 0 is refused (gpu_fault_since_boot, trust class, \u00a712a)."
     },
     "steps": {
@@ -4746,6 +4746,13 @@
         "canonical": "{\"body\":{\"declared\":{\"agent_version\":\"0.2.0\",\"box_state\":2,\"hardware\":[{\"cc_mode\":\"on\",\"index\":0,\"memory_mib\":143771,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\"}],\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"max_in_flight\":8,\"patch_id\":null,\"profile\":\"profile-a\"},\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":1,\"type\":\"hello\",\"v\":1}"
       },
       {
+        "name": "bs_hello_declares_box_state_0_means_none",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"max_in_flight\":8,\"profile\":\"profile-a\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"hardware\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"patch_id\":null,\"agent_version\":\"0.2.0\",\"box_state\":0}},\"sig\":\"Z1jOcLyWZgU82xUpDGkSQqyD7PtT-tkFX-DasfGwnl3LsIIRvQhJ2g7KzptAENDwq1vKrR4-37xet-U2yQd3DA\"}",
+        "canonical": "{\"body\":{\"declared\":{\"agent_version\":\"0.2.0\",\"box_state\":0,\"hardware\":[{\"cc_mode\":\"on\",\"index\":0,\"memory_mib\":143771,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\"}],\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"max_in_flight\":8,\"patch_id\":null,\"profile\":\"profile-a\"},\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":1,\"type\":\"hello\",\"v\":1}"
+      },
+      {
         "name": "bs_status_all_fields",
         "sender": "box",
         "signed_by": "box_session",
@@ -4885,6 +4892,13 @@
         "sender": "box",
         "signed_by": "box_session",
         "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"max_in_flight\":8,\"profile\":\"profile-a\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"hardware\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"patch_id\":null,\"agent_version\":\"0.2.0\",\"gpu_fault_xid\":\"0\"}},\"sig\":\"RcUWMHbhQqmYTWP9ZyQ0gpTyA-iWfB4mmknOPg87W3q4bP07E3wJvkPkuoG0qQp7OBfvBsnvzsT7FQVp2cgQAg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_hello_box_state_string",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"max_in_flight\":8,\"profile\":\"profile-a\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"hardware\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"patch_id\":null,\"agent_version\":\"0.2.0\",\"box_state\":\"2\"}},\"sig\":\"tzElqqxmE5WSRoyY-MvhE-KMrst0dntGFX-DeSM7dlYcoucl_vRtH-VddJIC8qn0n97q90XJltFNGRuXECArCQ\"}",
         "code": "bad_field"
       },
       {
