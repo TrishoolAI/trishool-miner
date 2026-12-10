@@ -1257,7 +1257,8 @@ deletes) and `engine_error` (a folder survives its delete: status step `delete_v
 `error_code` `folder_still_there` first). Cases: `box_state.clean_cases`. The
 platform's `keep` always holds its target release and every kept release, so a `clean` never
 races the download it ordered. Emptying a box whose engine serves (`reset: true`) is not in this
-version: it waits for an operator decision.
+version: the operator decided (10 Dec) that `clean` deletes only non-serving folders; a later
+`reset: true` must name the next release.
 
 **Platform side.** Reconcile compares each status/heartbeat with the desired state by
 `box_state.in_sync`: in sync when `observed_gen == target_gen`, `serving_release ==

@@ -3058,7 +3058,7 @@
     ]
   },
   "box_state": {
-    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
     "messages": {
       "status": {
         "from": "box",
@@ -3348,7 +3348,7 @@
         }
       ],
       "open": [
-        "reset: true (unload the serving model; names the next release) \u2014 operator \u00a79 Q3 (R3)."
+        "reset: true (unload the serving model; must name the next release) - operator \u00a79 Q3 (10 Dec): clean deletes only non-serving folders now; reset comes later."
       ],
       "answers": [
         "ok",
@@ -3732,16 +3732,16 @@
         },
         {
           "code": "line_dropped_during_proof",
-          "class": "trust",
-          "source": "fail_closed_default",
+          "class": "load",
+          "source": "operator Q6, 10 Dec",
           "emitted_by": "box",
           "label": "Line dropped during proof",
           "meaning": "The line dropped while the box sent its proof"
         },
         {
           "code": "spawn_failed",
-          "class": "trust",
-          "source": "fail_closed_default",
+          "class": "load",
+          "source": "operator Q6, 10 Dec",
           "emitted_by": "box",
           "label": "Engine did not start",
           "meaning": "The engine supervisor could not start the engine"
@@ -3844,8 +3844,8 @@
         },
         {
           "code": "weights_key_timeout",
-          "class": "trust",
-          "source": "fail_closed_default",
+          "class": "load",
+          "source": "operator Q6, 10 Dec",
           "emitted_by": "box",
           "label": "Weights key late",
           "meaning": "No weights key within 120 s"
@@ -4113,10 +4113,6 @@
           "class": "trust"
         },
         {
-          "state_reason": "load_failed_spawn_failed",
-          "class": "trust"
-        },
-        {
           "state_reason": "load_failed_never_heard_of_this",
           "class": "trust"
         },
@@ -4130,6 +4126,14 @@
         },
         {
           "state_reason": "revoked",
+          "class": "trust"
+        },
+        {
+          "state_reason": "load_failed_spawn_failed",
+          "class": "load"
+        },
+        {
+          "state_reason": "load_failed_bad_settings",
           "class": "trust"
         }
       ],
