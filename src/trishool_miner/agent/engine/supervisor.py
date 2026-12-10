@@ -10,7 +10,9 @@ Privacy: the VM console is host-readable, so this process prints ONLY state line
 `<data>/engine/logs/engine.log` on the encrypted disk. `TRISHOOL_ENGINE_LOG=memory` (set by a
 confidential release) keeps those lines in a size-capped memory buffer and opens no log file.
 Start-up lines (never one after ready) also go through crash_reason, so a start-up crash leaves
-a safe reason (codes and numbers only) in `state.json`.
+a safe reason (codes and numbers only) in `state.json`, and through start_phase, so a start in
+progress shows its phase, counter and the engine's CPU time there (`progress`, every
+TRISHOOL_ENGINE_PROGRESS_S, 5 s). Output is split on carriage returns too: progress bars redraw.
 
 Env: TRISHOOL_DATA_DIR (/data), TRISHOOL_CONTROL_DIR (<data>/engine/control),
 TRISHOOL_ENGINE_LOG_DIR (<data>/engine/logs), TRISHOOL_ENGINE_LOG (unset: the file above;
@@ -47,6 +49,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import controlfile as cf  # type: ignore[import-not-found,unused-ignore]
 import crash_reason  # type: ignore[import-not-found,unused-ignore]
 import engine_cmd  # type: ignore[import-not-found,unused-ignore]
+import start_phase  # type: ignore[import-not-found,unused-ignore]
 
 LOG_BACKUPS = 1  # engine.log + engine.log.1 -> 2 x cap
 KMSG_PATH = "/dev/kmsg"
@@ -142,6 +145,7 @@ class Supervisor:
         log_max_bytes: int = 50 * 1024 * 1024,
         log_memory: bool = False,
         memory_peak_file: Path = Path("/sys/fs/cgroup/memory.peak"),
+        progress_s: float = 5.0,
     ) -> None:
         self.data_dir, self.control_dir, self.log_dir = data_dir, control_dir, log_dir
         self.engine_file, self.weights_dir = engine_file, weights_dir
@@ -149,6 +153,8 @@ class Supervisor:
         self.log_memory = log_memory
         self.memory_peak_file = memory_peak_file
         self._watch = crash_reason.StartupWatch()
+        self._phase = start_phase.StartPhase()
+        self.progress_s = progress_s
         self.models_url = health_url.removesuffix("/health") + "/v1/models"
         self._served_name = ""
         self._stop = False
@@ -242,16 +248,35 @@ class Supervisor:
         assert proc.stdout is not None  # noqa: S101
         stream = proc.stdout
         watch = self._watch = crash_reason.StartupWatch()
+        phase = self._phase = start_phase.StartPhase()
 
-        def pump() -> None:
-            for raw in iter(stream.readline, b""):
-                line = raw.decode("utf-8", "replace").rstrip("\n")
+        def take(raw: bytes) -> None:
+            line = raw.decode("utf-8", "replace")
+            if line:
                 self._logger.info(line)
                 watch.feed(line)
+                phase.feed(line)
+
+        def pump() -> None:
+            # Split on carriage returns too: a progress bar redraws its line without a newline.
+            pending = b""
+            while chunk := stream.read1(65536):  # type: ignore[attr-defined]
+                pending += chunk
+                *lines, pending = pending.replace(b"\r", b"\n").split(b"\n")
+                for raw in lines:
+                    take(raw)
+            take(pending)
 
         self._reader = threading.Thread(target=pump, daemon=True)
         self._reader.start()
         return proc
+
+    def _progress(self) -> dict[str, Any]:
+        report = self._phase.report()
+        if self._proc is not None:
+            with contextlib.suppress(OSError):
+                report["cpu_ticks"] = start_phase.engine_cpu_ticks(self._proc.pid)
+        return report
 
     def _terminate(self) -> int | None:
         proc = self._proc
@@ -353,6 +378,7 @@ class Supervisor:
                 say(f"engine_state=exited generation={gen} error=spawn_failed")
                 return
             ready = False
+            progress_at = 0.0
             while not self._stop:
                 cur = cf.read_start(self.control_dir)
                 if cur is not None and cur.get("generation") != gen:
@@ -364,9 +390,13 @@ class Supervisor:
                 code = self._proc.poll()
                 if code is not None:
                     break
+                if not ready and time.monotonic() - progress_at >= self.progress_s:
+                    progress_at = time.monotonic()
+                    self._state(gen, cf.STARTING, progress=self._progress())
                 if not ready and self._ready():
                     ready = True
                     self._watch.ready()  # from here on no engine line is read for a reason
+                    self._phase.ready()
                     retried = False  # recovered: a later crash gets a fresh automatic restart
                     self._state(gen, cf.READY, pid=self._proc.pid)
                     say(f"engine_state=ready generation={gen}")
@@ -399,6 +429,7 @@ def main() -> int:
         memory_peak_file=Path(
             os.environ.get("TRISHOOL_MEMORY_PEAK_FILE", "/sys/fs/cgroup/memory.peak")
         ),
+        progress_s=float(os.environ.get("TRISHOOL_ENGINE_PROGRESS_S", "5.0")),
     )
     signal.signal(signal.SIGTERM, lambda *_: sup.stop())
     signal.signal(signal.SIGINT, lambda *_: sup.stop())

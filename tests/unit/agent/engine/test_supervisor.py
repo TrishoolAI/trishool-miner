@@ -253,6 +253,44 @@ def test_startup_crash_reports_its_reason_in_state(rig: Callable[[], Rig]) -> No
     assert "CUDA" not in out and "SECRET-PROMPT" not in out
 
 
+def watch_start(r: Rig, gen: int, until: Callable[[list[dict[str, Any]]], bool]) -> list:
+    """The `progress` reports state.json shows while generation `gen` starts."""
+    end = time.time() + 10
+    seen: list[dict[str, Any]] = []
+    while time.time() < end and not until(seen):
+        st = cf.read_state(r.control) or {}
+        if st.get("generation") == gen and st.get("state") == cf.STARTING and "progress" in st:
+            seen.append(st["progress"])
+        time.sleep(0.1)
+    return seen
+
+
+def test_a_start_in_progress_reports_its_phase(rig: Callable[..., Rig]) -> None:
+    """Out-of-step N2: a progress bar redrawn with carriage returns still counts."""
+    r = rig(TRISHOOL_ENGINE_PROGRESS_S="0.05")
+    (r.model_dir / "hold").write_text("2")
+    gen = r.request("slow_start")
+
+    seen = watch_start(r, gen, lambda seen: any(p.get("done") == 1 for p in seen))
+    st = r.wait_state(gen, "ready")
+
+    assert {"phase": "loading_weights", "done": 1, "total": 2}.items() <= seen[-1].items()
+    assert "progress" not in st
+    assert "shards" not in r.stop()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs Linux /proc")
+def test_a_working_engine_s_cpu_time_moves(rig: Callable[..., Rig]) -> None:
+    """Out-of-step N5: a sign of life that needs no engine line."""
+    r = rig(TRISHOOL_ENGINE_PROGRESS_S="0.05")
+    (r.model_dir / "hold").write_text("3")
+    gen = r.request("slow_start")
+
+    seen = watch_start(r, gen, lambda seen: len({p.get("cpu_ticks") for p in seen}) >= 3)
+
+    assert len({p["cpu_ticks"] for p in seen}) >= 3
+
+
 def test_startup_kill_reports_exit_137_and_the_signal(rig: Callable[[], Rig]) -> None:
     r = rig()
     gen = r.request("oom_sigkill")

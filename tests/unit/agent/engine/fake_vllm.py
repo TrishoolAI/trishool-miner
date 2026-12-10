@@ -8,7 +8,8 @@ FAKE_VLLM_DELAY_FILE (file holding seconds to sleep before every streamed token;
 token, so a test can switch to slow mode mid-run). `<model_dir>/mode`: ok | crash | crash_once |
 oom (a GPU out-of-memory line, exit 1) | oom_sigkill (the same line, then killed) |
 oom_after_ready_once (first run: ready, then the line and exit 1; later runs: an unknown line,
-exit 3).
+exit 3) | slow_start (a weight-shard bar redrawn with carriage returns, then a wait in
+`<model_dir>/hold` seconds before serving).
 It never prints prompts or answers.
 """
 
@@ -54,6 +55,15 @@ if mode == "oom_after_ready_once":
         os._exit(1)
 
     threading.Thread(target=die_after_ready, daemon=True).start()
+
+if mode == "slow_start":
+    sys.stderr.write("Loading safetensors checkpoint shards:   0% Completed | 0/2 [00:00<?]\r")
+    sys.stderr.write("Loading safetensors checkpoint shards:  50% Completed | 1/2 [00:01<00:01]\r")
+    sys.stderr.flush()
+    hold = pathlib.Path(model_dir, "hold")
+    end = time.time() + float(hold.read_text()) if hold.exists() else time.time()
+    while time.time() < end:
+        sum(i * i for i in range(20_000))  # busy: the engine's CPU time moves
 
 ANSWER = os.environ.get("FAKE_VLLM_ANSWER", "hello from fake vllm")
 DELAY_FILE = os.environ.get("FAKE_VLLM_DELAY_FILE", "")

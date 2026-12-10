@@ -119,6 +119,7 @@ def write_state(
     exit_code: int | None = None,
     error: str | None = None,
     crash: dict[str, Any] | None = None,
+    progress: dict[str, Any] | None = None,
 ) -> None:
     body: dict[str, Any] = {
         "generation": generation,
@@ -130,6 +131,8 @@ def write_state(
     }
     if crash is not None:
         body["crash"] = crash
+    if progress is not None:
+        body["progress"] = progress  # a start in progress: start_phase's report + cpu_ticks
     write_json_atomic(control_dir / STATE_FILE, body)
 
 
