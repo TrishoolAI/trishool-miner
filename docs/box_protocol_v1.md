@@ -30,7 +30,7 @@ draft, unchanged.
 | `v` | `1` |
 | `type` | one of the messages below, sent only in its listed direction |
 | `seq` | integer ≥ 1, strictly increasing per sender on one line |
-| `body` | the listed fields, each of the listed type; no extra fields. A field marked `?` on a message may be absent; when present it must have the listed type |
+| `body` | the listed fields, each of the listed type; no extra fields. A field marked `?` on a message may be absent; when present it must have the listed type. One exception: the platform ignores a `heartbeat` field it does not know, whatever its value, if its name matches `[a-z][a-z0-9_]{0,63}` and the body has at most 64 fields (floats stay refused everywhere), so a box newer than its hub stays connected |
 | `sig` | Ed25519 signature over the canonical bytes |
 
 - **Canonical bytes**: the envelope without `sig`, serialised as JSON with keys sorted,
@@ -62,7 +62,7 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `box_disk_total_gib?: int`, `disk_models?: object`†, `step?: str`†, `bytes_done?: int`†, `bytes_total?: int`†, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
 | `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
@@ -86,7 +86,7 @@ other key.
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
 | `attest`† | platform | `nonce: str`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
-| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
+| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `operator_attested?: object` (an operator-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Operator-attested boxes](#operator-attested-boxes)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
 by the line key. Everything else follows the key table above.
@@ -283,7 +283,19 @@ join, at most once per wait. A re-check that is admitted carries on as a normal 
 refused for good again waits the next, longer, step. While stood down the line-down watchdog
 neither restarts the agent nor uses the 4-hour safety net (a restart would only redial at
 once); local faults still reboot. If a re-check ends any other way, the watchdog takes the
-outage back, timed from then. Any other
+outage back, timed from then.
+
+A Miner Key the miner rotated or revoked is refused `miner_key_rotated` or `miner_key_revoked`
+(`refused` + `4403`). After a rotate, a box already on its line keeps serving on the old key
+until it reconnects or restarts; the refusal comes at that next `hello`. A revoke is immediate:
+the platform sends `refused` `miner_key_revoked` on every live line that joined on that key and
+closes it, without a drain, so answers in flight end. Either way the key can never become valid
+again and the box reads its key only at start, so the box does not re-check: it stops dialling,
+logs one plain line saying the key was rotated (set the new key in `TRISHOOL_MINER_KEY` and
+restart) or revoked, holds the watchdog and stays idle until someone restarts it. It does not
+exit, since its container restarts on exit and would only redial.
+
+Any other
 refusal, including a code the box does not know, may clear (a proof check the platform can redo,
 `report_data_mismatch` after it lost its state, a verifier that was down, `not_registered`), so
 the box redials with a fresh `hello` and answers a fresh `challenge`, same keys and identity,
@@ -517,6 +529,93 @@ After a rotation the box sends `keys` with the new `e2e_key` and `not_after` exa
 ahead. The receipt key does not change. The previous end-to-end private key still opens a
 request sealed to it until one hour after the rotation.
 
+## Operator-attested boxes
+
+A box run by the network operator on hardware without a TEE runs the same image with
+`TRISHOOL_TEE_MODE=operator`: "operator-attested (proved by operator)". It never opens the
+dstack socket. Heartbeats, weights, the engine and TOPLOC are the same code as on a TEE box;
+only the proof and the receipt's `served` block differ. Such a box proves who it is and what it
+runs, not that its host cannot look inside: the operator vouches for it, and customers who ask
+for TEE boxes only never reach it.
+
+**Box key.** Ed25519, made on first start and kept on the data disk at
+`<TRISHOOL_DATA_DIR>/operator-attest/box_key` (the raw 32-byte seed, file `0600`, folder `0700`),
+and used again on every boot. A key file that is unreadable, not 32 bytes, a symlink or
+readable by group or others stops the agent at start: it never makes a new key over a bad one.
+The key is never logged or sent; only its public key travels. `dstack` and `fake` boxes have none.
+
+**Evidence** (joining, `recheck`, `load_model`), same challenge and nonce rules as a TEE box:
+
+```json
+{"format": "trishool-operator-attested-v1", "report_data": "<hex>", "model_release_id": null,
+ "operator_attestation": {<statement>, "sig": "<box key signature>"},
+ "gpu_inventory": [...], "weight_hashes": {...}, "served_model": null}
+```
+
+`report_data` is the [Evidence binding](#evidence-binding) digest. The statement holds every key
+below, `null` where a value is not available, and `sig` is the box key's signature over its
+canonical bytes (the statement without `sig`, keys sorted, no spaces, no floats):
+
+| key | value |
+|---|---|
+| `purpose` | `"trishool.operator.evidence.v1"` |
+| `box_key` | the box key, unpadded base64url |
+| `session_key` | this boot's session key |
+| `report_data` | the same hex as the outer `report_data` |
+| `images` | `{"agent", "engine"}`: `sha256:<64 hex>` from `TRISHOOL_AGENT_IMAGE_DIGEST` and `TRISHOOL_ENGINE_IMAGE_DIGEST` |
+| `gpus` | `[{"name", "uuid", "memory_mib", "driver"}]` from NVML, in index order |
+| `gpu_evidence` | `null`, or `{"vendor": "nvidia", "format": "nvidia-nvattest-collect-evidence-json-v1", "nonce": <hex gpu_nonce(report_data)>, "evidence_json": [...]}` when `nvattest collect-evidence` gives evidence |
+| `cpu` | `{"model": str, "cores": int}` (physical cores) |
+| `memory_bytes` | total RAM |
+| `disk` | `{"total_bytes", "free_bytes"}` of the data disk |
+| `tpm` | `null` (reserved for a TPM quote over `report_data`) |
+| `gpu_report`? | the GPU self-report (below), `null` when NVML can't be read or the box has no GPUs. Absent from boxes built before it |
+
+**GPU self-report (`gpu_report`, v1).** What NVML itself answers, read on every proof (join and
+recheck), never parsed from `nvidia-smi` text:
+`{"v": 1, "source": "nvml", "nonce": <the challenge nonce, as sent>, "driver": "580.196.07",
+"cuda": "13.0", "cc": {"environment", "feature", "devtools"} | null, "gpus": [{"index", "name",
+"uuid", "memory_mib", "vbios", "pci_bus_id", "pci_device_id": "0x…", "pci_subsystem_id": "0x…"}]}`.
+Integers and text only. `cc` is `null` when the driver has no confidential-computing query;
+`cuda` is `""` when NVML can't give the CUDA driver version (read from the kernel driver, not
+libcuda, which the agent image doesn't carry). It is
+signed by the box key with the rest of the statement and bound to the challenge by `report_data`;
+it is **not hardware-signed** (a GPU with confidential computing off signs nothing), so the platform
+checks it against the box's other facts and its box type and labels it "self-reported by box,
+checked by platform". A read that fails or takes over 20 s gives `null` and one log line
+`gpu_report_unavailable` (`nvml_failed`, `nvml_timeout`, `nvml_busy`), never a refusal. The agent sends
+the key only when `TRISHOOL_GPU_REPORT=1` (default off): a platform that doesn't accept it refuses
+the whole statement.
+
+The box does not prove when an image digest is missing or not `sha256:<64 hex>`
+(`image_digest_missing`), or when it expects GPUs and NVML lists none (`no_gpus`). No GPU
+evidence is not a refusal: a GPU with confidential computing off has no report to sign, and the
+box logs one line with the reason (`nvattest_missing`, `nvattest_failed`, `nvattest_bad_output`,
+`nvattest_no_evidence`). The weights event is never recorded (`emit_event_unavailable`).
+
+**Customer attestation.** `attest_result` keeps its fields with `attestation`, `info` and `gpu`
+all `""`, and adds `operator_attested`
+`{"format": "trishool-operator-attested-v1", "box_key", "sig"}`: `sig` is the box key's signature
+over the exact statement bytes a TEE box binds into its quote
+(`{"keyset_digest", "nonce", "purpose": "aci.report_data.v1"}`). The caller checks the box key
+against a card the operator signs for that box.
+
+**Receipts.** An operator-attested box writes `served.tee = "none"` and
+`served.trust = "operator_attested"` in receipt v2. TEE boxes keep `tdx+h100-cc` and `hardware`.
+
+**Compose.** `release.py render-operator --values <file> --out <dir>` writes a plain Docker
+Compose file (template: `image/compose/docker-compose.operator.template.yml`): the same two
+services and rules as the sealed compose, both images pinned by digest and their digests written
+into `TRISHOOL_AGENT_IMAGE_DIGEST` / `TRISHOOL_ENGINE_IMAGE_DIGEST`, no dstack socket, the box
+key on the data volume, and the Miner Key as a Docker secret file (`MINER_KEY_FILE` on the host,
+read through `TRISHOOL_MINER_KEY_FILE`), never an environment value. Its lint refuses a dstack
+socket, a missing or mismatched digest, a tag-only image and a Miner Key in the environment.
+`CONFIDENTIAL=true` on an operator-attested box is hardening only (no SSH, in-memory engine log):
+it does **not** make the box sealed or a TEE; its trust stays `operator_attested`.
+
+Vectors: `tests/vectors/operator_attested_v1.json` (fixed test seeds) holds a statement, its
+canonical bytes and signature, and a customer `operator_attested` signature.
+
 ## Orders
 
 `action` is one of `drain`, `load_model`, `restart_engine`, `recheck`. The box obeys an
@@ -550,7 +649,7 @@ after the next `admitted` says where the box is (`starting` with the current `st
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
 | `recheck` | `nonce: str` | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result | `ok`, `refused` if the nonce is expired, malformed or already answered, or `timeout` if the evidence took over 140 s (no `evidence` is sent) |
-| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`† | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`† | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
 `manifest_sig` is the control key's signature over the [manifest](#manifest) (else `refused`);
@@ -559,7 +658,9 @@ wait up to 120 s for the `weights_key` for it (else `unknown_model`); download t
 check and decrypt it (`weights_hash_mismatch` if a hash differs); start the engine and wait for
 it to be ready (`engine_error` if it fails); then `status` `active` and the result `ok`. The
 `order.expires_at` is also the last moment the box accepts `nonce`. Anything that fails leaves
-the box not serving (fail closed), with a `status` whose `error_code` says why.
+the box not serving (fail closed), with a `status` whose `error_code` says why. A `keep` load
+leaves the old engine running while it downloads; if it fails, a later `load_model` for that old
+release (the platform's roll back) counts as "already serving": proof, then `active` at once.
 
 A `weights_key` nobody is waiting for is ignored.
 
@@ -596,9 +697,10 @@ download may need many. Same rules for both:
 - **Resume, never restart:** each file continues with HTTP `Range` from the last byte written
   under any new grant; files already complete stay and are re-checked by SHA-256. Only a server
   that ignores the range, or a file whose hash is wrong, starts that file again.
-- **Stall:** no byte received for 15 minutes is a stall. The first stall gets one more try with a
-  new grant (`status` step `download_stalled`); a second fails the load
-  (`weights_download_stalled`).
+- **Stall:** no byte received for 5 minutes is a stall. The first stall gets one more try with a
+  new grant (`status` step `download_stalled`); a second, 10 minutes without a byte, fails the
+  load (`weights_download_stalled`). The bytes already downloaded stay on disk, so the next load
+  order resumes from them.
 - **Progress:** while downloading, `status` `starting` carries `bytes_done`, `bytes_total`,
   `files_done` and `files_total` in `detail`, at every step change and at least every 30 s.
 
@@ -610,6 +712,53 @@ files. The box keeps the plaintext under that id and decrypts with it, so files 
 are re-checked, not downloaded. `weights_key` is still wrapped to the load's own
 `model_release_id`. Absent: `model_release_id`. An id that is not a valid release id is refused
 (`bad_load_model`).
+
+### Making room on the disk†
+
+A box keeps the models it loaded under `models/<release id>` (wenc; a settings-only release uses
+its parent's id) or `models/hf-<merkle root>` (Hugging Face). Before downloading, it frees what
+the new model needs: the missing bytes plus 5 % of the model's size.
+
+- `load_model.args.disk` says how (the platform decides it from the box's reported disk and signs
+  it into the order). `keep` (or absent): delete older models that are not protected, least
+  recently used first; never the model the engine serves. `replace`: always, room or not, stop
+  the engine first (`status` `starting`, step `unloading_old_model`, then `deleting_old_model`; a running engine keeps its
+  files open, so deleting them would free nothing), delete the model it served, then older
+  unprotected models only if still needed, then download and start. Any other value refuses the
+  order.
+- `load_model.args.protect` lists model folder names the box must not delete (the roll-back model
+  of an open update). Each is a release id or `hf-<merkle root>`; anything else refuses the order.
+- Not enough room even so: nothing is deleted and the load fails with `status.error_code`
+  `disk_full`. A disk that fills during the download also reports `disk_full`.
+- A box that deletes models sends `status` `starting` with step `deleting_old_model` first; under
+  `replace` it sends `unloading_old_model` before that, and deletes only once the engine has exited.
+  Once the folders are gone it sends `status` `starting` with step `old_model_deleted` and
+  `detail.bytes_freed` (int ≥ 0, the bytes the deleted folders held). It then checks the delete:
+  the folders are off its model list (measured afresh, so the next heartbeat's `disk_models` no
+  longer names them) and the free space grew by at least 90 % of what they held. Passed: step
+  `delete_verified` with `detail.bytes_freed` (the measured gain) and `detail.free_bytes`.
+  Failed: step `delete_verify_failed` with `error_code` `folder_still_there` (the load then fails
+  with `delete_failed`; nothing is downloaded) or `freed_less_than_expected` (the download goes
+  on; a real shortfall ends in `disk_full`), and `detail.bytes_expected` and `detail.bytes_freed`.
+  The heartbeat `step` is `deleting` from `deleting_old_model` until the download starts.
+
+`heartbeat` carries the data disk's size as `box_disk_total_gib` (next to `box_disk_free_gib`),
+and `disk_models`: `{model folder name: bytes}` for every model folder on the disk, at most 64
+entries, folder names as above, sizes ints ≥ 0. `disk_models` goes in the line's first heartbeat
+and again only when the list changes. The box measures it afresh for every heartbeat, so a
+download in progress shows its folder growing and a deleted folder leaves the list at the next
+heartbeat. The hub accepts both before any box sends them. A hub
+from before 9 Dec 2026 closes the line on an unknown object field (`bad_field`); later hubs
+ignore unknown heartbeat fields (see `body` above).
+
+**Update step.** While the box is draining for a model switch or starting a model, its
+`heartbeat` names its current `step`, one of, in order: `finishing_requests` (draining; `in_flight`
+says how many are left), `unloading` (stopping the engine), `deleting` (old model files, `replace`
+only), `downloading`, `checking_files` (hashes), `loading` (engine starting), `self_test` (kept for
+a check after the engine starts). While `downloading` it adds `bytes_done` and `bytes_total` (ints
+≥ 0). A box only sends the steps it does; any other `step` value is `bad_field`. Serving or idle:
+no `step`. Missing `step` means none, so a box without it reads as before; the hub must accept the
+three fields before any box sends them.
 
 ### Hugging Face weights†
 
@@ -714,6 +863,42 @@ block_tokens: int, capacity_tokens: int, cache_events: bool}`. A missing `engine
 If the engine process exits while the box is `active`, the box sends `status` with state
 `failed` and `error_code` `engine_crash` within 30 s.
 
+**Status steps.** Every `step` a box sends is one of these (loud steps, 9 Dec 2026); a box
+only sends the steps it does. The heartbeat word is the `heartbeat` `step` shown while Draining or
+Updating ("–": none).
+
+| Step | Heartbeat word | Meaning |
+|---|---|---|
+| `switching_model` | `finishing_requests` | draining answers before a model switch |
+| `proof` | – | sending the hardware proof for a load |
+| `unloading_old_model` | `unloading` | stopping the engine before deleting its model |
+| `deleting_old_model` | `deleting` | deleting old model folders to make room |
+| `old_model_deleted` | `deleting` | old model folders gone; `detail.bytes_freed` |
+| `delete_verified` | `deleting` | the deleted folders are gone and the room is measured |
+| `delete_verify_failed` | `deleting` | the delete check failed; error_code says why (folder_still_there fails the load) |
+| `checking` | `checking_files` | checking file hashes |
+| `downloading` | `downloading` | downloading weights |
+| `download_resuming` | `downloading` | a file resumes from its last byte |
+| `retrying_file` | `downloading` | a file failed its hash and downloads once more |
+| `download_stalled` | `downloading` | no bytes for 5 min; asking a new grant once (10 min fails) |
+| `ready` | – | wenc weights downloaded and checked |
+| `weights_verified` | `loading` | Hugging Face files and root match |
+| `weights_reused` | `loading` | files already on the box; nothing downloaded |
+| `engine_starting` | `loading` | the engine is starting |
+| `engine_adopted` | `loading` | an engine still running from before is taken over |
+| `engine_settings` | `loading` | the engine restarts with new settings |
+| `engine_restart` | `loading` | the engine restarts (order or self-heal) |
+| `engine_ready` | – | the engine serves; state `active` |
+
+**No silent failure.** A `failed` status always carries an `error_code`, also the one a box
+re-sends after `admitted`: the box repeats the code of its last failure. Codes added 9 Dec 2026:
+`engine_heal_gave_up` (the engine crashed while serving and three restarts in a row failed; the
+box stays failed until an order), `line_dropped_during_proof` (the line dropped while the box sent
+its proof), and the engine supervisor's own refusals of a start in place of a bare
+`engine_crash` (`spawn_failed`, `engine_file_failed`, `bad_generation`, `bad_model_dir`,
+`model_dir_outside_data`, `trust_remote_code`, `bad_settings`). A box whose engine misses
+`engine_start_timeout` stops it, so it never turns ready later unreported.
+
 When the engine exits during start-up (before it is ready), the `failed` status with
 `error_code` `engine_crash` may carry `detail.crash`, a short safe reason (optional; an older
 box sends none, and a missing `crash` is not an error):
@@ -814,6 +999,14 @@ is gzipped once, the same way as the request. The nonce on that answer is 12 ran
 One `chunk` carries `{"e2e": base64(ct || nonce || ciphertext || tag), "usage": {...}}`, where
 `e2e` is standard base64 of the sealed chat.completion JSON the box assembled.
 
+A sealed request asks for a TOPLOC proof inside its sealed body (`provider.require_proof`), never
+in a readable field, so the hub and gateway cannot tell which requests want one. When the release
+sets `toploc_layer`, the whole sealed answer's chat.completion carries the proof as its `proof`
+member (`{"toploc": {...}}`, the same as a plain answer's last chunk), and the receipt's
+`toploc_commitment` is `sha256:` of that member's canonical JSON. A sealed stream carries the
+same proof once, in its end piece (v1.1, below); a v1 box makes none for a stream, and its
+commitment is null.
+
 A streamed answer uses one key for the whole answer. The first chunk is
 `{"e2e_init": base64(ct)}`. Each content piece is
 `{"e2e": base64(nonce || ciphertext || tag)}`. That nonce is the piece number 0, 1, 2, … as
@@ -823,6 +1016,21 @@ readable JSON `{"usage": {...}}` and are not sealed. The last sealed piece is th
 normal request. On a sealed stream it seals `[DONE]` and sends it. `done` still carries the
 receipt. The request key and the response shared secret are wiped when the answer finishes
 or fails.
+
+**Stream end piece (v1.1).** A v1.1 box sends one more object on every finished sealed stream,
+after the last text piece and before the sealed `[DONE]`:
+`{"usage": {...}, "e2e_end": base64(nonce || ciphertext || tag)}`. It is sealed with its own
+key, HKDF-SHA256 over the stream's ML-KEM shared secret with salt `ct[:16]` and info
+`e2e-stream-end-v1.1`, used once, so its nonce is 12 zero bytes. The text pieces' numbers are
+unchanged and `[DONE]` keeps the next number. The plaintext is the canonical JSON (sorted keys,
+no spaces, UTF-8) of `{"finish_reason", "usage", "toploc_commitment", "proof"}`: `proof` is the
+whole answer's `{"toploc": {...}}`, present only when the request asked and the proof was made,
+and `toploc_commitment` is the receipt's value (`null` without a proof). One stream has at most
+one end piece; a second is refused, and one that does not open is `e2e_open_failed`. The
+readable `usage` beside it is the same object the box already sent: a v1 reader skips any object
+with `usage` and no `e2e`, so it still opens the stream, and the gateway bills as before. A
+stream from a v1 box has no end piece: the customer reads that as no proof, never a failure.
+The vector `e2e_stream_end` has every byte.
 
 A box whose process has SSH CA keys does not open the blob. It answers `failed`
 `e2e_not_confidential`. The platform does not retry `e2e_replay`, `e2e_model_mismatch`,
@@ -915,7 +1123,8 @@ caller signature) when present. A box that did not declare it never gets one. Fo
 `method` `POST`, `status` 200, `outcome`, `finish_reason`, `served_at` (= `times.finished_at`),
 `times`, `model` (the served name), `model_release_id`, `weights_manifest_hash` (`sha256:` hex),
 `usage` `{prompt_tokens, cached_tokens, completion_tokens}`, `req_sha256`, `resp_sha256`,
-`caller` (copied, or null), `served` `{zdr: true, tee, trust: "hardware", sealed}`, `box`
+`caller` (copied, or null), `served` `{zdr: true, tee, trust, sealed}` (`trust` is
+`"hardware"`, or `"operator_attested"` on a [operator-attested box](#operator-attested-boxes)), `box`
 `{server_id, box_release_id, attestation_id}`, `session_id` (`sha256:` + attestation_id),
 `workload_keyset_digest` (or null), `key_id` (as `session_key_id`), `e2ee`, `toploc_commitment`
 (null), `cache` and `signature`: Ed25519 by the session key over the canonical JSON of the receipt
@@ -1009,6 +1218,237 @@ shutdown sends): an `active` box first sends `status` `draining`, so no new answ
 running answers finish for up to 20 s, ends the rest (receipt outcome `interrupted`), then
 closes with `1001` and the reason `shutdown`, all within 25 s. It does not redial. The platform
 moves its traffic at once instead of waiting for a ping timeout.
+
+## Box state and reconcile†
+
+Agreed as vectors before code (10 Dec 2026; the `box_state` object in the vectors). Everything
+here is additive and optional during rollout: a box or hub without it works as before. From
+stage 1, each side's message table is `messages` with `box_state.messages` laid over it, and
+`box_state.valid` / `box_state.invalid` run through the same checks as the main lists.
+`box_state.training` (`key_rotated`) is for the training stage, not stage 1.
+
+**Generation.** The platform keeps a desired generation per box, `target_gen`, and raises it
+only when it wants something different (a new release, a roll back, a `clean`). The box keeps
+the gen of the job it is running, else of its last job; after an agent restart it starts at 0
+and never reloads a saved one. A re-sent order reuses its `target_gen` (a new `order_id` is
+fine).
+
+- `load_model`, `restart_engine` and `clean` carry `args.target_gen` (int ≥ 0; required and
+  ≥ 1 on `clean`). Absent on `load_model` / `restart_engine`: a legacy order, run as today, the
+  box's gen unchanged.
+- **Only to a box that says it understands it.** A box declares `box_state: 1` in
+  `hello.declared` (optional int). The platform sends `target_gen` and `clean` only to such a box:
+  an older box's order args are strict and it would refuse the order.
+- The box decides by `box_state.gen_decisions`: higher → new job (`busy` while another model job
+  runs); same while that job runs → `status` repeating the current step and `order_result`
+  `ok: false`, code `in_progress` (the job's own result follows when it ends, for the order that
+  started it); same after it ended → `status` and the job's result at once (`ok` when in sync);
+  lower → nothing, `status`, `order_result` code `stale` (the platform alerts on `stale`, never
+  retries). Content is the truth: the same gen after the job ended (`ok` or failed) reports `ok` at once
+  when the content matches, and otherwise runs the job again under the same gen, resuming what
+  is on disk. Every recovery re-sends the same gen; loops are stopped by the platform's rate
+  limit (5 → 10 → 20 min, stop after 3), never by the box refusing. Only a declare (a new release
+  or a staff retry) raises the gen. After a restart (gen 0) a higher gen
+  whose content already matches is an adopt: the box re-hashes the files on disk and takes the
+  running engine over (no download, no engine restart), then `ok`. The box binds its gen to the `server_id` it was admitted as; admitted under another
+  `server_id`, its gen goes back to 0.
+- **Steps.** New sub-states travel in `status.step` (`box_state.steps`, with the heartbeat word
+  each maps to). The heartbeat `step` keeps its closed set until the hub accepts new words.
+  `checking_disk` replaces `checking`; the platform accepts both during rollout.
+- **Start-up sweep** (box only): a `.partial` (and its `.partial.json`) under `models/` is deleted
+  only when no download runs and it was last written more than 24 hours ago.
+
+**Status fields** (all optional; a box that sends one sends all four after `admitted`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `observed_gen` | int | the box's gen as above; 0 after an agent restart |
+| `serving_release` | str | the model folder name the engine serves, read from the engine (`state.json` + `/v1/models`), never from memory; `""` when nothing serves |
+| `inventory` | object | `{folders: {name: int}, partials: [{name: str, bytes: int, active: bool}], free_bytes: int}`, strict |
+| `proof_kind` | str | `nras` (TEE) or `self_report` (operator-attested) |
+
+Folder names follow the `disk_models` rule (`box_state.model_folder_pattern`), at most 64.
+A partial's `name` is its path under `models/`, plain segments, no `.` or `..`, ending
+`.partial`, at most 256 entries; `active` says a download is writing it. `observed_gen` and
+`serving_release` go in every `status`; `inventory` after `admitted` and on every `starting`
+step change, never on byte ticks (bytes stay in `detail`). Heartbeat `disk_models` stays as it
+is. The hub keeps only `observed_gen` and `serving_release` in its live box record, never
+`inventory`.
+
+**Replace loads name what they give up.** A `load_model` with `disk: replace` to a box that
+declared `box_state` carries `gives_up` (a model folder name): the release the replace deletes.
+When something serves and it is neither `gives_up` nor the new release's own folder, the box
+deletes nothing, keeps serving and answers `order_result` `gives_up_mismatch` (`ok: false`) with a
+`status` carrying its `serving_release`. That is a load-class answer, never a trust failure: the
+platform re-sends the same load (same `target_gen`, new `order_id`) with `gives_up` set to the
+`serving_release` the box reported. The box sends that `status` **before** the
+`gives_up_mismatch` answer, so the re-send names what it really serves; a `gives_up_mismatch`
+from a box that never reported a `serving_release` is not re-sent (the load fails, load class).
+After a failed replace nothing serves, so a retry is never refused. The platform sends it only when that release is not one it keeps, or staff approved
+giving it up.
+
+An order whose args break their shape is answered `refused` by the box; the hub never sends
+one (its outgoing check drops it).
+
+**`clean`** (platform, control key): `args {target_gen: int ≥ 1, keep: [model folder names]}`,
+nothing else. The box deletes every folder under `models/` not in `keep` (with the delete steps
+and checks of [Making room on the disk](#making-room-on-the-disk)), then sends `status` with
+`inventory`. It never deletes the folder its engine serves (`refused`, nothing deleted, when
+`keep` leaves it out), never anything outside `models/`, and answers `busy` while a model job
+runs. Answers: `ok`, `busy`, `refused`, `stale`, `in_progress` (the same gen re-sent while it
+deletes) and `engine_error` (a folder survives its delete: status step `delete_verify_failed`,
+`error_code` `folder_still_there` first). Cases: `box_state.clean_cases`. The
+platform's `keep` always holds its target release and every kept release, so a `clean` never
+races the download it ordered. **Full reset** (`reset: true`, operator 10 Dec): only the staff action "Empty this box", after its
+approval, ever sends it; no reconcile or auto-fix rule may. Args `{target_gen, keep: [], reset:
+true, then: "empty"}` exactly (`reset` without `then`, a non-empty `keep`, `reset: false` or
+another `then` are refused). The platform drains the box first (`drain`). The box stops its
+engine (`unloading_old_model`), deletes every model folder (`deleting_old_model`,
+`old_model_deleted`, `delete_verified`), then sends `status` `hardware_verified` / `idle` with
+`serving_release` `""` and an empty inventory, and answers `ok` (`busy` while a model job runs).
+The box stays Unassigned until the platform gives it a model by the normal path. Without
+`reset`, `clean` deletes only non-serving folders.
+
+**Steps and GPU faults (rev 12, operator 10 Dec).**
+- A plain drain (no switch) reports `status.step` `draining` (heartbeat word `finishing_requests`); a
+  switch keeps `switching_model`.
+- The heartbeat word `loading` is retired. `weights_verified` and `weights_reused` map to `verifying`;
+  `engine_starting`, `engine_adopted`, `engine_settings` and `engine_restart` map to `engine_starting`.
+  Hubs accept `loading`, `verifying` and `engine_starting` during the rollout; a rev 12 box never
+  sends `loading`.
+- `heartbeat.gpu_fault_xid?` (int ≥ 0) and `hello.declared.gpu_fault_xid?` (int ≥ 0): the **first**
+  severe XID (§12a list: 48, 63, 64, 74, 79, 92, 94, 95, 119, 120) latched since this boot, 0 for
+  none. It never changes within a boot; only a new boot clears it. At join the box states its latch
+  or, without one, what the since-boot kernel log shows; it leaves the field **out** when it cannot
+  tell, and the platform then admits it as today (the GPU proof is the real check). The platform
+  refuses a join whose value is not 0 (`gpu_fault_since_boot`, trust class).
+- After a confirmed GPU fault the box refuses `load_model`, `restart_engine` and `clean` without
+  `reset` with `order_result` `gpu_fault` (deletes nothing) and reports `status` `failed`
+  `gpu_broken` / `gpu_gone`. Its own watchdog may reboot it at most once an hour; the platform never
+  orders a reload, return or restart for it.
+
+**Progress for every step (rev 14, operator 10 Dec; `box_state.progress`; names from the box
+owner).** The platform compares values, not arrivals (the agent's 30 s ticker re-sends the latest
+values even when nothing moved).
+- `status.job_gen?` (int ≥ 0, top level, strict): the target_gen of the model job running now, on
+  every status while a job runs, left out when none does.
+- `status.detail` keys while `starting` (read loosely: a key of the wrong shape is dropped, never a
+  refused frame; at most one status per 30 s per step plus the ticker, a phase change at once):
+  - `bytes_hashed` / `bytes_to_hash`, `files_hashed` / `files_to_hash`: a hash pass in
+    `checking_disk`, the adopt re-hash, or `verifying` where one exists; after each file and at least
+    every 1 GB. Separate from `bytes_done`, so download and re-hash never mix.
+  - `gpu_mem_loaded_bytes` (whole-box NVML memory used now minus at the start of the engine start,
+    floor 0) and `gpu_mem_total_bytes`, while `engine_starting`.
+  - `engine_phase` (`process_started`, `loading_weights`, `weights_loaded`, `compiling`,
+    `capturing_graphs`, `kv_cache_ready`, `api_up`; an unknown name is kept as unknown, never refused)
+    with `engine_phase_done` / `engine_phase_total` where the engine prints a counter.
+  - `idle_s`: seconds since the last sign of life of the starting engine (N5, log-only: the box does
+    not fail on it yet).
+- Heartbeat, once per beat: `bytes_hashed` / `bytes_to_hash` while the step is `checking_files`,
+  `gpu_mem_loaded_bytes` and `engine_phase` while `engine_starting`.
+- **N5** later: the box fails a start `engine_start_stalled` (load class; the row exists now) only
+  when no sign of life changed for 10 minutes, never during `compiling`, NCCL / Ray start-up, memory
+  profiling or an unknown phase.
+- **Unknown is shown by leaving a field out**, never by a sentinel: every wire integer is ≥ 0 (a
+  `-1` is refused). A box that cannot read its GPU fault latch leaves `gpu_fault_xid` out.
+- An absent signal means no progress information: the platform uses only the computed outer limit,
+  and passing it gives one alert, never an order.
+
+**Engine crash report (rev 15, operator 10 Dec: no engine log at all; `box_state.crash`).** A
+`failed` / `engine_crash` status carries `detail.crash` and nothing else about the engine.
+- New `reason` codes (all sub-causes of `engine_crash`, class load): `cuda_error`, `nccl_error`,
+  `weights_corrupt`, `unsupported_gpu_arch`, `model_config_invalid`, `port_in_use`,
+  `engine_killed`; the earlier codes stay (`unknown` = no known cause).
+- New optional `phase` (the rev 14 engine phase reached; `api_up` = it crashed while serving) and
+  numbers `shards_loaded`, `shards_total`, `gpu_mem_used_mib`.
+- The report is also sent for a crash **after** the engine was ready, with `phase` `api_up`.
+- **Privacy:** the box never keeps, logs or sends engine text, only a code and numbers from the
+  fixed lists. After the engine is ready it matches only fixed crash markers (out of memory, CUDA,
+  NCCL) and otherwise uses the exit code, the signal and memory facts; no other line is read for
+  anything else, kept or forwarded. A crash of any other shape is dropped and the status kept.
+- A `cuda_error` with a §12a XID is a GPU fault: the hardware path wins.
+- **Engine restarted after a crash** (operator 10 Dec): when the engine crashes while serving and
+  the engine supervisor's own automatic restart brings it back (ready again), the box sends one
+  `status` per such restart: `state` `active`, `step` `engine_restarted`, `error_code` `""` (not a
+  failure), `detail.crash` = the report of the crash it came back from (`phase` `api_up`; codes and
+  numbers only), `detail.restart_id` (string matching `^[0-9a-f:]{1,40}$`, "<engine start
+  generation>:<supervisor run id>", always sent by a rev 15 box) and, optionally,
+  `detail.restarts` (int ≥ 1). A written frame is not a delivered one, so the box **re-sends** its
+  last `engine_restarted` once after every `admitted` while it is still `active` and that restart
+  is still on record (as it re-sends its last failure code). The platform counts **distinct**
+  (server, `restart_id`, `restarts`) and drops repeats: no second bell, not counted twice. The
+  agent's own heal after an engine exit is a separate, unchanged
+  path (`engine_crash` → heal → `engine_ready`, or `engine_heal_gave_up`). The platform raises a
+  staff line "engine restarted after a crash: <label>" with the next step and keeps its own
+  per-box count of distinct restarts over 24 hours (the count the caps read).
+
+**Platform side.** Reconcile compares each status/heartbeat with the desired state by
+`box_state.in_sync`: in sync when `observed_gen == target_gen`, `serving_release ==
+target_release` and every kept release is on disk or downloading under this gen. A box without
+the fields is `unknown`, never a mismatch.
+
+**Failure causes** (fail closed): `box_state.failure_causes`, one row per code with its class.
+Only `load` may come back as itself; a code with no row counts as `trust`. Each side has a test
+that every code it can emit has a row. The platform with the table ships before any box image
+that emits a new code; a box adds its code here (both repos) before it may send it. An
+`order_result` `stale` is an alert for the platform (the box is ahead of it), never a retry.
+
+**`key_rotated`** (box, training stage only): `new_box_key: str`, `target_gen: int`,
+`old_box_key_sig: str`. The envelope is signed by the session key; `old_box_key_sig` is the old
+box key's signature over the canonical statement `{purpose: "trishool.box_key.rotated.v1",
+old_box_key, new_box_key, session_key, target_gen}`. The hub refuses it until then.
+
+### Training (`box_state.training.rev1`, training_rev 1)
+
+Design §4a/§4b. Its own revision counter (`training_rev`), so it never clashes with the box state
+revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` frames in
+`box_state.training.valid` / `.invalid`. Built by the training chat (separate PRs, after the demo).
+
+- **Declared:** `hello.declared.training: 1` (optional int). Only an operator-attested box with the
+  training container declares it. The platform claims only such boxes; the hub sends the
+  `training` order only to them.
+- **Never automatic:** only a staff action, or the platform carrying out a staff-approved end time
+  (`close` then `end`) or acknowledging a recorded hand-over (`reboot`), sends `training`; no
+  reconcile or auto-fix rule ever does.
+- **TEE boxes:** the platform refuses a claim up front (not operator-attested, or no
+  `declared.training`), and a TEE box that still receives one answers `training_unavailable`, until
+  P2 (SSH on TEE) passes.
+- **Order `training`:** `args` exactly `{target_gen: int >= 1, step: "claim" | "open" | "close" |
+  "end" | "reboot"}`; anything else is `bad_field`. Answers `ok`, `refused` (no training container,
+  step out of order), `stale` (lower gen), `in_progress`, `busy`, and `training_network_open`,
+  `training_unavailable`, `key_rotation_failed`, `training_wipe_failed`; a same-gen re-send of a
+  step already done is answered at once.
+  - `claim` → status `state: "training"`, steps `claimed` → `emptying` → `empty` (engine stopped,
+    every model folder deleted, as the staff full reset does; `inventory` empty).
+  - `open` (after `empty`) → `access_open`: SSH certificates with principal **`trishool-train`** land
+    in the training container (non-root, no Docker socket, no data folder, GPUs + scratch only);
+    `in_use` while one is connected. `trishool-ops` is unchanged.
+  - `close` → `access_closed`: every training session closed, new ones refused.
+  - `end` (implies `close`) → `wiping`: sessions closed, the **agent** makes the new box key and
+    sends `key_rotated`, answers `ok`, and stays in `wiping` **without rebooting** (scratch is
+    memory in the training container; the job's reboot clears it).
+  - `reboot` (only from `wiping` after a recorded `key_rotated`): the platform's signed
+    acknowledgement. The box writes its acknowledgement marker and reboots; it swaps in the new key
+    only after a real reboot (a different boot id) with that marker present. Without it, the next key
+    is deleted at start and the box keeps the old key (the platform sends it to a person). Elsewhere
+    `refused`; `key_rotation_failed` if the next key is gone. An agent restart during a training job
+    keeps the job open: model orders and claims are refused until it ends with a reboot.
+- **`key_rotated`** (box): `new_box_key: str` (Ed25519 key text), `target_gen: int >= 1`,
+  `old_box_key_sig: str` (64 bytes), nothing else; it joins each side's message table **with the
+  training build** (an overlay in `box_state.training.messages`; until then the hub refuses it). The
+  hub checks the envelope (session key) and passes it to the platform with the line's session key.
+  The platform checks `old_box_key_sig` against the box key the server was admitted with and that
+  session key, and records it only for its open training claim with that `target_gen` and the
+  session key it saw at the claim; anything else is refused (`key_rotation_refused`) and told to a
+  person.
+- **Automatic re-approval** (platform setting `auto_approve_ordered_key_rotation`, **off** until P1
+  passes): the join with the new key is approved without a person only when every check in
+  `auto_approval_checks` holds; any failure keeps the new key pending for a person, with the failed
+  check named.
+- **Codes** (`box_state.training.rev1.failure_causes_rows`, all `trust`): `training_unavailable`,
+  `training_wipe_failed`, `key_rotation_failed`, `training_network_open` (box),
+  `key_rotation_refused` (platform). They join
+  the platform's `failure_causes` table with the training build's own migration.
 
 ## Changes from the tested draft
 
@@ -1151,6 +1591,32 @@ which release it names. The platform must recompute it.
 - Engine start-up crash reason (9 Dec 2026): a `failed` `engine_crash` status may carry
   `detail.crash` (`reason`, `exit_code`, optional `signal` and `numbers`); see
   [Status](#status). Optional and backwards compatible.
+- Disk room (9 Dec 2026): `load_model.args.disk` (`keep` or `replace`, absent = `keep`) and
+  `protect`, the status steps `unloading_old_model` and `deleting_old_model` (in that order: a
+  `replace` stops the engine before deleting), a mid-download `disk_full`, and the heartbeat's
+  `box_disk_total_gib`, `disk_models`, and update `step` with `bytes_done` / `bytes_total`. The hub
+  accepts the heartbeat fields before any box sends them. See
+  [Making room on the disk](#making-room-on-the-disk).
+- Loud steps (9 Dec 2026): one table of status steps (§Status); a `failed` status always carries
+  its code, also after a reconnect; new codes `engine_heal_gave_up`, `line_dropped_during_proof` and
+  the supervisor's start refusals; an engine that misses its start deadline is stopped. Optional
+  for the platform: unknown codes are kept as they are.
+- Unknown heartbeat fields (9 Dec 2026): the platform ignores a `heartbeat` field it does not
+  know, whatever its value (before, only numbers, true/false and short text were ignored, and an
+  unknown object or list closed the line). New heartbeat fields no longer need the hub first.
+- Roll back after a failed keep load (9 Dec 2026): a `load_model` for the release a failed
+  `keep` load left running takes that engine back at once (`proof`, then `active`
+  `engine_ready`), without checking files or restarting.
+- Download stall cap (9 Dec 2026): a stall is 5 minutes without a byte (was 15); the second
+  stall, 10 minutes without a byte, fails the load `weights_download_stalled`, keeping the
+  bytes so the next load resumes.
+- Delete reported (9 Dec 2026): after deleting old models the box sends the status step
+  `old_model_deleted` with `detail.bytes_freed`, then `delete_verified` or
+  `delete_verify_failed` (a failed check of a folder still there fails the load `delete_failed`),
+  and `disk_models` follows a download as it grows
+  (before, the list was measured only after a delete or a load, so it showed a new model's folder
+  at its first size until the model loaded). Optional for the platform; older platforms ignore it.
+- Box state and reconcile (10 Dec 2026): `hello.declared.box_state`, `target_gen` on model orders, `order_result` `stale`, `in_progress`, `gives_up_mismatch` and `gpu_fault`, `gpu_fault_xid` (heartbeat, declared), step `draining`, heartbeat words `verifying` / `engine_starting` replacing `loading`, `clean` `reset` (staff full reset), status `observed_gen`, `serving_release`, `inventory`, `proof_kind`, the `clean` action, the failure-cause table and (training stage) `key_rotated`; all optional during rollout. See [Box state and reconcile](#box-state-and-reconcile).
 
 ## Test vectors
 
@@ -1187,3 +1653,4 @@ which release it names. The platform must recompute it.
   optional fields, one with all of them, and frames with a missing field, an unknown field and
   each field of the wrong type. Each side runs every frame through the code it runs on the line:
   what it sends must pass its outgoing check, what it receives its incoming one.
+- `box_state`: the [Box state and reconcile](#box-state-and-reconcile) contract: its message overlay, frames, gen decisions, `clean` cases, in-sync cases, failure causes and absence rules.

@@ -248,3 +248,49 @@ async def test_no_key_in_logs(
         assert published.data_key.hex() not in text
         assert published.data_key.hex().encode() not in text.encode()
         assert repr(published.data_key) not in text
+
+
+async def test_a_disk_that_fills_during_the_download_is_disk_full(
+    tmp_path: Path, published: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ENOSPC mid-download reports disk_full, not internal_error."""
+    import errno
+    import os
+
+    def no_space(_fd: int) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", no_space)
+
+    with pytest.raises(WeightsError) as ei:
+        await loader(tmp_path, published).load(published.manifest, published.data_key)
+
+    assert ei.value.code == "disk_full"
+
+
+# ---- hash progress (out-of-step N1) -------------------------------------------------------------
+
+
+async def test_a_rehash_reports_each_file_and_inside_a_file(
+    tmp_path: Path, published: Published
+) -> None:
+    await loader(tmp_path, published).load(published.manifest, published.data_key)
+    events: list[ProgressEvent] = []
+
+    async def prog(e: ProgressEvent) -> None:
+        events.append(e)
+
+    await loader(tmp_path, published, progress=prog, hash_progress_bytes=CHUNK * 2).load(
+        published.manifest, published.data_key
+    )
+
+    sizes = [f["size"] for f in published.manifest["files"]]
+    total = sum(sizes)
+    seen = [
+        (e.bytes_hashed, e.bytes_to_hash, e.files_hashed, e.files_to_hash)
+        for e in events
+        if e.step == "checking_disk"
+    ]
+    assert seen[0] == (0, total, 0, len(sizes))
+    assert seen[-1] == (total, total, len(sizes), len(sizes))
+    assert (CHUNK * 2, total, 0, len(sizes)) in seen  # inside the first file

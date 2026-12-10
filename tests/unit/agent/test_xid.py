@@ -254,3 +254,103 @@ def test_an_engine_without_the_relay_means_none_then_a_late_report_still_counts(
 
     assert first == "none"
     assert w.snapshot() == {"gpu_xid_errors": 1, "gpu_xid_last": 48}
+
+
+def test_a_hardware_fault_stays_known_after_a_milder_xid_on_the_same_gpu() -> None:
+    watcher = XidWatcher()
+    assert not watcher.hardware_fault()
+
+    watcher.record("0000:01:00.0", 79)
+    watcher.record("0000:01:00.0", 13)
+
+    assert watcher.hardware_fault()
+
+
+def test_application_xids_alone_are_not_a_hardware_fault() -> None:
+    watcher = XidWatcher()
+
+    watcher.record("0000:01:00.0", 13)
+    watcher.record("0000:02:00.0", 31)
+
+    assert not watcher.hardware_fault()
+
+
+def test_a_hardware_fault_relayed_by_the_engine_stays_known_after_a_milder_xid(
+    tmp_path: Any,
+) -> None:
+    """The relay rewrites the table every poll from `xid.json`, which holds only each GPU's
+    last code: a fault followed by a mild XID must not vanish (design §12a)."""
+    import threading
+    import time
+
+    from trishool_miner.agent.engine import controlfile as cf
+
+    gpu = "0000:3b:00"
+    cf.write_xid(tmp_path, "kmsg", {gpu: {"count": 1, "last": 79, "seq": 1}})
+    w = relay_watcher(tmp_path)
+    thread = threading.Thread(target=w.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 5
+    while w.hardware_fault() != 79 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    cf.write_xid(tmp_path, "kmsg", {gpu: {"count": 2, "last": 13, "seq": 2}})
+    deadline = time.monotonic() + 5
+    while w.snapshot().get("gpu_xid_last") != 13 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    w.stop()
+    thread.join(5)
+
+    assert w.snapshot()["gpu_xid_last"] == 13
+    assert w.hardware_fault() == 79
+
+
+def test_the_first_fault_of_the_boot_stays_whatever_comes_later() -> None:
+    """Vectors rev 12.1: the first §12a XID is latched; a more severe one later doesn't
+    replace it."""
+    watcher = XidWatcher()
+
+    watcher.record("0000:01:00.0", 63)
+    watcher.record("0000:02:00.0", 79)
+    watcher.record("0000:01:00.0", 13)
+
+    assert watcher.hardware_fault() == 63
+
+
+def test_a_fault_the_engine_latched_is_known_on_the_first_poll(tmp_path: Any) -> None:
+    """The engine saw 79 then 13 within one poll: its latch carries the fault."""
+    from trishool_miner.agent.engine import controlfile as cf
+
+    gpu = {"count": 2, "last": 13, "seq": 2, "fault": 79, "fault_seq": 1}
+    cf.write_xid(tmp_path, "kmsg", {"0000:3b:00": gpu})
+    w = relay_watcher(tmp_path)
+
+    run_until(w, lambda: w.source is not None)
+
+    assert w.hardware_fault() == 79
+
+
+def test_the_join_reads_the_engine_s_latched_fault(tmp_path: Any) -> None:
+    from trishool_miner.agent.engine import controlfile as cf
+    from trishool_miner.agent.xid import first_fault_since_boot
+
+    cf.write_xid(
+        tmp_path,
+        "kmsg",
+        {
+            "0000:3b:00": {"count": 2, "last": 13, "seq": 4, "fault": 94, "fault_seq": 3},
+            "0000:5e:00": {"count": 1, "last": 13, "seq": 1},
+        },
+    )
+
+    assert first_fault_since_boot(tmp_path) == 94
+
+
+@pytest.mark.parametrize("fault", [-1, True, "79"])
+def test_a_malformed_engine_latch_makes_the_report_unreadable(tmp_path: Any, fault: Any) -> None:
+    from trishool_miner.agent.engine import controlfile as cf
+
+    cf.write_xid(
+        tmp_path, "kmsg", {"0000:3b:00": {"count": 1, "last": 79, "seq": 1, "fault": fault}}
+    )
+
+    assert cf.read_xid(tmp_path) is None

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -17,9 +18,15 @@ from trishool_miner.agent.logs import log_event
 from . import controlfile as cf
 from . import crash_reason
 from .allowlist import NOT_ALLOWED, EngineSettings, parse_settings
+from .engine_cmd import SettingsError, served_model_name
 from .errors import EngineError
 
+# A supervisor refusal code: a short machine word, safe to send to the platform.
+CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
 log = logging.getLogger("trishool_miner.agent.engine")
+# The supervisor run id in a restarts record: what restart_id is built from.
+_RUN_ID = re.compile(r"[0-9a-f]{1,32}")
 
 
 class EngineController:
@@ -127,6 +134,70 @@ class EngineController:
         self._generation = gen
         log_event(log, "engine_restart_requested", reason=reason, count=gen)
 
+    async def start_progress(self) -> dict[str, Any]:
+        """The supervisor's progress for the start in hand (phase, counter, CPU ticks: numbers
+        and list words only); {} when it has none or it is about another start."""
+        state = cf.read_state(self.control_dir)
+        if state is None or state.get("generation") != self._generation:
+            return {}
+        progress = state.get("progress")
+        return dict(progress) if isinstance(progress, dict) else {}
+
+    async def serving_release(self) -> str:
+        """The model folder the engine really serves, read from the engine, never from this
+        process's memory: the supervisor reports the last start's generation ready and
+        /v1/models lists that start's served name. "" when it serves nothing."""
+        start = cf.read_start(self.control_dir)
+        state = cf.read_state(self.control_dir)
+        if start is None or state is None or start.get("stop"):
+            return ""
+        model_dir, settings = start.get("model_dir"), start.get("settings")
+        if (
+            not isinstance(model_dir, str)
+            or not isinstance(settings, dict)
+            or state.get("generation") != start.get("generation")
+            or state.get("state") != cf.READY
+        ):
+            return ""
+        try:
+            name = served_model_name(settings)
+        except SettingsError:
+            return ""
+        return Path(model_dir).name if await self._lists(name) else ""
+
+    def running_model_dir(self) -> Path | None:
+        """The model folder the last start request names (None after a stop or before any)."""
+        start = cf.read_start(self.control_dir)
+        model_dir = start.get("model_dir") if start else None
+        return Path(model_dir) if isinstance(model_dir, str) else None
+
+    async def stop(self, timeout_s: float) -> None:
+        """End the engine and wait until its process is gone (files closed), so its model
+        folder can be deleted. Idle (new supervisor) and exited (older ones) both mean gone."""
+        prev = cf.read_start(self.control_dir)
+        gen = (int(prev["generation"]) if prev else 0) + 1
+        try:
+            cf.write_stop(self.control_dir, gen)
+        except OSError as e:
+            raise EngineError("engine_control_unwritable") from e
+        self._generation = None
+        self.parsed = None
+        self.model_release_id = None
+        self.engine_settings = {}
+        deadline = time.monotonic() + timeout_s
+        while True:
+            st = cf.read_state(self.control_dir)
+            if (
+                st is not None
+                and int(st.get("generation", -1)) >= gen
+                and st.get("state") in (cf.IDLE, cf.EXITED)
+            ):
+                log_event(log, "engine_stopped", count=gen)
+                return
+            if time.monotonic() >= deadline:
+                raise EngineError("engine_stop_timeout")
+            await asyncio.sleep(self.poll_interval_s)
+
     async def wait_ready(self, timeout_s: float) -> None:
         if self._generation is None:
             raise EngineError("engine_not_started")
@@ -137,6 +208,10 @@ class EngineController:
             st = cf.read_state(self.control_dir)
             if st is not None and int(st.get("generation", -1)) >= self._generation:
                 if st.get("state") == cf.EXITED:
+                    # The supervisor's own refusal (spawn_failed, a bad start file) is the reason.
+                    refused = st.get("error")
+                    if isinstance(refused, str) and CODE.fullmatch(refused):
+                        raise EngineError(refused)
                     raise EngineError("engine_crash", crash=crash_reason.clean(st.get("crash")))
                 if st.get("state") == cf.READY and await self._probe():
                     return
@@ -162,6 +237,42 @@ class EngineController:
             return None
         return "engine_crash"
 
+    def crash_report(self) -> dict[str, Any] | None:
+        """The supervisor's report for this start, cleaned (codes and numbers only): the crash
+        it exited with, or, while its automatic restart is still starting, the crash that restart
+        came from. Never an older crash for a later state; None otherwise."""
+        if self._generation is None:
+            return None
+        st = cf.read_state(self.control_dir)
+        if st is None or st.get("generation") != self._generation:
+            return None
+        if st.get("state") == cf.EXITED:
+            return crash_reason.clean(st.get("crash"))
+        if st.get("state") == cf.STARTING:
+            return crash_reason.clean(st.get("last_crash"))
+        return None
+
+    def restart_report(self) -> tuple[str, int, dict[str, Any]] | None:
+        """This start's automatic restarts that came back ready: (a key for this supervisor
+        run of this start, how many so far, the crash the last one came back from, cleaned);
+        None when none or malformed."""
+        if self._generation is None:
+            return None
+        st = cf.read_state(self.control_dir)
+        if st is None or st.get("generation") != self._generation:
+            return None
+        restarts = st.get("restarts")
+        if not isinstance(restarts, dict):
+            return None
+        run, count = restarts.get("run"), restarts.get("count")
+        crash = crash_reason.clean(restarts.get("crash"))
+        # restart_id on the wire is "<generation>:<run>", ^[0-9a-f:]{1,40}$ (vectors rev 15).
+        if not isinstance(run, str) or not _RUN_ID.fullmatch(run) or crash is None:
+            return None
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            return None
+        return f"{self._generation}:{run}", count, crash
+
     async def is_ready(self) -> bool:
         if self._generation is None:
             return False
@@ -179,13 +290,20 @@ class EngineController:
         if self.parsed is None:
             return None
         expected = self.parsed.served_model_name
+        return expected if await self._lists(expected) else None
+
+    async def _lists(self, name: str) -> bool:
+        """/health is 200 and /v1/models lists exactly this id."""
         try:
+            health = await self._http.get(f"{self.base_url}/health")
+            if health.status_code != 200:
+                return False
             r = await self._http.get(f"{self.base_url}/v1/models")
             r.raise_for_status()
             listed = r.json().get("data") or []
-            return expected if any(entry["id"] == expected for entry in listed) else None
+            return any(entry["id"] == name for entry in listed)
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
-            return None
+            return False
 
     async def describe(self) -> dict[str, Any] | None:
         """Engine name, block size and cache capacity, once the engine is answering."""
@@ -231,12 +349,6 @@ class EngineController:
         return version if isinstance(version, str) else ""
 
     async def _probe(self) -> bool:
-        try:
-            h = await self._http.get(f"{self.base_url}/health")
-            if h.status_code != 200:
-                return False
-        except httpx.HTTPError:
-            return False
         return await self.served_model() is not None
 
 

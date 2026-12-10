@@ -374,11 +374,12 @@ def test_committed_templates_in_sync() -> None:
     assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
 
 
-# SHA-256 of render(values()) and of its app-compose.json (since the engine's kernel-log grant
-# for GPU XIDs, 8 Dec; before it: e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
+# SHA-256 of render(values()) and of its app-compose.json (since core dumps off on both services,
+# 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU XIDs,
+# 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
 # r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
-CURRENT_COMPOSE_SHA256 = "dc733ba744e253dd6dcc5384d0ece2d547352f8eebde26e33a6d4e5bbdd41cec"
-CURRENT_APP_COMPOSE_HASH = "f69a68d42575764b4e69762a6216f3944f3fa92985f4db3802444143e500c1e6"
+CURRENT_COMPOSE_SHA256 = "1bf6e4beb49f2a9aa71fbb72cf17069449dc4d996f8d4f0e8a3d9d950e44ac99"
+CURRENT_APP_COMPOSE_HASH = "1548bc4bbcf8fde7c39d3336547df0c75568aaa733c2b6fe2455f223b245f508"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
@@ -537,3 +538,21 @@ def test_a_ppcie_release_borrows_exactly_that_and_nothing_more(mutate: Any) -> N
 
 def test_a_ppcie_release_lints() -> None:
     rel.lint_compose(rel.build_compose(values(GPU_PROOF="ppcie")))
+
+
+@pytest.mark.parametrize("service", ["trishool-agent", "engine"])
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda s: s.pop("ulimits"),
+        lambda s: s.update(ulimits={"core": 1}),
+        lambda s: s.update(ulimits={"core": {"soft": 0, "hard": -1}}),
+    ],
+)
+def test_a_service_that_may_write_a_core_dump_is_refused(service: str, mutate: Any) -> None:
+    """Both processes hold prompts in memory (review of #78): no core file, soft and hard."""
+    c = good_compose()
+    mutate(c["services"][service])
+
+    with pytest.raises(rel.ReleaseError, match="core dumps"):
+        rel.lint_compose(c)

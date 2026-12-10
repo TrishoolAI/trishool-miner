@@ -24,8 +24,16 @@ import httpx
 
 from trishool_miner.protocol.objects import WeightsFile, WeightsSpec
 
-from .errors import WeightsError
-from .loader import ProgressEvent, Step, _hash_file
+from .errors import WeightsError, disk_full_on_enospc
+from .loader import (
+    HASH_PROGRESS_BYTES,
+    Hashing,
+    ProgressEvent,
+    Step,
+    _has_size,
+    _hash_file,
+    hash_reporting,
+)
 from .merkle import merkle_root, validate_weights
 from .stall import StallWatch
 
@@ -34,6 +42,10 @@ log = logging.getLogger(__name__)
 HF_BASE_URL = "https://huggingface.co"
 TOKEN_EXCHANGE_PATH = "/oauth/token"  # noqa: S105 (a URL path, not a secret)
 _READ_BUF = 4 * 1024 * 1024
+# Progress inside one file, so a big shard never looks stalled (a 47 GB file froze the byte
+# count for minutes): every this many bytes or seconds, whichever comes first.
+_PROGRESS_EVERY_BYTES = 256 * 1024 * 1024
+_PROGRESS_EVERY_S = 5.0
 _MAX_BACKOFF_S = 60.0
 # Tokens last 60 minutes; one this close to its end (45 minutes old) is replaced before the next
 # request.
@@ -164,6 +176,8 @@ class HfLoader:
         retry_backoff_s: float = 1.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
+        progress_every_bytes: int = _PROGRESS_EVERY_BYTES,
+        hash_progress_bytes: int = HASH_PROGRESS_BYTES,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._http = http
@@ -174,6 +188,7 @@ class HfLoader:
         self.retry_backoff_s = retry_backoff_s
         self._sleep = sleep
         self._clock = clock
+        self._progress_every_bytes = progress_every_bytes
         self._watch = StallWatch(clock)
         # Roots this process downloaded or re-hashed in full: reused without reading again.
         self._verified: set[str] = set()
@@ -181,17 +196,28 @@ class HfLoader:
         self._total = 0
         self._files_done = 0
         self._files_total = 0
+        self._hash_progress_bytes = hash_progress_bytes
+        self._hashing: Hashing | None = None
 
     def model_dir(self, root: str) -> Path:
         # Under `models`: the engine only reads weights through its read-only /weights mount
         # (the data volume's `models` subpath). `hf-` keeps it apart from release-id folders.
         return self.data_dir / "models" / f"hf-{root}"
 
+    async def _emit_hashing(self) -> None:
+        await self._emit("checking_disk")
+
     async def _emit(self, step: Step, path: str | None = None) -> None:
         if self._progress is not None:
             await self._progress(
                 ProgressEvent(
-                    step, self._done, self._total, path, self._files_done, self._files_total
+                    step,
+                    self._done,
+                    self._total,
+                    path,
+                    self._files_done,
+                    self._files_total,
+                    **(self._hashing.fields() if self._hashing else {}),
                 )
             )
 
@@ -206,6 +232,7 @@ class HfLoader:
         self._done = 0
         self._files_done = 0
         self._watch = StallWatch(self._clock)
+        self._hashing = None
         report = HfReport(spec.merkle_root)
 
         if spec.merkle_root in self._verified and self._sizes_match(root_dir, spec.manifest):
@@ -226,11 +253,17 @@ class HfLoader:
                 timeout=httpx.Timeout(60.0, connect=15.0), follow_redirects=True
             )
             try:
-                await self._download_all(client, spec, root_dir, todo, tokens, report)
+                with disk_full_on_enospc():
+                    await self._download_all(client, spec, root_dir, todo, tokens, report)
             finally:
                 if own:
                     await client.aclose()
 
+        if todo:
+            # The per-file hashes were made while downloading: the root check reads nothing.
+            self._hashing = Hashing(self._total, self._files_total)
+            self._hashing.bytes, self._hashing.files = self._total, self._files_total
+            await self._emit("verifying")
         actual = merkle_root([(f.path, report.files[f.path]) for f in spec.manifest])
         if actual != spec.merkle_root:
             raise WeightsError("weights_mismatch", "merkle_root")
@@ -238,6 +271,10 @@ class HfLoader:
         report.reused = not todo
         await self._emit("weights_reused" if report.reused else "weights_verified")
         return report
+
+    def on_disk(self, spec: WeightsSpec) -> bool:
+        """Every file of the release is on disk at its size (hashes are checked by `load`)."""
+        return self._sizes_match(self.model_dir(spec.merkle_root), spec.manifest)
 
     # ---- cache ------------------------------------------------------------------------------
 
@@ -252,18 +289,24 @@ class HfLoader:
     async def _check_cached(
         self, root_dir: Path, files: list[WeightsFile], report: HfReport
     ) -> list[WeightsFile]:
-        """Size first (cheap), then the full hash in a few threads. Wrong files are deleted."""
+        """Size first (cheap), then the full hash in a few threads, reporting each file and each
+        `hash_progress_bytes` inside one. Wrong files are deleted."""
         limit = asyncio.Semaphore(self._concurrency)
         todo: list[WeightsFile] = []
+        same_size = [f for f in files if _has_size(root_dir / f.path, f.size)]
+        same_size_paths = {f.path for f in same_size}
+        hashing = self._hashing = Hashing(sum(f.size for f in same_size), len(same_size))
 
         async def check(f: WeightsFile) -> None:
             final = root_dir / f.path
             if not final.is_file():
                 todo.append(f)
                 return
-            if final.stat().st_size == f.size:
+            if f.path in same_size_paths:
                 async with limit:
-                    digest = await asyncio.to_thread(_hash_file, final)
+                    digest = await hash_reporting(
+                        final, f.size, hashing, self._hash_progress_bytes, self._emit_hashing
+                    )
                 if digest == f.sha256:
                     report.files[f.path] = digest
                     self._done += f.size
@@ -274,7 +317,7 @@ class HfLoader:
             todo.append(f)
 
         if any((root_dir / f.path).is_file() for f in files):
-            await self._emit("checking")
+            await self._emit("checking_disk")
         await asyncio.gather(*(check(f) for f in files))
         return sorted(todo, key=lambda f: f.path.encode())
 
@@ -408,6 +451,7 @@ class HfLoader:
                 fh.seek(start)
                 fh.truncate()
                 written = 0
+                reported_bytes, reported_at = self._done, self._clock()
                 async for part in resp.aiter_bytes(_READ_BUF):
                     written += len(part)
                     if start + written > f.size:
@@ -415,6 +459,13 @@ class HfLoader:
                     self._watch.progressed()
                     fh.write(part)
                     self._done += len(part)
+                    now = self._clock()
+                    if (
+                        self._done - reported_bytes >= self._progress_every_bytes
+                        or now - reported_at >= _PROGRESS_EVERY_S
+                    ):
+                        reported_bytes, reported_at = self._done, now
+                        await self._emit("downloading", path)
                 fh.flush()
                 os.fsync(fh.fileno())
         if start + written < f.size:

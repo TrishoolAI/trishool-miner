@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import logging
@@ -17,9 +18,10 @@ from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
 from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.interfaces import ChatRequest, SendFn
 from trishool_miner.agent.logs import configure_logging
-from trishool_miner.agent.runtime import ACTIVE, SHUTDOWN_DRAIN_S
+from trishool_miner.agent.runtime import ACTIVE, RECHECK_SWITCH_MS, SHUTDOWN_DRAIN_S
 from trishool_miner.agent.weights import ProgressEvent, sign_manifest
 from trishool_miner.agent.weights.cli import encrypt_dir
+from trishool_miner.agent.weights.errors import WeightsError
 from trishool_miner.protocol import signing
 from trishool_miner.protocol.keyset import DAY_MS, HOUR_MS
 
@@ -58,6 +60,9 @@ class Release:
         }
 
 
+HASH_KEYS = ("bytes_hashed", "bytes_to_hash", "files_hashed", "files_to_hash")
+
+
 @pytest.fixture
 def release(tmp_path: Path, plat: FakePlatform) -> Release:
     return Release(tmp_path, plat)
@@ -77,9 +82,9 @@ def request_body(request_id: str, content: str = "hi") -> dict[str, Any]:
 
 
 async def start_box(
-    plat: FakePlatform, make_box: MakeBox, release: Release
+    plat: FakePlatform, make_box: MakeBox, release: Release, **kw: Any
 ) -> tuple[Box, PlatConn]:
-    box = make_box(plat, http=release.server.client())
+    box = make_box(plat, http=release.server.client(), **kw)
     return box, await plat.wait_admitted()
 
 
@@ -131,15 +136,18 @@ async def test_load_model_flow(
     last = conn.of("evidence")[-1]
     assert last["nonce"] == ch.nonce and last["evidence"]["model_release_id"] == RID
     assert set(last["evidence"]["weight_hashes"]["files"]) == {"a.bin", "b.json"}
-    # the weights were measured into RTMR3 before the engine started, and receipts now name
-    # the recheck (the freshest proof), and every proof carries the measured compose text
+    # the weights were measured into RTMR3 before the engine started, receipts name the recheck
+    # (the freshest proof) once its grace has passed (N49), and every proof carries the compose
     [(event, payload)] = box.runtime.dstack.events
     assert event == "trishool.model-weights"
     assert json.loads(payload) == {
         "model_release_id": RID,
         "weights_manifest_hash": box.runtime._weight_report["manifest_hash"],
     }
-    assert box.runtime.client.attestation_id == last["evidence"]["report_data"]
+    assert box.runtime.attestation_for_receipts() != last["evidence"]["report_data"]
+    real_clock = box.runtime._clock_ms
+    box.runtime._clock_ms = lambda: real_clock() + RECHECK_SWITCH_MS
+    assert box.runtime.attestation_for_receipts() == last["evidence"]["report_data"]
     assert last["evidence"]["app_compose"] == box.runtime.dstack.app_compose
 
 
@@ -777,6 +785,50 @@ async def test_download_progress_goes_out_at_least_every_30_seconds(
     assert sent == [first, latest, latest]  # at once, then every 30 s with the latest numbers
 
 
+async def test_a_rehash_sends_its_hashed_bytes_in_the_status_and_the_heartbeat(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Out-of-step N1: a re-hash of files on disk says how far it got, so a long one is never
+    judged stuck; download numbers keep their own names."""
+    box, conn = await start_box(plat, make_box, release)
+    rt = box.runtime
+    rt.state = "starting"  # a load runs: periodic statuses keep the step
+    beats: list[dict[str, Any]] = []
+    send = rt._send
+
+    async def send_and_look(kind: str, body: dict[str, Any]) -> None:
+        await send(kind, body)
+        if kind == "status" and body["step"] == "checking_disk":
+            beats.append(rt.step_report())  # what the next heartbeat carries
+
+    rt._send = send_and_look  # type: ignore[method-assign]
+    rehash = ProgressEvent("checking_disk", 0, 100, "a", 0, 2, 40, 90, 1, 2)
+
+    await rt._on_progress(rehash)
+    await plat.wait_for(lambda: any(s["step"] == "checking_disk" for s in statuses(conn)))
+
+    [detail] = [s["detail"] for s in statuses(conn) if s["step"] == "checking_disk"]
+    assert {key: detail[key] for key in HASH_KEYS} == {
+        "bytes_hashed": 40,
+        "bytes_to_hash": 90,
+        "files_hashed": 1,
+        "files_to_hash": 2,
+    }
+    assert beats == [{"step": "checking_files", "bytes_hashed": 40, "bytes_to_hash": 90}]
+
+
+async def test_a_download_sends_no_hash_numbers(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+
+    await box.runtime._on_progress(ProgressEvent("downloading", 10, 100, "a", 0, 2))
+    await plat.wait_for(lambda: any(s["step"] == "downloading" for s in statuses(conn)))
+
+    [detail] = [s["detail"] for s in statuses(conn) if s["step"] == "downloading"]
+    assert not set(HASH_KEYS) & set(detail)
+
+
 async def test_the_settings_digest_is_of_the_settings_the_engine_started_with(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
@@ -791,3 +843,526 @@ async def test_the_settings_digest_is_of_the_settings_the_engine_started_with(
 
     assert before is None
     assert box.runtime.current_settings_digest() == settings_digest({"max_num_seqs": 8})
+
+
+# ---- disk: keep or replace -------------------------------------------------------
+
+
+def model_bytes(release: Release) -> int:
+    return sum(int(f["size"]) for f in release.manifest["files"])
+
+
+def small_disk(box: Box, capacity: int) -> None:
+    """The box's model disk holds `capacity` bytes and nothing but the model folders."""
+    from trishool_miner.agent.weights.cache import ModelCache
+
+    models = box.runtime.config.data_dir / "models"
+
+    def usage(_path: Path) -> tuple[int, int]:
+        used = sum(p.stat().st_size for p in models.rglob("*") if p.is_file())
+        return capacity, capacity - used
+
+    box.runtime.cache = ModelCache(box.runtime.config.data_dir, usage=usage)
+
+
+def fake_cached_model(box: Box, name: str, size: int) -> Path:
+    folder = box.runtime.config.data_dir / "models" / name
+    folder.mkdir(parents=True)
+    (folder / "w.bin").write_bytes(b"x" * size)
+    box.runtime.cache.mark_used(name, now=1.0)  # used long ago
+    return folder
+
+
+async def load_second(
+    plat: FakePlatform, conn: PlatConn, first: Release, tmp_path: Path, **extra: Any
+) -> tuple[Release, dict[str, Any]]:
+    second = Release(tmp_path, plat, rid="rel-2")
+    first.server.root = second.server.root  # the box's CDN now serves rel-2's files
+    args = {**second.load_args(conn), **extra}
+    return second, await order_and_wait(plat, conn, "load_model", args)
+
+
+async def test_a_keep_order_that_does_not_fit_fails_disk_full_and_deletes_nothing(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+
+    _second, result = await load_second(plat, conn, release, tmp_path)
+
+    assert result["ok"] is False
+    assert statuses(conn)[-1]["error_code"] == "disk_full"
+    assert (box.runtime.config.data_dir / "models" / RID / "a.bin").is_file()
+    assert box.engine.stops == []
+
+
+async def test_a_failed_keep_load_leaves_the_old_engine_to_take_back_at_once(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """N45: a keep load fails (disk_full) with the old engine still running. The platform rolls
+    the box back with a load order for the old release: the box takes the running engine back
+    at once (no file check, no restart) and serves again."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+    _second, failed = await load_second(plat, conn, release, tmp_path)
+    assert failed["code"] != "ok"
+    sent_before = len(statuses(conn))
+
+    result = await do_load(plat, conn, release)
+
+    assert result["ok"], result
+    after = [(s["state"], s["step"]) for s in statuses(conn)[sent_before:]]
+    assert after == [("starting", "returning"), ("starting", "proof"), ("active", "engine_ready")]
+    assert len(box.engine.started) == 1
+    assert box.runtime.loaded_release == RID
+
+
+async def test_a_failed_keep_load_sent_again_still_leaves_the_old_engine_to_take_back(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """N62: the platform re-sends the failing keep load (it does, about every minute, while
+    the download is stalled), then rolls the box back. The second order must not make the box
+    forget which release its still-running engine serves: it takes the engine back at once."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+    second, failed = await load_second(plat, conn, release, tmp_path)
+    assert failed["code"] != "ok"
+    again = await order_and_wait(plat, conn, "load_model", second.load_args(conn))
+    assert again["code"] != "ok"
+    sent_before = len(statuses(conn))
+
+    result = await do_load(plat, conn, release)
+
+    assert result["ok"], result
+    after = [(s["state"], s["step"]) for s in statuses(conn)[sent_before:]]
+    assert after == [("starting", "returning"), ("starting", "proof"), ("active", "engine_ready")]
+    assert len(box.engine.started) == 1
+    assert box.runtime.loaded_release == RID
+
+
+async def test_a_failed_replace_load_does_not_pretend_the_old_engine_runs(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """N45: after a replace stopped the old engine, a load order for the old release starts it
+    again from its files; nothing is taken back that is not running."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+    box.runtime.hf_loader.load = _failing_load  # type: ignore[method-assign]
+    box.runtime.loader.load = _failing_load  # type: ignore[method-assign]
+    await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert box.engine.stops != []
+    assert box.runtime.loaded_release is None
+
+
+async def _failing_load(*_args: Any, **_kwargs: Any) -> Any:
+    raise WeightsError("weights_download_stalled")
+
+
+async def test_a_replace_order_stops_the_engine_deletes_the_old_model_then_downloads(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    models = box.runtime.config.data_dir / "models"
+    assert not (models / RID).exists() and (models / "rel-2" / "a.bin").is_file()
+    assert len(box.engine.stops) == 1
+    steps = [s["step"] for s in statuses(conn)]
+    switch = steps.index("switching_model")
+    assert switch < steps.index("deleting_old_model") < steps.index("downloading", switch)
+    assert box.runtime.state == ACTIVE and box.runtime.loaded_release == "rel-2"
+
+
+async def test_keep_deletes_older_unprotected_models_but_never_the_serving_one(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    size = model_bytes(release)
+    small_disk(box, size * 3)
+    old = fake_cached_model(box, "rel-old", size)
+
+    _second, result = await load_second(plat, conn, release, tmp_path)
+
+    assert result["ok"], result
+    assert not old.exists()
+    assert (box.runtime.config.data_dir / "models" / RID / "a.bin").is_file()
+    assert box.engine.stops == []
+
+
+async def test_a_model_the_order_protects_is_never_deleted(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """The roll-back model of an open update is named in the order and stays."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    size = model_bytes(release)
+    small_disk(box, size * 3)
+    old = fake_cached_model(box, "rel-old", size)
+
+    _second, result = await load_second(plat, conn, release, tmp_path, protect=["rel-old"])
+
+    assert result["ok"] is False and statuses(conn)[-1]["error_code"] == "disk_full"
+    assert old.exists()
+
+
+async def test_a_replace_order_deletes_the_serving_model_even_when_there_is_room(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """, `replace` (staff chose "always free disk first") unloads and deletes the
+    running model before the download, room or not; other cached models stay while they fit."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    size = model_bytes(release)
+    small_disk(box, size * 4)
+    old = fake_cached_model(box, "rel-old", size)
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    assert not (box.runtime.config.data_dir / "models" / RID).exists()
+    assert old.exists()
+    assert len(box.engine.stops) == 1
+
+
+# ---- replace order and update steps --------------------------------------------------------
+
+
+async def test_the_old_model_is_deleted_only_after_its_engine_is_gone(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Drain, stop the engine (unload), then delete: the files still exist when the stop is
+    asked for, and are gone only after the stop returned (the engine process ended)."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+    old = box.runtime.config.data_dir / "models" / RID
+    seen: list[bool] = []
+    stop = box.engine.stop
+
+    async def stop_and_look(timeout_s: float) -> None:
+        seen.append(old.exists())
+        await stop(timeout_s)
+
+    box.engine.stop = stop_and_look  # type: ignore[method-assign]
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    assert seen == [True] and not old.exists()
+    steps = [s["step"] for s in statuses(conn)]
+    assert steps.index("unloading_old_model") < steps.index("deleting_old_model")
+
+
+async def test_a_replace_reports_the_old_model_deleted_with_the_bytes_freed(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """After the delete (never before), a status names it with the bytes it freed, so staff see
+    the delete happened and how much room it made; then the download starts."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    size = model_bytes(release)
+    small_disk(box, size * 4)
+    freed = box.runtime.cache.folder_bytes(RID)
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    sent = statuses(conn)
+    steps = [s["step"] for s in sent]
+    deleted = sent[steps.index("old_model_deleted")]
+    assert deleted["state"] == "starting"
+    assert deleted["detail"] == {"bytes_freed": freed}
+    deleting = steps.index("deleting_old_model")
+    assert deleting < steps.index("old_model_deleted") < steps.index("engine_starting", deleting)
+
+
+def delete_steps(conn: PlatConn) -> list[tuple[str, str, str]]:
+    """(state, step, error_code) from the unload up to the download or the end."""
+    sent = [(s["state"], s["step"], s.get("error_code", "")) for s in statuses(conn)]
+    start = [step for _, step, _ in sent].index("unloading_old_model")
+    out = []
+    for item in sent[start:]:
+        if item[1] in ("downloading", "ready", "checking_disk"):
+            break
+        out.append(item)
+    return out
+
+
+async def test_a_replace_checks_its_delete_and_says_verified(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Loud delete (N40): start, result, then a check that the folder is gone, the free space
+    grew by what it held and the disk list no longer names it, then `delete_verified`."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    capacity = model_bytes(release) * 4
+    small_disk(box, capacity)
+    freed = box.runtime.cache.folder_bytes(RID)
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    assert delete_steps(conn) == [
+        ("starting", "unloading_old_model", ""),
+        ("starting", "making_room", ""),
+        ("starting", "deleting_old_model", ""),
+        ("starting", "old_model_deleted", ""),
+        ("starting", "delete_verified", ""),
+    ]
+    verified = next(s for s in statuses(conn) if s["step"] == "delete_verified")
+    assert verified["detail"] == {"bytes_freed": freed, "free_bytes": capacity}
+
+
+async def test_the_delete_and_its_check_are_logged_with_the_box_and_the_numbers(
+    plat: FakePlatform,
+    make_box: MakeBox,
+    release: Release,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Structured log lines name the box, the release being loaded and the bytes, so the
+    delete can be traced without the platform."""
+    caplog.set_level(logging.INFO)
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    capacity = model_bytes(release) * 4
+    small_disk(box, capacity)
+    freed = box.runtime.cache.folder_bytes(RID)
+
+    await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    fields = {
+        r.getMessage(): r.trishool_fields for r in caplog.records if hasattr(r, "trishool_fields")
+    }
+    ids = {"server_id": box.runtime.client.server_id, "release_id": "rel-2"}
+    assert fields["models_deleted"] == {**ids, "count": 1, "bytes_freed": freed}
+    assert fields["delete_verified"] == {**ids, "bytes_freed": freed, "free_bytes": capacity}
+
+
+async def test_a_folder_that_survives_its_delete_fails_the_check_and_the_load(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """The delete returned but the folder is still there: `delete_verify_failed`
+    folder_still_there, then the load fails `delete_failed`; nothing is downloaded."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 4)
+    box.runtime.cache.remove = lambda names: None  # type: ignore[method-assign]
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert not result["ok"]
+    assert delete_steps(conn) == [
+        ("starting", "unloading_old_model", ""),
+        ("starting", "making_room", ""),
+        ("starting", "deleting_old_model", ""),
+        ("starting", "old_model_deleted", ""),
+        ("starting", "delete_verify_failed", "folder_still_there"),
+        ("failed", "", "delete_failed"),
+    ]
+
+
+async def test_a_delete_that_frees_too_little_says_so_and_downloads_anyway(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """The folder is gone but the free space did not grow by what it held (a file still held
+    open, say): `delete_verify_failed` freed_less_than_expected, then the download goes on
+    (a real shortfall ends in disk_full)."""
+    from trishool_miner.agent.weights.cache import ModelCache
+
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    box.runtime.cache = ModelCache(
+        box.runtime.config.data_dir, usage=lambda _path: (10**12, 10**11)
+    )
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    assert delete_steps(conn)[-1] == (
+        "starting",
+        "delete_verify_failed",
+        "freed_less_than_expected",
+    )
+
+
+async def test_an_engine_that_will_not_stop_keeps_its_model_files(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """No delete while the engine may still hold the files open."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+
+    async def never_stops(_timeout_s: float) -> None:
+        raise EngineError("engine_stop_timeout")
+
+    box.engine.stop = never_stops  # type: ignore[method-assign]
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"] is False
+    assert (box.runtime.config.data_dir / "models" / RID / "a.bin").is_file()
+
+
+async def test_the_heartbeat_step_follows_a_replace_in_k12_order(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """The step the heartbeat reports at each status of a replace: finishing requests,
+    unloading, deleting, downloading (with bytes), loading; none once it serves."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+    seen: list[dict[str, Any]] = []
+    send = box.runtime._send
+
+    async def send_and_look(kind: str, body: dict[str, Any]) -> None:
+        if kind == "status":
+            seen.append(box.runtime.step_report())
+        await send(kind, body)
+
+    box.runtime._send = send_and_look  # type: ignore[method-assign]
+
+    _second, result = await load_second(plat, conn, release, tmp_path, disk="replace")
+
+    assert result["ok"], result
+    order: list[str] = []
+    for report in seen:
+        if report.get("step") and (not order or order[-1] != report["step"]):
+            order.append(report["step"])
+    assert order[:5] == [
+        "finishing_requests",
+        "unloading",
+        "deleting",
+        "downloading",
+        "engine_starting",
+    ]
+    downloading = next(report for report in seen if report.get("step") == "downloading")
+    assert downloading["bytes_total"] == model_bytes(release)
+    assert box.runtime.step_report() == {}
+
+
+async def test_an_engine_that_never_got_ready_is_stopped(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Loud steps: after engine_start_timeout the engine is stopped, so it can't turn ready later
+    with nothing reporting it."""
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.fail_start = EngineError("engine_start_timeout")
+
+    await do_load(plat, conn, release)
+
+    assert statuses(conn)[-1]["error_code"] == "engine_start_timeout"
+    assert len(box.engine.stops) == 1
+
+
+@pytest.mark.parametrize("xid", [48, 63, 64, 74, 79, 92, 94, 95, 119, 120])
+async def test_an_engine_that_crashed_after_a_gpu_hardware_fault_is_never_restarted(
+    plat: FakePlatform, make_box: MakeBox, release: Release, xid: int
+) -> None:
+    """Design §12a: a model action can't fix a GPU. After a hardware-class XID the box stays
+    failed with no self-heal; it serves again only through a fresh join that re-proves the GPUs."""
+    box = make_box(
+        plat, http=release.server.client(), engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    box.runtime.client.xid_watcher().record("0000:01:00.0", xid)
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: box.runtime.state == "failed", timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert box.engine.restarts == []
+    assert statuses(conn)[-1]["error_code"] == "engine_crash"
+
+
+async def test_an_application_xid_does_not_stop_the_self_heal(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Only the design §12a list stops the self-heal: XID 13 (a bad kernel) and 61 (severe in
+    NVIDIA's catalogue, not on the list; the platform owns that list) heal as usual."""
+    box = make_box(
+        plat, http=release.server.client(), engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    box.runtime.client.xid_watcher().record("0000:01:00.0", 13)
+    box.runtime.client.xid_watcher().record("0000:01:00.0", 61)
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: box.engine.restarts == ["self_heal"], timeout=2)
+
+
+async def test_a_gpu_fault_stays_known_across_an_agent_restart_in_the_same_boot(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """Review P3: the fault is written to the data disk with the boot it happened in; a new
+    agent in that boot still never self-heals. Only a reboot (a fresh join) clears it."""
+    boot_id = tmp_path / "boot_id"
+    boot_id.write_text("boot-a\n")
+    box = make_box(
+        plat,
+        http=release.server.client(),
+        engine_watch_s=0.01,
+        heal_delays_s=(0.0, 0.0, 0.0),
+        boot_id_file=boot_id,
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    box.runtime.client.xid_watcher().record("0000:01:00.0", 79)
+    await plat.wait_for(lambda: (tmp_path / "data" / "gpu_fault.json").exists(), timeout=2)
+    box.task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await box.task
+
+    again = make_box(
+        plat,
+        http=release.server.client(),
+        engine_watch_s=0.01,
+        heal_delays_s=(0.0, 0.0, 0.0),
+        boot_id_file=boot_id,
+        engine=box.engine,
+    )
+    conn = await plat.wait_admitted(2)
+    box.engine.running = RID
+
+    result = await do_load(plat, conn, release)
+
+    # Vectors rev 12: the latch survives the restart, so model orders are refused and the
+    # join says the fault; nothing restarts the engine.
+    assert (result["ok"], result["code"]) == (False, "gpu_fault")
+    assert conn.hello["declared"]["gpu_fault_xid"] == 79
+    assert box.engine.restarts == [] and again.runtime.state == "failed"
+
+
+async def test_a_gpu_fault_from_an_earlier_boot_does_not_stop_the_self_heal(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    boot_id = tmp_path / "boot_id"
+    boot_id.write_text("boot-b\n")
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "gpu_fault.json").write_text('{"boot_id": "boot-a", "xid": 79}')
+    box = make_box(
+        plat,
+        http=release.server.client(),
+        engine_watch_s=0.01,
+        heal_delays_s=(0.0, 0.0, 0.0),
+        boot_id_file=boot_id,
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+
+    box.engine.exit_code = "engine_crash"
+
+    await plat.wait_for(lambda: box.engine.restarts == ["self_heal"], timeout=2)

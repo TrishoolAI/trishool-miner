@@ -141,6 +141,7 @@ def build_receipt_v2(
     e2ee: dict[str, Any] | None,
     tee: str,
     keyset_digest: str | None,
+    trust: str = "hardware",
     private_key: Ed25519PrivateKey,
     toploc_commitment: str | None = None,
     cache: dict[str, Any] | None = None,
@@ -178,7 +179,7 @@ def build_receipt_v2(
         "req_sha256": req_sha256 if e2ee is not None else _text(context, "req_sha256", req_sha256),
         "resp_sha256": resp_sha256,
         "caller": caller if isinstance(caller, dict) else None,
-        "served": {"zdr": True, "tee": tee, "trust": "hardware", "sealed": e2ee is not None},
+        "served": {"zdr": True, "tee": tee, "trust": trust, "sealed": e2ee is not None},
         "box": {
             "server_id": server_id,
             "box_release_id": box_release_id,

@@ -155,3 +155,16 @@ async def test_a_failed_run_is_returned_not_hidden_behind_an_older_answer() -> N
     smi.code = EXIT_TIMED_OUT
 
     assert await tools(HEALTH_ARGV) == (EXIT_TIMED_OUT, "run 2")
+
+
+async def test_nvattest_answers_are_never_kept() -> None:
+    # Each GPU proof is bound to one challenge's nonce: keeping it would hold every answer (one
+    # per join, recheck and load) for the box's life, and replay a one-shot proof.
+    smi = _Smi()
+    tools = GpuTools(smi)
+
+    for nonce in ("aa" * 32, "bb" * 32, "aa" * 32):
+        await tools(["nvattest", "collect-evidence", "--nonce", nonce, "--format", "json"])
+
+    assert smi.runs == 3
+    assert not any(key[0] == "nvattest" for key in tools._kept)

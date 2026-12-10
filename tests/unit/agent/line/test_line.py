@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from trishool_miner.agent.runtime import RECHECK_SWITCH_MS
 from trishool_miner.protocol import signing
 
 from ..conftest import MINER_KEY, Box
@@ -31,6 +32,7 @@ def dropped_reasons(caplog: pytest.LogCaptureFixture) -> list[str]:
 async def admitted(plat: FakePlatform, make_box: MakeBox, **kw: Any) -> tuple[Box, Any]:
     box = make_box(plat, **kw)
     conn = await plat.wait_admitted()
+    await plat.wait_for(lambda: box.runtime.client.server_id is not None)  # the box took it
     return box, conn
 
 
@@ -504,3 +506,49 @@ async def test_a_stood_down_box_does_not_recheck_before_its_wait(
     await asyncio.sleep(1.0)
 
     assert len(plat.conns) == 1
+
+
+# N49 (night13): receipts named a recheck's attestation the moment its evidence went out, but the
+# platform records the check as passed only after verifying it (about a second later). Requests
+# received in between named a check that "passed after the request arrived" and every receipt
+# check refused them. The previous check stays valid (a refused recheck ends the line and revokes
+# every check), so receipts keep naming it for a grace period, then switch.
+
+
+async def test_receipts_keep_the_previous_check_until_the_platform_has_had_time_to_record_the_new(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    clock = {"now": now_ms()}
+    box, conn = await admitted(plat, make_box, clock_ms=lambda: clock["now"])
+    admitted_check = box.runtime.attestation_for_receipts()
+    _, order = await plat.recheck(conn)
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    rechecked = conn.of("evidence")[-1]["evidence"]["report_data"]
+
+    during_grace = box.runtime.attestation_for_receipts()
+    clock["now"] += RECHECK_SWITCH_MS
+    after_grace = box.runtime.attestation_for_receipts()
+
+    assert (admitted_check, during_grace, after_grace) == (
+        admitted_check,
+        admitted_check,
+        rechecked,
+    )
+    assert rechecked != admitted_check
+
+
+async def test_after_a_refused_join_the_box_names_the_join_that_was_admitted(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    """N51: receipts must name the check the platform admitted, not a refused one."""
+    plat.refuse_with = "wrong_compose"
+    box = make_box(plat, standdown_recheck_s=0.1, standdown_recheck_cap_s=0.4)
+    await plat.wait_for(lambda: box.runtime.client.stood_down == "wrong_compose")
+    plat.refuse_with = None
+
+    await plat.wait_for(lambda: box.runtime.client.connected)
+
+    admitted = plat.conns[-1].of("evidence")[0]["evidence"]["report_data"]
+    refused = plat.conns[0].of("evidence")[0]["evidence"]["report_data"]
+    assert admitted != refused
+    assert box.runtime.client.attestation_id == admitted

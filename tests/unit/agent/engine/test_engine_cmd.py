@@ -11,7 +11,10 @@ from trishool_miner.agent.engine import controlfile as cf
 from trishool_miner.agent.engine import engine_cmd
 
 
-def test_argv_has_only_allowed_flags_and_no_request_log_flags() -> None:
+def test_argv_has_only_allowed_flags_and_request_logging_forced_off() -> None:
+    """The engine runs at INFO, so request logging, serving stats and the HTTP access log are
+    switched off explicitly (vLLM 0.34.0: `enable_log_requests` is BooleanOptionalAction, and
+    output logging needs request logging)."""
     argv = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m", "max_num_seqs": 256})
     assert argv == [
         "vllm",
@@ -26,7 +29,33 @@ def test_argv_has_only_allowed_flags_and_no_request_log_flags() -> None:
         "m",
         "--max-num-seqs",
         "256",
+        "--no-enable-log-requests",
+        "--disable-log-stats",
+        "--disable-uvicorn-access-log",
     ]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"enable_log_requests": True},
+        {"enable_log_requests": False},
+        {"enable_log_outputs": True},
+        {"enable_log_deltas": True},
+        {"max_log_len": 100},
+        {"disable_log_stats": False},
+        {"log_error_stack": True},
+        {"uvicorn_log_level": "debug"},
+        {"disable_uvicorn_access_log": False},
+        {"disable_access_log_for_endpoints": "/health"},
+        {"otlp_traces_endpoint": "http://collector:4317"},
+        {"collect_detailed_traces": "all"},
+    ],
+)
+def test_a_setting_about_engine_logging_is_refused(setting: dict[str, Any]) -> None:
+    """Fail closed: no release can turn request, output, stats or access logging back on."""
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/weights/rel", {"served_model_name": "m", **setting})
 
 
 @pytest.mark.parametrize("value", [True, False, None, 0, "false"])
@@ -327,3 +356,13 @@ def test_ngram_cpu_offload_on_becomes_the_engram_config_and_off_adds_nothing() -
 
     assert _flag(on, "--engram-config") == '{"cpu_offload":true}'
     assert "--engram-config" not in off
+
+
+def test_the_engine_image_build_fails_if_the_pinned_vllm_lacks_a_logging_flag() -> None:
+    """The flags that keep request logging off must exist in the pinned vLLM: the image build
+    checks each one in `vllm serve --help=all`, so a vLLM bump that drops one fails the build."""
+    dockerfile = (Path(__file__).parents[4] / "image" / "engine.Dockerfile").read_text()
+    check = dockerfile[dockerfile.index("vllm serve --help=all") :]
+    listed = check[: check.index("; do")].split("for flag in", 1)[1].split()
+
+    assert listed == list(engine_cmd.REQUEST_LOG_FLAGS)

@@ -73,6 +73,7 @@ def test_env_overrides_and_ssh_keys() -> None:
         }
     )
     assert len(cfg.ssh_ca_pubkeys) == 3 and not cfg.expect_gpus
+    assert not cfg.gpu_report  # off unless the image switches it on
     assert cfg.max_in_flight == 7 and cfg.tee_mode == "fake"
     assert split_keys(None) == []
 
@@ -175,3 +176,100 @@ def test_boot_id_file_overrides_kernel_boot_id(tmp_path: Any) -> None:
     assert cfg.boot_id_file == f and read_boot_id(cfg.boot_id_file) == "boot-A"
     assert AgentConfig.from_env(ENV).boot_id_file is None
     assert read_boot_id(tmp_path / "missing")  # falls back to a per-process id
+
+
+def test_operator_mode_reads_the_image_digests_from_env() -> None:
+    cfg = AgentConfig.from_env(
+        {
+            **ENV,
+            "TRISHOOL_TEE_MODE": "operator",
+            "TRISHOOL_AGENT_IMAGE_DIGEST": "sha256:" + "a" * 64,
+            "TRISHOOL_ENGINE_IMAGE_DIGEST": "sha256:" + "b" * 64,
+        }
+    )
+
+    assert cfg.tee_mode == "operator"
+    assert (cfg.agent_image_digest, cfg.engine_image_digest) == (
+        "sha256:" + "a" * 64,
+        "sha256:" + "b" * 64,
+    )
+
+
+def test_an_unknown_tee_mode_is_refused() -> None:
+    with pytest.raises(ConfigError, match="TRISHOOL_TEE_MODE"):
+        AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": "none"})
+
+
+def test_the_miner_key_can_come_from_a_secret_file(tmp_path: Any) -> None:
+    secret = tmp_path / "miner_key"
+    secret.write_text("trmk_fromfile\n")
+    secret.chmod(0o400)
+    env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
+
+    cfg = AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})
+
+    assert cfg.miner_key == "trmk_fromfile"
+
+
+def test_the_miner_key_from_both_env_and_file_is_refused(tmp_path: Any) -> None:
+    secret = tmp_path / "miner_key"
+    secret.write_text("trmk_fromfile")
+
+    with pytest.raises(ConfigError, match="not both"):
+        AgentConfig.from_env({**ENV, "TRISHOOL_MINER_KEY_FILE": str(secret)})
+
+
+def test_an_unreadable_miner_key_file_is_refused(tmp_path: Any) -> None:
+    env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
+
+    with pytest.raises(ConfigError, match="unreadable"):
+        AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(tmp_path / "missing")})
+
+
+def test_an_unset_or_empty_tee_mode_stays_tee_never_operator() -> None:
+    assert AgentConfig.from_env(ENV).tee_mode == "dstack"
+    assert AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": ""}).tee_mode == "dstack"
+
+
+@pytest.mark.parametrize("mode", ["Operator", "OPERATOR", " operator", "operator ", "self", " "])
+def test_a_tee_mode_that_is_almost_operator_is_refused(mode: str) -> None:
+    with pytest.raises(ConfigError, match="TRISHOOL_TEE_MODE"):
+        AgentConfig.from_env({**ENV, "TRISHOOL_TEE_MODE": mode})
+
+
+def _secret(tmp_path: Any, data: bytes, mode: int = 0o400) -> Any:
+    secret = tmp_path / "miner_key"
+    secret.write_bytes(data)
+    secret.chmod(mode)
+    return secret
+
+
+@pytest.mark.parametrize("mode", [0o440, 0o404, 0o644, 0o600 | 0o004])
+def test_a_miner_key_file_others_can_read_is_refused(tmp_path: Any, mode: int) -> None:
+    env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
+    secret = _secret(tmp_path, b"trmk_fromfile", mode)
+
+    with pytest.raises(ConfigError, match="TRISHOOL_MINER_KEY_FILE is readable by others"):
+        AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})
+
+
+def test_an_empty_miner_key_file_is_named_as_empty(tmp_path: Any) -> None:
+    env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
+    secret = _secret(tmp_path, b"  \n")
+
+    with pytest.raises(ConfigError, match="TRISHOOL_MINER_KEY_FILE is empty"):
+        AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})
+
+
+def test_a_miner_key_file_that_is_not_text_is_refused_not_a_crash(tmp_path: Any) -> None:
+    env = {k: v for k, v in ENV.items() if k != "TRISHOOL_MINER_KEY"}
+    secret = _secret(tmp_path, b"\xff\xfe\x00")
+
+    with pytest.raises(ConfigError, match="TRISHOOL_MINER_KEY_FILE is not text"):
+        AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})
+
+
+def test_the_gpu_self_report_is_switched_on_only_by_its_setting() -> None:
+    cfg = AgentConfig.from_env({**ENV, "TRISHOOL_GPU_REPORT": "1"})
+
+    assert cfg.gpu_report

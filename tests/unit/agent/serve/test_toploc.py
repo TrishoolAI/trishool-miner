@@ -118,3 +118,111 @@ async def test_a_proof_made_is_counted_for_the_heartbeat(rig) -> None:
     await r.server.handle(asking(make_req()), Sink())
 
     assert r.server.features.proofs_made == 1
+
+
+def _sealed(r: Any, opener: Any, *, stream: bool) -> Any:
+    """A sealed request whose DECRYPTED body asks for a proof (N24: no cleartext hint)."""
+    from trishool_miner.agent.serve.sealed import accept_e2e
+    from trishool_miner.protocol.e2e import open_request
+
+    body: dict[str, Any] = {
+        "model": "served-m",
+        "messages": [{"role": "user", "content": "hi"}],
+        "provider": {"require_proof": True},
+    }
+    if stream:
+        body["stream"] = True
+    blob, nbytes = opener.seal_blob(body)
+    headers = {
+        "model": "served-m",
+        "max_tokens": 16,
+        "body_bytes": nbytes,
+        "stream": stream,
+        "path": "/v1/chat/completions",
+    }
+    trishool = {"client_nonce": "n-1", "cache_salt": "platform-salt"}
+    req = accept_e2e("r1", open_request(r.keys, blob, 0), headers, trishool, "served-m")
+    req.receipt_context = dict(CONTEXT)
+    return req
+
+
+async def test_a_sealed_answer_that_asks_carries_its_proof_inside_the_seal(rig) -> None:
+    """N24 (dev, 9 Dec): a sealed request whose decrypted body asks provider.require_proof gets
+    the proof inside the sealed chat.completion (`proof.toploc`, as on a plain answer), and the
+    receipt commits to it. The gateway and hub never see that a proof was asked."""
+    from trishool_miner.protocol import signing
+    from trishool_miner.protocol.e2e import Opener
+
+    engine = ProvingEngine(parts=GOOD)
+    r = rig(engine, settings={"served_model_name": "served-m", "toploc_layer": 64})
+    opener = Opener(signing.from_text(r.keys.e2e_key))
+    sink = Sink()
+
+    await r.server.handle(_sealed(r, opener, stream=False), sink)
+
+    [sent] = engine.seen
+    assert "kv_transfer_params" in sent and "provider" not in sent
+    [chunk] = sink.of("chunk")
+    opened = opener.open_answer(json.loads(chunk["data"]))
+    assert opened["proof"] == {"toploc": PROOF}
+    assert opened["choices"][0]["message"]["content"] == "Hello"
+    receipt = sink.of("done")[0]["receipt"]
+    canonical = json.dumps(opened["proof"], sort_keys=True, separators=(",", ":")).encode()
+    assert receipt["toploc_commitment"] == "sha256:" + hashlib.sha256(canonical).hexdigest()
+    assert signature_ok(receipt, r.keys.session_pubkey)
+
+
+async def test_a_sealed_stream_that_asks_ends_with_its_proof_sealed_once(rig) -> None:
+    """Protocol v1.1: a sealed stream that asks gets the whole answer's proof once, in one sealed
+    end piece after the last text piece and before the sealed [DONE]; the receipt commits to it.
+    The text pieces are unchanged, so a v1 reader still opens the stream."""
+    from trishool_miner.protocol import signing
+    from trishool_miner.protocol.e2e import Opener
+
+    engine = ProvingEngine(parts=GOOD)
+    r = rig(engine, settings={"served_model_name": "served-m", "toploc_layer": 64})
+    opener = Opener(signing.from_text(r.keys.e2e_key))
+    sink = Sink()
+
+    await r.server.handle(_sealed(r, opener, stream=True), sink)
+
+    assert "kv_transfer_params" in engine.seen[0] and len(engine.asked) == 1
+    pieces = [json.loads(chunk["data"]) for chunk in sink.of("chunk")]
+    ends = [index for index, piece in enumerate(pieces) if "e2e_end" in piece]
+    assert ends == [len(pieces) - 2] and set(pieces[-2]) == {"e2e_end", "usage"}
+    assert opener.open_stream(pieces) == ["Hel", "lo"]
+    receipt = sink.of("done")[0]["receipt"]
+    canonical = json.dumps({"toploc": PROOF}, sort_keys=True, separators=(",", ":")).encode()
+    commitment = "sha256:" + hashlib.sha256(canonical).hexdigest()
+    assert receipt["toploc_commitment"] == commitment
+    assert opener.open_stream_end(pieces) == {
+        "finish_reason": "stop",
+        "usage": usage()["usage"],
+        "proof": {"toploc": PROOF},
+        "toploc_commitment": commitment,
+    }
+    assert signature_ok(receipt, r.keys.session_pubkey)
+
+
+async def test_a_sealed_stream_that_does_not_ask_ends_with_no_proof(rig) -> None:
+    """The end piece is sent on every finished sealed stream; without the ask it has no proof and
+    a null commitment, like the receipt."""
+    from trishool_miner.protocol import signing
+    from trishool_miner.protocol.e2e import Opener
+
+    engine = ProvingEngine(parts=GOOD)
+    r = rig(engine, settings={"served_model_name": "served-m"})
+    opener = Opener(signing.from_text(r.keys.e2e_key))
+    sink = Sink()
+
+    await r.server.handle(_sealed(r, opener, stream=True), sink)
+
+    assert "kv_transfer_params" not in engine.seen[0] and engine.asked == []
+    assert sink.of("done")[0]["receipt"]["toploc_commitment"] is None
+    pieces = [json.loads(chunk["data"]) for chunk in sink.of("chunk")]
+    assert opener.open_stream_end(pieces) == {
+        "finish_reason": "stop",
+        "usage": usage()["usage"],
+        "toploc_commitment": None,
+    }
+    assert opener.open_stream(pieces) == ["Hel", "lo"]

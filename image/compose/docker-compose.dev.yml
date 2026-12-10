@@ -6,6 +6,7 @@ services:
   trishool-agent:
     build: {context: ../.., dockerfile: image/agent.Dockerfile}
     restart: "no"
+    ulimits: {core: 0}  # prompts live in memory: no core files, as in a release
     environment:
       TRISHOOL_LINE_URL: ${TRISHOOL_LINE_URL:-ws://host.docker.internal:8080/v1/box/connect}
       TRISHOOL_ALLOW_INSECURE_LINE: "true"
@@ -22,6 +23,7 @@ services:
       dockerfile: image/engine.Dockerfile
       args: {VLLM_IMAGE: "${VLLM_IMAGE:-vllm/vllm-openai:v0.34.0}"}
     restart: "no"
+    ulimits: {core: 0}
     volumes:
       - "data:/data"
       - {type: volume, source: data, target: /weights, read_only: true, volume: {subpath: models}}

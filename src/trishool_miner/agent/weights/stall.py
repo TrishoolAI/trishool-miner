@@ -1,6 +1,7 @@
-"""The stall rule for weight downloads: no bytes for 15 minutes is a stall. The first stall gets
-one more try with a new grant (token or links); the second fails the load
-`weights_download_stalled`. Network errors in between are retried as usual."""
+"""The stall rule for weight downloads: no bytes for 5 minutes is a stall. The first stall gets
+one more try with a new grant (token or links); the second, 10 minutes without a byte, fails the
+load `weights_download_stalled` (a cut network must not retry forever). Network errors in between
+are retried as usual; the bytes already downloaded stay, so the next load resumes."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ from collections.abc import Awaitable, Callable
 
 from .errors import WeightsError
 
-STALL_S = 15 * 60.0
+STALL_S = 5 * 60.0
 
 
 class StallWatch:

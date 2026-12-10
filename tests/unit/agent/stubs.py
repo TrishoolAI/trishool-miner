@@ -15,6 +15,7 @@ class StubEngine:
         self.ready = False
         self.started: list[tuple[Path, str, dict[str, Any]]] = []
         self.restarts: list[str] = []
+        self.stops: list[float] = []
         self.fail_start: Exception | None = None
         self.fail_restart: Exception | None = None
         self.exit_code: str | None = None
@@ -22,6 +23,13 @@ class StubEngine:
         # A release an engine started by an earlier agent process still serves (model resume).
         self.running: str | None = None
         self.adopted: list[str] = []
+        # What the supervisor says about a start in progress (phase, counter, CPU ticks).
+        self.progress: dict[str, Any] = {}
+        # The supervisor's report of the last crash (codes and numbers), as the controller reads it.
+        self.crash: dict[str, Any] | None = None
+        # (the run's key, automatic restarts so far, the crash it last came back from), as read.
+        self.restart_record: tuple[str, int, dict[str, Any]] | None = None
+        self.ready_waits: list[float] = []  # each wait_ready's timeout
 
     async def adopt(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
@@ -37,14 +45,19 @@ class StubEngine:
     async def start(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
     ) -> None:
-        if self.fail_start is not None:
-            raise self.fail_start
         if self.start_gate is not None:
             await self.start_gate.wait()
+        if self.fail_start is not None:
+            raise self.fail_start
         self.started.append((model_dir, model_release_id, engine_settings))
         self.model_release_id = model_release_id
         self.engine_settings = dict(engine_settings)
         self.ready = True
+
+    async def stop(self, timeout_s: float) -> None:
+        self.stops.append(timeout_s)
+        self.model_release_id = None
+        self.ready = False
 
     async def restart(self, reason: str) -> None:
         self.restarts.append(reason)
@@ -53,7 +66,10 @@ class StubEngine:
         self.exit_code = None
 
     async def wait_ready(self, timeout_s: float) -> None:
-        return None
+        self.ready_waits.append(timeout_s)
+
+    async def start_progress(self) -> dict[str, Any]:
+        return dict(self.progress)
 
     async def is_ready(self) -> bool:
         return self.ready
@@ -61,8 +77,20 @@ class StubEngine:
     async def served_model(self) -> str | None:
         return self.model_release_id
 
+    async def serving_release(self) -> str:
+        if not self.ready or self.model_release_id is None:
+            return ""
+        started = [path for path, rid, _ in self.started if rid == self.model_release_id]
+        return started[-1].name if started else self.model_release_id
+
     def exit_error(self) -> str | None:
         return self.exit_code
+
+    def crash_report(self) -> dict[str, Any] | None:
+        return self.crash
+
+    def restart_report(self) -> tuple[str, int, dict[str, Any]] | None:
+        return self.restart_record
 
 
 class StubServer:

@@ -1,15 +1,16 @@
 """The box side of the protocol against the shared test vectors. The platform checks its
 side against the same file, so the two stay compatible without sharing code."""
 
+import base64
 import hashlib
 import json
-from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+from tests.unit.box_state_overlay import bad_order_args, overlaid, raw_vectors
 from trishool_miner.agent.serve.covered import locate_cut, rebuild
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.weights import keywrap, manifest
@@ -25,7 +26,7 @@ from trishool_miner.protocol import (
 )
 from trishool_miner.protocol.errors import ProtocolError
 
-VECTORS = json.loads((Path(__file__).parents[2] / "vectors" / "box_protocol_v1.json").read_text())
+VECTORS = overlaid(raw_vectors())
 VALID = {vector["name"]: vector for vector in VECTORS["valid"]}
 
 
@@ -61,7 +62,11 @@ def test_the_box_signs_its_messages_byte_for_byte_as_the_vectors(vector: dict) -
     assert signed["sig"] == message["sig"]
 
 
-@pytest.mark.parametrize("vector", VECTORS["invalid"], ids=lambda vector: vector["name"])
+@pytest.mark.parametrize(
+    "vector",
+    [vector for vector in VECTORS["invalid"] if vector not in bad_order_args()],
+    ids=lambda vector: vector["name"],
+)
 def test_every_invalid_frame_is_refused_with_its_code(vector: dict) -> None:
     with pytest.raises(ProtocolError) as refused:
         parsed = messages.parse(vector["frame"], sender=vector["sender"])
@@ -330,3 +335,30 @@ def test_evidence_vectors_have_the_documented_shape(name: str) -> None:
     evidence = json.loads(VALID[name]["frame"])["body"]["evidence"]
 
     assert objects.EvidenceObject.model_validate(evidence).model_dump(mode="json") == evidence
+
+
+def test_the_box_seals_the_stream_end_vector_byte_for_byte() -> None:
+    """v1.1: from the stream's ML-KEM secret the box derives both keys and seals the text piece,
+    the end piece and [DONE] exactly as the vector; a v1 reader still opens the texts."""
+    from trishool_miner.protocol.e2e import (
+        DONE_TEXT,
+        INFO_STREAM,
+        canonical,
+        derive_key,
+        seal_end,
+        seal_piece,
+        stream_end_key,
+    )
+
+    vector = VECTORS["e2e_stream_end"]
+    shared = bytes.fromhex(vector["shared_secret_hex"])
+    ct = base64.b64decode(vector["pieces"][0]["e2e_init"])
+    key = derive_key(shared, ct, INFO_STREAM)
+    end_key = bytes(stream_end_key(shared, ct))
+
+    assert key.hex() == vector["stream_key_hex"] and end_key.hex() == vector["end_key_hex"]
+    assert canonical(vector["end"]).decode() == vector["end_plaintext"]
+    assert seal_piece(key, 0, "Hi") == vector["pieces"][1]["e2e"]
+    assert seal_end(end_key, vector["end"]) == vector["pieces"][3]["e2e_end"]
+    assert seal_piece(key, 1, DONE_TEXT) == vector["pieces"][4]["e2e"]
+    assert vector["pieces"][3]["usage"] == vector["end"]["usage"]

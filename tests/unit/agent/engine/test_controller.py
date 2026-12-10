@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -224,3 +225,214 @@ async def test_nothing_to_adopt_before_any_start(tmp_path: Path) -> None:
     c = make(tmp_path)
 
     assert await c.adopt(tmp_path / "data" / "models" / "rel", "rel", SETTINGS) is False
+
+
+async def test_stop_asks_the_supervisor_to_end_the_engine_and_waits_for_it(
+    tmp_path: Path,
+) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 2, cf.IDLE)  # how the supervisor answers generation 2
+
+    await c.stop(timeout_s=5)
+
+    start = cf.read_start(c.control_dir)
+    assert start is not None and start["generation"] == 2 and start["stop"] is True
+    assert start["model_dir"] is None
+    assert c.exit_error() is None and await c.is_ready() is False
+    assert c.model_release_id is None
+
+
+async def test_an_older_supervisor_refusing_the_stop_still_counts_as_stopped(
+    tmp_path: Path,
+) -> None:
+    """Supervisors from before the stop request refuse it as bad_model_dir, after ending the
+    running engine (the generation changed): stopped either way."""
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 2, cf.EXITED, error="bad_model_dir")
+
+    await c.stop(timeout_s=5)
+
+    start = cf.read_start(c.control_dir)
+    assert start is not None and cf.validate_start(start, tmp_path / "data") == "bad_model_dir"
+    assert c.exit_error() is None
+
+
+async def test_a_supervisor_that_never_answers_the_stop_times_out(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+
+    with pytest.raises(EngineError) as err:
+        await c.stop(timeout_s=0.05)
+
+    assert err.value.code == "engine_stop_timeout"
+
+
+async def test_the_running_model_folder_is_the_one_the_last_start_names(tmp_path: Path) -> None:
+    """After an agent restart the box still knows which model folder the engine has open."""
+    c = make(tmp_path)
+    md = tmp_path / "data" / "models" / "rel"
+    await c.start(md, "rel", SETTINGS)
+
+    fresh = make(tmp_path)
+
+    assert fresh.running_model_dir() == md
+    cf.write_stop(c.control_dir, 2)
+    assert fresh.running_model_dir() is None
+
+
+@pytest.mark.parametrize("error", ["spawn_failed", "engine_file_failed"])
+async def test_a_start_the_supervisor_refused_fails_with_its_reason_not_a_bare_crash(
+    tmp_path: Path, error: str
+) -> None:
+    """Loud steps: the supervisor's own reason reaches the platform, never a bare engine_crash."""
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.EXITED, error=error)
+
+    with pytest.raises(EngineError) as ei:
+        await c.wait_ready(1)
+
+    assert ei.value.code == error
+
+
+# Box state: what the engine serves, read from the engine, never this process's memory.
+
+
+async def test_a_new_agent_reads_the_release_the_engine_serves(tmp_path: Path) -> None:
+    await started_and_ready(tmp_path)
+
+    assert await make(tmp_path).serving_release() == "rel"
+
+
+@pytest.mark.parametrize(
+    ("state", "healthy", "listed"),
+    [
+        (cf.IDLE, True, "m"),  # a reboot: the supervisor reports idle
+        (cf.STARTING, True, "m"),
+        (cf.EXITED, True, "m"),
+        (cf.READY, False, "m"),  # does not answer
+        (cf.READY, True, "other"),  # /v1/models lists another name
+    ],
+)
+async def test_an_engine_not_serving_its_last_start_serves_nothing(
+    tmp_path: Path, state: str, healthy: bool, listed: str
+) -> None:
+    await started_and_ready(tmp_path)
+    cf.write_state(tmp_path / "data" / "engine" / "control", 3, state)
+
+    assert await make(tmp_path, healthy=healthy, model_id=listed).serving_release() == ""
+
+
+async def test_a_stopped_engine_serves_nothing(tmp_path: Path) -> None:
+    await started_and_ready(tmp_path)
+    control = tmp_path / "data" / "engine" / "control"
+    cf.write_stop(control, 4)
+    cf.write_state(control, 4, cf.IDLE)
+
+    assert await make(tmp_path).serving_release() == ""
+
+
+async def test_a_ready_state_of_an_older_generation_serves_nothing(tmp_path: Path) -> None:
+    """A restart was asked (generation 4) but the supervisor still reports generation 3."""
+    await started_and_ready(tmp_path)
+    cf.bump_generation(tmp_path / "data" / "engine" / "control")
+
+    assert await make(tmp_path).serving_release() == ""
+
+
+async def test_nothing_is_served_before_any_start(tmp_path: Path) -> None:
+    assert await make(tmp_path).serving_release() == ""
+
+
+async def test_start_progress_is_the_supervisor_s_report_for_this_start(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    report = {"phase": "loading_weights", "done": 3, "total": 8, "cpu_ticks": 40}
+    cf.write_state(c.control_dir, 1, cf.STARTING, progress=report)
+
+    assert await c.start_progress() == report
+
+
+async def test_start_progress_of_an_older_start_or_none_is_empty(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    before = await c.start_progress()
+    await c.restart("settings")
+    cf.write_state(c.control_dir, 1, cf.STARTING, progress={"phase": "compiling"})
+
+    assert before == {} and await c.start_progress() == {}
+
+
+async def test_crash_report_is_the_supervisor_s_cleaned_report_for_this_start(
+    tmp_path: Path,
+) -> None:
+    """A crash the engine was restarted from while serving (last_crash), or the one it exited
+    with: codes and numbers only, whatever the file held."""
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    serving = {"reason": "nccl_error", "exit_code": 1, "phase": "api_up", "text": "x"}
+    cf.write_state(c.control_dir, 1, cf.STARTING, last_crash=serving)
+
+    first = c.crash_report()
+    cf.write_state(c.control_dir, 1, cf.EXITED, crash={"reason": "cuda_error", "exit_code": 1})
+
+    assert first == {"reason": "nccl_error", "exit_code": 1, "phase": "api_up"}
+    assert c.crash_report() == {"reason": "cuda_error", "exit_code": 1}
+
+
+async def test_crash_report_of_another_start_is_none(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    await c.restart("settings")
+    cf.write_state(c.control_dir, 1, cf.EXITED, crash={"reason": "cuda_error", "exit_code": 1})
+
+    assert c.crash_report() is None
+
+
+@pytest.mark.parametrize("state", [cf.READY, cf.EXITED])
+async def test_an_old_crash_is_never_shown_as_the_cause_of_a_later_one(
+    tmp_path: Path, state: str
+) -> None:
+    """Review of #79: the crash an automatic restart came from belongs to that restart only."""
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    old = {"reason": "nccl_error", "exit_code": 1, "phase": "api_up"}
+    cf.write_state(c.control_dir, 1, state, last_crash=old)
+
+    assert c.crash_report() is None
+
+
+async def test_restart_report_is_this_start_s_count_and_last_crash_cleaned(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    crash = {"reason": "cuda_error", "exit_code": 1, "phase": "api_up", "text": "x"}
+    cf.write_state(c.control_dir, 1, cf.READY, restarts={"run": "a1", "count": 2, "crash": crash})
+
+    assert c.restart_report() == (
+        "1:a1",
+        2,
+        {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"},
+    )
+
+
+@pytest.mark.parametrize(
+    "restarts",
+    [
+        None,
+        {"run": "a1", "count": "2", "crash": {}},
+        {"run": "a1", "count": 1},
+        {"count": 1, "crash": {"reason": "cuda_error", "exit_code": 1}},
+        {"run": "not hex!", "count": 1, "crash": {"reason": "cuda_error", "exit_code": 1}},
+        {"run": "a" * 40, "count": 1, "crash": {"reason": "cuda_error", "exit_code": 1}},
+    ],
+)
+async def test_restart_report_of_none_or_a_bad_record_is_none(
+    tmp_path: Path, restarts: Any
+) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, restarts=restarts)
+
+    assert c.restart_report() is None

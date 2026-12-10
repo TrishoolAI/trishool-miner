@@ -6,6 +6,7 @@ The response shared secret is wiped when the answer finishes or fails.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
@@ -20,8 +21,11 @@ from trishool_miner.protocol.e2e import (
     INFO_RESP,
     E2EError,
     Opened,
+    canonical,
+    seal_end,
     seal_piece,
     seal_whole,
+    stream_end_key,
     stream_key,
     wipe,
 )
@@ -169,7 +173,10 @@ def assemble(events: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, An
     tools: dict[int, dict[int, dict[str, Any]]] = {}
     usage: dict[str, Any] = {}
     meta: dict[str, Any] = {}
+    proof: dict[str, Any] | None = None
     for event in events:
+        if isinstance(event.get("proof"), dict):
+            proof = event["proof"]
         for key in ("id", "created", "model"):
             if key in event and key not in meta:
                 meta[key] = event[key]
@@ -212,7 +219,25 @@ def assemble(events: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, An
         "choices": built,
         "usage": usage,
     }
+    if proof is not None:
+        # TOPLOC (N24): the same `proof` member a plain answer carries, sealed with the answer.
+        completion["proof"] = proof
     return completion, usage
+
+
+def proof_commitment(proof: dict[str, Any]) -> str:
+    """The receipt's toploc_commitment: sha256 of the `proof` member's canonical JSON."""
+    return "sha256:" + hashlib.sha256(canonical(proof)).hexdigest()
+
+
+def _finish_reason(obj: dict[str, Any]) -> str | None:
+    choices = obj.get("choices")
+    if not isinstance(choices, list):
+        return None
+    for choice in choices:
+        if isinstance(choice, dict) and isinstance(choice.get("finish_reason"), str):
+            return choice["finish_reason"]
+    return None
 
 
 def _dump(obj: dict[str, Any]) -> str:
@@ -220,7 +245,10 @@ def _dump(obj: dict[str, Any]) -> str:
 
 
 class AnswerSeal:
-    """Sealed chunk payloads. ``add``, ``close`` and ``discard`` match the bundler."""
+    """Sealed chunk payloads. ``add``, ``close`` and ``discard`` match the bundler.
+
+    A finished stream ends with one sealed end piece (v1.1) before the sealed ``[DONE]``: the
+    finish reason, usage, and the whole answer's proof when one was made."""
 
     def __init__(self, response_pk: bytes, stream: bool, send_chunk: SendChunk) -> None:
         self._pk = response_pk
@@ -230,6 +258,10 @@ class AnswerSeal:
         self._index = 0
         self._piece = 0
         self._key: bytearray | None = None
+        self._end_key: bytearray | None = None
+        self._finish: str | None = None
+        self._usage: dict[str, Any] = {}
+        self._proof: dict[str, Any] | None = None
         self._ss: bytearray | None = None
         self._init_sent = False
         self.seal_done = False
@@ -241,11 +273,15 @@ class AnswerSeal:
             self._events.append(obj)
             return
         await self._ensure_init()
+        if isinstance(obj.get("proof"), dict):
+            self._proof = obj["proof"]
+        self._finish = _finish_reason(obj) or self._finish
         text = _token_text(obj)
         if text is not None:
             await self._send_piece(text)
         usage = obj.get("usage")
         if isinstance(usage, dict):
+            self._usage = usage
             await self._emit({"usage": usage})
 
     async def close(self) -> None:
@@ -257,6 +293,7 @@ class AnswerSeal:
             return
         if self._stream:
             await self._ensure_init()
+            await self._send_end()
             await self._send_piece(DONE_TEXT)
             return
         completion, usage = assemble(self._events)
@@ -277,8 +314,10 @@ class AnswerSeal:
     def wipe(self) -> None:
         """Zero the response key and the response shared secret."""
         wipe(self._key)
+        wipe(self._end_key)
         wipe(self._ss)
         self._key = None
+        self._end_key = None
         self._ss = None
 
     async def _ensure_init(self) -> None:
@@ -287,8 +326,21 @@ class AnswerSeal:
         init, key, ss = stream_key(self._pk)
         self._key = key
         self._ss = ss
+        self._end_key = stream_end_key(bytes(ss), base64.b64decode(init))
         self._init_sent = True
         await self._emit({"e2e_init": init})
+
+    async def _send_end(self) -> None:
+        """The usage stays readable beside the sealed end piece: a v1 reader skips any object
+        with `usage` and no `e2e`, and the gateway bills from it as before."""
+        if self._end_key is None:
+            return
+        end: dict[str, Any] = {"finish_reason": self._finish, "usage": self._usage}
+        end["toploc_commitment"] = None
+        if self._proof is not None:
+            end["proof"] = self._proof
+            end["toploc_commitment"] = proof_commitment(self._proof)
+        await self._emit({"usage": self._usage, "e2e_end": seal_end(bytes(self._end_key), end)})
 
     async def _send_piece(self, text: str) -> None:
         if self._key is None:

@@ -49,6 +49,30 @@ def _check_url(name: str, url: str, allow_insecure: bool) -> None:
     raise ConfigError(f"{name} must be a wss:// URL")
 
 
+def _miner_key(value: str, path: str) -> str:
+    """From the environment, or from a secret file (an operator-attested box's compose)."""
+    if value and path:
+        raise ConfigError("set TRISHOOL_MINER_KEY or TRISHOOL_MINER_KEY_FILE, not both")
+    if not path:
+        return value
+    try:
+        with open(path, "rb") as file:
+            mode = os.fstat(file.fileno()).st_mode
+            raw = file.read()
+    except OSError as exc:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is unreadable") from exc
+    # The compose asks for 0400 owned by the agent's uid; a key others can read is refused.
+    if mode & 0o077:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is readable by others (make it mode 0400)")
+    try:
+        key = raw.decode().strip()
+    except UnicodeDecodeError as exc:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is not text") from exc
+    if not key:
+        raise ConfigError("TRISHOOL_MINER_KEY_FILE is empty")
+    return key
+
+
 @dataclass
 class AgentConfig:
     line_url: str
@@ -69,10 +93,16 @@ class AgentConfig:
     # boot_record (dstack's boot record, CC on) or ppcie (an 8-GPU Protected PCIe box booted
     # with attest_gpu false: GPU + NVSwitch evidence at each proof; needs nvattest in the image).
     gpu_proof: str = "boot_record"
+    # Operator mode: sign an NVML GPU self-report into each proof. Off by default: a platform
+    # that doesn't accept `gpu_report` refuses the whole statement.
+    gpu_report: bool = False
     state_file: Path = None  # type: ignore[assignment]  # resolved from data_dir
     reboot_command: str = ""
     boot_id_file: Path | None = None  # tests: stand-in for /proc/sys/kernel/random/boot_id
-    tee_mode: str = "dstack"  # 'dstack' | 'fake'
+    tee_mode: str = "dstack"  # 'dstack' | 'fake' | 'operator' (operator-attested: no TEE)
+    # operator mode: the digests of the images this box runs, written into its compose file.
+    agent_image_digest: str = ""
+    engine_image_digest: str = ""
     allow_insecure: bool = False
     # timing knobs
     gpu_every: int = 4
@@ -109,8 +139,8 @@ class AgentConfig:
             _check_url("TRISHOOL_LINE_BACKUP_URL", self.line_backup_url, self.allow_insecure)
         else:
             self.line_backup_url = None
-        if self.tee_mode not in {"dstack", "fake"}:
-            raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack' or 'fake'")
+        if self.tee_mode not in {"dstack", "fake", "operator"}:
+            raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack', 'fake' or 'operator'")
         if self.gpu_proof not in ("boot_record", "ppcie"):
             raise ConfigError("TRISHOOL_GPU_PROOF must be 'boot_record' or 'ppcie'")
         if not 1 <= self.max_in_flight <= MAX_IN_FLIGHT_LIMIT:
@@ -148,7 +178,7 @@ class AgentConfig:
             except ValueError as exc:
                 raise ConfigError(f"{name} must be a number") from exc
 
-        miner_key = get("TRISHOOL_MINER_KEY")
+        miner_key = _miner_key(get("TRISHOOL_MINER_KEY"), get("TRISHOOL_MINER_KEY_FILE"))
         if not miner_key:
             raise ConfigError("TRISHOOL_MINER_KEY is required")
         data_dir = Path(get("TRISHOOL_DATA_DIR", "/data"))
@@ -169,12 +199,15 @@ class AgentConfig:
             kv_events_url=get("TRISHOOL_KV_EVENTS_URL", "tcp://engine:5557"),
             expect_gpus=_truthy(e.get("TRISHOOL_EXPECT_GPUS"), True),
             gpu_proof=get("TRISHOOL_GPU_PROOF", "boot_record"),
+            gpu_report=_truthy(e.get("TRISHOOL_GPU_REPORT"), False),
             state_file=Path(get("TRISHOOL_STATE_FILE", str(data_dir / DEFAULT_STATE_RELPATH))),
             reboot_command=get("TRISHOOL_REBOOT_COMMAND"),
             boot_id_file=Path(get("TRISHOOL_BOOT_ID_FILE"))
             if get("TRISHOOL_BOOT_ID_FILE")
             else None,
             tee_mode=get("TRISHOOL_TEE_MODE", "dstack"),
+            agent_image_digest=get("TRISHOOL_AGENT_IMAGE_DIGEST"),
+            engine_image_digest=get("TRISHOOL_ENGINE_IMAGE_DIGEST"),
             allow_insecure=_truthy(e.get("TRISHOOL_ALLOW_INSECURE_LINE"), False),
             gpu_every=int(num("TRISHOOL_GPU_EVERY", 4)),
             backoff_base_s=num("TRISHOOL_BACKOFF_BASE_S", 1.0),

@@ -203,3 +203,15 @@ def test_a_hugging_face_release_signs_its_weights_root() -> None:
 
 def test_a_wenc_release_has_no_weights_root() -> None:
     assert "weights_root" not in receipt()
+
+
+def test_a_operator_attested_receipt_says_no_tee_and_operator_attested_trust() -> None:
+    signed = receipt(tee="none", trust="operator_attested")
+
+    assert signature_ok(signed, PUBLIC)
+    assert signed["served"] == {
+        "zdr": True,
+        "tee": "none",
+        "trust": "operator_attested",
+        "sealed": False,
+    }

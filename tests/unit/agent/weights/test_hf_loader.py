@@ -60,6 +60,11 @@ def on_disk(tmp_path: Path, root: str) -> dict[str, bytes]:
     return {str(p.relative_to(base)): p.read_bytes() for p in base.rglob("*") if p.is_file()}
 
 
+def partial_size(tmp_path: Path, root: str, path: str) -> int:
+    base = tmp_path / "data" / "models" / f"hf-{root}"
+    return (base / f"{path}.partial").stat().st_size
+
+
 # ---- public -----------------------------------------------------------------------------------
 
 
@@ -251,7 +256,7 @@ async def test_after_a_restart_the_files_are_rehashed_not_downloaded(
     report = await make_loader(tmp_path, hf, progress=rec).load(hf.spec())
 
     assert report.reused is True and len(hf.requests) == before
-    assert rec.steps()[0] == "checking" and rec.steps()[-1] == "weights_reused"
+    assert rec.steps()[0] == "checking_disk" and rec.steps()[-1] == "weights_reused"
 
 
 async def test_a_corrupted_cached_file_is_replaced(tmp_path: Path, hf: FakeHf) -> None:
@@ -497,12 +502,12 @@ class StallClock:
 async def test_a_stall_retries_once_with_a_new_grant(tmp_path: Path, private_hf: FakeHf) -> None:
     tickets = Tickets(private_hf)
     clock = StallClock()
-    drops = {"left": 4}
+    drops = {"left": 3}
 
     def fail(path: str, start: int, n: int) -> Any:
         if path == "model-00001.safetensors" and drops["left"]:
             drops["left"] -= 1
-            clock.now += 300  # five minutes without a byte, four times
+            clock.now += 100  # five minutes without a byte over three drops: one stall
             return "drop"
         return None
 
@@ -539,6 +544,62 @@ async def test_a_second_stall_fails_the_load(tmp_path: Path, hf: FakeHf) -> None
     )
 
 
+async def test_ten_minutes_without_a_byte_fails_stalled_and_keeps_the_partial_file(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    """N44: Hugging Face cut mid-download. The box retries, says `download_stalled` at
+    5 minutes (new grant), and fails `weights_download_stalled` at 10 minutes without a byte
+    instead of retrying forever. The bytes it has stay on disk."""
+    clock = StallClock()
+
+    def fail(path: str, start: int, n: int) -> Any:
+        if path != "model-00001.safetensors":
+            return None
+        if start == 0:
+            return ("short", 50_000)
+        clock.now += 30  # a connect timeout and a backoff per attempt, as on the box
+        return "drop"
+
+    hf.fail = fail
+    rec = Recorder()
+    spec = hf.spec()
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, hf, concurrency=1, clock=clock, progress=rec).load(spec)
+
+    assert err.value.code == "weights_download_stalled"
+    assert clock.now == 600
+    assert rec.steps().count("download_stalled") == 1
+    assert partial_size(tmp_path, spec.merkle_root, "model-00001.safetensors") == 50_000
+
+
+async def test_a_download_stopped_by_a_stall_resumes_where_it_stopped(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    """N44: after a stall failure, the next load order resumes from the kept bytes."""
+    clock = StallClock()
+
+    def cut(path: str, start: int, n: int) -> Any:
+        if path != "model-00001.safetensors":
+            return None
+        if start == 0:
+            return ("short", 50_000)
+        clock.now += 30
+        return "drop"
+
+    hf.fail = cut
+    spec = hf.spec()
+    with pytest.raises(WeightsError):
+        await make_loader(tmp_path, hf, concurrency=1, clock=clock).load(spec)
+    hf.fail = None
+
+    await make_loader(tmp_path, hf, concurrency=1, clock=clock).load(spec)
+
+    starts = [start for _, start, _ in hf.downloads("model-00001.safetensors")]
+    assert starts[-1] == 50_000
+    assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == BIG
+
+
 async def test_network_errors_with_bytes_flowing_are_not_a_stall(
     tmp_path: Path, hf: FakeHf
 ) -> None:
@@ -556,3 +617,132 @@ async def test_network_errors_with_bytes_flowing_are_not_a_stall(
     await make_loader(tmp_path, hf, concurrency=1, clock=clock).load(spec)
 
     assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == BIG
+
+
+async def test_a_disk_that_fills_during_the_download_is_disk_full(
+    tmp_path: Path, hf: FakeHf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ENOSPC mid-download reports disk_full, not internal_error."""
+    import errno
+    import os
+
+    def no_space(_fd: int) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", no_space)
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, hf).load(hf.spec())
+
+    assert err.value.code == "disk_full"
+
+
+# ---- progress inside one big file (a 47 GB shard froze the byte count for minutes) ------------
+
+MIB = 1024 * 1024
+HUGE = os.urandom(10 * MIB)  # arrives in 4 MiB reads: 4, 8, then 10 MiB
+
+
+class SteppingClock:
+    def __init__(self, step_s: float) -> None:
+        self.now, self.step_s = 0.0, step_s
+
+    def __call__(self) -> float:
+        self.now += self.step_s
+        return self.now
+
+
+def mid_file_bytes(rec: Recorder, size: int) -> list[int]:
+    return [
+        e.bytes_done
+        for e in rec.events
+        if e.step == "downloading" and e.path == "huge.safetensors" and 0 < e.bytes_done < size
+    ]
+
+
+async def test_a_big_file_reports_its_bytes_while_it_downloads(tmp_path: Path) -> None:
+    hf = FakeHf({"huge.safetensors": HUGE})
+    rec = Recorder()
+
+    await make_loader(tmp_path, hf, progress=rec, progress_every_bytes=4 * MIB).load(hf.spec())
+
+    assert mid_file_bytes(rec, len(HUGE)) == [4 * MIB, 8 * MIB]
+
+
+async def test_a_slow_big_file_reports_every_few_seconds_whatever_the_bytes(
+    tmp_path: Path,
+) -> None:
+    hf = FakeHf({"huge.safetensors": HUGE})
+    rec = Recorder()
+    clock = SteppingClock(6.0)  # every read lands more than 5 s after the one before
+
+    await make_loader(tmp_path, hf, progress=rec, clock=clock).load(hf.spec())
+
+    assert mid_file_bytes(rec, len(HUGE)) == [4 * MIB, 8 * MIB]
+
+
+async def test_a_resumed_big_file_goes_back_to_downloading_once_bytes_flow(
+    tmp_path: Path,
+) -> None:
+    hf = FakeHf({"huge.safetensors": HUGE})
+    spec = hf.spec()
+    folder = tmp_path / "data" / "models" / f"hf-{spec.merkle_root}"
+    folder.mkdir(parents=True)
+    (folder / "huge.safetensors.partial").write_bytes(HUGE[: 2 * MIB])
+    rec = Recorder()
+
+    await make_loader(tmp_path, hf, progress=rec, progress_every_bytes=4 * MIB).load(spec)
+
+    steps = [e.step for e in rec.events if e.path == "huge.safetensors"]
+    assert steps[0] == "download_resuming"
+    assert steps[-1] == "downloading"  # repeats of the last event never say "resuming" again
+    assert mid_file_bytes(rec, len(HUGE)) == [6 * MIB]
+
+
+# ---- hash progress (out-of-step N1): a long re-hash moves, so it is never judged stuck ---------
+
+
+def hashing(rec: Recorder) -> list[tuple[int | None, int | None, int | None, int | None]]:
+    return [
+        (e.bytes_hashed, e.bytes_to_hash, e.files_hashed, e.files_to_hash)
+        for e in rec.events
+        if e.step == "checking_disk"
+    ]
+
+
+async def test_a_rehash_reports_each_file_it_finishes(tmp_path: Path, hf: FakeHf) -> None:
+    await make_loader(tmp_path, hf).load(hf.spec())
+    rec = Recorder()
+    total = sum(len(body) for body in hf.files.values())
+
+    await make_loader(tmp_path, hf, progress=rec).load(hf.spec())
+
+    seen = hashing(rec)
+    assert seen[0] == (0, total, 0, 4)
+    assert seen[-1] == (total, total, 4, 4)
+    assert [files for _, _, files, _ in seen] == sorted(files for _, _, files, _ in seen)
+
+
+async def test_a_rehash_reports_inside_a_big_file(tmp_path: Path) -> None:
+    hf = FakeHf({"huge.safetensors": HUGE})
+    await make_loader(tmp_path, hf).load(hf.spec())
+    rec = Recorder()
+
+    await make_loader(tmp_path, hf, progress=rec, hash_progress_bytes=4 * MIB).load(hf.spec())
+
+    inside = [done for done, _, files, _ in hashing(rec) if files == 0 and done]
+    assert inside == [4 * MIB, 8 * MIB]
+
+
+async def test_verifying_after_a_download_says_every_byte_is_hashed(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    """The per-file hashes were made while downloading; the root check is a few seconds."""
+    rec = Recorder()
+    total = sum(len(body) for body in hf.files.values())
+
+    await make_loader(tmp_path, hf, progress=rec).load(hf.spec())
+
+    [verifying] = [e for e in rec.events if e.step == "verifying"]
+    assert (verifying.bytes_hashed, verifying.bytes_to_hash) == (total, total)
+    assert (verifying.files_hashed, verifying.files_to_hash) == (4, 4)

@@ -112,8 +112,11 @@ ALLOWED_SERVICE_KEYS = frozenset(
         "user",
         "stop_grace_period",
         "depends_on",
+        "ulimits",
     }
 )
+# Both processes hold prompts in memory: neither may write a core file (soft and hard limit 0).
+NO_CORE_DUMPS: dict[str, int] = {"core": 0}
 FORBIDDEN_SERVICE_KEYS = (
     "ports",
     "expose",
@@ -206,6 +209,7 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         "tmpfs": ["/tmp"],  # noqa: S108
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
+        "ulimits": dict(NO_CORE_DUMPS),
         "environment": agent_env,
         "volumes": [f"{DATA_VOLUME}:/data", f"{DSTACK_SOCKET}:{DSTACK_SOCKET}"],
         "networks": ["egress", "box"],
@@ -220,6 +224,7 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         "restart": "always",
         "tmpfs": ["/tmp"],  # noqa: S108
         "security_opt": ["no-new-privileges:true"],
+        "ulimits": dict(NO_CORE_DUMPS),
         "environment": {
             "TRISHOOL_DATA_DIR": "/data",
             "TRISHOOL_ENGINE_HEALTH_URL": "http://127.0.0.1:8000/health",
@@ -479,17 +484,21 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
                 raise ReleaseError(f"{key} is dev only (needs --allow-tags)")
             compose["services"][AGENT]["environment"][env_name] = options[key]
     if options["CONFIDENTIAL"]:
-        agent_env = compose["services"][AGENT]["environment"]
-        agent_env["TRISHOOL_CONFIDENTIAL"] = "true"
-        if not str(agent_env.get("TRISHOOL_SSH_CA_PUBKEYS", "")).strip():
-            agent_env.pop("TRISHOOL_SSH_CA_PUBKEYS", None)
-        compose["services"][ENGINE]["environment"]["TRISHOOL_ENGINE_LOG"] = "memory"
+        _make_confidential(compose)
     if options["GPU_PROOF"] == "ppcie":
         agent = compose["services"][AGENT]
         agent["environment"]["TRISHOOL_GPU_PROOF"] = "ppcie"
         agent["volumes"].append(HOST_OS_MOUNT)
         agent["devices"] = list(PPCIE_DEVICES)
     return compose  # type: ignore[no-any-return]
+
+
+def _make_confidential(compose: dict[str, Any]) -> None:
+    agent_env = compose["services"][AGENT]["environment"]
+    agent_env["TRISHOOL_CONFIDENTIAL"] = "true"
+    if not str(agent_env.get("TRISHOOL_SSH_CA_PUBKEYS", "")).strip():
+        agent_env.pop("TRISHOOL_SSH_CA_PUBKEYS", None)
+    compose["services"][ENGINE]["environment"]["TRISHOOL_ENGINE_LOG"] = "memory"
 
 
 def render(values: Mapping[str, Any], allow_tags: bool = False) -> str:
@@ -522,8 +531,24 @@ def lint_compose(
     compose: Mapping[str, Any], allow_tags: bool = False, dev_miner_key: bool = False
 ) -> None:
     """Enforce the sealed-box rules; raise ReleaseError listing every violation."""
+    errors = _shared_violations(compose, allow_tags, SEALED_TOP_KEYS, ALLOWED_SERVICE_KEYS)
+    errors += _dstack_violations(compose, allow_tags, dev_miner_key)
+    if errors:
+        raise ReleaseError("sealed-box violations:\n  - " + "\n  - ".join(errors))
+
+
+SEALED_TOP_KEYS = frozenset({"services", "networks", "volumes"})
+
+
+def _shared_violations(
+    compose: Mapping[str, Any],
+    allow_tags: bool,
+    top_keys: frozenset[str],
+    service_keys: frozenset[str],
+) -> list[str]:
+    """The rules every box compose follows, sealed or operator-attested."""
     errors: list[str] = []
-    extra_top = set(compose) - {"services", "networks", "volumes"}
+    extra_top = set(compose) - top_keys
     if extra_top:
         errors.append(f"unexpected top-level keys: {sorted(extra_top)}")
     services = compose.get("services") or {}
@@ -543,7 +568,7 @@ def lint_compose(
             ) or (name == AGENT and is_ppcie and key == "devices" and svc[key] == PPCIE_DEVICES)
             if key in svc and not granted:
                 errors.append(f"{name}: forbidden key '{key}'")
-        for key in set(svc) - ALLOWED_SERVICE_KEYS - set(FORBIDDEN_SERVICE_KEYS):
+        for key in set(svc) - service_keys - set(FORBIDDEN_SERVICE_KEYS):
             errors.append(f"{name}: key '{key}' is not in the allow-list")
         image = str(svc.get("image", ""))
         if not DIGEST_REF_RE.match(image) and not (allow_tags and TAG_REF_RE.match(image)):
@@ -555,6 +580,8 @@ def lint_compose(
                 errors.append(f"{name}: 'ssh' in {key}")
         if svc.get("privileged"):
             errors.append(f"{name}: privileged")
+        if svc.get("ulimits") != NO_CORE_DUMPS:
+            errors.append(f"{name}: core dumps must be off (ulimits {NO_CORE_DUMPS})")
         for dev in _devices(svc):
             caps = set(dev.get("capabilities") or [])
             if dev.get("driver") != "nvidia" or not caps or not caps <= GPU_CAPABILITIES:
@@ -564,7 +591,7 @@ def lint_compose(
         if "restart" in svc and svc["restart"] != "always":
             errors.append(f"{name}: restart must be 'always'")
         vols = list(svc.get("volumes") or [])
-        sockets = [v for v in vols if DSTACK_SOCKET in str(v)]
+        sockets = _socket_mounts(svc)
         data = [v for v in vols if str(v) == f"{DATA_VOLUME}:/data"]
         weights = [v for v in vols if name == ENGINE and v == WEIGHTS_MOUNT]
         host_os = [v for v in vols if name == AGENT and is_ppcie and v == HOST_OS_MOUNT]
@@ -581,10 +608,6 @@ def lint_compose(
             errors.append(
                 f"{ENGINE}: must mount the weights read-only at /weights (subpath models)"
             )
-        if name == AGENT and sockets != [f"{DSTACK_SOCKET}:{DSTACK_SOCKET}"]:
-            errors.append(f"{AGENT}: must mount the dstack socket (only)")
-        if name != AGENT and sockets:
-            errors.append(f"{name}: dstack socket must be mounted into {AGENT} only")
         if "docker.sock" in json.dumps(vols):
             errors.append(f"{name}: docker socket mounted")
 
@@ -602,12 +625,7 @@ def lint_compose(
     if set(compose.get("volumes") or {}) != {DATA_VOLUME}:
         errors.append(f"top-level volumes must be exactly [{DATA_VOLUME}]")
 
-    agent_env = (services.get(AGENT) or {}).get("environment") or {}
-    if dev_miner_key and allow_tags:
-        if not agent_env.get(MINER_KEY_ENV) or agent_env.get(MINER_KEY_ENV) == MINER_KEY_REF:
-            errors.append(f"{MINER_KEY_ENV} must hold the dev Miner Key")
-    elif agent_env.get(MINER_KEY_ENV) != MINER_KEY_REF:
-        errors.append(f"{MINER_KEY_ENV} must be the literal {MINER_KEY_REF} (encrypted env)")
+    agent_env = _agent_env(compose)
     if str(agent_env.get("TRISHOOL_ENGINE_URL")) != "http://engine:8000":
         errors.append("TRISHOOL_ENGINE_URL must be http://engine:8000")
     if (
@@ -615,20 +633,187 @@ def lint_compose(
         and str(agent_env.get("TRISHOOL_SSH_CA_PUBKEYS", "")).strip()
     ):
         errors.append("a confidential release cannot include an SSH CA key")
+    return errors
+
+
+def _agent_env(compose: Mapping[str, Any]) -> Mapping[str, Any]:
+    return ((compose.get("services") or {}).get(AGENT) or {}).get("environment") or {}
+
+
+def _socket_mounts(service: Mapping[str, Any]) -> list[Any]:
+    return [v for v in service.get("volumes") or [] if DSTACK_SOCKET in str(v)]
+
+
+def _dstack_violations(
+    compose: Mapping[str, Any], allow_tags: bool, dev_miner_key: bool
+) -> list[str]:
+    errors: list[str] = []
+    for name, svc in (compose.get("services") or {}).items():
+        sockets = _socket_mounts(svc)
+        if name == AGENT and sockets != [f"{DSTACK_SOCKET}:{DSTACK_SOCKET}"]:
+            errors.append(f"{AGENT}: must mount the dstack socket (only)")
+        if name != AGENT and sockets:
+            errors.append(f"{name}: dstack socket must be mounted into {AGENT} only")
+    agent_env = _agent_env(compose)
+    if dev_miner_key and allow_tags:
+        if not agent_env.get(MINER_KEY_ENV) or agent_env.get(MINER_KEY_ENV) == MINER_KEY_REF:
+            errors.append(f"{MINER_KEY_ENV} must hold the dev Miner Key")
+    elif agent_env.get(MINER_KEY_ENV) != MINER_KEY_REF:
+        errors.append(f"{MINER_KEY_ENV} must be the literal {MINER_KEY_REF} (encrypted env)")
     if not allow_tags:  # release mode
         if agent_env.get("TRISHOOL_TEE_MODE") != "dstack":
             errors.append("TRISHOOL_TEE_MODE must be 'dstack' in a release")
-        for env_name in DEV_TIMER_ENV.values():
-            if env_name in agent_env:
-                errors.append(f"{env_name} is dev only")
-        if str(agent_env.get("TRISHOOL_ALLOW_INSECURE_LINE")).lower() == "true":
-            errors.append("TRISHOOL_ALLOW_INSECURE_LINE must be false in a release")
-        if str(agent_env.get("TRISHOOL_EXPECT_GPUS")).lower() != "true" or not _devices(
-            services.get(AGENT, {})
-        ):
-            errors.append("a release must expect GPUs and reserve them")
+        errors += _release_violations(compose)
+    return errors
+
+
+def _release_violations(compose: Mapping[str, Any]) -> list[str]:
+    errors: list[str] = []
+    agent_env = _agent_env(compose)
+    for env_name in DEV_TIMER_ENV.values():
+        if env_name in agent_env:
+            errors.append(f"{env_name} is dev only")
+    if str(agent_env.get("TRISHOOL_ALLOW_INSECURE_LINE")).lower() == "true":
+        errors.append("TRISHOOL_ALLOW_INSECURE_LINE must be false in a release")
+    agent = (compose.get("services") or {}).get(AGENT, {})
+    if str(agent_env.get("TRISHOOL_EXPECT_GPUS")).lower() != "true" or not _devices(agent):
+        errors.append("a release must expect GPUs and reserve them")
+    return errors
+
+
+# ---- operator-attested box: plain Docker Compose ---------------------------------------------
+# A box the network operator runs without a TEE (agent TRISHOOL_TEE_MODE=operator). The same two
+# services and rules as the sealed compose, except: no dstack socket, the image digests written
+# into the agent's environment (they are what its statement names), and the Miner Key passed as
+# a Docker secret file instead of an environment value. Nothing here is measured; the box key
+# on the data volume is what the platform approves.
+
+OPERATOR_TEE_MODE = "operator"
+MINER_KEY_SECRET = "miner_key"  # noqa: S105  (the secret's name, not a key)
+MINER_KEY_FILE_ENV = "TRISHOOL_MINER_KEY_FILE"
+ENGINE_DIGEST_ENV = "TRISHOOL_ENGINE_IMAGE_DIGEST"
+OPERATOR_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+OPERATOR_TOP_KEYS = frozenset({"name", "services", "networks", "volumes", "secrets"})
+OPERATOR_SERVICE_KEYS = ALLOWED_SERVICE_KEYS | {"secrets"}
+OPERATOR_DEV_ONLY = ("DEV_MINER_KEY", "PRELOAD_IMAGES", *DEV_TIMER_ENV)
+
+
+def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
+    compose = compose_dict(gpu)
+    agent = compose["services"][AGENT]
+    env = agent["environment"]
+    del env["TRISHOOL_DSTACK_SOCKET"]
+    del env[MINER_KEY_ENV]
+    env["TRISHOOL_TEE_MODE"] = OPERATOR_TEE_MODE
+    env["TRISHOOL_AGENT_IMAGE_DIGEST"] = ph("AGENT_DIGEST")
+    env[ENGINE_DIGEST_ENV] = ph("ENGINE_DIGEST")
+    env[MINER_KEY_FILE_ENV] = f"/run/secrets/{MINER_KEY_SECRET}"
+    agent["volumes"] = [f"{DATA_VOLUME}:/data"]  # the box key lives here (operator-attest/box_key)
+    agent["secrets"] = [MINER_KEY_SECRET]
+    compose["secrets"] = {MINER_KEY_SECRET: {"file": ph("MINER_KEY_FILE")}}
+    # A fixed project name, so the data volume is always `<name>_trishool-data`.
+    return {"name": ph("NAME"), **compose}
+
+
+def _image_digest(ref: str) -> str:
+    return ref.split("@", 1)[1] if "@" in ref else ""
+
+
+def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
+    placeholders, options = normalize_values(values)
+    for key in ("AGENT_IMAGE", "ENGINE_IMAGE"):
+        if not DIGEST_REF_RE.match(placeholders[key]):
+            raise ReleaseError(
+                f"{key}={placeholders[key]!r} must be a digest reference name@sha256:<64 hex>"
+                " (an operator-attested box pins both images; tags are refused)"
+            )
+    for key in OPERATOR_DEV_ONLY:
+        if options[key]:
+            raise ReleaseError(f"{key} is dev only (not for an operator-attested box)")
+    key_file = str(values.get("MINER_KEY_FILE") or "").strip()
+    if not key_file:
+        raise ReleaseError("missing required values: MINER_KEY_FILE")
+    filled = {
+        **placeholders,
+        "NAME": str(options["NAME"]),
+        "AGENT_DIGEST": _image_digest(placeholders["AGENT_IMAGE"]),
+        "ENGINE_DIGEST": _image_digest(placeholders["ENGINE_IMAGE"]),
+        "MINER_KEY_FILE": key_file,
+    }
+    compose = _substitute(operator_compose_dict(gpu=bool(options["GPU"])), filled)
+    left = _find_placeholders(compose)
+    if left:
+        raise ReleaseError(f"unreplaced placeholders: {sorted(set(left))}")
+    # CONFIDENTIAL on an operator-attested box is hardening only (no SSH CA, in-memory engine
+    # log). It does NOT make the box sealed or a TEE: its trust stays operator_attested.
+    if options["CONFIDENTIAL"]:
+        _make_confidential(compose)
+    return compose  # type: ignore[no-any-return]
+
+
+def lint_operator_compose(compose: Mapping[str, Any]) -> None:
+    """The operator-attested box rules; raise ReleaseError listing every violation."""
+    errors = _shared_violations(compose, False, OPERATOR_TOP_KEYS, OPERATOR_SERVICE_KEYS)
+    if DSTACK_SOCKET in json.dumps(compose):
+        errors.append("an operator-attested box must not mount or name the dstack socket")
+    services = compose.get("services") or {}
+    agent_env = _agent_env(compose)
+    if agent_env.get("TRISHOOL_TEE_MODE") != OPERATOR_TEE_MODE:
+        errors.append("TRISHOOL_TEE_MODE must be 'operator'")
+    for service, env_name in ((AGENT, "TRISHOOL_AGENT_IMAGE_DIGEST"), (ENGINE, ENGINE_DIGEST_ENV)):
+        image = str((services.get(service) or {}).get("image", ""))
+        digest = str(agent_env.get(env_name, ""))
+        if not OPERATOR_DIGEST_RE.match(digest) or digest != _image_digest(image):
+            errors.append(f"{env_name} must be the digest of the {service} image")
+    if MINER_KEY_ENV in agent_env:
+        errors.append(f"{MINER_KEY_ENV} must not be in the environment (use the secret file)")
+    if agent_env.get(MINER_KEY_FILE_ENV) != f"/run/secrets/{MINER_KEY_SECRET}":
+        errors.append(f"{MINER_KEY_FILE_ENV} must be /run/secrets/{MINER_KEY_SECRET}")
+    secret = (compose.get("secrets") or {}).get(MINER_KEY_SECRET)
+    if (
+        (services.get(AGENT) or {}).get("secrets") != [MINER_KEY_SECRET]
+        or "secrets" in (services.get(ENGINE) or {})
+        or set(compose.get("secrets") or {}) != {MINER_KEY_SECRET}
+        or not isinstance(secret, Mapping)
+        or set(secret) != {"file"}
+        or not str(secret["file"]).strip()
+    ):
+        errors.append(f"the Miner Key must be the file secret '{MINER_KEY_SECRET}', agent only")
+    errors += _release_violations(compose)
     if errors:
-        raise ReleaseError("sealed-box violations:\n  - " + "\n  - ".join(errors))
+        raise ReleaseError("operator-attested box violations:\n  - " + "\n  - ".join(errors))
+
+
+OPERATOR_RENDER_HELP = (
+    "Render an operator-attested (non-TEE) box's plain Docker Compose file. CONFIDENTIAL=true "
+    "on an operator-attested box is hardening only (no SSH, in-memory engine log); it does NOT "
+    "make the box sealed or a TEE."
+)
+
+
+def render_operator_template() -> str:
+    """The committed operator-attested template, generated from operator_compose_dict (see test)."""
+    return (
+        "# GENERATED by src/trishool_miner/bootstrap/release.py (`make compose-template`); "
+        "do not edit.\n# {{PLACEHOLDERS}} are filled by `release.py render-operator`.\n"
+        + to_yaml(operator_compose_dict())
+    )
+
+
+def render_operator(values: Mapping[str, Any]) -> str:
+    """The operator-attested box's docker-compose.yml text (linted)."""
+    compose = build_operator_compose(values)
+    lint_operator_compose(compose)
+    name = compose["name"]
+    return (
+        "# Operator-attested Trishool box (no TEE). GENERATED by release.py render-operator.\n"
+        "# Before the first `docker compose up`, as root on the host:\n"
+        "#   - the Miner Key file holds only the key, owned by uid 10001, mode 0400, in a\n"
+        "#     folder only root can open (0700);\n"
+        f"#   - docker volume create {name}_{DATA_VOLUME}\n"
+        f"#   - docker run --rm --entrypoint mkdir -v {name}_{DATA_VOLUME}:/data \\\n"
+        f"#       {compose['services'][AGENT]['image']} -p /data/models\n" + to_yaml(compose)
+    )
 
 
 # ---- dstack app-compose.json + hash ------------------------------------------------------------
@@ -715,6 +900,13 @@ def write_release(values: Mapping[str, Any], out: Path, allow_tags: bool = False
 # ---- CLI ---------------------------------------------------------------------------------------
 
 
+def _read_values(path: Path) -> dict[str, Any]:
+    values = json.loads(path.read_text())
+    if not isinstance(values, dict):
+        raise ReleaseError(f"{path} must be a JSON object of values")
+    return values
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="release.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -722,17 +914,30 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--values", required=True, type=Path)
     r.add_argument("--out", required=True, type=Path)
     r.add_argument("--allow-tags", action="store_true", help="dev only: accept image tags")
+    rs = sub.add_parser(
+        "render-operator",
+        help="render an operator-attested box's plain compose file",
+        description=OPERATOR_RENDER_HELP,
+    )
+    rs.add_argument("--values", required=True, type=Path)
+    rs.add_argument("--out", required=True, type=Path)
     t = sub.add_parser("template", help="(re)generate the committed compose templates")
     t.add_argument("--dir", required=True, type=Path)
     args = p.parse_args(argv)
     try:
         if args.cmd == "render":
-            values = json.loads(args.values.read_text())
-            print(write_release(values, args.out, args.allow_tags))
+            print(write_release(_read_values(args.values), args.out, args.allow_tags))
+        elif args.cmd == "render-operator":
+            text = render_operator(_read_values(args.values))
+            args.out.mkdir(parents=True, exist_ok=True)
+            (args.out / "docker-compose.yml").write_text(text)
         else:
             args.dir.mkdir(parents=True, exist_ok=True)
             (args.dir / "docker-compose.template.yml").write_text(render_template(True))
             (args.dir / "docker-compose.cpu.template.yml").write_text(render_template(False))
+            (args.dir / "docker-compose.operator.template.yml").write_text(
+                render_operator_template()
+            )
     except (ReleaseError, OSError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

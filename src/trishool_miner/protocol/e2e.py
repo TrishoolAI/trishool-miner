@@ -46,6 +46,8 @@ TAG_BYTES = 16
 INFO_REQ = b"e2e-req-v1"
 INFO_RESP = b"e2e-resp-v1"
 INFO_STREAM = b"e2e-stream-v1"
+# v1.1: the sealed stream's end piece has its own key, so the text pieces' numbers are unchanged.
+INFO_STREAM_END = b"e2e-stream-end-v1.1"
 DONE_TEXT = "[DONE]"
 
 
@@ -238,6 +240,23 @@ def stream_key(public_key: bytes) -> tuple[str, bytearray, bytearray]:
     return base64.b64encode(ct).decode(), key, ss
 
 
+def stream_end_key(shared: bytes, mlkem_ct: bytes) -> bytearray:
+    """The end piece's key, from the stream's own ML-KEM secret. The caller wipes it."""
+    return bytearray(derive_key(shared, mlkem_ct, INFO_STREAM_END))
+
+
+def canonical(obj: Any) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def seal_end(key: bytes, end: dict[str, Any]) -> str:
+    """Seal the stream's one end piece. Its key is used once, so the nonce is 12 zero bytes."""
+    nonce = bytes(NONCE_BYTES)
+    return base64.b64encode(
+        nonce + ChaCha20Poly1305(key).encrypt(nonce, canonical(end), None)
+    ).decode()
+
+
 def seal_piece(key: bytes, number: int, text: str) -> str:
     """Seal one stream piece. The nonce is ``number`` as 12 big-endian bytes."""
     nonce = number.to_bytes(NONCE_BYTES, "big")
@@ -344,16 +363,50 @@ class Opener:
             raise OpenerError("missing_done")
         return texts
 
-    def forge_stream(self, pieces: list[tuple[int, str]]) -> list[dict[str, str]]:
-        """Box-shaped stream pieces sealed to this opener's response key."""
+    def open_stream_end(self, pieces: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """The v1.1 end piece opened, or None from a v1 box that sends none. A second one is
+        refused; a changed one does not open."""
+        ends = [piece["e2e_end"] for piece in pieces if "e2e_end" in piece]
+        if not ends:
+            return None
+        if len(ends) > 1:
+            raise OpenerError("second_end")
+        try:
+            ct = base64.b64decode(pieces[0]["e2e_init"], validate=True)
+            raw = base64.b64decode(ends[0], validate=True)
+        except (ValueError, TypeError, KeyError):
+            raise E2EError("e2e_open_failed") from None
+        shared = self._resp.decapsulate(ct)
+        ss = bytearray(shared)
+        del shared
+        key = stream_end_key(bytes(ss), ct)
+        _wipe(ss)
+        try:
+            plain = _aead_open(bytes(key), raw[:NONCE_BYTES], raw[NONCE_BYTES:])
+        finally:
+            _wipe(key)
+        end = json.loads(plain)
+        if not isinstance(end, dict):
+            raise E2EError("e2e_open_failed")
+        return end
+
+    def forge_stream(
+        self, pieces: list[tuple[int, str]], end: dict[str, Any] | None = None
+    ) -> list[dict[str, str]]:
+        """Box-shaped stream pieces sealed to this opener's response key; ``end`` puts a v1.1
+        end piece before the last piece."""
         public = MLKEM768PublicKey.from_public_bytes(self._resp_pk)
         ct, ss = _encapsulate(public)
         key = bytearray(derive_key(bytes(ss), ct, INFO_STREAM))
+        end_key = stream_end_key(bytes(ss), ct)
         _wipe(ss)
         out: list[dict[str, str]] = [{"e2e_init": base64.b64encode(ct).decode()}]
         try:
             for number, text in pieces:
                 out.append({"e2e": seal_piece(bytes(key), number, text)})
+            if end is not None:
+                out.insert(len(out) - 1, {"usage": {}, "e2e_end": seal_end(bytes(end_key), end)})
         finally:
             _wipe(key)
+            _wipe(end_key)
         return out

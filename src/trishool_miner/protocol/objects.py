@@ -3,7 +3,7 @@
 The envelope only says "object"; these models say what goes inside. Strict (no extra
 fields) and float-free, like everything on the line."""
 
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -13,11 +13,14 @@ from pydantic import (
     ValidationInfo,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from trishool_miner.protocol import signing
 from trishool_miner.protocol.errors import ProtocolError
 from trishool_miner.protocol.keyset import E2E_PUBLIC_BYTES, RECEIPT_PUBLIC_BYTES
+
+MODEL_FOLDER = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
 
 
 class Shape(BaseModel):
@@ -48,6 +51,12 @@ class Declared(Shape):
     # The receipt versions this box signs (v2 for a request that carries a receipt context).
     # Optional: a hello without it means v1 only.
     receipt_versions: list[int] | None = None
+    # 1: this box understands target_gen, clean and the box-state status fields. The platform
+    # sends those only to a box that declares it. Optional: absent on older boxes.
+    box_state: int | None = None
+    # The worst GPU fault XID (design §12a) this box latched since its boot; 0 = none. The
+    # platform refuses a join that is not 0: the box must reboot clean and re-prove.
+    gpu_fault_xid: Annotated[int, Field(ge=0, strict=True)] | None = None
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
@@ -145,8 +154,15 @@ class DrainArgs(Shape):
     deadline_s: int = 900
 
 
+# The platform's generation for the box's model job (box state design): the same gen again is
+# a re-send of that job, a lower one is stale. Absent: a platform from before it, nothing tracked.
+TargetGen = Annotated[int, Field(ge=0, strict=True)]
+ModelFolder = Annotated[str, Field(pattern=MODEL_FOLDER)]
+
+
 class RestartEngineArgs(Shape):
     reason: str
+    target_gen: TargetGen | None = None
 
 
 class RecheckArgs(Shape):
@@ -184,6 +200,37 @@ class LoadModelArgs(Shape):
     # wenc settings-only release: the release whose files (and ciphertext) these are. The box
     # keeps and decrypts them under this id. Absent: model_release_id.
     weights_release_id: str | None = None
+    # How the box makes room (the platform decides, from the box's reported disk). keep: delete
+    # only unprotected older models, never the running one; fails disk_full if that is not
+    # enough. replace: always stop the engine and delete the running model first. Absent: keep.
+    disk: Literal["keep", "replace"] = "keep"
+    # Model folders the box must not delete (the roll-back model of an open update): a release
+    # id, or hf-<merkle root>.
+    protect: list[Annotated[str, Field(pattern=MODEL_FOLDER)]] = Field(default_factory=list)
+    target_gen: TargetGen | None = None
+    # A replace load to a box that declared box_state names the folder it deletes; the box
+    # refuses, deleting nothing, when its engine serves another one.
+    gives_up: ModelFolder | None = None
+
+
+class CleanArgs(Shape):
+    """Delete every model folder (and every partial download) not in `keep`. The platform's
+    keep-list is the only way folders go besides making room for a load."""
+
+    target_gen: Annotated[int, Field(ge=1, strict=True)]
+    keep: Annotated[list[ModelFolder], Field(max_length=64)]
+    # The staff action "Empty this box" only, in exactly this form: reset true, then "empty",
+    # keep []. It stops the engine and deletes every folder; without it the serving folder stays.
+    reset: Annotated[bool, Field(strict=True)] | None = None
+    then: Literal["empty"] | None = None
+
+    @model_validator(mode="after")
+    def _explicit_reset(self) -> "CleanArgs":
+        if (self.reset is None) != (self.then is None):
+            raise ValueError("reset and then go together")
+        if self.reset is not None and (self.reset is not True or self.keep):
+            raise ValueError("a reset is reset true with an empty keep-list")
+        return self
 
 
 ARGS: dict[str, type[Shape]] = {
@@ -191,6 +238,7 @@ ARGS: dict[str, type[Shape]] = {
     "restart_engine": RestartEngineArgs,
     "recheck": RecheckArgs,
     "load_model": LoadModelArgs,
+    "clean": CleanArgs,
 }
 
 # ---- request.payload extension ---------------------------------------------------------------

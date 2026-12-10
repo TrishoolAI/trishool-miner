@@ -11,6 +11,8 @@
       - "ALL"
     "security_opt":
       - "no-new-privileges:true"
+    "ulimits":
+      "core": 0
     "environment":
       "TRISHOOL_LINE_URL": "{{LINE_URL}}"
       "TRISHOOL_LINE_BACKUP_URL": "{{LINE_BACKUP_URL}}"
@@ -55,6 +57,8 @@
       - "/tmp"
     "security_opt":
       - "no-new-privileges:true"
+    "ulimits":
+      "core": 0
     "environment":
       "TRISHOOL_DATA_DIR": "/data"
       "TRISHOOL_ENGINE_HEALTH_URL": "http://127.0.0.1:8000/health"

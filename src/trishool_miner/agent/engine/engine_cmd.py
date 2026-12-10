@@ -14,11 +14,16 @@ from typing import Any
 
 VLLM_HOST = "0.0.0.0"  # inside the engine container; no published port, internal network only  # noqa: S104
 VLLM_PORT = 8000
-# DEV-BOX VERIFICATION: request logging. Recent vLLM has request logging OFF by default
-# (`--enable-log-requests` opts in; `--disable-log-requests` is deprecated/removed in newer
-# releases). We emit nothing; if v0.34 turns out to log requests by default, put the right
-# flag(s) here (e.g. ("--disable-log-requests",)) -- this is the only place to change.
-REQUEST_LOG_FLAGS: tuple[str, ...] = ()
+# The engine runs at INFO (start-up phases), so every log that could carry a request is switched
+# off explicitly, read in vLLM 0.34.0's source: `enable_log_requests` (default off,
+# BooleanOptionalAction; output logging needs it), serving stats, and uvicorn's access log. No
+# setting can turn any of them back on: none is in VLLM_KEYS. The supervisor also keeps no raw
+# engine line (start_phase): these flags are the first guard, not the only one.
+REQUEST_LOG_FLAGS: tuple[str, ...] = (
+    "--no-enable-log-requests",
+    "--disable-log-stats",
+    "--disable-uvicorn-access-log",
+)
 # Published only inside the engine container. Compose puts that container on the internal
 # `box` network and rejects a published port, so nothing outside the box can connect.
 KV_EVENTS_CONFIG = (

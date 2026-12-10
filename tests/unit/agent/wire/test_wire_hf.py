@@ -231,3 +231,29 @@ async def test_a_box_without_a_tee_refuses_a_gated_model(
 
     assert (result["ok"], result["code"]) == (False, "refused")
     assert conn.of("status")[-1]["error_code"] == "private_needs_tee"
+
+
+@pytest.mark.frames("order", "status", "order_result")
+@pytest.mark.orders("load_model")
+async def test_a_private_release_already_on_disk_loads_with_no_ticket_exchange(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    """S1-6 (N62's second half): disk before network. The files on disk verify, so the box never
+    swaps a ticket and never reaches Hugging Face: a network cut cannot fail the load."""
+    hf = private_release(hub, release)
+    hf.exchange_status = 503
+    hf.fail = lambda *_: "503"
+    box = make_real_box(hub, tee_mode="dstack", dstack=FakeDstack())
+    conn = await hub.wait_admitted()
+    folder = box.runtime.hf_loader.model_dir(hf.spec().merkle_root)
+    for path, data in hf.files.items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_bytes(data)
+
+    result = await hub.order_wait(
+        conn, "load_model", release.hf_load_args(conn, RID, source="hf_private")
+    )
+
+    assert (result["ok"], result["code"]) == (True, "ok")
+    assert hf.exchanges == [] and hf.requests == []
+    assert box.engine.started[-1][0] == folder

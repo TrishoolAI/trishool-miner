@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -14,19 +15,33 @@ import httpx
 
 from trishool_miner.agent import ssh
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
+from trishool_miner.agent.attest.box_key import BoxKey
 from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
+from trishool_miner.agent.attest.gpu_report import GpuReportReader
+from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
 from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.engine import crash_reason
+from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
+from trishool_miner.agent.engine_progress import EngineStartWatch
+from trishool_miner.agent.health import NvmlReader
 from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.client import LineClient
-from trishool_miner.agent.line.watchdog import Watchdog, make_reboot_fn, read_boot_id
+from trishool_miner.agent.line.watchdog import (
+    FAULT_GPU_BROKEN,
+    FAULT_GPU_GONE,
+    Watchdog,
+    make_reboot_fn,
+    read_boot_id,
+)
 from trishool_miner.agent.logs import event_extra, log_event, register_secret
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.serve.sealed import accept_e2e
+from trishool_miner.agent.steps import heartbeat_step
 from trishool_miner.agent.weights import (
     TICKET_SOURCES,
     HfLoader,
@@ -43,10 +58,13 @@ from trishool_miner.agent.weights import (
     validate_weights,
     verify_manifest,
 )
+from trishool_miner.agent.weights.cache import ModelCache, room_needed
 from trishool_miner.agent.weights.links import SignedLinks
+from trishool_miner.agent.xid import first_fault_since_boot, latch_fault
 from trishool_miner.protocol import keyset, signing
 from trishool_miner.protocol.e2e import E2EError, open_request
 from trishool_miner.protocol.objects import (
+    CleanArgs,
     DrainArgs,
     LoadModelArgs,
     RecheckArgs,
@@ -57,6 +75,8 @@ from trishool_miner.protocol.objects import (
 )
 from trishool_miner.protocol.receipt_v2 import plain_sha256
 
+# The modes that may take a private model's ticket (see _check_weights).
+PRIVATE_MODEL_MODES = frozenset({"dstack", "operator"})
 log = logging.getLogger("trishool_miner.agent.runtime")
 T = TypeVar("T")
 
@@ -74,6 +94,8 @@ DEFAULT_ENGINE_READY_S = 3600.0
 # Download progress: a step change goes out at once; the same step at most every 30 s, and at
 # least every 30 s while a load runs (even when no byte moved).
 PROGRESS_REPORT_S = 30.0
+# While the engine starts: how often GPU memory and the supervisor's progress are read.
+ENGINE_PROGRESS_S = 5.0
 # An exit is noticed on the next poll, so this stays well under the 30 s bound.
 ENGINE_WATCH_S = 5.0
 WATCHER_RETRY_S = 5.0
@@ -83,11 +105,31 @@ ENGINE_HEAL_DELAYS_S = (10.0, 60.0, 300.0)
 # A stop (SIGTERM; a spot preemption gives about 30 s) drains answers for SHUTDOWN_DRAIN_S, then
 # ends the rest; the whole stop, closing the line included, fits in SHUTDOWN_BUDGET_S.
 SHUTDOWN_DRAIN_S = 20.0
+# A delete counts as verified when the free space grew by at least this share of what the
+# deleted folders held (filesystems round to blocks; less means something still holds space).
+DELETE_FREED_MIN_PERCENT = 90
+# A replace order waits this long for the old engine to exit before deleting its model.
+ENGINE_STOP_S = 120.0
+# N49: how long receipts keep naming the previous check after a recheck's evidence goes out. The
+# platform records the new check as passed only once it has verified it (about a second, more
+# under load or clock skew), and a receipt may only name a check that passed before its request
+# arrived. The previous check stays valid meanwhile: a refused recheck ends the line and revokes
+# every check of the box. Rechecks come every 10 minutes.
+RECHECK_SWITCH_MS = 30_000
 SHUTDOWN_BUDGET_S = 25.0
+# The GPU-fault latch on the data disk: {boot_id, xid}.
+GPU_FAULT_FILE = "gpu_fault.json"
+RESTART_SAID_FILE = "engine_restart_said.json"
+# How long reading what the engine serves may take (two local HTTP calls).
+OBSERVE_S = 5.0
 SHUTDOWN_REASON = "shutdown"
 # The hub ends a line whose recheck brings no evidence in 150 s: answer before that.
 RECHECK_BUDGET_S = 140.0
 TIMEOUT = "timeout"
+GIVES_UP_MISMATCH = "gives_up_mismatch"
+GPU_FAULT = "gpu_fault"
+# The step a status says when nothing is in progress.
+RESTING_STEPS = {"active": "serving", "hardware_verified": "idle"}
 
 
 # Why a hub ticket re-ask that could not be sent is tried again after this long.
@@ -111,6 +153,11 @@ _REFUSED_CODES = frozenset(
         "weights_links_refused",
     }
 )
+
+
+def proof_kind(tee_mode: str) -> str:
+    """How this box's hardware is proven: its own signed report without a TEE, else NRAS."""
+    return "self_report" if tee_mode == "operator" else "nras"
 
 
 def _echo(nonce: Any) -> dict[str, str]:
@@ -138,6 +185,21 @@ def _order_code(weights_code: str) -> str:
     return "engine_error"
 
 
+# The heartbeat's progress fields per heartbeat step (taken from the step's status detail):
+# download bytes, a re-hash's hashed bytes, or an engine start's GPU memory and phase.
+_STEP_FIELDS = {
+    "downloading": ("bytes_done", "bytes_total"),
+    "checking_files": ("bytes_hashed", "bytes_to_hash"),
+    "engine_starting": ("gpu_mem_loaded_bytes", "engine_phase"),
+}
+
+
+def _step_fields(step: str | None, detail: dict[str, Any]) -> dict[str, Any] | None:
+    names = _STEP_FIELDS.get(step or "", ())
+    fields = {name: detail[name] for name in names if isinstance(detail.get(name), int | str)}
+    return fields or None
+
+
 class AgentRuntime:
     def __init__(
         self,
@@ -147,6 +209,8 @@ class AgentRuntime:
         *,
         keys: BoxKeys | None = None,
         dstack: Any = None,
+        box_key: BoxKey | None = None,
+        host_facts: Any = None,
         ssh_gateway: Any = None,
         watchdog: Watchdog | None = None,
         http: httpx.AsyncClient | None = None,
@@ -156,16 +220,54 @@ class AgentRuntime:
         heal_delays_s: tuple[float, ...] = ENGINE_HEAL_DELAYS_S,
         recheck_budget_s: float = RECHECK_BUDGET_S,
         clock_ms: Callable[[], int] | None = None,
+        gpu_reader: Any = None,
+        engine_progress_s: float = ENGINE_PROGRESS_S,
     ) -> None:
         self.config = config
         self.engine = engine
         self.server = server
+        # Whole-box NVML reads, shared with the heartbeat (one reader, never two at once).
+        self.gpu_reader = gpu_reader or NvmlReader()
+        self._engine_progress_s = engine_progress_s
+        # Whole-box GPU memory in use at the last read while the engine started (MiB): what a
+        # start-up crash report says it was when it failed.
+        self._engine_gpu_mib: int | None = None
+        # The engine wait of the release loaded last (its signed manifest's ready_timeout_s,
+        # computed from the model's size): a restart or reload of it waits as long.
+        self._ready_timeout_s = DEFAULT_ENGINE_READY_S
+        # The automatic restart last said (supervisor run key, count), kept on the data disk:
+        # each is said exactly once, also across an agent restart (vectors rev 15).
+        self._restart_file = config.data_dir / RESTART_SAID_FILE
+        self._restart_said: tuple[str, int] | None = self._read_restart_said()
         self._clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.keys = keys or BoxKeys.generate(self._clock_ms())
         self._e2e_lock = asyncio.Lock()
         register_secret(config.miner_key)
         self.state = BOOTED
+        # What the engine really serves, read from it (never from memory) at start-up, before
+        # every order and in every status that is not a download tick. `loaded_release` below
+        # is this process's own note, checked against it.
+        self.serving_release = ""  # a model folder name; "" when nothing serves
+        self.proof_kind = proof_kind(config.tee_mode)
+        # target_gen (box state design §2.2): the gen of the last model job that finished well,
+        # the highest gen taken (a lower one is stale), the gen of the job running. All belong to
+        # the server row the box was admitted as, and start at 0 with every agent process.
+        self.observed_gen = 0
+        self._highest_gen = 0
+        self._running_gen: int | None = None
+        self._gen_server_id: str | None = None
+        # A GPU hardware fault (design §12a) seen in this boot: kept on the data disk with the
+        # boot it happened in, so a restarted agent still never self-heals. A reboot clears it.
+        self._boot_id = read_boot_id(config.boot_id_file)
+        self._fault_file = config.data_dir / GPU_FAULT_FILE
+        self._gpu_fault = self._read_gpu_fault()
+        # The model folder a download is writing into, so its partials show as active.
+        self._load_folder: str | None = None
         self.loaded_release: str | None = None
+        # The release the engine still serves while a load of another one runs (keep orders
+        # leave it running). A failed load keeps it, so the platform's roll back takes the
+        # engine back at once instead of checking files and starting again.
+        self._kept_release: str | None = None
         self._weight_report: dict[str, Any] = {}
         # Whether dstack took the weights RTMR3 event (dstack 0.6.x refuses it: EmitEvent removed).
         self.weights_event_recorded: bool | None = None
@@ -184,6 +286,8 @@ class AgentRuntime:
         self._engine_watch_s = engine_watch_s
         self._heal_delays_s = heal_delays_s
         self._recheck_budget_s = recheck_budget_s
+        # A recheck's attestation id and when receipts start naming it (N49).
+        self._next_check: tuple[str, int] | None = None
         self._last_progress = 0.0
         self._last_step: str | None = None
         self._last_event: ProgressEvent | None = None
@@ -194,29 +298,55 @@ class AgentRuntime:
         self._reask_min_s = REASK_MIN_S
         self._ask_retry_s = ASK_RETRY_S
         self._step = ""  # the step of the last `starting` status, repeated after a reconnect
+        # The code of the last `failed` status, repeated after a reconnect (never a bare failed).
+        self._failure = ""
+        # The heartbeat's step and download bytes, from the latest status.
+        self._heartbeat_step: str | None = None
+        self._step_bytes: dict[str, Any] | None = None
         self._order_task: asyncio.Task[str] | None = None
         self._held_fault: str | None = None
         self._held_send: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
-        if dstack is None:
-            dstack = (
-                FakeDstack() if config.tee_mode == "fake" else DstackClient(config.dstack_socket)
-            )
-        self.dstack = dstack
         # The one owner of nvidia-smi: proofs, heartbeats and the watchdog all go through it.
         self.gpu_tools = GpuTools(gpu_runner)
-        self.collector = EvidenceCollector(
-            self.keys,
-            dstack,
-            gpu_runner=self.gpu_tools,
-            weight_report=self._report,
-            served_model=self.engine.served_model,
-            expect_gpus=config.expect_gpus,
-            gpu_proof=config.gpu_proof,
-        )
+        # Operator mode (a Trishool-run box with no TEE) never opens the dstack socket.
+        self.box_key: BoxKey | None = None
+        self.collector: EvidenceCollector | OperatorEvidenceCollector
+        if config.tee_mode == "operator":
+            self.box_key = box_key or BoxKey.load_or_create(config.data_dir)
+            dstack = None
+            self.collector = OperatorEvidenceCollector(
+                self.keys,
+                self.box_key,
+                {"agent": config.agent_image_digest, "engine": config.engine_image_digest},
+                self.gpu_tools,
+                host_facts or (lambda: read_host_facts(Path("/proc"), config.data_dir)),
+                weight_report=self._report,
+                served_model=self.engine.served_model,
+                expect_gpus=config.expect_gpus,
+                gpu_report=GpuReportReader() if config.gpu_report else None,
+            )
+        else:
+            if dstack is None:
+                dstack = (
+                    FakeDstack()
+                    if config.tee_mode == "fake"
+                    else DstackClient(config.dstack_socket)
+                )
+            self.collector = EvidenceCollector(
+                self.keys,
+                dstack,
+                gpu_runner=self.gpu_tools,
+                weight_report=self._report,
+                served_model=self.engine.served_model,
+                expect_gpus=config.expect_gpus,
+                gpu_proof=config.gpu_proof,
+            )
+        self.dstack = dstack
         self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)
         self.hf_loader = HfLoader(config.data_dir, http=http, progress=self._on_progress)
+        self.cache = ModelCache(config.data_dir)
         self.watchdog = watchdog or Watchdog(
             config.state_file,
             config.restart_after_s,
@@ -227,6 +357,9 @@ class AgentRuntime:
             busy_probe=self._lifecycle.locked,
             gpu_probe=self._gpu_probe,
         )
+        # §12a B: a latched hardware XID is a confirmed GPU fault for the hourly reboot. Only a
+        # known XID: an unreadable latch refuses model orders but never reboots the box.
+        self.watchdog.set_hardware_fault(lambda: self._latch_gpu_fault() > 0)
         # Confidential has no engineer shell. Every other release constructs the gateway,
         # so an empty CA list still fails inside it.
         if config.confidential:
@@ -241,7 +374,9 @@ class AgentRuntime:
                 self._send,
             )
         self.watchdog.set_report(self._on_watchdog_fault)
-        self.attestor = CustomerAttestor(dstack, self.keys, self._clock_ms, self._attest_subject)
+        self.attestor = CustomerAttestor(
+            dstack, self.keys, self._clock_ms, self._attest_subject, box_key=self.box_key
+        )
         self.client = LineClient(
             config,
             self.keys,
@@ -269,6 +404,9 @@ class AgentRuntime:
 
     def current_engine_started_at(self) -> int | None:
         return self.engine_started_at
+
+    def disk_models(self) -> tuple[int, dict[str, int]]:
+        return self.cache.version, self.cache.report()
 
     def current_weights_root(self) -> str | None:
         return self.weights_root if self.state == ACTIVE else None
@@ -329,20 +467,85 @@ class AgentRuntime:
         step: str = "",
         error_code: str = "",
         detail: dict[str, Any] | None = None,
-    ) -> None:
-        body = {
-            "state": state or self.state,
-            "step": step,
+        *,
+        inventory: bool = False,
+        observe: bool = True,
+    ) -> bool:
+        """Whether the status went out (False: the line was down). `inventory`: say what is on
+        disk too. It also goes with every new `starting` step,
+        never with a download tick (the same step again). `observe`: read the engine afresh
+        first (not for a download tick or the periodic GPU status, which a hung engine must
+        not hold up)."""
+        state = state or self.state
+        body: dict[str, Any] = {
+            "state": state,
+            "step": step or RESTING_STEPS.get(state, ""),
             "error_code": error_code,
             "detail": detail or {},
         }
+        if observe and body["state"] != STARTING:
+            await self._observe()
+        if step == "engine_ready" and self._running_gen is not None:
+            self.observed_gen = self._running_gen  # a load's or restart's end: gen reached
+        new_step = body["state"] == STARTING and bool(step) and step != self._step
+        if inventory or new_step:
+            body["inventory"] = await asyncio.to_thread(self._inventory)
+        body["observed_gen"] = self.observed_gen
+        if self._running_gen is not None:
+            body["job_gen"] = self._running_gen
+        body["serving_release"] = self.serving_release
+        body["proof_kind"] = self.proof_kind
         if body["state"] == ACTIVE and self.weights_root:
             body["detail"] = {**body["detail"], "weights_root": self.weights_root}
         if body["state"] == STARTING and step:
             self._step = step
+        if body["state"] == FAILED and error_code:
+            self._failure = error_code
+        self._note_step(body["state"], step, body["detail"])
         log_event(log, "status", state=body["state"], step=step, code=error_code)
-        with contextlib.suppress(LineDownError):
+        try:
             await self._send("status", body)
+        except LineDownError:
+            return False
+        return True
+
+    async def _observe(self) -> None:
+        """What the engine serves now. An engine that does not answer in time serves nothing."""
+        try:
+            self.serving_release = await asyncio.wait_for(self.engine.serving_release(), OBSERVE_S)
+        except TimeoutError:
+            log_event(log, "engine_observe_timeout", level=logging.WARNING)
+            self.serving_release = ""
+
+    def _inventory(self) -> dict[str, Any]:
+        partials = [
+            {
+                "name": p.name,
+                "bytes": p.size,
+                "active": p.name.split("/", 1)[0] == self._load_folder,
+            }
+            for p in self.cache.partials()
+        ]
+        return {
+            "folders": self.cache.report(),
+            "partials": partials,
+            "free_bytes": self.cache.usage()[1],
+        }
+
+    def _note_step(self, state: str, step: str, detail: dict[str, Any]) -> None:
+        if state not in (DRAINING, STARTING):
+            self._heartbeat_step, self._step_bytes = None, None
+            return
+        if not step:
+            return  # a periodic status repeats the state: the step stays
+        self._heartbeat_step = heartbeat_step(step)
+        self._step_bytes = _step_fields(self._heartbeat_step, detail)
+
+    def step_report(self) -> dict[str, Any]:
+        """Heartbeat fields: the step while Draining or Updating, bytes while downloading."""
+        if self._heartbeat_step is None:
+            return {}
+        return {"step": self._heartbeat_step, **(self._step_bytes or {})}
 
     async def _failed(self, request_id: str, code: str) -> None:
         with contextlib.suppress(LineDownError):
@@ -350,7 +553,7 @@ class AgentRuntime:
 
     async def report_status(self, detail: dict[str, Any]) -> None:
         """Periodic status (GPU health) from the heartbeat task."""
-        await self._status(detail=detail)
+        await self._status(detail=detail, observe=False)
 
     async def _engine_detail(self) -> dict[str, Any]:
         describe = getattr(self.engine, "describe", None)
@@ -371,16 +574,24 @@ class AgentRuntime:
     def in_flight(self) -> int:
         return self.server.in_flight
 
+    def attestation_for_receipts(self) -> str | None:
+        """The check receipts name: the newest recheck once its grace has passed (N49)."""
+        if self._next_check is not None and self._clock_ms() >= self._next_check[1]:
+            self.client.attestation_id = self._next_check[0]
+            self._next_check = None
+        return self.client.attestation_id
+
     def receipt_context(self) -> ReceiptContext | None:
         """Receipt fields for the current admission; None until admitted with a loaded model.
 
         worker_id is the server_id: one box is one worker.
         """
         c = self.client
+        attestation_id = self.attestation_for_receipts()
         manifest_hash = self._weight_report.get("manifest_hash")
         if (
             c.server_id is None
-            or c.attestation_id is None
+            or attestation_id is None
             or self.loaded_release is None
             or not manifest_hash
         ):
@@ -388,7 +599,7 @@ class AgentRuntime:
         return ReceiptContext(
             server_id=c.server_id,
             worker_id=c.server_id,
-            attestation_id=c.attestation_id,
+            attestation_id=attestation_id,
             box_release_id=self.config.box_release_id,
             patch_id=self.config.patch_id,
             model_release_id=self.loaded_release,
@@ -400,6 +611,11 @@ class AgentRuntime:
     # ---- line callbacks ---------------------------------------------------------------------
 
     async def on_admitted(self) -> None:
+        if self.client.server_id != self._gen_server_id:
+            # Another server row (or the first admission): the gens of an old row mean nothing.
+            self._gen_server_id = self.client.server_id
+            self.observed_gen, self._highest_gen = 0, 0
+        await self._observe()
         ready = False
         with contextlib.suppress(Exception):
             ready = await self.engine.is_ready()
@@ -417,14 +633,16 @@ class AgentRuntime:
         elif self.state == BOOTED:
             self.state = HARDWARE_VERIFIED
         if self._held_fault:
-            await self._status(FAILED, error_code=self._held_fault)
+            await self._status(FAILED, error_code=self._held_fault, inventory=True)
             return
         detail = await self._engine_detail() if self.state == ACTIVE else None
         joined = getattr(self.server, "cache_joined", None)
         if joined is not None:
             joined()
         step = self._step if self.state == STARTING else ""
-        await self._status(step=step, detail=detail)
+        code = self._failure if self.state == FAILED else ""
+        await self._status(step=step, error_code=code, detail=detail, inventory=True)
+        await self._say_last_restart_again()
 
     async def on_line_down(self) -> None:
         close_all = getattr(self.gateway, "close_all", None)
@@ -487,13 +705,91 @@ class AgentRuntime:
         If the line drops first, that connection's `order_result` is lost; the `status` sent
         after the next `admitted` says where the box is (`starting` with its step, or `active`).
         """
-        if isinstance(args, LoadModelArgs | RestartEngineArgs):
+        await self._observe()
+        refused_for = self._gpu_fault_code() if _model_action(args) else None
+        if refused_for is not None:
+            # §12a: a model action can't fix a GPU; nothing is touched until a reboot.
+            log_event(log, "order_refused", level=logging.WARNING, reason=refused_for)
+            self.state = FAILED
+            await self._status(FAILED, error_code=refused_for, observe=False)
+            return GPU_FAULT
+        if isinstance(args, LoadModelArgs | RestartEngineArgs | CleanArgs):
+            gen = args.target_gen
+            if gen is not None:
+                answer = await self._known_gen(args, gen)
+                if answer is not None:
+                    return answer
             if self._order_task is not None and not self._order_task.done():
                 return "busy"
-            task = asyncio.create_task(self._lifecycle_order(action, args, expires_at))
+            if gen is not None:
+                self._highest_gen = gen
+            task = asyncio.create_task(self._gen_job(gen, action, args, expires_at))
             self._order_task = task
             return await asyncio.shield(task)
         return await self._run_order(action, args, expires_at)
+
+    async def _gen_job(
+        self,
+        gen: int | None,
+        action: str,
+        args: LoadModelArgs | RestartEngineArgs | CleanArgs,
+        expires_at: int,
+    ) -> str:
+        """A model job and its gen. The gen is held by the job, not the line: a line drop
+        cancels the line's wait for the answer, never the job, so a re-send after the line is
+        back still finds it running."""
+        self._running_gen = gen
+        try:
+            code = await self._lifecycle_order(action, args, expires_at)
+        finally:
+            self._running_gen = None
+        if gen is not None and code == OK and self.observed_gen != gen:
+            self.observed_gen = gen  # a job that ends without becoming active (clean)
+            await self._status(inventory=isinstance(args, CleanArgs))
+        return code
+
+    async def _known_gen(
+        self, args: LoadModelArgs | RestartEngineArgs | CleanArgs, gen: int
+    ) -> str | None:
+        """The answer for a gen the box has seen (vectors `box_state.gen_decisions`, rev 7), with
+        a status: lower is stale; the running job's gen is in progress; the gen of a job that
+        ended (well or not) is `ok` when the box already holds what it asked for, else the job
+        runs again under that gen, resuming what is on disk (every recovery re-sends the same
+        gen; the platform's rate limit stops loops). None: run the order. `run_order` has just
+        read the engine, so the statuses here don't read it again."""
+        step = self._step if self.state == STARTING else ""
+        if gen < self._highest_gen:
+            log_event(log, "order_stale", count=gen)
+            await self._status(step=step, observe=False)
+            return "stale"
+        if gen == self._running_gen:
+            await self._status(step=step, observe=False)
+            return "in_progress"
+        if gen == self._highest_gen and gen > 0 and self._still_done(args):
+            self.observed_gen = gen
+            await self._status(observe=False)
+            return OK
+        return None
+
+    def _still_done(self, args: LoadModelArgs | RestartEngineArgs | CleanArgs) -> bool:
+        """The box is still where that job left it (content, not the number, is the truth)."""
+        if isinstance(args, CleanArgs):
+            return set(self.cache.report()) <= set(args.keep)
+        if self.state != ACTIVE or not self.serving_release:
+            return False
+        if isinstance(args, RestartEngineArgs):
+            return True
+        settings = dict(args.manifest.engine_settings)
+        return (
+            self.serving_release == self._folder_of(args)
+            and self.engine.engine_settings == settings
+        )
+
+    def _folder_of(self, args: LoadModelArgs) -> str:
+        """The model folder a load fills: hf-<root>, the files' release, or the release."""
+        if args.weights is not None:
+            return self.hf_loader.model_dir(args.weights.merkle_root).name
+        return self.loader.model_dir(args.weights_release_id or args.model_release_id).name
 
     async def _lifecycle_order(self, action: str, args: Shape, expires_at: int) -> str:
         """Run a load or restart. If it is cancelled (agent stop), never leave a `starting` that
@@ -517,6 +813,8 @@ class AgentRuntime:
                 return await self._recheck(args.nonce, expires_at)
             if isinstance(args, LoadModelArgs):
                 return await self._load_model(args, expires_at)
+            if isinstance(args, CleanArgs):
+                return await self._clean(args)
         except asyncio.CancelledError:
             raise
         except LineDownError:
@@ -603,7 +901,7 @@ class AgentRuntime:
     async def _drain(self, args: DrainArgs) -> str:
         self.state = DRAINING
         log_event(log, "drain")
-        await self._status(DRAINING)
+        await self._status(DRAINING, step="draining")
         await self.server.drain(min(float(args.deadline_s), MAX_DRAIN_S))
         return OK
 
@@ -620,9 +918,9 @@ class AgentRuntime:
             log_event(log, "recheck_failed", code=exc.code)
             return "refused"
         await self._send("evidence", {"nonce": nonce, "evidence": ev})
-        # Receipts from now on name this check: the platform keeps it (or refuses the box, which
-        # ends the line), and its quote is the freshest one a customer can look up.
-        self.client.attestation_id = ev["report_data"]
+        # Receipts name this check once the platform has had time to record it (N49): it keeps it
+        # (or refuses the box, which ends the line), and its quote is the freshest one to look up.
+        self._next_check = (ev["report_data"], self._clock_ms() + RECHECK_SWITCH_MS)
         return OK
 
     async def _restart_engine(self, reason: str) -> str:
@@ -638,14 +936,14 @@ class AgentRuntime:
             started = self._now_s()
             try:
                 await self.engine.restart(reason)
-                await self.engine.wait_ready(DEFAULT_ENGINE_READY_S)
+                await self.engine.wait_ready(self._ready_timeout_s)
             except Exception as exc:
                 log.warning("engine_restart_failed", exc_info=True)
                 self.state = FAILED
                 await self._status(
                     FAILED,
                     error_code=getattr(exc, "code", "engine_failed"),
-                    detail=_crash_detail(exc),
+                    detail=self._crash_detail(exc),
                 )
                 return "engine_error"
             self.engine_started_at = started
@@ -673,6 +971,11 @@ class AgentRuntime:
         if ev.files_total is not None:
             detail["files_done"] = ev.files_done or 0
             detail["files_total"] = ev.files_total
+        if ev.bytes_to_hash is not None:
+            detail["bytes_hashed"] = ev.bytes_hashed or 0
+            detail["bytes_to_hash"] = ev.bytes_to_hash
+            detail["files_hashed"] = ev.files_hashed or 0
+            detail["files_to_hash"] = ev.files_to_hash or 0
         await self._status(STARTING, step=ev.step, detail=detail)
 
     async def _progress_ticker(
@@ -684,6 +987,14 @@ class AgentRuntime:
             now = self._monotonic()
             if self._last_event is not None and now - self._last_progress >= PROGRESS_REPORT_S:
                 await self._send_progress(self._last_event, now)
+
+    async def _loading(self, folder: Path, work: Awaitable[T]) -> T:
+        """A download into `folder`: its partials show as active in the inventory meanwhile."""
+        self._load_folder = folder.name
+        try:
+            return await self._with_progress(work)
+        finally:
+            self._load_folder = None
 
     async def _with_progress(self, work: Awaitable[T]) -> T:
         self._last_step, self._last_event = None, None
@@ -714,9 +1025,18 @@ class AgentRuntime:
             except WeightsError as exc:
                 await self._status(error_code=exc.code)
                 return _order_code(exc.code)
+            if self._gives_up_other(args):
+                # Load class (review U1): the box keeps serving as it was, nothing is deleted,
+                # and the platform re-sends with `gives_up` from the reported serving_release.
+                log_event(log, "replace_refused", reason="gives_up_not_served")
+                await self._status(error_code=GIVES_UP_MISMATCH)
+                return GIVES_UP_MISMATCH
             private = args.weights is not None and args.weights.source in TICKET_SOURCES
 
-            same = self.loaded_release == release and await self._engine_ready()
+            same = await self._serves(release)
+            returning = same and self.loaded_release != release
+            if same:
+                self.loaded_release, self._kept_release = release, None
             settings = dict(args.manifest.engine_settings)
             # The same release with new engine settings: restart only the engine, in place.
             new_settings = same and self.engine.engine_settings != settings
@@ -725,6 +1045,8 @@ class AgentRuntime:
                 await self._status(DRAINING, step="switching_model")
                 await self.server.drain(MAX_DRAIN_S)
             self.state = STARTING
+            if returning:
+                await self._status(STARTING, step="returning")
             await self._status(STARTING, step="proof")
 
             loop = asyncio.get_running_loop()
@@ -742,7 +1064,9 @@ class AgentRuntime:
                     await self._status(error_code=exc.code)
                     return "refused"
                 except LineDownError:
+                    # Said once the line is back (on_admitted), never a failed with no reason.
                     self.state = FAILED
+                    self._failure = "line_dropped_during_proof"
                     return "engine_error"
 
                 if new_settings:
@@ -770,16 +1094,26 @@ class AgentRuntime:
 
             return await self._load_weights_and_start(args, manifest, wk)
 
+    def _gives_up_other(self, args: LoadModelArgs) -> bool:
+        """A replace that names what it gives up, while the engine serves another folder: the
+        platform approved deleting that one, not this one (nothing is deleted)."""
+        if args.disk != "replace" or args.gives_up is None or not self.serving_release:
+            return False
+        return self.serving_release not in (args.gives_up, self._folder_of(args))
+
     def _check_weights(self, spec: WeightsSpec) -> None:
         validate_weights(spec)
-        # Without a TEE nothing keeps a private model's files or its token from the host.
-        if spec.source in TICKET_SOURCES and self.config.tee_mode == "fake":
+        # Without a TEE nothing keeps a private model's files or its token from the host. Only a
+        # TEE box or an operator-attested box (run by Trishool) may take a ticket: an allow-list,
+        # so any other mode, including one added later, is refused.
+        if spec.source in TICKET_SOURCES and self.config.tee_mode not in PRIVATE_MODEL_MODES:
             raise WeightsError("private_needs_tee")
 
     async def _restart_with_settings(self, release: str, settings: dict[str, Any]) -> str:
         """The loaded weights, a new engine generation with these settings. No weights reload,
         no agent restart. A failure reports FAILED and the box stays up for the next order."""
         timeout = float(settings.get("ready_timeout_s", DEFAULT_ENGINE_READY_S))
+        self._ready_timeout_s = timeout  # restarts of this release wait as long
         reset = getattr(self.server, "cache_reset", None)
         if reset is not None:
             reset()
@@ -794,10 +1128,11 @@ class AgentRuntime:
             raise
         except Exception as exc:
             log.warning("engine_start_failed", exc_info=True)
+            if getattr(exc, "code", "") == "engine_start_timeout":
+                await self._stop_late_engine()
             self.state = FAILED
-            await self._status(
-                FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
-            )
+            code = getattr(exc, "code", "engine_failed")
+            await self._status(FAILED, error_code=code, detail=self._crash_detail(exc))
             return "engine_error"
         self.engine_started_at = started
         self.state = ACTIVE
@@ -819,6 +1154,56 @@ class AgentRuntime:
             log.warning("engine_adopt_failed", exc_info=True)
             return False
 
+    async def _watch_engine_start(self, step: str) -> None:
+        """While the engine starts: GPU memory loaded, the supervisor's phase and how long
+        nothing moved, in a status at once on a new phase and every 30 s otherwise (out-of-step
+        N2, N3). Past the no-progress window it only logs that it would give up (N5 log-only)."""
+        watch = EngineStartWatch(now=self._monotonic())
+        self._engine_gpu_mib = None
+        # The memory in use before the engine loads anything is what "loaded" counts from.
+        watch.observe(await self._read_gpu(), {}, self._monotonic())
+        sent_at, last_phase, warned = self._monotonic(), None, False
+        while True:
+            await asyncio.sleep(self._engine_progress_s)
+            now = self._monotonic()
+            fields = watch.observe(await self._read_gpu(), await self._start_progress(), now)
+            phase = (fields.get("engine_phase"), fields.get("engine_phase_done"))
+            if phase != last_phase or now - sent_at >= PROGRESS_REPORT_S:
+                last_phase, sent_at = phase, now
+                await self._status(STARTING, step=step, detail=fields)
+            if watch.would_give_up(now) and not warned:
+                warned = True
+                log_event(
+                    log, "engine_would_give_up", level=logging.WARNING, idle_s=fields["idle_s"]
+                )
+
+    async def _read_gpu(self) -> dict[str, int]:
+        gpu = await self.gpu_reader.read()
+        if isinstance(gpu.get("gpu_mem_used_mib"), int):
+            self._engine_gpu_mib = gpu["gpu_mem_used_mib"]
+        return gpu
+
+    def _crash_detail(self, exc: BaseException) -> dict[str, Any] | None:
+        """A crash report for `status.detail.crash` (box protocol, Status): the engine's codes
+        and numbers, plus the GPU memory in use at the last read before it failed."""
+        crash = getattr(exc, "crash", None)
+        if not isinstance(crash, dict):
+            return None
+        if self._engine_gpu_mib is not None:
+            numbers = {**crash.get("numbers", {}), "gpu_mem_used_mib": self._engine_gpu_mib}
+            crash = crash_reason.clean({**crash, "numbers": numbers}) or crash
+        return {"crash": crash}
+
+    async def _start_progress(self) -> dict[str, Any]:
+        read = getattr(self.engine, "start_progress", None)
+        if read is None:
+            return {}
+        try:
+            return dict(await read())
+        except Exception:
+            log.debug("engine_progress_failed", exc_info=True)
+            return {}
+
     async def _engine_ready(self) -> bool:
         try:
             return await self.engine.is_ready()
@@ -830,11 +1215,13 @@ class AgentRuntime:
         self, args: LoadModelArgs, manifest: dict[str, Any], wk: dict[str, Any]
     ) -> str:
         release = args.model_release_id
-        if self.loaded_release != release:
+        # Only a model that was loaded moves aside: a re-sent order (loaded is already None)
+        # must not wipe which release the still-running engine serves (N62).
+        if self.loaded_release is not None and self.loaded_release != release:
             # The old model is being replaced and the platform has moved this box to the new
             # release: a proof in this window (a recheck) names no model, never the old one,
             # which the platform would refuse for good.
-            self.loaded_release = None
+            self._kept_release, self.loaded_release = self.loaded_release, None
         files_id = args.weights_release_id or release
         key: bytes | None = None
         try:
@@ -847,8 +1234,11 @@ class AgentRuntime:
                 urls = unwrap_urls(wk["urls"], self.keys.exchange, self.keys.kex_pubkey, release)
                 expires_at = int(wk["urls_expires_at"])
                 links = SignedLinks(urls, expires_at, self._links_source(release), self._clock_ms)
-            report = await self._with_progress(
-                self.loader.load(manifest, key, links=links, files_id=files_id)
+            total = sum(f.size for f in args.manifest.files)
+            folder = self.loader.model_dir(files_id)
+            await self._make_room(args, folder, total)
+            report = await self._loading(
+                folder, self.loader.load(manifest, key, links=links, files_id=files_id)
             )
         except WeightsError as exc:
             self.state = FAILED
@@ -866,18 +1256,27 @@ class AgentRuntime:
         """Hugging Face weights at the pinned commit (or the copy already on disk for this
         root). A private repo's token comes from the platform's ticket, in memory only."""
         release = args.model_release_id
-        if self.loaded_release != release:
-            self.loaded_release = None  # as in _load_weights_and_start: never name the old model
+        # Only a model that was loaded moves aside: a re-sent order (loaded is already None)
+        # must not wipe which release the still-running engine serves (N62).
+        if self.loaded_release is not None and self.loaded_release != release:
+            # as in _load_weights_and_start: never name the old model
+            self._kept_release, self.loaded_release = self.loaded_release, None
         tokens = None
         if spec.source in TICKET_SOURCES:
             # A gated repo's token is for the account (resource), a private repo's for the repo.
             resource = spec.resource or spec.repo
             tokens = TicketTokens(resource, self._ticket_source(release), self._exchange)
+        folder = self.hf_loader.model_dir(spec.merkle_root)
         try:
-            if tokens is not None:
+            on_disk = await asyncio.to_thread(self.hf_loader.on_disk, spec)
+            if tokens is not None and not on_disk:
                 # Swap the first ticket now: it lives ~5 minutes, a cache check can take longer.
+                # Every file already on disk: the check needs no token, so none is swapped and
+                # a network cut cannot fail the load (disk before network, N62).
                 await tokens.header()
-            report = await self._with_progress(self.hf_loader.load(spec, tokens))
+            total = sum(f.size for f in spec.manifest)
+            await self._make_room(args, folder, total)
+            report = await self._loading(folder, self.hf_loader.load(spec, tokens))
         except WeightsError as exc:
             self.state = FAILED
             await self._status(FAILED, error_code=exc.code, detail=_weights_detail(exc))
@@ -885,9 +1284,193 @@ class AgentRuntime:
         finally:
             tokens = None
         hashes = WeightHashes(manifest_hash=manifest_hash(manifest), files=report.files)
-        return await self._start_loaded(
-            args, hashes, self.hf_loader.model_dir(spec.merkle_root), spec.merkle_root
+        return await self._start_loaded(args, hashes, folder, spec.merkle_root)
+
+    async def _make_room(self, args: LoadModelArgs, target: Path, total: int) -> None:
+        """Free disk for the new model as the order says. `keep`: older unprotected models go,
+        oldest first, never the running one. `replace`: the running model goes first, room or
+        not, after its engine has stopped (an open file's space is not freed), then
+        others if still needed. Raises disk_full, deleting nothing, when that is not enough."""
+        running = self._running_model_dir()
+        current = running.name if running is not None and running != target else None
+        protected = {target.name, *args.protect}
+        have = await asyncio.to_thread(self.cache.folder_bytes, target.name)
+        need = room_needed(total, have)
+        if args.disk == "replace" and current is not None:
+            first = [current]
+        else:
+            first = []
+            protected |= {current} if current else set()
+        victims = await asyncio.to_thread(self.cache.plan_room, need, protected, first)
+        if not victims:
+            return
+        if current in victims:
+            # Unload first. A running engine holds its files open, so their space is freed
+            # only once its process is gone; stop() returns only then.
+            await self._status(STARTING, step="unloading_old_model")
+            try:
+                await self.engine.stop(ENGINE_STOP_S)
+            except EngineError as exc:
+                raise WeightsError(exc.code) from exc
+            self._model_dir = None
+            self.serving_release = ""  # stopped: nothing serves until the new release does
+            self._kept_release = None
+            self.weights_root = None
+            self.engine_started_at = None
+        # After any unload, so the heartbeat words keep their order (unloading, then deleting).
+        await self._status(STARTING, step="making_room")
+        await self._status(STARTING, step="deleting_old_model")
+        free_before = (await asyncio.to_thread(self.cache.usage))[1]
+        held = await asyncio.to_thread(self._delete_models, victims)
+        log_event(
+            log, "models_deleted", **self._delete_ids(args), count=len(victims), bytes_freed=held
         )
+        await self._status(STARTING, step="old_model_deleted", detail={"bytes_freed": held})
+        await self._verify_delete(victims, held, free_before, self._delete_ids(args))
+
+    def _delete_models(self, victims: list[str]) -> int:
+        """Delete these model folders; the bytes they held."""
+        held = sum(self.cache.folder_bytes(name) for name in victims)
+        self.cache.remove(victims)
+        return held
+
+    def _delete_ids(self, args: LoadModelArgs) -> dict[str, str]:
+        """The box and the release being loaded, for the delete's log lines."""
+        return {"server_id": self.client.server_id or "", "release_id": args.model_release_id}
+
+    async def _verify_delete(
+        self,
+        victims: list[str],
+        held: int,
+        free_before: int,
+        ids: dict[str, str],
+        state: str = STARTING,
+    ) -> None:
+        """After a delete: the folders are gone and off the disk list (measured afresh, so the
+        next heartbeat carries it), and the free space grew by what they held. A folder still
+        there stops the load (the download would not fit); too little space freed is said and
+        the download goes on, since a real shortfall ends in disk_full."""
+        listed = await asyncio.to_thread(self.cache.report)
+        free_after = (await asyncio.to_thread(self.cache.usage))[1]
+        gained = max(free_after - free_before, 0)
+        detail = {"bytes_expected": held, "bytes_freed": gained}
+        survivors = [name for name in victims if name in listed]
+        if survivors:
+            await self._delete_check_failed(
+                "folder_still_there", detail, ids, len(survivors), state
+            )
+            raise WeightsError("delete_failed")
+        if gained * 100 < held * DELETE_FREED_MIN_PERCENT:
+            await self._delete_check_failed("freed_less_than_expected", detail, ids, 0, state)
+            return
+        log_event(log, "delete_verified", **ids, bytes_freed=gained, free_bytes=free_after)
+        await self._status(
+            state,
+            step="delete_verified",
+            detail={"bytes_freed": gained, "free_bytes": free_after},
+        )
+
+    async def _delete_check_failed(
+        self, reason: str, detail: dict[str, int], ids: dict[str, str], left: int, state: str
+    ) -> None:
+        log_event(
+            log, "delete_verify_failed", logging.WARNING, **ids, reason=reason, count=left, **detail
+        )
+        await self._status(state, step="delete_verify_failed", error_code=reason, detail=detail)
+
+    async def _clean(self, args: CleanArgs) -> str:
+        """Delete every model folder not in the keep-list. Refused, deleting nothing, when the
+        list leaves out the folder the engine was started from (a serving or kept release, or
+        one an engine heal restarts): that needs the platform's explicit reset (§9 Q3)."""
+        if self._lifecycle.locked():
+            return "busy"
+        async with self._lifecycle:
+            if args.reset:
+                return await self._empty_box()
+            keep = set(args.keep)
+            running = self._running_model_dir()
+            if running is not None and running.name not in keep:
+                log_event(log, "clean_refused", reason="serving_not_kept")
+                return "refused"
+            models = await asyncio.to_thread(self.cache.models)
+            victims = [model.name for model in models if model.name not in keep]
+            if not victims:
+                return OK
+            ids = {"server_id": self.client.server_id or "", "release_id": ""}
+            await self._status(step="deleting_old_model")
+            free_before = (await asyncio.to_thread(self.cache.usage))[1]
+            held = await asyncio.to_thread(self._delete_models, victims)
+            log_event(log, "models_deleted", **ids, count=len(victims), bytes_freed=held)
+            await self._status(step="old_model_deleted", detail={"bytes_freed": held})
+            try:
+                await self._verify_delete(victims, held, free_before, ids, self.state)
+            except WeightsError:
+                return "engine_error"
+            return OK
+
+    async def _empty_box(self) -> str:
+        """The staff full reset ("Empty this box"): stop the engine, delete every model folder,
+        then wait Unassigned (`hardware_verified` / `idle`) for a model by the normal path. Same
+        box, no re-join. The platform drains first; new requests stop here in any case."""
+        if self.state == ACTIVE:
+            self.state = DRAINING
+            # Said before the wait for running answers.
+            await self._status(DRAINING, step="draining", observe=False)
+            await self.server.drain(MAX_DRAIN_S)
+        ids = {"server_id": self.client.server_id or "", "release_id": ""}
+        if self.serving_release or self._running_model_dir() is not None:
+            await self._status(step="unloading_old_model", observe=False)
+            try:
+                await self.engine.stop(ENGINE_STOP_S)
+            except EngineError as exc:
+                log_event(log, "box_empty_failed", **ids, reason=exc.code)
+                self.state = FAILED
+                await self._status(FAILED, error_code=exc.code)
+                return "engine_error"
+        self._forget_model()
+        victims = [model.name for model in await asyncio.to_thread(self.cache.models)]
+        if victims:
+            await self._status(step="deleting_old_model", observe=False)
+            free_before = (await asyncio.to_thread(self.cache.usage))[1]
+            held = await asyncio.to_thread(self._delete_models, victims)
+            log_event(log, "models_deleted", **ids, count=len(victims), bytes_freed=held)
+            await self._status(step="old_model_deleted", detail={"bytes_freed": held})
+            try:
+                await self._verify_delete(victims, held, free_before, ids, self.state)
+            except WeightsError as exc:
+                # Every exit ends in a defined state with a status: never `draining` with the
+                # engine stopped and nothing to heal it.
+                log_event(log, "box_empty_failed", **ids, reason=exc.code)
+                self.state = FAILED
+                await self._status(FAILED, error_code=exc.code)
+                return "engine_error"
+        self.state = HARDWARE_VERIFIED
+        log_event(log, "box_emptied", **ids, count=len(victims))
+        return OK
+
+    def _forget_model(self) -> None:
+        """The engine is stopped: nothing is loaded, kept or served any more."""
+        self.loaded_release, self._kept_release, self._model_dir = None, None, None
+        self.weights_root, self.engine_started_at = None, None
+        self._weight_report = {}
+        self.serving_release = ""
+
+    async def _serves(self, release: str) -> bool:
+        """The engine is up and serving this release: the loaded one, or the one a failed
+        keep load left running."""
+        if self.loaded_release == release:
+            return await self._engine_ready()
+        if self.loaded_release is not None or self._kept_release != release:
+            return False
+        return await self._engine_ready() and await self.engine.served_model() == release
+
+    def _running_model_dir(self) -> Path | None:
+        """The folder the engine serves from: this process's load, or (after an agent restart)
+        the one the engine's last start names."""
+        if self._model_dir is not None:
+            return self._model_dir
+        named = getattr(self.engine, "running_model_dir", None)
+        return named() if named is not None else None
 
     def _ticket_source(self, release: str) -> Callable[[], Awaitable[str]]:
         """The first ticket is the one the load's proof brought; later ones are asked for."""
@@ -1031,12 +1614,15 @@ class AgentRuntime:
             log_event(log, "weights_event_unavailable", code=exc.code)
         settings = dict(args.manifest.engine_settings)
         timeout = float(settings.get("ready_timeout_s", DEFAULT_ENGINE_READY_S))
+        self._ready_timeout_s = timeout  # restarts of this release wait as long
         reset = getattr(self.server, "cache_reset", None)
         if reset is not None:
             reset()
         adopted = await self._adopt_engine(model_dir, release, settings)
         await self._status(STARTING, step="engine_adopted" if adopted else "engine_starting")
         started = self._now_s()
+        step = "engine_adopted" if adopted else "engine_starting"
+        watcher = asyncio.create_task(self._watch_engine_start(step))
         try:
             if not adopted:
                 await self.engine.start(model_dir, release, settings)
@@ -1045,14 +1631,21 @@ class AgentRuntime:
             raise
         except Exception as exc:
             log.warning("engine_start_failed", exc_info=True)
+            if getattr(exc, "code", "") == "engine_start_timeout":
+                await self._stop_late_engine()
             self.state = FAILED
-            await self._status(
-                FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
-            )
+            code = getattr(exc, "code", "engine_failed")
+            await self._status(FAILED, error_code=code, detail=self._crash_detail(exc))
             return "engine_error"
+        finally:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
         # An adopted engine started before this agent: its start time comes from its metrics.
         self.engine_started_at = None if adopted else started
-        self.loaded_release = release
+        self.loaded_release, self._kept_release = release, None
+        with contextlib.suppress(OSError):
+            self.cache.mark_used(model_dir.name)
         self.state = ACTIVE
         self.server.resume()
         await self._status(ACTIVE, step="engine_ready", detail=await self._engine_detail())
@@ -1096,6 +1689,7 @@ class AgentRuntime:
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
+        await self._sweep()
         if self._held_fault:
             self._held_send = asyncio.create_task(self._send_held_fault())
         tasks = [
@@ -1116,6 +1710,12 @@ class AgentRuntime:
                     t.result()
         finally:
             await self.shutdown([*tasks, stop])
+
+    async def _sweep(self) -> None:
+        """Start-up: old partial downloads go (none runs yet), only inside `models`."""
+        swept = await asyncio.to_thread(self.cache.sweep_partials)
+        if swept:
+            log_event(log, "partials_swept", count=len(swept))
 
     async def _contained(
         self, name: str, watcher: Callable[[], Awaitable[None]], retry_s: float = WATCHER_RETRY_S
@@ -1148,14 +1748,64 @@ class AgentRuntime:
                 pass
             else:
                 return
+            self._hardware_fault()  # latch a GPU fault as soon as it is seen
             if self.state != ACTIVE:
                 continue
+            await self._say_engine_restarted()
             code = self._engine_exit_code()
             if not code or self.state != ACTIVE:
                 continue
             self.state = FAILED
-            await self._status(FAILED, error_code=code)
+            await self._status(FAILED, error_code=code, detail=self._serving_crash())
             await self._heal_engine()
+
+    async def _say_engine_restarted(self) -> None:
+        """Operator 10 Dec (b): the engine crashed while serving and its automatic restart came
+        back: one status, "engine restarted after a crash", with the crash it recovered from
+        (codes only) and how many times this start restarted so far (vectors rev 15). The box
+        keeps serving; nothing is failed."""
+        report = getattr(self.engine, "restart_report", None)
+        seen = report() if report is not None else None
+        if seen is None or seen[:2] == self._restart_said:
+            return
+        run, count, crash = seen
+        detail = {"crash": crash, "restarts": count, "restart_id": run}
+        if not await self._status(ACTIVE, step="engine_restarted", detail=detail):
+            return  # the line was down: said on a later look, never lost
+        log_event(log, "engine_restarted", reason=crash["reason"], count=count)
+        self._restart_said = (run, count)
+        try:
+            self._restart_file.write_text(json.dumps({"run": run, "count": count}))
+        except OSError:
+            log.warning("engine_restart_unwritable", exc_info=True)
+
+    async def _say_last_restart_again(self) -> None:
+        """After admitted: the last restart said, once more. A status written into a line the
+        hub had already closed is lost and nothing acknowledges it (bsr-test crash-5); the
+        platform drops repeats by (restart_id, restarts). Only while the box is active and the
+        engine's record is still that restart."""
+        report = getattr(self.engine, "restart_report", None)
+        seen = report() if report is not None else None
+        if self.state != ACTIVE or seen is None or seen[:2] != self._restart_said:
+            return
+        run, count, crash = seen
+        detail = {"crash": crash, "restarts": count, "restart_id": run}
+        await self._status(ACTIVE, step="engine_restarted", detail=detail)
+
+    def _read_restart_said(self) -> tuple[str, int] | None:
+        """The last automatic restart said, from the data disk; None if none or unreadable
+        (then a restart may be said once more, never lost)."""
+        try:
+            saved = json.loads(self._restart_file.read_text())
+            return str(saved["run"]), int(saved["count"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _serving_crash(self) -> dict[str, Any] | None:
+        """The engine's own report of a crash while serving (codes only), if it has one."""
+        report = getattr(self.engine, "crash_report", None)
+        crash = report() if report is not None else None
+        return {"crash": crash} if isinstance(crash, dict) else None
 
     async def _heal_engine(self) -> None:
         """Restart only the engine (never the agent or the box), at each wait in turn. Stops as
@@ -1170,10 +1820,89 @@ class AgentRuntime:
                 return
             if self.state != FAILED or self._lifecycle.locked():
                 return
+            if self._hardware_fault():
+                # Design §12a: no self-heal after a GPU fault; a person or the miner acts first.
+                log_event(log, "engine_heal_skipped", level=logging.WARNING, reason="gpu_fault")
+                return
             log_event(log, "engine_heal", delay_s=delay)
             if await self._restart_engine("self_heal") == OK and self.state == ACTIVE:
                 return
         log_event(log, "engine_heal_gave_up", level=logging.WARNING)
+        await self._status(FAILED, error_code="engine_heal_gave_up")
+
+    def _hardware_fault(self) -> bool:
+        """A GPU hardware fault in this boot: latched here and on the data disk."""
+        return bool(self._latch_gpu_fault()) or self._gpu_fault < 0
+
+    def gpu_fault_xid(self) -> int | None:
+        """The first §12a GPU fault XID latched in this boot, 0 = none: in every heartbeat
+        (vectors rev 12.1, R15). It never changes within a boot. None while a latch it could
+        not read hides what it was: the field is left out (rev 14)."""
+        latched = self._latch_gpu_fault()
+        return None if latched == 0 and self._gpu_fault < 0 else latched
+
+    def join_gpu_fault_xid(self) -> int | None:
+        """For the join's `declared` (R17): the latch of this boot, else the since-boot kernel
+        log reduced to its first §12a XID (0 = none seen); None when the box cannot tell (no
+        readable since-boot source, or a latch it could not read): the field is then left out."""
+        if self._gpu_fault < 0:
+            return None
+        latched = self._latch_gpu_fault()
+        if latched:
+            return latched
+        watcher = self.client.xid_watcher()
+        if watcher is not None and watcher.knows_since_boot():
+            return 0
+        return first_fault_since_boot(self.config.data_dir / "engine" / "control")
+
+    def _latch_gpu_fault(self) -> int:
+        watcher = self.client.xid_watcher()
+        seen = watcher.hardware_fault() if watcher is not None else 0
+        latched = max(self._gpu_fault, 0)
+        first = latch_fault(latched, seen)
+        if first != latched:
+            self._gpu_fault = first
+            log_event(log, "gpu_fault_latched", level=logging.WARNING, code=str(first))
+            try:
+                self._fault_file.parent.mkdir(parents=True, exist_ok=True)
+                self._fault_file.write_text(json.dumps({"boot_id": self._boot_id, "xid": first}))
+            except OSError:
+                log.warning("gpu_fault_unwritable", exc_info=True)
+        return first
+
+    def _gpu_fault_code(self) -> str | None:
+        """Why model orders are refused (§12a), or None: the watchdog's own GPU fault, else a
+        latched hardware XID. A latch that could not be read counts (fail closed)."""
+        if self._held_fault in (FAULT_GPU_GONE, FAULT_GPU_BROKEN):
+            return self._held_fault
+        return FAULT_GPU_BROKEN if self._hardware_fault() else None
+
+    def _read_gpu_fault(self) -> int:
+        """The fault latched earlier in this boot, else 0. A latch from another boot is
+        dropped (the box rebooted, so its GPUs are proven again at join). One that can't be
+        read is -1: model orders are refused (fail closed), though no XID can be named."""
+        try:
+            text = self._fault_file.read_text()
+        except FileNotFoundError:
+            return 0
+        except OSError:
+            return -1
+        try:
+            saved = json.loads(text)
+            boot, xid = saved["boot_id"], int(saved["xid"])
+        except (ValueError, KeyError, TypeError):
+            return -1
+        if boot != self._boot_id:
+            self._fault_file.unlink(missing_ok=True)
+            return 0
+        return xid
+
+    async def _stop_late_engine(self) -> None:
+        """An engine that never got ready is stopped: it must not turn ready later, unreported."""
+        try:
+            await self.engine.stop(ENGINE_STOP_S)
+        except EngineError:
+            log.warning("late_engine_stop_failed", exc_info=True)
 
     async def _drain_for_stop(self) -> None:
         if self.state == ACTIVE:
@@ -1216,7 +1945,9 @@ class AgentRuntime:
                 await self.on_line_down()
 
 
-def _crash_detail(exc: BaseException) -> dict[str, Any] | None:
-    """A start-up crash's safe reason for `status.detail.crash` (box protocol, Status)."""
-    crash = getattr(exc, "crash", None)
-    return {"crash": crash} if isinstance(crash, dict) else None
+def _model_action(args: Shape) -> bool:
+    """An order a GPU fault refuses: loads, engine restarts and cleans that keep folders. The
+    staff full reset still runs (it only deletes); drains and rechecks are always answered."""
+    if isinstance(args, LoadModelArgs | RestartEngineArgs):
+        return True
+    return isinstance(args, CleanArgs) and not args.reset

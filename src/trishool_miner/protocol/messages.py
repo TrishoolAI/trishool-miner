@@ -55,6 +55,40 @@ HEALTH_FIELDS = (
     "box_cpu_pct",
     "box_ram_used_mib",
     "box_disk_free_gib",
+    "box_disk_total_gib",  # the data disk's size: the planner's keep / replace decision
+)
+
+# The step a Draining or Updating box is in, named in its heartbeat (missing = no step).
+# self_test is reserved for a check after the engine starts; downloading also carries bytes.
+HEARTBEAT_STEPS = frozenset(
+    {
+        "finishing_requests",
+        "unloading",
+        "deleting",
+        "downloading",
+        "checking_files",
+        "loading",  # retired (vectors rev 12): this box no longer sends it
+        "verifying",
+        "engine_starting",
+        "self_test",
+    }
+)
+STEP_BYTES = ("bytes_done", "bytes_total")
+# A re-hash of files on disk (step checking_files): bytes read so far, of how many (rev 14).
+HASH_BYTES = ("bytes_hashed", "bytes_to_hash")
+# An engine start (step engine_starting): GPU memory loaded since it began, in bytes (rev 14).
+ENGINE_BYTES = ("gpu_mem_loaded_bytes",)
+# The engine supervisor's start-up phases (rev 14): words from this list only, never engine text.
+ENGINE_PHASES = frozenset(
+    {
+        "process_started",
+        "loading_weights",
+        "weights_loaded",
+        "compiling",
+        "capturing_graphs",
+        "kv_cache_ready",
+        "api_up",
+    }
 )
 
 # Where a box reads GPU XIDs (heartbeat `gpu_xid_source`, sent once per line once known).
@@ -72,6 +106,13 @@ FEATURE_FIELDS = (
     "proofs_made",
 )
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
+# How the box's hardware is proven: a TEE quote checked by NVIDIA's NRAS, or the box's own signed
+# report (operator-attested boxes).
+PROOF_KINDS = frozenset({"nras", "self_report"})
+MAX_PARTIALS = 256
+MAX_PARTIAL_NAME = 512
+# A partial's name: its path under models/, plain segments, ending .partial.
+_PARTIAL_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
 
 MESSAGES: dict[str, MessageSpec] = {
     # Box → platform. `hello` is signed by the session key it carries.
@@ -93,6 +134,15 @@ MESSAGES: dict[str, MessageSpec] = {
             "weights_root": "str",
             "gpu_xid_source": "str",
             "settings_digest": "str",
+            # {model folder: bytes} on the data disk; sent once per line and when it changes.
+            "disk_models": "object",
+            "step": "str",
+            **dict.fromkeys(STEP_BYTES, "int"),
+            **dict.fromkeys(HASH_BYTES, "int"),
+            **dict.fromkeys(ENGINE_BYTES, "int"),
+            "engine_phase": "str",
+            # The worst design §12a GPU fault XID latched in this boot; 0 = none (never lower).
+            "gpu_fault_xid": "int",
         },
         optional=frozenset(
             {
@@ -103,6 +153,13 @@ MESSAGES: dict[str, MessageSpec] = {
                 "weights_root",
                 "gpu_xid_source",
                 "settings_digest",
+                "disk_models",
+                "step",
+                *STEP_BYTES,
+                *HASH_BYTES,
+                *ENGINE_BYTES,
+                "engine_phase",
+                "gpu_fault_xid",
                 *HEALTH_FIELDS,
                 *FEATURE_FIELDS,
             }
@@ -160,8 +217,25 @@ MESSAGES: dict[str, MessageSpec] = {
         {"order_id": "str", "action": "str", "args": "object", "to": "str", "expires_at": "int"},
     ),
     # Additions to the tested draft (see "Changes from the tested draft" in the spec).
+    # Box state (stage 1): the job gen it reached (0 = just restarted), the release its engine
+    # really serves, what is on its disk, and how its hardware is proven.
     "status": MessageSpec(
-        "box", {"state": "str", "step": "str", "error_code": "str", "detail": "object"}
+        "box",
+        {
+            "state": "str",
+            "step": "str",
+            "error_code": "str",
+            "detail": "object",
+            "observed_gen": "int",
+            "serving_release": "str",
+            "inventory": "object",
+            "proof_kind": "str",
+            # The gen the running job works on (rev 14); left out when no job runs.
+            "job_gen": "int",
+        },
+        optional=frozenset(
+            {"observed_gen", "serving_release", "inventory", "proof_kind", "job_gen"}
+        ),
     ),
     # `urls` / `urls_expires_at`: short-lived signed links to the release's ciphertext, wrapped to
     # the box (then `ciphertext_base_url` is not used); `weights_urls` renews them when the box
@@ -217,13 +291,24 @@ MESSAGES: dict[str, MessageSpec] = {
             "card": "str",
             "error": "str",
             "nonce": "str",
+            "operator_attested": "object",
         },
         optional=frozenset(
-            {"attestation", "info", "gpu", "keyset_digest", "card", "error", "nonce"}
+            {
+                "attestation",
+                "info",
+                "gpu",
+                "keyset_digest",
+                "card",
+                "error",
+                "nonce",
+                "operator_attested",
+            }
         ),
     ),
 }
 
+OPERATOR_ATTESTED_FORMAT = "trishool-operator-attested-v1"
 _KEYSET_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
 # The only nonce an attest_result may echo: what a well-formed attest carries.
@@ -307,6 +392,59 @@ def parse(raw: bytes | str, *, sender: Sender) -> Envelope:
     return Envelope(type=message["type"], seq=message["seq"], body=message["body"], raw=message)
 
 
+MAX_DISK_MODELS = 64
+_MODEL_FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def _check_disk_models(models: dict[str, Any]) -> None:
+    """{model folder: bytes}: plain folder names, whole bytes >= 0, a bounded count."""
+    if len(models) > MAX_DISK_MODELS:
+        raise ProtocolError("bad_field", "disk_models")
+    for name, size in models.items():
+        good_size = isinstance(size, int) and not isinstance(size, bool) and size >= 0
+        if not _MODEL_FOLDER.fullmatch(name) or not good_size:
+            raise ProtocolError("bad_field", "disk_models")
+
+
+def _check_inventory(inventory: dict[str, Any]) -> None:
+    """{folders: {model folder: bytes}, partials: [{name, bytes, active}], free_bytes}."""
+    folders, partials = inventory.get("folders"), inventory.get("partials")
+    free = inventory.get("free_bytes")
+    if (
+        set(inventory) != {"folders", "partials", "free_bytes"}
+        or not isinstance(folders, dict)
+        or not isinstance(partials, list)
+        or len(partials) > MAX_PARTIALS
+        or not _has_type(free, "int")
+    ):
+        raise ProtocolError("bad_field", "inventory")
+    _check_disk_models(folders)
+    for partial in partials:
+        if (
+            not isinstance(partial, dict)
+            or set(partial) != {"name", "bytes", "active"}
+            or not _partial_name_ok(partial["name"])
+            or not _has_type(partial["bytes"], "int")
+            or not isinstance(partial["active"], bool)
+        ):
+            raise ProtocolError("bad_field", "inventory")
+
+
+def _check_declared_box_state(declared: dict[str, Any]) -> None:
+    """The box-state keys of `hello.declared` (vectors rev 12): whole numbers >= 0 when present.
+    The rest of `declared` is checked by its own shape on each side."""
+    for name in ("box_state", "gpu_fault_xid"):
+        if name in declared and not _has_type(declared[name], "int"):
+            raise ProtocolError("bad_field", f"declared.{name}")
+
+
+def _partial_name_ok(name: Any) -> bool:
+    if not isinstance(name, str) or not name.endswith(".partial") or len(name) > MAX_PARTIAL_NAME:
+        return False
+    segments = name.split("/")
+    return all(_PARTIAL_SEGMENT.fullmatch(s) and s not in (".", "..") for s in segments)
+
+
 def check_body(message_type: str, body: Any) -> None:
     spec = MESSAGES[message_type]
     required = set(spec.fields) - set(spec.optional)
@@ -323,16 +461,33 @@ def check_body(message_type: str, body: Any) -> None:
         digest = body.get("settings_digest")
         if digest is not None and not _DIGEST.fullmatch(digest):
             raise ProtocolError("bad_field", "settings_digest")
-        for name in (*HEALTH_FIELDS, *FEATURE_FIELDS):
+        if "step" in body and body["step"] not in HEARTBEAT_STEPS:
+            raise ProtocolError("bad_field", "step")
+        if "engine_phase" in body and body["engine_phase"] not in ENGINE_PHASES:
+            raise ProtocolError("bad_field", "engine_phase")
+        for name in (*HEALTH_FIELDS, *FEATURE_FIELDS, *STEP_BYTES, *HASH_BYTES, *ENGINE_BYTES):
             value = body.get(name)
             if isinstance(value, int) and (value < 0 or (name.endswith("_pct") and value > 100)):
                 raise ProtocolError("bad_field", name)
+        if "disk_models" in body:
+            _check_disk_models(body["disk_models"])
+    if message_type == "hello":
+        _check_declared_box_state(body["declared"])
     if message_type == "cache_report":
         _check_fingerprints(body)
     if message_type == "status":
         engine = body["detail"].get("engine")
         if "engine" in body["detail"]:
             _check_engine(engine)
+        if "inventory" in body:
+            _check_inventory(body["inventory"])
+        serving = body.get("serving_release", "")
+        if serving and not _MODEL_FOLDER.fullmatch(serving):
+            raise ProtocolError("bad_field", "serving_release")
+        if body.get("proof_kind", "nras") not in PROOF_KINDS:
+            raise ProtocolError("bad_field", "proof_kind")
+        if body.get("job_gen", 0) < 0:
+            raise ProtocolError("bad_field", "job_gen")
     if message_type == "admitted":
         _check_admitted(body)
     if message_type == "attest_result":
@@ -408,9 +563,24 @@ def _check_attest_result(body: dict[str, Any]) -> None:
             raise ProtocolError("bad_field", "error")
         return
     # `card` is optional so boxes from before it still parse; a box built now always sends it.
-    if keys - {"card"} == _ATTEST_OK and _KEYSET_DIGEST.fullmatch(body["keyset_digest"]):
+    # `operator_attested` comes only from a box with no TEE, and only with all proof fields empty.
+    if "operator_attested" in keys and not _operator_attested_ok(body):
+        raise ProtocolError("bad_field", "operator_attested")
+    if keys - {"card", "operator_attested"} == _ATTEST_OK and _KEYSET_DIGEST.fullmatch(
+        body["keyset_digest"]
+    ):
         return
     raise ProtocolError("bad_field", "body keys")
+
+
+def _operator_attested_ok(body: dict[str, Any]) -> bool:
+    proof = body["operator_attested"]
+    return (
+        set(proof) == {"format", "box_key", "sig"}
+        and proof["format"] == OPERATOR_ATTESTED_FORMAT
+        and all(isinstance(proof[name], str) and proof[name] for name in ("box_key", "sig"))
+        and body.get("attestation") == body.get("info") == body.get("gpu") == ""
+    )
 
 
 def _check_engine(engine: Any) -> None:
