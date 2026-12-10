@@ -303,3 +303,15 @@ def test_a_status_may_name_the_gen_its_job_works_on() -> None:
 def test_a_status_refuses_a_job_gen_that_is_not_a_whole_number_of_zero_or_more(bad: object) -> None:
     with pytest.raises(ProtocolError):
         messages.check_body("status", {**STATUS, "job_gen": bad})
+
+
+@pytest.mark.parametrize("level", [1, 2, 7])
+def test_hello_takes_any_box_state_level_of_one_or_more(level: int) -> None:
+    """Vectors rev 16: a receiver accepts any level >= 1 (a newer box may declare more)."""
+    messages._check_declared_box_state({"box_state": level})
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, "2", 2.0])
+def test_hello_refuses_a_box_state_below_one_or_not_a_whole_number(bad: object) -> None:
+    with pytest.raises(ProtocolError):
+        messages._check_declared_box_state({"box_state": bad})

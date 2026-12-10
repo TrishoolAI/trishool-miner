@@ -507,7 +507,7 @@ class LineClient:
             patch_id=c.patch_id,
             agent_version=__version__,
             receipt_versions=[1, 2],
-            box_state=1,
+            box_state=messages.BOX_STATE_LEVEL,
             gpu_fault_xid=self._gpu_fault_xid(),
         )
         declared_body = declared.model_dump(mode="json")

@@ -430,12 +430,21 @@ def _check_inventory(inventory: dict[str, Any]) -> None:
             raise ProtocolError("bad_field", "inventory")
 
 
+# The box-state level this box supports (vectors rev 16): 1 = target_gen, clean and the status
+# fields; 2 = also clean with reset (staff "Empty this box").
+BOX_STATE_LEVEL = 2
+
+
 def _check_declared_box_state(declared: dict[str, Any]) -> None:
-    """The box-state keys of `hello.declared` (vectors rev 12): whole numbers >= 0 when present.
-    The rest of `declared` is checked by its own shape on each side."""
-    for name in ("box_state", "gpu_fault_xid"):
-        if name in declared and not _has_type(declared[name], "int"):
-            raise ProtocolError("bad_field", f"declared.{name}")
+    """The box-state keys of `hello.declared`, when present: `box_state` a level, a whole number
+    >= 1 (vectors rev 16: any level, so a newer box may declare more); `gpu_fault_xid` a whole
+    number >= 0. The rest of `declared` is checked by its own shape on each side."""
+    if "box_state" in declared and not (
+        _has_type(declared["box_state"], "int") and declared["box_state"] >= 1
+    ):
+        raise ProtocolError("bad_field", "declared.box_state")
+    if "gpu_fault_xid" in declared and not _has_type(declared["gpu_fault_xid"], "int"):
+        raise ProtocolError("bad_field", "declared.gpu_fault_xid")
 
 
 def _partial_name_ok(name: Any) -> bool:
