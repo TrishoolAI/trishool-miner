@@ -148,3 +148,17 @@ def test_the_committed_training_template_is_in_sync() -> None:
     path = ROOT / "image" / "compose" / "docker-compose.operator-training.template.yml"
 
     assert path.read_text() == rel.render_operator_template(training=True)
+
+
+def test_a_training_render_tells_the_operator_to_install_the_reboot_helper() -> None:
+    """Every job ends in a reboot (P4); the agent can only ask for it, a root helper does it."""
+    text = rel.render_operator(operator_values(TRAINING_IMAGE=TRAINING_IMAGE, NAME="box7"))
+
+    assert "reboot helper" in text
+    assert rel.operator_reboot_helper("box7") in text
+    assert "box7_trishool-data" in rel.operator_reboot_helper("box7")
+    assert ".trishool/reboot-request" in rel.operator_reboot_helper("box7")
+
+
+def test_a_render_without_training_is_unchanged() -> None:
+    assert "reboot helper" not in rel.render_operator(operator_values())
