@@ -101,6 +101,9 @@ class AgentConfig:
     agent_image_digest: str = ""
     engine_image_digest: str = ""
     allow_insecure: bool = False
+    # The training container's relay (host:port), only on an operator-attested box whose compose
+    # has the training service (design §4a). Empty: this box never trains.
+    training_relay: str = ""
     # timing knobs
     gpu_every: int = 4
     backoff_base_s: float = 1.0
@@ -146,6 +149,8 @@ class AgentConfig:
             raise ConfigError("TRISHOOL_CONTROL_PUBKEY is not a valid Ed25519 key") from exc
         if self.confidential and self.ssh_ca_pubkeys:
             raise ConfigError("a confidential agent cannot have SSH CA keys")
+        if self.training_relay and (self.tee_mode != "operator" or self.confidential):
+            raise ConfigError("TRISHOOL_TRAINING_RELAY is for operator-attested boxes only")
 
     @property
     def control_key(self) -> Ed25519PublicKey:
@@ -203,6 +208,7 @@ class AgentConfig:
             agent_image_digest=get("TRISHOOL_AGENT_IMAGE_DIGEST"),
             engine_image_digest=get("TRISHOOL_ENGINE_IMAGE_DIGEST"),
             allow_insecure=_truthy(e.get("TRISHOOL_ALLOW_INSECURE_LINE"), False),
+            training_relay=get("TRISHOOL_TRAINING_RELAY"),
             gpu_every=int(num("TRISHOOL_GPU_EVERY", 4)),
             backoff_base_s=num("TRISHOOL_BACKOFF_BASE_S", 1.0),
             backoff_cap_s=num("TRISHOOL_BACKOFF_CAP_S", 10.0),

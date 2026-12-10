@@ -7,6 +7,7 @@ import contextlib
 import logging
 import socket
 import time
+from collections.abc import Awaitable, Callable
 
 import asyncssh
 
@@ -64,6 +65,8 @@ class _Session:
             session_id=self.id,
             host_key_fingerprint=self.gw.host_key_fingerprint,
             on_activity=self.touch,
+            training_relay=self.gw._training_relay,
+            on_training=self.gw._training_count_changed,
         )
         self.reader, self.writer = await asyncio.open_connection(sock=b)
         self.recorder.start()
@@ -167,6 +170,10 @@ class SshGateway:
         self.host_key_fingerprint: str = self._host_key.get_fingerprint("sha256")
         self.host_public_key: str = self._host_key.export_public_key("openssh").decode().strip()
         self._sessions: dict[str, _Session] = {}
+        # Training (design §4a): the relay while access is open; the job hears the count.
+        self._training_relay: str | None = None
+        self.on_training_sessions: Callable[[int], Awaitable[None]] | None = None
+        self._count_tasks: set[asyncio.Task[None]] = set()
         # validate config early (raises ValueError on bad CA list)
         from trishool_miner.agent.ssh.server import authorized_keys_text
 
@@ -208,6 +215,33 @@ class SshGateway:
         log.info("ssh_close from platform session=%s reason=%s", session_id, reason)
         await self._finish(sess, reason or "platform_close", notify=False)
 
+    async def open_training(self, relay: str) -> None:
+        """Let `trishool-train` certificates in from now on, each into the training container."""
+        self._training_relay = relay
+        log.info("training access open")
+
+    async def close_training(self, reason: str) -> None:
+        """Refuse new training sessions and end every open one (engineers' sessions stay)."""
+        self._training_relay = None
+        for sess in list(self._sessions.values()):
+            if sess.state is not None and sess.state.is_training:
+                await self._finish(sess, reason, notify=True)
+        log.info("training access closed reason=%s", reason)
+
+    def training_sessions(self) -> int:
+        return sum(
+            1 for s in self._sessions.values() if s.state is not None and s.state.is_training
+        )
+
+    def _training_count_changed(self) -> None:
+        if self.on_training_sessions is None:
+            return
+        task = asyncio.get_running_loop().create_task(
+            self.on_training_sessions(self.training_sessions())
+        )
+        self._count_tasks.add(task)
+        task.add_done_callback(self._count_tasks.discard)
+
     async def close_all(self, reason: str) -> None:
         for sess in list(self._sessions.values()):
             await self._finish(sess, reason, notify=False)
@@ -217,6 +251,8 @@ class SshGateway:
             return
         sess.done = True
         self._sessions.pop(sess.id, None)
+        if sess.state is not None and sess.state.is_training:
+            self._training_count_changed()
         log.info("ssh session end session=%s reason=%s", sess.id, reason)
         await sess.teardown()
         if notify:

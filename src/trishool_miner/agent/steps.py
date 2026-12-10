@@ -38,6 +38,14 @@ STATUS_STEPS: dict[str, tuple[str | None, str]] = {
     "engine_ready": (None, "the engine serves; state active"),
     "serving": (None, "state active, nothing in progress"),
     "idle": (None, "state hardware_verified: proven, no model"),
+    # Training (state `training`, design §4a, training_rev 1): the heartbeat names no step.
+    "claimed": (None, "training claim taken; out of routing"),
+    "emptying": (None, "training claim: engine stopped, every model folder deleted"),
+    "empty": (None, "training claim: nothing on disk, nothing running"),
+    "access_open": (None, "training users may connect (into the training container)"),
+    "in_use": (None, "a training user is connected"),
+    "access_closed": (None, "every training session ended; no new ones"),
+    "wiping": (None, "training ended: new box key handed over, reboot asked"),
 }
 
 

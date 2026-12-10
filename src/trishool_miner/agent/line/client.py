@@ -508,6 +508,7 @@ class LineClient:
             receipt_versions=[1, 2],
             box_state=1,
             gpu_fault_xid=self._gpu_fault_xid(),
+            training=1 if c.training_relay else None,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:
@@ -516,6 +517,8 @@ class LineClient:
             del declared_body["receipt_versions"]
         if declared_body.get("gpu_fault_xid") is None:
             del declared_body["gpu_fault_xid"]
+        if declared_body.get("training") is None:
+            del declared_body["training"]
         await self.send(
             "hello",
             {
