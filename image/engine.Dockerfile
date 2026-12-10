@@ -6,12 +6,21 @@
 ARG VLLM_IMAGE=vllm/vllm-openai:v0.34.0
 FROM ${VLLM_IMAGE}
 
-ENV VLLM_LOGGING_LEVEL=WARNING \
+# The supervisor starts vLLM with an allow-listed environment and fixes these privacy values itself
+# (supervisor.py engine_env); they are set here too for anything else run in this image.
+ENV VLLM_LOGGING_LEVEL=INFO \
     PYTHONUNBUFFERED=1 \
     HF_HUB_OFFLINE=1 \
     VLLM_NO_USAGE_STATS=1 \
     DO_NOT_TRACK=1 \
     VLLM_CACHE_ROOT=/data/engine/cache
+
+# The flags that keep request, stats and access logging off (engine_cmd.py REQUEST_LOG_FLAGS; a
+# unit test keeps this list equal to it) must exist in the pinned vLLM, or the build fails.
+RUN help="$(vllm serve --help=all 2>&1)" && \
+    for flag in --no-enable-log-requests --disable-log-stats --disable-uvicorn-access-log; do \
+      printf '%s' "$help" | grep -q -- "$flag" || { echo "pinned vLLM lacks $flag" >&2; exit 1; }; \
+    done
 
 # supervisor.py + controlfile.py + engine_cmd.py + crash_reason.py + start_phase.py are stdlib-only
 # and live flat next to each other.
