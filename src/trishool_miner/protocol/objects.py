@@ -54,6 +54,9 @@ class Declared(Shape):
     # 1: this box understands target_gen, clean and the box-state status fields. The platform
     # sends those only to a box that declares it. Optional: absent on older boxes.
     box_state: int | None = None
+    # The worst GPU fault XID (design §12a) this box latched since its boot; 0 = none. The
+    # platform refuses a join that is not 0: the box must reboot clean and re-prove.
+    gpu_fault_xid: Annotated[int, Field(ge=0, strict=True)] | None = None
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod

@@ -302,3 +302,15 @@ def test_a_hardware_fault_relayed_by_the_engine_stays_known_after_a_milder_xid(
 
     assert w.snapshot()["gpu_xid_last"] == 13
     assert w.hardware_fault() == 79
+
+
+def test_the_first_fault_of_the_boot_stays_whatever_comes_later() -> None:
+    """Vectors rev 12.1: the first §12a XID is latched; a more severe one later doesn't
+    replace it."""
+    watcher = XidWatcher()
+
+    watcher.record("0000:01:00.0", 63)
+    watcher.record("0000:02:00.0", 79)
+    watcher.record("0000:01:00.0", 13)
+
+    assert watcher.hardware_fault() == 63

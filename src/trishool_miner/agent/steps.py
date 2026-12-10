@@ -5,6 +5,7 @@ sends that is not here, and on any step here that the protocol doc's table does 
 
 STATUS_STEPS: dict[str, tuple[str | None, str]] = {
     "switching_model": ("finishing_requests", "draining answers before a model switch"),
+    "draining": ("finishing_requests", "a plain drain: answers finish, no switch follows"),
     "proof": (None, "sending the hardware proof for a load"),
     "unloading_old_model": ("unloading", "stopping the engine before deleting its model"),
     "deleting_old_model": ("deleting", "deleting old model folders to make room"),
@@ -25,13 +26,15 @@ STATUS_STEPS: dict[str, tuple[str | None, str]] = {
     ),
     "verifying": ("checking_files", "Hugging Face files downloaded; checking the root"),
     "ready": (None, "wenc weights downloaded and checked"),
-    "weights_verified": ("loading", "Hugging Face files and root match"),
-    "weights_reused": ("loading", "files already on the box; nothing downloaded"),
-    "engine_starting": ("loading", "the engine is starting"),
-    "engine_adopted": ("loading", "an engine still running from before is taken over"),
-    "engine_settings": ("loading", "the engine restarts with new settings"),
-    "engine_restart": ("loading", "the engine restarts (order or self-heal)"),
-    "returning": ("loading", "going back to the kept release its engine still serves"),
+    "weights_verified": ("verifying", "Hugging Face files and root match"),
+    "weights_reused": ("verifying", "files already on the box; nothing downloaded"),
+    "engine_starting": ("engine_starting", "the engine is starting"),
+    "engine_adopted": ("engine_starting", "an engine still running from before is taken over"),
+    "engine_settings": ("engine_starting", "the engine restarts with new settings"),
+    "engine_restart": ("engine_starting", "the engine restarts (order or self-heal)"),
+    # Vectors rev 12 retire the heartbeat word `loading`; a take-back starts nothing but the
+    # nearest live word is engine_starting (its row still says loading: asked of the platform).
+    "returning": ("engine_starting", "going back to the kept release its engine still serves"),
     "engine_ready": (None, "the engine serves; state active"),
     "serving": (None, "state active, nothing in progress"),
     "idle": (None, "state hardware_verified: proven, no model"),

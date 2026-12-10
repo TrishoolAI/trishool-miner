@@ -1271,6 +1271,24 @@ engine (`unloading_old_model`), deletes every model folder (`deleting_old_model`
 The box stays Unassigned until the platform gives it a model by the normal path. Without
 `reset`, `clean` deletes only non-serving folders.
 
+**Steps and GPU faults (rev 12, operator 10 Dec).**
+- A plain drain (no switch) reports `status.step` `draining` (heartbeat word `finishing_requests`); a
+  switch keeps `switching_model`.
+- The heartbeat word `loading` is retired. `weights_verified` and `weights_reused` map to `verifying`;
+  `engine_starting`, `engine_adopted`, `engine_settings` and `engine_restart` map to `engine_starting`.
+  Hubs accept `loading`, `verifying` and `engine_starting` during the rollout; a rev 12 box never
+  sends `loading`.
+- `heartbeat.gpu_fault_xid?` (int ≥ 0) and `hello.declared.gpu_fault_xid?` (int ≥ 0): the **first**
+  severe XID (§12a list: 48, 63, 64, 74, 79, 92, 94, 95, 119, 120) latched since this boot, 0 for
+  none. It never changes within a boot; only a new boot clears it. At join the box states its latch
+  or, without one, what the since-boot kernel log shows; it leaves the field **out** when it cannot
+  tell, and the platform then admits it as today (the GPU proof is the real check). The platform
+  refuses a join whose value is not 0 (`gpu_fault_since_boot`, trust class).
+- After a confirmed GPU fault the box refuses `load_model`, `restart_engine` and `clean` without
+  `reset` with `order_result` `gpu_fault` (deletes nothing) and reports `status` `failed`
+  `gpu_broken` / `gpu_gone`. Its own watchdog may reboot it at most once an hour; the platform never
+  orders a reload, return or restart for it.
+
 **Platform side.** Reconcile compares each status/heartbeat with the desired state by
 `box_state.in_sync`: in sync when `observed_gen == target_gen`, `serving_release ==
 target_release` and every kept release is on disk or downloading under this gen. A box without
@@ -1453,7 +1471,7 @@ which release it names. The platform must recompute it.
   and `disk_models` follows a download as it grows
   (before, the list was measured only after a delete or a load, so it showed a new model's folder
   at its first size until the model loaded). Optional for the platform; older platforms ignore it.
-- Box state and reconcile (10 Dec 2026): `hello.declared.box_state`, `target_gen` on model orders, `order_result` `stale`, `in_progress` and `gives_up_mismatch`, `clean` `reset` (staff full reset), status `observed_gen`, `serving_release`, `inventory`, `proof_kind`, the `clean` action, the failure-cause table and (training stage) `key_rotated`; all optional during rollout. See [Box state and reconcile](#box-state-and-reconcile).
+- Box state and reconcile (10 Dec 2026): `hello.declared.box_state`, `target_gen` on model orders, `order_result` `stale`, `in_progress`, `gives_up_mismatch` and `gpu_fault`, `gpu_fault_xid` (heartbeat, declared), step `draining`, heartbeat words `verifying` / `engine_starting` replacing `loading`, `clean` `reset` (staff full reset), status `observed_gen`, `serving_release`, `inventory`, `proof_kind`, the `clean` action, the failure-cause table and (training stage) `key_rotated`; all optional during rollout. See [Box state and reconcile](#box-state-and-reconcile).
 
 ## Test vectors
 

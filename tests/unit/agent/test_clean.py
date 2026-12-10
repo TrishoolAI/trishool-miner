@@ -185,7 +185,7 @@ async def test_a_reset_stops_the_engine_empties_the_disk_and_goes_idle(
     assert box.engine.stops != [] and box.engine.started[-1][1] == RID
     steps = [(s["state"], s["step"]) for s in statuses(conn)[sent_before:]]
     assert [step for _, step in steps[:5]] == [
-        "",  # draining, before the wait for running answers
+        "draining",  # before the wait for running answers
         "unloading_old_model",
         "deleting_old_model",
         "old_model_deleted",
