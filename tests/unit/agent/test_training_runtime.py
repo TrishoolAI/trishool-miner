@@ -107,7 +107,7 @@ async def test_an_operator_box_without_the_training_service_refuses(
 ) -> None:
     box, sent = runtime(plat, tmp_path, training_relay="")
 
-    assert await step(box, 5, "claim") == "refused"
+    assert await step(box, 5, "claim") == "training_unavailable"
     assert not any(kind == "key_rotated" for kind, _ in sent)
     assert sent[-1][1]["error_code"] == "training_unavailable"
 
@@ -203,6 +203,6 @@ async def test_a_claim_is_refused_when_the_training_network_is_open(
     monkeypatch.setattr(netcheck, "reachable", open_)
     box, sent = runtime(plat, tmp_path)
 
-    assert await step(box, 5, "claim") == "refused"
+    assert await step(box, 5, "claim") == "training_network_open"
     assert sent[-1][1]["error_code"] == "training_network_open"
     assert not box.training.active

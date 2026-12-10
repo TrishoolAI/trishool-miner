@@ -154,7 +154,7 @@ def test_a_failed_acknowledgement_never_reboots() -> None:
 
     answers = run_all(job, [(5, "claim"), (6, "end"), (7, "reboot")])
 
-    assert answers[-1] == "engine_error"
+    assert answers[-1] == "key_rotation_failed"
     assert "reboot" not in fakes.calls
 
 
@@ -216,7 +216,7 @@ def test_a_box_without_the_training_service_refuses_every_step() -> None:
     fakes = Fakes()
     job = make(fakes, relay=None)
 
-    assert order(job, 5, "claim") == "refused"
+    assert order(job, 5, "claim") == "training_unavailable"
     assert fakes.calls == []
     assert fakes.reports == [("hardware_verified", "idle", "training_unavailable")]
 
@@ -237,7 +237,7 @@ def test_a_failed_key_rotation_discards_the_next_key_and_never_reboots() -> None
 
     answers = run_all(job, [(5, "claim"), (6, "end")])
 
-    assert answers == ["ok", "engine_error"]
+    assert answers == ["ok", "key_rotation_failed"]
     assert "discard_key" in fakes.calls
     assert "reboot" not in fakes.calls
     assert fakes.reports[-1] == ("training", "wiping", "key_rotation_failed")
@@ -248,7 +248,7 @@ def test_a_claim_is_refused_when_the_training_network_is_open(reachable: list[st
     fakes = Fakes(reachable=reachable)
     job = make(fakes)
 
-    assert order(job, 5, "claim") == "refused"
+    assert order(job, 5, "claim") == "training_network_open"
     assert "empty_box" not in fakes.calls
     assert job.step is None
     assert fakes.reports == [("hardware_verified", "idle", "training_network_open")]
@@ -260,7 +260,7 @@ def test_open_is_refused_when_the_training_network_opened_since_the_claim() -> N
     run_all(job, [(5, "claim")])
     fakes.reachable = ["host:22"]
 
-    assert order(job, 6, "open") == "refused"
+    assert order(job, 6, "open") == "training_network_open"
     assert f"open:{RELAY}" not in fakes.calls
     assert fakes.reports[-1] == ("training", "empty", "training_network_open")
 
@@ -274,7 +274,7 @@ def test_a_failed_network_check_counts_as_open() -> None:
     job = make(fakes)
     job._check_network = broken
 
-    assert order(job, 5, "claim") == "refused"
+    assert order(job, 5, "claim") == "training_network_open"
 
 
 @pytest.mark.parametrize(
