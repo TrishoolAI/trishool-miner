@@ -56,6 +56,8 @@ def test_an_acknowledged_next_key_is_swapped_in_after_a_real_reboot(tmp_path: Pa
     assert after_reboot.public_text == upcoming.public_text
     assert not next_file(tmp_path).exists()
     assert not ack_file(tmp_path).exists()
+    BoxKey.swap_settled(tmp_path)
+    assert BoxKey.load_after_training(tmp_path, "boot-3")[1] == "kept"
 
 
 def test_an_acknowledged_key_waits_while_the_host_has_not_rebooted(tmp_path: Path) -> None:
@@ -177,3 +179,19 @@ def test_the_hand_over_is_signed_by_the_old_key(tmp_path: Path) -> None:
     assert body["new_box_key"] == upcoming.public_text
     assert body["target_gen"] == 7
     training.verify_key_rotated(current.public_text, "c2Vzc2lvbg", body)
+
+
+def test_a_crash_after_the_swap_still_reports_swapped_until_settled(tmp_path: Path) -> None:
+    """The open training job is cleared after the swap; a crash in between must not leave the
+    box stuck with a job and no next key to acknowledge."""
+    write_key(tmp_path, SEED)
+    upcoming = BoxKey.load_or_create(tmp_path).make_next(tmp_path)
+    BoxKey.acknowledge_next(tmp_path, upcoming.public_text, "boot-1")
+    BoxKey.load_after_training(tmp_path, "boot-2")
+
+    again, outcome = BoxKey.load_after_training(tmp_path, "boot-3")
+    BoxKey.swap_settled(tmp_path)
+    settled = BoxKey.load_after_training(tmp_path, "boot-3")[1]
+
+    assert (outcome, settled) == ("swapped", "kept")
+    assert again.public_text == upcoming.public_text

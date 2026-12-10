@@ -180,12 +180,15 @@ def test_the_cloud_metadata_server_cannot_be_reached(box: Box, target: str) -> N
 
 
 def test_the_agents_network_check_runs_in_the_training_container(box: Box) -> None:
-    """Review B1: the check the agent runs before a claim and before opening access. Here
-    (Docker Desktop, no metadata server, nothing on the gateway's ports) it must find nothing;
-    on a real host without the firewall it finds the host and the claim is refused."""
+    """Review B1: the check the agent runs before a claim and before opening access gives a real
+    answer from inside the container (never "no_answer") and sees no metadata server here. On
+    Docker Desktop it finds the Docker VM's own open ports (e.g. rpcbind on 111): exactly what the
+    host firewall must close; on such a host every claim is refused (unit tests)."""
     from trishool_miner.agent.training import netcheck
 
     result = box.shell(netcheck.COMMAND)
+    found = netcheck.parse(result["out"].encode())
 
     assert result["rc"] == 0, result
-    assert netcheck.parse(result["out"].encode()) == []
+    assert found != ["no_answer"]
+    assert not [t for t in found if t.split(":")[0] in netcheck.METADATA], found
