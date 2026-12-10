@@ -871,6 +871,30 @@ async def test_a_failed_keep_load_leaves_the_old_engine_to_take_back_at_once(
     assert box.runtime.loaded_release == RID
 
 
+async def test_a_failed_keep_load_sent_again_still_leaves_the_old_engine_to_take_back(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """N62: the platform re-sends the failing keep load (it does, about every minute, while
+    the download is stalled), then rolls the box back. The second order must not make the box
+    forget which release its still-running engine serves: it takes the engine back at once."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await do_load(plat, conn, release))["ok"]
+    small_disk(box, model_bytes(release) * 3 // 2)
+    second, failed = await load_second(plat, conn, release, tmp_path)
+    assert failed["code"] != "ok"
+    again = await order_and_wait(plat, conn, "load_model", second.load_args(conn))
+    assert again["code"] != "ok"
+    sent_before = len(statuses(conn))
+
+    result = await do_load(plat, conn, release)
+
+    assert result["ok"], result
+    after = [(s["state"], s["step"]) for s in statuses(conn)[sent_before:]]
+    assert after == [("starting", "proof"), ("active", "engine_ready")]
+    assert len(box.engine.started) == 1
+    assert box.runtime.loaded_release == RID
+
+
 async def test_a_failed_replace_load_does_not_pretend_the_old_engine_runs(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
 ) -> None:
