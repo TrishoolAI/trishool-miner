@@ -16,11 +16,10 @@ ENV VLLM_LOGGING_LEVEL=INFO \
     VLLM_CACHE_ROOT=/data/engine/cache
 
 # The flags that keep request, stats and access logging off (engine_cmd.py REQUEST_LOG_FLAGS; a
-# unit test keeps this list equal to it) must exist in the pinned vLLM, or the build fails.
-RUN help="$(vllm serve --help=all 2>&1)" && \
-    for flag in --no-enable-log-requests --disable-log-stats --disable-uvicorn-access-log; do \
-      printf '%s' "$help" | grep -q -- "$flag" || { echo "pinned vLLM lacks $flag" >&2; exit 1; }; \
-    done
+# unit test keeps this list equal to it) must exist in the pinned vLLM, or the build fails. Read
+# from vLLM's source: its help screen needs a GPU, the build machine has none. Not left in the image.
+RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
+    python3 /tmp/check_vllm_flags.py --no-enable-log-requests --disable-log-stats --disable-uvicorn-access-log
 
 # supervisor.py + controlfile.py + engine_cmd.py + crash_reason.py + start_phase.py are stdlib-only
 # and live flat next to each other.

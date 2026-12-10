@@ -358,11 +358,62 @@ def test_ngram_cpu_offload_on_becomes_the_engram_config_and_off_adds_nothing() -
     assert "--engram-config" not in off
 
 
-def test_the_engine_image_build_fails_if_the_pinned_vllm_lacks_a_logging_flag() -> None:
+def _flag_check() -> Any:
+    import importlib.util
+
+    path = Path(__file__).parents[4] / "image" / "check_vllm_flags.py"
+    spec = importlib.util.spec_from_file_location("check_vllm_flags", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def fake_vllm(tmp_path: Path, source: str) -> Path:
+    root = tmp_path / "vllm"
+    (root / "engine").mkdir(parents=True)
+    (root / "engine" / "arg_utils.py").write_text(source)
+    return root
+
+
+def test_the_engine_image_build_checks_exactly_the_logging_flags_the_code_passes() -> None:
     """The flags that keep request logging off must exist in the pinned vLLM: the image build
-    checks each one in `vllm serve --help=all`, so a vLLM bump that drops one fails the build."""
+    checks each one in vLLM's own source (a help screen needs a GPU to start, the build machine
+    has none), so a vLLM bump that drops one fails the build."""
     dockerfile = (Path(__file__).parents[4] / "image" / "engine.Dockerfile").read_text()
-    check = dockerfile[dockerfile.index("vllm serve --help=all") :]
-    listed = check[: check.index("; do")].split("for flag in", 1)[1].split()
+    run = dockerfile[dockerfile.index("python3 /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
+    listed = [word for word in run.split() if word.startswith("--") and "=" not in word]
 
     assert listed == list(engine_cmd.REQUEST_LOG_FLAGS)
+
+
+def test_the_flag_check_finds_flags_and_their_no_forms(tmp_path: Path) -> None:
+    root = fake_vllm(
+        tmp_path,
+        'parser.add_argument("--enable-log-requests", action=argparse.BooleanOptionalAction)\n'
+        'parser.add_argument("--disable-log-stats", action="store_true")\n'
+        "disable_uvicorn_access_log: bool = False\n",
+    )
+
+    missing = _flag_check().missing_flags(
+        root, ["--no-enable-log-requests", "--disable-log-stats", "--disable-uvicorn-access-log"]
+    )
+
+    assert missing == []
+
+
+@pytest.mark.parametrize(
+    ("source", "flag"),
+    [
+        ('parser.add_argument("--disable-log-stats")\n', "--disable-uvicorn-access-log"),
+        (
+            'parser.add_argument("--enable-log-requests", action="store_true")\n',
+            "--no-enable-log-requests",
+        ),
+    ],
+)
+def test_the_flag_check_reports_a_flag_vllm_does_not_define(
+    tmp_path: Path, source: str, flag: str
+) -> None:
+    """A `--no-` form needs the flag defined as a BooleanOptionalAction."""
+    assert _flag_check().missing_flags(fake_vllm(tmp_path, source), [flag]) == [flag]

@@ -79,6 +79,7 @@ ENGINE_ENV_KEPT = frozenset(
         "NV_CUDA_CUDART_VERSION",
         "TORCH_CUDA_ARCH_LIST",
         "VLLM_ENABLE_CUDA_COMPATIBILITY",
+        "VLLM_CUDA_COMPATIBILITY_PATH",  # where that switch finds the CUDA compat libs (vLLM 0.35)
         "VLLM_CACHE_ROOT",
     }
 )

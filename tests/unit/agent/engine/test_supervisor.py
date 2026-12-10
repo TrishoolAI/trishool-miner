@@ -269,6 +269,51 @@ def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
     }
 
 
+def test_the_tee_engine_base_s_environment_is_all_reviewed() -> None:
+    """The night13q base (vLLM 0.35.0rc1.dev499, read from its image config on 10 Dec) builds."""
+    image_env = dict.fromkeys(
+        [
+            "PATH",
+            "NVARCH",
+            "NVIDIA_REQUIRE_CUDA",
+            "NV_CUDA_CUDART_VERSION",
+            "CUDA_VERSION",
+            "LD_LIBRARY_PATH",
+            "NVIDIA_VISIBLE_DEVICES",
+            "NVIDIA_DRIVER_CAPABILITIES",
+            "DEBIAN_FRONTEND",
+            "CUDA_HOME",
+            "CRIU_CUDA_PLUGIN_DIR",
+            "UV_HTTP_TIMEOUT",
+            "UV_INDEX_STRATEGY",
+            "UV_LINK_MODE",
+            "UV_PYTHON_INSTALL_DIR",
+            "UV_CACHE_DIR",
+            "UV_COMPILE_BYTECODE",
+            "UV_OVERRIDE",
+            "VLLM_ENABLE_CUDA_COMPATIBILITY",
+            "VLLM_CUDA_COMPATIBILITY_PATH",
+            "TORCH_CUDA_ARCH_LIST",
+            "VLLM_USAGE_SOURCE",
+            "VLLM_BUILD_COMMIT",
+            "VLLM_BUILD_PIPELINE",
+            "VLLM_BUILD_URL",
+            "VLLM_IMAGE_TAG",
+            "VLLM_LOGGING_LEVEL",
+            "PYTHONUNBUFFERED",
+            "HF_HUB_OFFLINE",
+            "VLLM_NO_USAGE_STATS",
+            "DO_NOT_TRACK",
+            "VLLM_CACHE_ROOT",
+            "HOME",
+            "HOSTNAME",
+        ],
+        "x",
+    )
+
+    assert sup.unreviewed_env(image_env) == []
+
+
 def test_an_unreviewed_name_in_the_image_environment_is_found() -> None:
     """The image build fails on an environment name that is neither kept, fixed nor known to
     be dropped (review of #78): a new base image cannot add a name nobody looked at."""
