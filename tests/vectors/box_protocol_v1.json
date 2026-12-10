@@ -4859,7 +4859,7 @@
             "nothing_else": "any other arg is refused (bad_field)"
           }
         },
-        "steps_rule": "claim (any state but failed) -> claimed, emptying, empty (inventory empty, engine stopped, every model folder deleted as the staff full reset does). open (after empty) -> access_open; in_use while a trishool-train SSH session is up. close -> access_closed (every training session closed, new ones refused). end (after claim; implies close) -> wiping: scratch wiped, the AGENT makes the new box key, sends key_rotated, answers order_result ok, then asks for a reboot; after the reboot it wipes scratch again and joins with the new key. A step out of order answers refused; a same-gen re-send of the step already done answers at once (report only); a lower gen answers stale.",
+        "steps_rule": "claim (any state but failed) -> claimed, emptying, empty (inventory empty, engine stopped, every model folder deleted as the staff full reset does). open (after empty) -> access_open; in_use while a trishool-train SSH session is up. close -> access_closed (every training session closed, new ones refused). end (after claim; implies close) -> wiping: sessions closed, the AGENT makes the new box key, sends key_rotated, answers order_result ok and waits for step reboot (no reboot of its own); scratch is memory (tmpfs in the training container), so the job's reboot clears it, and the box then joins with the new key. A step out of order answers refused; a same-gen re-send of the step already done answers at once (report only); a lower gen answers stale.",
         "steps": [
           {
             "step": "claimed",
@@ -4887,7 +4887,7 @@
           },
           {
             "step": "wiping",
-            "meaning": "scratch wiped, box key replaced, reboot next"
+            "meaning": "sessions closed, new box key sent in key_rotated, waiting for step reboot (scratch is memory; the reboot clears it)"
           }
         ],
         "status_state": "training",
@@ -5003,8 +5003,8 @@
             "name": "tr_order_result_training_ok",
             "sender": "box",
             "signed_by": "box_session",
-            "frame": "{\"v\":1,\"type\":\"order_result\",\"seq\":20216,\"body\":{\"order_id\":\"o-tr-end\",\"ok\":true,\"code\":\"\"},\"sig\":\"IlllvBOOgjDUndHlWbpRJnJjRZpcEFIZpYnWyKmqNMvVegAWsSSYus9b_4dsTpQssF6kM9TTQBeQNy7PNTv-Bg\"}",
-            "canonical": "{\"body\":{\"code\":\"\",\"ok\":true,\"order_id\":\"o-tr-end\"},\"seq\":20216,\"type\":\"order_result\",\"v\":1}"
+            "frame": "{\"v\":1,\"type\":\"order_result\",\"seq\":20216,\"body\":{\"order_id\":\"o-tr-end\",\"ok\":true,\"code\":\"ok\"},\"sig\":\"bmwnV3VRPF8RF-2ddx9__p63PGwb2jq32646OrRTb45Z7sFHiCDGJJsAEFIXZNRjsCoVQgBgKBsPcliRfXH7Dg\"}",
+            "canonical": "{\"body\":{\"code\":\"ok\",\"ok\":true,\"order_id\":\"o-tr-end\"},\"seq\":20216,\"type\":\"order_result\",\"v\":1}"
           },
           {
             "name": "tr_order_reboot",
@@ -5019,7 +5019,7 @@
             "name": "tr_order_step_unknown",
             "sender": "platform",
             "signed_by": "control",
-            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20220,\"body\":{\"order_id\":\"o-tr-step_unknown\",\"action\":\"training\",\"args\":{\"target_gen\":21,\"step\":\"reboot\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"Dj5uzl3C2OZItiHmtHKKNpQ5ceEdbqD4vLEtA1KJ5FMgfKvTyW93Nfcia6seWGiv6YYZ0Lni0o0seSsgmH1qDQ\"}",
+            "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20220,\"body\":{\"order_id\":\"o-tr-step_unknown\",\"action\":\"training\",\"args\":{\"target_gen\":21,\"step\":\"wipe\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"-2XPKV2nQV3iaqliIJtvb43Ix7pP-flhvatKlBKVvJgL2y0zZ8QnxOFOQsQ13QcDgXGIXTRJi5-KxXUkQeVRCg\"}",
             "code": "bad_field"
           },
           {

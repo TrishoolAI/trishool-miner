@@ -1330,8 +1330,9 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
     in the training container (non-root, no Docker socket, no data folder, GPUs + scratch only);
     `in_use` while one is connected. `trishool-ops` is unchanged.
   - `close` → `access_closed`: every training session closed, new ones refused.
-  - `end` (implies `close`) → `wiping`: scratch wiped, the **agent** makes the new box key and sends
-    `key_rotated`, answers `ok`, and stays in `wiping` **without rebooting**.
+  - `end` (implies `close`) → `wiping`: sessions closed, the **agent** makes the new box key and
+    sends `key_rotated`, answers `ok`, and stays in `wiping` **without rebooting** (scratch is
+    memory in the training container; the job's reboot clears it).
   - `reboot` (only from `wiping` after a recorded `key_rotated`): the platform's signed
     acknowledgement. The box writes its acknowledgement marker and reboots; it swaps in the new key
     only after a real reboot (a different boot id) with that marker present. Without it, the next key
