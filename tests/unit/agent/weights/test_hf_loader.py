@@ -256,7 +256,7 @@ async def test_after_a_restart_the_files_are_rehashed_not_downloaded(
     report = await make_loader(tmp_path, hf, progress=rec).load(hf.spec())
 
     assert report.reused is True and len(hf.requests) == before
-    assert rec.steps()[0] == "checking" and rec.steps()[-1] == "weights_reused"
+    assert rec.steps()[0] == "checking_disk" and rec.steps()[-1] == "weights_reused"
 
 
 async def test_a_corrupted_cached_file_is_replaced(tmp_path: Path, hf: FakeHf) -> None:

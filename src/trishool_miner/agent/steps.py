@@ -14,7 +14,8 @@ STATUS_STEPS: dict[str, tuple[str | None, str]] = {
         "deleting",
         "the delete check failed; error_code says why (folder_still_there fails the load)",
     ),
-    "checking": ("checking_files", "checking file hashes"),
+    "making_room": ("deleting", "the order needs room: old model folders will go"),
+    "checking_disk": ("checking_files", "checking the hashes of files already on disk"),
     "downloading": ("downloading", "downloading weights"),
     "download_resuming": ("downloading", "a file resumes from its last byte"),
     "retrying_file": ("downloading", "a file failed its hash and downloads once more"),
@@ -22,6 +23,7 @@ STATUS_STEPS: dict[str, tuple[str | None, str]] = {
         "downloading",
         "no bytes for 5 min; asking a new grant once (10 min fails)",
     ),
+    "verifying": ("checking_files", "Hugging Face files downloaded; checking the root"),
     "ready": (None, "wenc weights downloaded and checked"),
     "weights_verified": ("loading", "Hugging Face files and root match"),
     "weights_reused": ("loading", "files already on the box; nothing downloaded"),
@@ -29,7 +31,10 @@ STATUS_STEPS: dict[str, tuple[str | None, str]] = {
     "engine_adopted": ("loading", "an engine still running from before is taken over"),
     "engine_settings": ("loading", "the engine restarts with new settings"),
     "engine_restart": ("loading", "the engine restarts (order or self-heal)"),
+    "returning": ("loading", "going back to the kept release its engine still serves"),
     "engine_ready": (None, "the engine serves; state active"),
+    "serving": (None, "state active, nothing in progress"),
+    "idle": (None, "state hardware_verified: proven, no model"),
 }
 
 

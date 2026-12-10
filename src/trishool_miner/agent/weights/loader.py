@@ -48,7 +48,8 @@ log = logging.getLogger(__name__)
 Step = Literal[
     "downloading",
     "download_resuming",
-    "checking",
+    "checking_disk",
+    "verifying",
     "ready",
     "retrying_file",
     "weights_verified",
@@ -242,7 +243,7 @@ class WeightsLoader:
         for f in m.files:
             final = root / f.path
             if final.is_file():
-                await self._emit("checking", f.path)
+                await self._emit("checking_disk", f.path)
                 if (
                     final.stat().st_size == f.size
                     and await asyncio.to_thread(_hash_file, final) == f.sha256

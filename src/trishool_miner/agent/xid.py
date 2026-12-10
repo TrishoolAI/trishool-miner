@@ -41,6 +41,11 @@ _SEVERITY: dict[int, int] = {
 }
 
 
+# Design §12a's hardware faults: never self-healed, back only through a fresh join. The platform
+# owns this list; it is not the severity table above (which only picks the XID to report).
+HARDWARE_FAULT_XIDS = frozenset({48, 63, 64, 74, 79, 92, 94, 95, 119, 120})
+
+
 def severity(code: int) -> int:
     return _SEVERITY.get(code, 1)
 
@@ -50,6 +55,7 @@ class _Gpu:
     count: int = 0
     last: int = 0
     seq: int = 0  # when `last` arrived, for ties between GPUs of the same severity
+    fault: int = 0  # the first hardware-fault XID this GPU reported (latched; 0 = none)
 
 
 class XidWatcher:
@@ -85,6 +91,8 @@ class XidWatcher:
             state = self._gpus.setdefault(gpu, _Gpu())
             state.count += 1
             state.last, state.seq = code, self._seq
+            if code in HARDWARE_FAULT_XIDS and not state.fault:
+                state.fault = code
 
     def _decide(self, source: str) -> None:
         with self._lock:
@@ -103,6 +111,12 @@ class XidWatcher:
                 "gpu_xid_errors": sum(g.count for g in self._gpus.values()),
                 "gpu_xid_last": worst.last if worst is not None else 0,
             }
+
+    def hardware_fault(self) -> int:
+        """The XID of a GPU hardware fault seen since the agent started (latched), else 0. Then
+        nothing on the box retries: a restart or reload can't fix a GPU (design §12a)."""
+        with self._lock:
+            return next((gpu.fault for gpu in self._gpus.values() if gpu.fault), 0)
 
     # ---- the background thread ----------------------------------------------------------------
 

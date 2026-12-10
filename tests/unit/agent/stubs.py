@@ -67,6 +67,12 @@ class StubEngine:
     async def served_model(self) -> str | None:
         return self.model_release_id
 
+    async def serving_release(self) -> str:
+        if not self.ready or self.model_release_id is None:
+            return ""
+        started = [path for path, rid, _ in self.started if rid == self.model_release_id]
+        return started[-1].name if started else self.model_release_id
+
     def exit_error(self) -> str | None:
         return self.exit_code
 

@@ -77,6 +77,7 @@ async def test_a_replace_says_unload_and_delete_before_the_download(
         ("draining", "switching_model", ""),
         ("starting", "proof", ""),
         ("starting", "unloading_old_model", ""),
+        ("starting", "making_room", ""),
         ("starting", "deleting_old_model", ""),
         ("starting", "old_model_deleted", ""),
         ("starting", "delete_verified", ""),

@@ -294,3 +294,52 @@ async def test_a_start_the_supervisor_refused_fails_with_its_reason_not_a_bare_c
         await c.wait_ready(1)
 
     assert ei.value.code == error
+
+
+# Box state: what the engine serves, read from the engine, never this process's memory.
+
+
+async def test_a_new_agent_reads_the_release_the_engine_serves(tmp_path: Path) -> None:
+    await started_and_ready(tmp_path)
+
+    assert await make(tmp_path).serving_release() == "rel"
+
+
+@pytest.mark.parametrize(
+    ("state", "healthy", "listed"),
+    [
+        (cf.IDLE, True, "m"),  # a reboot: the supervisor reports idle
+        (cf.STARTING, True, "m"),
+        (cf.EXITED, True, "m"),
+        (cf.READY, False, "m"),  # does not answer
+        (cf.READY, True, "other"),  # /v1/models lists another name
+    ],
+)
+async def test_an_engine_not_serving_its_last_start_serves_nothing(
+    tmp_path: Path, state: str, healthy: bool, listed: str
+) -> None:
+    await started_and_ready(tmp_path)
+    cf.write_state(tmp_path / "data" / "engine" / "control", 3, state)
+
+    assert await make(tmp_path, healthy=healthy, model_id=listed).serving_release() == ""
+
+
+async def test_a_stopped_engine_serves_nothing(tmp_path: Path) -> None:
+    await started_and_ready(tmp_path)
+    control = tmp_path / "data" / "engine" / "control"
+    cf.write_stop(control, 4)
+    cf.write_state(control, 4, cf.IDLE)
+
+    assert await make(tmp_path).serving_release() == ""
+
+
+async def test_a_ready_state_of_an_older_generation_serves_nothing(tmp_path: Path) -> None:
+    """A restart was asked (generation 4) but the supervisor still reports generation 3."""
+    await started_and_ready(tmp_path)
+    cf.bump_generation(tmp_path / "data" / "engine" / "control")
+
+    assert await make(tmp_path).serving_release() == ""
+
+
+async def test_nothing_is_served_before_any_start(tmp_path: Path) -> None:
+    assert await make(tmp_path).serving_release() == ""

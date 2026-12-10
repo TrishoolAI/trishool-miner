@@ -254,3 +254,22 @@ def test_an_engine_without_the_relay_means_none_then_a_late_report_still_counts(
 
     assert first == "none"
     assert w.snapshot() == {"gpu_xid_errors": 1, "gpu_xid_last": 48}
+
+
+def test_a_hardware_fault_stays_known_after_a_milder_xid_on_the_same_gpu() -> None:
+    watcher = XidWatcher()
+    assert not watcher.hardware_fault()
+
+    watcher.record("0000:01:00.0", 79)
+    watcher.record("0000:01:00.0", 13)
+
+    assert watcher.hardware_fault()
+
+
+def test_application_xids_alone_are_not_a_hardware_fault() -> None:
+    watcher = XidWatcher()
+
+    watcher.record("0000:01:00.0", 13)
+    watcher.record("0000:02:00.0", 31)
+
+    assert not watcher.hardware_fault()

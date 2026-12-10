@@ -13,10 +13,13 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from tests.unit.box_state_overlay import box_state, overlaid
+
 ROOT = Path(__file__).resolve().parents[4]
 DOC = ROOT / "docs" / "box_protocol_v1.md"
 VECTORS = ROOT / "tests" / "vectors" / "box_protocol_v1.json"
 
+_TYPE_WORDS = {"str": "str", "int": "int", "bool": "bool", "object": "object"}
 _ROW = re.compile(r"^\| `(\w+)`†? \| (box|platform|both ways) \| (.*) \|$")
 _FIELD = re.compile(r"`(\w+)(\?)?: ([^`]+)`([^`,]*)")
 # `attest_result` is one of two shapes, written as prose in its row.
@@ -60,6 +63,12 @@ def doc_messages() -> dict[str, DocMessage]:
         out[mtype] = DocMessage(
             mtype, "both" if sender == "both ways" else sender, fields, frozenset(optional)
         )
+    # Box state (stage 1): the spec's own section adds optional fields to existing types.
+    for mtype, row in box_state()["messages"].items():
+        added = {name: _TYPE_WORDS[t] for name, t in row["fields"].items()}
+        out[mtype] = DocMessage(
+            mtype, out[mtype].sender, added, frozenset(row["optional"]) | out[mtype].optional
+        )
     return out
 
 
@@ -77,7 +86,7 @@ def failed_codes() -> frozenset[str]:
 
 @cache
 def order_result_codes() -> frozenset[str]:
-    return _bullet_codes("order_result.code")
+    return _bullet_codes("order_result.code") | set(box_state()["order_result_codes_added"])
 
 
 @cache
@@ -90,12 +99,13 @@ def status_states() -> frozenset[str]:
 def order_actions() -> frozenset[str]:
     found = re.search(r"`action` is one of ([^.]*)\.", doc_text())
     assert found is not None, "the spec no longer lists the order actions"
-    return frozenset(re.findall(r"`(\w+)`", found.group(1)))
+    listed = frozenset(re.findall(r"`(\w+)`", found.group(1)))
+    return listed | set(box_state()["order_args"])
 
 
 @cache
 def vectors() -> dict[str, Any]:
-    return json.loads(VECTORS.read_text())
+    return overlaid(json.loads(VECTORS.read_text()))
 
 
 def _has_type(value: Any, ftype: str) -> bool:

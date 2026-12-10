@@ -18,6 +18,7 @@ from trishool_miner.agent.logs import log_event
 from . import controlfile as cf
 from . import crash_reason
 from .allowlist import NOT_ALLOWED, EngineSettings, parse_settings
+from .engine_cmd import SettingsError, served_model_name
 from .errors import EngineError
 
 # A supervisor refusal code: a short machine word, safe to send to the platform.
@@ -131,6 +132,28 @@ class EngineController:
         self._generation = gen
         log_event(log, "engine_restart_requested", reason=reason, count=gen)
 
+    async def serving_release(self) -> str:
+        """The model folder the engine really serves, read from the engine, never from this
+        process's memory: the supervisor reports the last start's generation ready and
+        /v1/models lists that start's served name. "" when it serves nothing."""
+        start = cf.read_start(self.control_dir)
+        state = cf.read_state(self.control_dir)
+        if start is None or state is None or start.get("stop"):
+            return ""
+        model_dir, settings = start.get("model_dir"), start.get("settings")
+        if (
+            not isinstance(model_dir, str)
+            or not isinstance(settings, dict)
+            or state.get("generation") != start.get("generation")
+            or state.get("state") != cf.READY
+        ):
+            return ""
+        try:
+            name = served_model_name(settings)
+        except SettingsError:
+            return ""
+        return Path(model_dir).name if await self._lists(name) else ""
+
     def running_model_dir(self) -> Path | None:
         """The model folder the last start request names (None after a stop or before any)."""
         start = cf.read_start(self.control_dir)
@@ -220,13 +243,20 @@ class EngineController:
         if self.parsed is None:
             return None
         expected = self.parsed.served_model_name
+        return expected if await self._lists(expected) else None
+
+    async def _lists(self, name: str) -> bool:
+        """/health is 200 and /v1/models lists exactly this id."""
         try:
+            health = await self._http.get(f"{self.base_url}/health")
+            if health.status_code != 200:
+                return False
             r = await self._http.get(f"{self.base_url}/v1/models")
             r.raise_for_status()
             listed = r.json().get("data") or []
-            return expected if any(entry["id"] == expected for entry in listed) else None
+            return any(entry["id"] == name for entry in listed)
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
-            return None
+            return False
 
     async def describe(self) -> dict[str, Any] | None:
         """Engine name, block size and cache capacity, once the engine is answering."""
@@ -272,12 +302,6 @@ class EngineController:
         return version if isinstance(version, str) else ""
 
     async def _probe(self) -> bool:
-        try:
-            h = await self._http.get(f"{self.base_url}/health")
-            if h.status_code != 200:
-                return False
-        except httpx.HTTPError:
-            return False
         return await self.served_model() is not None
 
 

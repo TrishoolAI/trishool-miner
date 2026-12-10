@@ -3,6 +3,7 @@ and refuses (disk_full) before deleting anything when even that would not be eno
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -160,3 +161,72 @@ def test_an_unchanged_disk_keeps_its_version(cache: ModelCache) -> None:
     cache.report()
 
     assert cache.version == before
+
+
+# ---- partial downloads (box state: inventory and the start-up sweep) --------------------------
+
+NOW = 1_000_000_000.0
+DAY = 24 * 3600
+
+
+def partial(cache: ModelCache, name: str, size: int, age_s: float) -> Path:
+    path = cache.models_dir / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+    os.utime(path, (NOW - age_s, NOW - age_s))
+    return path
+
+
+def test_partials_lists_each_unfinished_download_by_its_path_under_models(
+    cache: ModelCache,
+) -> None:
+    partial(cache, "rel-1/a.bin.partial", 7, 0)
+    partial(cache, "rel-1/a.bin.partial.json", 2, 0)  # a sidecar is not a download
+    partial(cache, "rel-1/done.bin", 3, 0)
+
+    found = [(p.name, p.size) for p in cache.partials()]
+
+    assert found == [("rel-1/a.bin.partial", 7)]
+
+
+def test_the_sweep_deletes_old_partials_and_sidecars_and_keeps_young_ones(
+    cache: ModelCache,
+) -> None:
+    old = partial(cache, "rel-1/a.bin.partial", 7, DAY + 1)
+    sidecar = partial(cache, "rel-1/a.bin.partial.json", 2, DAY + 1)
+    young = partial(cache, "rel-2/a.bin.partial", 7, DAY - 60)
+    version = cache.version
+
+    swept = cache.sweep_partials(now=NOW)
+
+    assert swept == ["rel-1/a.bin.partial"]
+    assert not old.exists() and not sidecar.exists() and young.exists()
+    assert (cache.models_dir / "rel-1").is_dir()
+    assert cache.version > version
+
+
+def test_a_partial_behind_a_link_out_of_models_is_never_listed_or_swept(
+    cache: ModelCache, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.partial").write_bytes(b"x")
+    os.utime(outside / "x.partial", (NOW - 2 * DAY, NOW - 2 * DAY))
+    folder = cache.models_dir / "rel-1"
+    folder.mkdir(parents=True)
+    (folder / "inner").symlink_to(outside, target_is_directory=True)
+    (cache.models_dir / "linked").symlink_to(outside, target_is_directory=True)
+
+    assert cache.partials() == []
+    assert cache.sweep_partials(now=NOW) == []
+    assert (outside / "x.partial").exists()
+
+
+def test_the_sweep_also_deletes_an_old_sidecar_whose_partial_is_gone(cache: ModelCache) -> None:
+    """Review note 6: an orphaned `.partial.json` is swept too; a young one stays."""
+    old = partial(cache, "rel-1/a.bin.partial.json", 2, DAY + 1)
+    young = partial(cache, "rel-1/b.bin.partial.json", 2, 60)
+
+    cache.sweep_partials(now=NOW)
+
+    assert not old.exists() and young.exists()

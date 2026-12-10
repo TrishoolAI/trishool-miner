@@ -13,6 +13,7 @@ from pydantic import (
     ValidationInfo,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from trishool_miner.protocol import signing
@@ -50,6 +51,9 @@ class Declared(Shape):
     # The receipt versions this box signs (v2 for a request that carries a receipt context).
     # Optional: a hello without it means v1 only.
     receipt_versions: list[int] | None = None
+    # 1: this box understands target_gen, clean and the box-state status fields. The platform
+    # sends those only to a box that declares it. Optional: absent on older boxes.
+    box_state: int | None = None
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
@@ -147,8 +151,15 @@ class DrainArgs(Shape):
     deadline_s: int = 900
 
 
+# The platform's generation for the box's model job (box state design): the same gen again is
+# a re-send of that job, a lower one is stale. Absent: a platform from before it, nothing tracked.
+TargetGen = Annotated[int, Field(ge=0, strict=True)]
+ModelFolder = Annotated[str, Field(pattern=MODEL_FOLDER)]
+
+
 class RestartEngineArgs(Shape):
     reason: str
+    target_gen: TargetGen | None = None
 
 
 class RecheckArgs(Shape):
@@ -193,6 +204,30 @@ class LoadModelArgs(Shape):
     # Model folders the box must not delete (the roll-back model of an open update): a release
     # id, or hf-<merkle root>.
     protect: list[Annotated[str, Field(pattern=MODEL_FOLDER)]] = Field(default_factory=list)
+    target_gen: TargetGen | None = None
+    # A replace load to a box that declared box_state names the folder it deletes; the box
+    # refuses, deleting nothing, when its engine serves another one.
+    gives_up: ModelFolder | None = None
+
+
+class CleanArgs(Shape):
+    """Delete every model folder (and every partial download) not in `keep`. The platform's
+    keep-list is the only way folders go besides making room for a load."""
+
+    target_gen: Annotated[int, Field(ge=1, strict=True)]
+    keep: Annotated[list[ModelFolder], Field(max_length=64)]
+    # The staff action "Empty this box" only, in exactly this form: reset true, then "empty",
+    # keep []. It stops the engine and deletes every folder; without it the serving folder stays.
+    reset: Annotated[bool, Field(strict=True)] | None = None
+    then: Literal["empty"] | None = None
+
+    @model_validator(mode="after")
+    def _explicit_reset(self) -> "CleanArgs":
+        if (self.reset is None) != (self.then is None):
+            raise ValueError("reset and then go together")
+        if self.reset is not None and (self.reset is not True or self.keep):
+            raise ValueError("a reset is reset true with an empty keep-list")
+        return self
 
 
 ARGS: dict[str, type[Shape]] = {
@@ -200,6 +235,7 @@ ARGS: dict[str, type[Shape]] = {
     "restart_engine": RestartEngineArgs,
     "recheck": RecheckArgs,
     "load_model": LoadModelArgs,
+    "clean": CleanArgs,
 }
 
 # ---- request.payload extension ---------------------------------------------------------------
