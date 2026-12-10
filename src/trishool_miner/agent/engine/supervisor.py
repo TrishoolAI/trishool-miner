@@ -7,7 +7,7 @@ and keeps `state.json` current. Ready = /health is 200 and /v1/models lists the 
 
 Privacy: the VM console is host-readable, so this process prints ONLY state lines
 (`engine_state=...`, `engine_exit code=N`). vLLM runs at INFO with request logging forced off
-(engine_cmd) and its logging switches dropped from its environment (`engine_env`), and NO engine
+(engine_cmd), an allow-listed environment (`engine_env`), no core dumps, and NO engine
 line is ever written anywhere: only the start-up phase it maps to (`phase=loading_weights 9/20`,
 an allow-list in start_phase) goes to a size-capped rotating file `<data>/engine/logs/engine.log`
 on the encrypted disk. `TRISHOOL_ENGINE_LOG=memory` (set by a confidential release) keeps those
@@ -39,6 +39,7 @@ import json
 import logging
 import logging.handlers
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -55,17 +56,38 @@ import engine_cmd  # type: ignore[import-not-found,unused-ignore]
 import start_phase  # type: ignore[import-not-found,unused-ignore]
 
 LOG_BACKUPS = 1  # engine.log + engine.log.1 -> 2 x cap
-# vLLM 0.34.0 environment switches that log or dump requests or responses (or move logging
-# elsewhere): never passed to the engine, whatever the container was given.
-ENGINE_ENV_DROPPED = frozenset(
+# The engine's environment is an allow-list (vLLM 0.34.0 image, read in its config, plus ours):
+# what it needs to find CUDA, its GPUs and its cache. Anything else, among it every switch that
+# logs, traces, profiles, dumps or sends data (VLLM_*, OTEL_*, NCCL_DEBUG_FILE, CUDA core dumps),
+# is left out because it is not named. The privacy switches below are fixed, whatever was given.
+ENGINE_ENV_KEPT = frozenset(
     {
-        "VLLM_SERVER_DEV_MODE",
-        "VLLM_DEBUG_LOG_API_SERVER_RESPONSE",
-        "VLLM_DEBUG_DUMP_PATH",
-        "VLLM_LOGGING_CONFIG_PATH",
-        "VLLM_REQUEST_BODY_LOG_LEVEL",
+        "PATH",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "LD_LIBRARY_PATH",
+        "CUDA_HOME",
+        "CUDA_VERSION",
+        "CUDA_VISIBLE_DEVICES",
+        "NVIDIA_VISIBLE_DEVICES",
+        "NVIDIA_DRIVER_CAPABILITIES",
+        "NVIDIA_REQUIRE_CUDA",
+        "NVARCH",
+        "NV_CUDA_CUDART_VERSION",
+        "TORCH_CUDA_ARCH_LIST",
+        "VLLM_ENABLE_CUDA_COMPATIBILITY",
+        "VLLM_CACHE_ROOT",
     }
 )
+ENGINE_ENV_FIXED = {
+    "VLLM_LOGGING_LEVEL": "INFO",  # start-up phases; nothing the engine prints is written
+    "VLLM_NO_USAGE_STATS": "1",
+    "DO_NOT_TRACK": "1",
+    "HF_HUB_OFFLINE": "1",
+    "PYTHONUNBUFFERED": "1",
+}
 # Engine output with no line break is cut into pieces of at most this size (memory stays bounded).
 MAX_PENDING = 1024 * 1024
 KMSG_PATH = "/dev/kmsg"
@@ -102,10 +124,15 @@ def _open_kmsg() -> Any:
 
 
 def engine_env(environ: dict[str, str]) -> dict[str, str]:
-    """The engine's environment: INFO level (its start-up phases), no logging switch."""
-    env = {name: value for name, value in environ.items() if name not in ENGINE_ENV_DROPPED}
-    env["VLLM_LOGGING_LEVEL"] = "INFO"
-    return env
+    """The engine's environment: the allow-listed names it was given, then the fixed ones."""
+    kept = {name: value for name, value in environ.items() if name in ENGINE_ENV_KEPT}
+    return {**kept, **ENGINE_ENV_FIXED}
+
+
+def no_core_dumps() -> None:
+    """A crashed engine's memory holds prompts: no core file, ever. Soft and hard limit 0, so
+    nothing this process starts can raise it (the compose sets the same, the lint requires it)."""
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
 def phase_line(report: dict[str, Any]) -> str:
@@ -454,6 +481,7 @@ class Supervisor:
 
 
 def main() -> int:
+    no_core_dumps()
     data = Path(os.environ.get("TRISHOOL_DATA_DIR", "/data"))
     sup = Supervisor(
         data,

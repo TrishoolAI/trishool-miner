@@ -95,13 +95,14 @@ def rig(tmp_path: Path) -> Iterator[Callable[..., Rig]]:
         )
         fake.chmod(0o755)
         port = free_port()
+        knobs = {"FAKE_VLLM_PRINT_SECRET": "1", "FAKE_VLLM_PORT": str(port)}
+        knobs.update({name: value for name, value in extra.items() if name.startswith("FAKE_")})
+        (bin_dir / "fake_vllm.json").write_text(json.dumps(knobs))
         weights = tmp_path / "weights"
         weights.symlink_to(data / "models")
         env = {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-            "FAKE_VLLM_PRINT_SECRET": "1",
-            "FAKE_VLLM_PORT": str(port),
             "TRISHOOL_DATA_DIR": str(data),
             "TRISHOOL_ENGINE_FILE": str(tmp_path / "run" / "engine.json"),
             "TRISHOOL_WEIGHTS_DIR": str(weights),
@@ -109,7 +110,7 @@ def rig(tmp_path: Path) -> Iterator[Callable[..., Rig]]:
             "TRISHOOL_SUPERVISOR_POLL_S": "0.05",
             "TRISHOOL_ENGINE_KILL_AFTER_S": "5",
         }
-        env.update(extra)
+        env.update({name: value for name, value in extra.items() if not name.startswith("FAKE_")})
         proc = subprocess.Popen(  # noqa: S603
             [sys.executable, str(SUPERVISOR)],
             env=env,
@@ -232,27 +233,58 @@ def test_a_crash_after_lines_with_a_prompt_leaves_it_out_of_the_report(
     assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
 
 
-def test_the_engine_runs_at_info_without_any_logging_switch_from_outside() -> None:
-    """vLLM 0.34.0's environment switches that log or dump requests and responses are dropped,
-    whatever the container was given."""
+def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
+    """An allow-list, not a deny-list (review of #78): anything that could log, trace, profile,
+    dump or send data is left out because it is not named; privacy switches are fixed."""
     inherited = {
         "PATH": "/usr/bin",
+        "LD_LIBRARY_PATH": "/usr/local/cuda/lib64",
+        "NVIDIA_VISIBLE_DEVICES": "all",
+        "VLLM_CACHE_ROOT": "/data/engine/cache",
         "VLLM_LOGGING_LEVEL": "DEBUG",
+        "VLLM_NO_USAGE_STATS": "0",
+        "HF_HUB_OFFLINE": "0",
         "VLLM_SERVER_DEV_MODE": "1",
         "VLLM_DEBUG_LOG_API_SERVER_RESPONSE": "1",
-        "VLLM_DEBUG_DUMP_PATH": "/data/dump",
-        "VLLM_LOGGING_CONFIG_PATH": "/data/logging.json",
-        "VLLM_REQUEST_BODY_LOG_LEVEL": "INFO",
-        "VLLM_CACHE_ROOT": "/data/engine/cache",
+        "VLLM_TORCH_PROFILER_DIR": "/data/prof",
+        "VLLM_TRACE_FUNCTION": "1",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://collector:4317",
+        "CUDA_ENABLE_COREDUMP_ON_EXCEPTION": "1",
+        "NCCL_DEBUG_FILE": "/data/nccl.%h.%p",
+        "TRISHOOL_DATA_DIR": "/data",
     }
 
     env = sup.engine_env(inherited)
 
     assert env == {
         "PATH": "/usr/bin",
+        "LD_LIBRARY_PATH": "/usr/local/cuda/lib64",
+        "NVIDIA_VISIBLE_DEVICES": "all",
         "VLLM_CACHE_ROOT": "/data/engine/cache",
         "VLLM_LOGGING_LEVEL": "INFO",
+        "VLLM_NO_USAGE_STATS": "1",
+        "DO_NOT_TRACK": "1",
+        "HF_HUB_OFFLINE": "1",
+        "PYTHONUNBUFFERED": "1",
     }
+
+
+def test_the_supervisor_and_its_engine_never_write_a_core_dump() -> None:
+    """A crashed engine's memory holds prompts (review of #78): the core limit is 0, hard too,
+    so the engine it starts cannot raise it."""
+    code = (
+        "import resource, sys; sys.path.insert(0, sys.argv[1]); import supervisor;"
+        " supervisor.no_core_dumps(); print(resource.getrlimit(resource.RLIMIT_CORE))"
+    )
+
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code, str(SUPERVISOR.parent)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+    assert out.strip() == "(0, 0)"
 
 
 def test_generation_bump_restarts(rig: Callable[[], Rig]) -> None:

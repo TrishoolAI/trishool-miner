@@ -120,6 +120,12 @@ class Engine:
             FAKE_VLLM.read_text().replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1)
         )
         fake.chmod(0o755)
+        knobs = {
+            "FAKE_VLLM_PORT": str(self.port),
+            "FAKE_VLLM_ANSWER": self.answer,
+            "FAKE_VLLM_DELAY_FILE": str(self.delay_file),
+        }
+        (bin_dir / "fake_vllm.json").write_text(json.dumps(knobs))
         weights = self.data.parent / "weights"
         if not weights.exists():
             weights.symlink_to(self.data / "models")
@@ -132,9 +138,6 @@ class Engine:
             "TRISHOOL_ENGINE_HEALTH_URL": f"http://127.0.0.1:{self.port}/health",
             "TRISHOOL_SUPERVISOR_POLL_S": "0.1",
             "TRISHOOL_ENGINE_KILL_AFTER_S": "5",
-            "FAKE_VLLM_PORT": str(self.port),
-            "FAKE_VLLM_ANSWER": self.answer,
-            "FAKE_VLLM_DELAY_FILE": str(self.delay_file),
         }
         out = self.out_path.open("ab")
         self.proc = subprocess.Popen(  # noqa: S603

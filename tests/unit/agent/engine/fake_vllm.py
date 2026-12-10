@@ -2,7 +2,9 @@
 # mypy: ignore-errors
 """Fake `vllm serve <model_dir> --port N ...` for supervisor and end-to-end tests. STDLIB ONLY.
 
-Env knobs: FAKE_VLLM_PORT (overrides --port), FAKE_VLLM_PRINT_SECRET=1 (print marker lines to
+Knobs, read from `fake_vllm.json` next to this script (the supervisor passes the engine an
+allow-listed environment, so no test setting can travel in it): FAKE_VLLM_PORT (overrides
+--port), FAKE_VLLM_PRINT_SECRET=1 (print marker lines to
 stdout/stderr, for console-leak tests), FAKE_VLLM_ANSWER (text, default 'hello from fake vllm'),
 FAKE_VLLM_DELAY_FILE (file holding seconds to sleep before every streamed token; re-read each
 token, so a test can switch to slow mode mid-run), FAKE_VLLM_LOG_REQUESTS=1 (the worst case:
@@ -24,9 +26,17 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+KNOBS_FILE = pathlib.Path(sys.argv[0]).with_name("fake_vllm.json")
+KNOBS = json.loads(KNOBS_FILE.read_text()) if KNOBS_FILE.exists() else {}
+
+
+def knob(name, default=None):
+    return KNOBS.get(name, default)
+
+
 args = sys.argv[1:]
 model_dir = args[1]
-port = int(os.environ.get("FAKE_VLLM_PORT") or args[args.index("--port") + 1])
+port = int(knob("FAKE_VLLM_PORT") or args[args.index("--port") + 1])
 served = args[args.index("--served-model-name") + 1] if "--served-model-name" in args else "m"
 runs = os.path.join(os.path.dirname(model_dir), "runs.txt")
 n = len(pathlib.Path(runs).read_text().split()) if os.path.exists(runs) else 0
@@ -34,7 +44,7 @@ with pathlib.Path(runs).open("a") as f:
     f.write(str(os.getpid()) + "\n")
 mode_file = pathlib.Path(model_dir, "mode")
 mode = mode_file.read_text().strip() if mode_file.exists() else "ok"
-if os.environ.get("FAKE_VLLM_PRINT_SECRET"):
+if knob("FAKE_VLLM_PRINT_SECRET"):
     print("SECRET-PROMPT", flush=True)
     print("SECRET-PROMPT-ERR", file=sys.stderr, flush=True)
 if mode == "crash" or (mode == "crash_once" and n == 0):
@@ -67,8 +77,8 @@ if mode == "slow_start":
     while time.time() < end:
         sum(i * i for i in range(20_000))  # busy: the engine's CPU time moves
 
-ANSWER = os.environ.get("FAKE_VLLM_ANSWER", "hello from fake vllm")
-DELAY_FILE = os.environ.get("FAKE_VLLM_DELAY_FILE", "")
+ANSWER = knob("FAKE_VLLM_ANSWER", "hello from fake vllm")
+DELAY_FILE = knob("FAKE_VLLM_DELAY_FILE", "")
 
 
 def delay() -> float:
@@ -88,7 +98,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}"
-        if os.environ.get("FAKE_VLLM_LOG_REQUESTS"):
+        if knob("FAKE_VLLM_LOG_REQUESTS"):
             print(f"INFO Received request chatcmpl-1: prompt: {raw.decode()}", flush=True)
             print(f"DEBUG Request body: {raw.decode()}", file=sys.stderr, flush=True)
         req = json.loads(raw)

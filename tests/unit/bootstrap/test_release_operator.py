@@ -77,6 +77,8 @@ def env(compose: dict[str, Any]) -> dict[str, Any]:
         ("secret", lambda c: c["services"][rel.ENGINE].update(secrets=["miner_key"])),
         ("secret", lambda c: c.update(secrets={"miner_key": {"environment": "X"}})),
         ("privileged", lambda c: agent(c).update(privileged=True)),
+        ("core dumps", lambda c: agent(c).pop("ulimits")),
+        ("core dumps", lambda c: c["services"][rel.ENGINE].update(ulimits={"core": 1})),
         ("forbidden key 'ports'", lambda c: agent(c).update(ports=["8000:8000"])),
         ("docker socket", lambda c: agent(c)["volumes"].append("/var/run/docker.sock:/x")),
         ("must be false", lambda c: env(c).update(TRISHOOL_ALLOW_INSECURE_LINE="true")),

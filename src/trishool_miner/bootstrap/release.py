@@ -96,8 +96,11 @@ ALLOWED_SERVICE_KEYS = frozenset(
         "user",
         "stop_grace_period",
         "depends_on",
+        "ulimits",
     }
 )
+# Both processes hold prompts in memory: neither may write a core file (soft and hard limit 0).
+NO_CORE_DUMPS: dict[str, int] = {"core": 0}
 FORBIDDEN_SERVICE_KEYS = (
     "ports",
     "expose",
@@ -190,6 +193,7 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         "tmpfs": ["/tmp"],  # noqa: S108
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
+        "ulimits": dict(NO_CORE_DUMPS),
         "environment": agent_env,
         "volumes": [f"{DATA_VOLUME}:/data", f"{DSTACK_SOCKET}:{DSTACK_SOCKET}"],
         "networks": ["egress", "box"],
@@ -204,6 +208,7 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         "restart": "always",
         "tmpfs": ["/tmp"],  # noqa: S108
         "security_opt": ["no-new-privileges:true"],
+        "ulimits": dict(NO_CORE_DUMPS),
         "environment": {
             "TRISHOOL_DATA_DIR": "/data",
             "TRISHOOL_ENGINE_HEALTH_URL": "http://127.0.0.1:8000/health",
@@ -548,6 +553,8 @@ def _shared_violations(
                 errors.append(f"{name}: 'ssh' in {key}")
         if svc.get("privileged"):
             errors.append(f"{name}: privileged")
+        if svc.get("ulimits") != NO_CORE_DUMPS:
+            errors.append(f"{name}: core dumps must be off (ulimits {NO_CORE_DUMPS})")
         for dev in _devices(svc):
             caps = set(dev.get("capabilities") or [])
             if dev.get("driver") != "nvidia" or not caps or not caps <= GPU_CAPABILITIES:

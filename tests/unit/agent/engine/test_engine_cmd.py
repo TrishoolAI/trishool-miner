@@ -48,6 +48,8 @@ def test_argv_has_only_allowed_flags_and_request_logging_forced_off() -> None:
         {"uvicorn_log_level": "debug"},
         {"disable_uvicorn_access_log": False},
         {"disable_access_log_for_endpoints": "/health"},
+        {"otlp_traces_endpoint": "http://collector:4317"},
+        {"collect_detailed_traces": "all"},
     ],
 )
 def test_a_setting_about_engine_logging_is_refused(setting: dict[str, Any]) -> None:
