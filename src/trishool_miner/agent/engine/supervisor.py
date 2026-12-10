@@ -86,8 +86,8 @@ def _open_kmsg() -> Any:
 
 
 class XidFollower:
-    """Follows the kernel log and keeps `xid.json` current: per GPU, the XID count and latest code.
-    The log is read from boot, so XIDs from before this process started count too."""
+    """Follows the kernel log and keeps `xid.json` current: per GPU, the XID count, the latest code
+    and the first hardware fault. The log is read from boot, so earlier XIDs count too."""
 
     def __init__(self, control_dir: Path, open_kmsg: Any = _open_kmsg) -> None:
         self.control_dir = control_dir
@@ -119,6 +119,8 @@ class XidFollower:
                 entry = self.gpus.setdefault(gpu, {"count": 0, "last": 0, "seq": 0})
                 entry["count"] += 1
                 entry["last"], entry["seq"] = code, self._seq
+                if code in cf.HARDWARE_FAULT_XIDS and "fault" not in entry:
+                    entry["fault"], entry["fault_seq"] = code, self._seq  # the first one stays
                 cf.write_xid(self.control_dir, "kmsg", self.gpus)
 
     def guarded(self) -> None:

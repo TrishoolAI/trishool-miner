@@ -502,11 +502,36 @@ def test_the_follower_writes_codes_and_gpus_only(tmp_path: Path) -> None:
     assert doc is not None and doc["source"] == "kmsg"
     assert doc["gpus"] == {
         "0000:3b:00": {"count": 2, "last": 13, "seq": 3},
-        "0000:5e:00": {"count": 1, "last": 79, "seq": 2},
+        "0000:5e:00": {"count": 1, "last": 79, "seq": 2, "fault": 79, "fault_seq": 2},
     }
     raw = (tmp_path / cf.XID_FILE).read_text()
     assert "python3" not in raw and "4242" not in raw and "fallen" not in raw
     assert (tmp_path / cf.XID_FILE).stat().st_mode & 0o777 == 0o644  # the agent reads it
+
+
+def test_the_follower_keeps_each_gpu_s_first_hardware_fault(tmp_path: Path) -> None:
+    """#75's known gap: a fault then a mild XID inside one agent poll must not vanish; the
+    engine, which sees every line, keeps the first fault per GPU (design §12a)."""
+    import io
+
+    lines = [
+        "3,1,1,-;NVRM: Xid (PCI:0000:3b:00): 63, Row remap\n",
+        "3,2,2,-;NVRM: Xid (PCI:0000:3b:00): 79, GPU has fallen off the bus.\n",
+        "3,3,3,-;NVRM: Xid (PCI:0000:3b:00): 13, Graphics Exception\n",
+    ]
+    follower = sup.XidFollower(tmp_path, open_kmsg=lambda: io.StringIO("".join(lines)))
+
+    follower.run()
+
+    doc = cf.read_xid(tmp_path)
+    assert doc is not None
+    assert doc["gpus"]["0000:3b:00"] == {
+        "count": 3,
+        "last": 13,
+        "seq": 3,
+        "fault": 63,
+        "fault_seq": 1,
+    }
 
 
 def test_an_unreadable_kernel_log_reports_none(tmp_path: Path) -> None:
