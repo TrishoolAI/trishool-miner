@@ -190,3 +190,16 @@ async def test_a_milder_xid_does_not_refuse_model_orders(
     result = await do_load(plat, conn, release)
 
     assert result["ok"], result
+
+
+async def test_the_watchdog_sees_the_latched_fault(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """§12a B: the box's own hourly reboot after a confirmed GPU fault reads the same latch."""
+    box, _conn = await start_box(plat, make_box, release)
+    probe = box.runtime.watchdog._hardware_fault
+    assert probe is not None and probe() is False
+
+    await faulty(plat, box, 94)
+
+    assert probe() is True

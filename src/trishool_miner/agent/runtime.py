@@ -232,6 +232,9 @@ class AgentRuntime:
         # Whole-box GPU memory in use at the last read while the engine started (MiB): what a
         # start-up crash report says it was when it failed.
         self._engine_gpu_mib: int | None = None
+        # The engine wait of the release loaded last (its signed manifest's ready_timeout_s,
+        # computed from the model's size): a restart or reload of it waits as long.
+        self._ready_timeout_s = DEFAULT_ENGINE_READY_S
         # The automatic restart last said (supervisor run key, count), kept on the data disk:
         # each is said exactly once, also across an agent restart (vectors rev 15).
         self._restart_file = config.data_dir / RESTART_SAID_FILE
@@ -353,6 +356,9 @@ class AgentRuntime:
             busy_probe=self._lifecycle.locked,
             gpu_probe=self._gpu_probe,
         )
+        # §12a B: a latched hardware XID is a confirmed GPU fault for the hourly reboot. Only a
+        # known XID: an unreadable latch refuses model orders but never reboots the box.
+        self.watchdog.set_hardware_fault(lambda: self._latch_gpu_fault() > 0)
         # Confidential has no engineer shell. Every other release constructs the gateway,
         # so an empty CA list still fails inside it.
         if config.confidential:
@@ -929,7 +935,7 @@ class AgentRuntime:
             started = self._now_s()
             try:
                 await self.engine.restart(reason)
-                await self.engine.wait_ready(DEFAULT_ENGINE_READY_S)
+                await self.engine.wait_ready(self._ready_timeout_s)
             except Exception as exc:
                 log.warning("engine_restart_failed", exc_info=True)
                 self.state = FAILED
@@ -1106,6 +1112,7 @@ class AgentRuntime:
         """The loaded weights, a new engine generation with these settings. No weights reload,
         no agent restart. A failure reports FAILED and the box stays up for the next order."""
         timeout = float(settings.get("ready_timeout_s", DEFAULT_ENGINE_READY_S))
+        self._ready_timeout_s = timeout  # restarts of this release wait as long
         reset = getattr(self.server, "cache_reset", None)
         if reset is not None:
             reset()
@@ -1606,6 +1613,7 @@ class AgentRuntime:
             log_event(log, "weights_event_unavailable", code=exc.code)
         settings = dict(args.manifest.engine_settings)
         timeout = float(settings.get("ready_timeout_s", DEFAULT_ENGINE_READY_S))
+        self._ready_timeout_s = timeout  # restarts of this release wait as long
         reset = getattr(self.server, "cache_reset", None)
         if reset is not None:
             reset()

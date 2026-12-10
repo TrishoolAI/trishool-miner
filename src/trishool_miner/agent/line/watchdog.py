@@ -5,8 +5,9 @@ still restart the process (exit 75). The down-since time and boot id are persist
 process restart does not clear the outage and a new boot does not reboot-loop on it.
 
 A reboot is a confirmed local fault (GPUs gone or broken over GPU_FAULT_SAMPLES samples in a
-row, the event loop frozen twice in an hour, the agent crashing three times in an hour) or the
-4-hour offline safety net. At most one fault reboot in a wall-clock hour; the safety net does
+row, a latched design §12a hardware XID counting as broken (`set_hardware_fault`); the event
+loop frozen twice in an hour; the agent crashing three times in an hour) or the 4-hour offline
+safety net. At most one fault reboot in a wall-clock hour; the safety net does
 not use that quota. An engine that exits is never a reboot: the agent reports it and stays up,
 so a bad model or bad settings can't take the box down. While a model or engine load is in
 progress (busy_probe) nothing reboots or restarts except the safety net.
@@ -165,6 +166,9 @@ class Watchdog:
         self._report = report_fn
         self._busy_probe = busy_probe
         self._gpu_probe = gpu_probe
+        # A latched §12a hardware XID (the agent's per-boot latch): a confirmed GPU fault even
+        # when nvidia-smi still answers and the ECC count is 0 (XID 94, 63, 74, 119…).
+        self._hardware_fault: Callable[[], bool] | None = None
         self._safety_offset_s = safety_offset_s or _default_safety_offset_s
         self._freeze_poll_s = freeze_poll_s
         self._lock = threading.Lock()
@@ -365,10 +369,25 @@ class Watchdog:
         if fault:
             self._fault(FAULT_CRASH_LOOP)
 
+    def set_hardware_fault(self, probe: Callable[[], bool]) -> None:
+        self._hardware_fault = probe
+
+    def _latched(self) -> bool:
+        probe = self._hardware_fault
+        if probe is None:
+            return False
+        try:
+            return bool(probe())
+        except Exception:
+            log.debug("hardware_fault_probe_failed", exc_info=True)
+            return False
+
     def note_gpus(self, health: list[dict[str, Any]] | None) -> None:
         """One gpu_health sample. None or an empty list means the probe failed or saw none.
         A fault needs GPU_FAULT_SAMPLES bad samples in a row, none of them during a load."""
         bad = _gpu_fault(health) if self.expect_gpus else None
+        if bad is None and self.expect_gpus and self._latched():
+            bad = FAULT_GPU_BROKEN
         busy = self._is_busy()
         with self._lock:
             if bad is None or busy:

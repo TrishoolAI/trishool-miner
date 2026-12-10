@@ -722,3 +722,57 @@ async def test_a_restart_the_engine_has_moved_on_from_is_not_said_again(
     await asyncio.sleep(0.1)
 
     assert not any(s["step"] == "engine_restarted" for s in statuses(conn))
+
+
+# ---- Stage 3 ladder on the box (reference §5a): the reload rung -------------------------------
+
+
+async def test_a_reload_with_the_next_gen_restarts_a_serving_engine(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Reference §5a: restart_engine with T + 1 is a new job, so a serving engine really restarts
+    (same T would only answer ok)."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 5))["ok"]
+
+    same = await order_and_wait(plat, conn, "restart_engine", {"reason": "c", "target_gen": 5})
+    reload = await order_and_wait(plat, conn, "restart_engine", {"reason": "c", "target_gen": 6})
+
+    assert (same["ok"], reload["ok"]) == (True, True)
+    assert box.engine.restarts == ["c"]  # only the T + 1 one restarted
+    assert box.runtime.state == "active" and statuses(conn)[-1]["observed_gen"] == 6
+
+
+async def test_a_reload_waits_as_long_as_the_release_allows(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Design §13 item 12 / reference Q6: the engine wait comes from the signed manifest
+    (ready_timeout_s, computed from the model's size). A reload of a big model must not give
+    up at the old fixed hour."""
+    release.manifest["engine_settings"] = {"ready_timeout_s": 7200}
+    box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 5))["ok"]
+
+    assert (await order_and_wait(plat, conn, "restart_engine", {"reason": "c", "target_gen": 6}))[
+        "ok"
+    ]
+
+    assert box.engine.ready_waits == [7200.0, 7200.0]  # the load's wait, then the reload's
+
+
+async def test_a_taken_over_engine_s_reload_waits_as_long_as_its_release_allows(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Review of #80 (N1): after an agent restart the engine is taken over (model resume) by the
+    re-sent load, which reads the release's wait; a reload then waits as long."""
+    release.manifest["engine_settings"] = {"ready_timeout_s": 7200}
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.running = RID  # an engine still serving from before this agent process
+    assert (await load(plat, conn, release, 5))["ok"]
+    assert box.engine.adopted == [RID]
+
+    assert (await order_and_wait(plat, conn, "restart_engine", {"reason": "c", "target_gen": 6}))[
+        "ok"
+    ]
+
+    assert box.engine.ready_waits[-1] == 7200.0
