@@ -362,3 +362,29 @@ async def test_start_progress_of_an_older_start_or_none_is_empty(tmp_path: Path)
     cf.write_state(c.control_dir, 1, cf.STARTING, progress={"phase": "compiling"})
 
     assert before == {} and await c.start_progress() == {}
+
+
+async def test_crash_report_is_the_supervisor_s_cleaned_report_for_this_start(
+    tmp_path: Path,
+) -> None:
+    """A crash the engine was restarted from while serving (last_crash), or the one it exited
+    with: codes and numbers only, whatever the file held."""
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    serving = {"reason": "nccl_error", "exit_code": 1, "phase": "api_up", "text": "x"}
+    cf.write_state(c.control_dir, 1, cf.STARTING, last_crash=serving)
+
+    first = c.crash_report()
+    cf.write_state(c.control_dir, 1, cf.EXITED, crash={"reason": "cuda_error", "exit_code": 1})
+
+    assert first == {"reason": "nccl_error", "exit_code": 1, "phase": "api_up"}
+    assert c.crash_report() == {"reason": "cuda_error", "exit_code": 1}
+
+
+async def test_crash_report_of_another_start_is_none(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    await c.restart("settings")
+    cf.write_state(c.control_dir, 1, cf.EXITED, crash={"reason": "cuda_error", "exit_code": 1})
+
+    assert c.crash_report() is None

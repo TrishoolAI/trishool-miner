@@ -437,8 +437,31 @@ def test_lines_after_ready_never_reach_the_reason(rig: Callable[[], Rig]) -> Non
 
     st = r.wait_state(gen, "exited")
 
-    assert st["crash"] == {"reason": "unknown", "exit_code": 3}
+    # the second run's own start-up failure: the first run's after-ready line is not carried
+    assert st["crash"] == {"reason": "unknown", "exit_code": 3, "phase": "process_started"}
     r.stop()
+
+
+def test_a_crash_while_serving_is_reported_as_a_code_with_phase_api_up(
+    rig: Callable[..., Rig], tmp_path: Path
+) -> None:
+    """Operator 10 Dec: after the API is up only crash markers are read; the code leaves, the
+    line (here with a prompt-like marker in it) never does."""
+    r = rig()
+    gen = r.request("oom_after_ready")
+    r.wait_state(gen, "ready")
+    end = time.time() + 20
+    st: dict[str, Any] = {}
+    while time.time() < end and "last_crash" not in st:
+        st = cf.read_state(r.control) or {}
+        time.sleep(0.1)
+
+    out = r.stop()
+
+    # The supervisor restarts it once by itself; the crash it restarted from is kept as codes.
+    assert st["last_crash"] == {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"}
+    assert "SECRET-PROMPT" not in out
+    assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
 
 
 def test_crash_once_recovers(rig: Callable[[], Rig]) -> None:

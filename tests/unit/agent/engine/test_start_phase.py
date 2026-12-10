@@ -125,3 +125,14 @@ def test_a_process_that_ends_while_it_is_read_is_skipped(tmp_path: Path) -> None
     (tmp_path / "41").mkdir()  # gone: no stat file
 
     assert engine_cpu_ticks(40, tmp_path) == 10
+
+
+def test_the_phase_lists_agree_everywhere() -> None:
+    """The supervisor's phases, the crash report's and the protocol's are one list."""
+    from trishool_miner.agent.engine import crash_reason
+    from trishool_miner.agent.engine.start_phase import _PATTERNS
+    from trishool_miner.protocol.messages import ENGINE_PHASES
+
+    said = {phase for phase, _, _ in _PATTERNS} | {"process_started", "weights_loaded", "api_up"}
+
+    assert said == set(ENGINE_PHASES) == set(crash_reason.PHASES)

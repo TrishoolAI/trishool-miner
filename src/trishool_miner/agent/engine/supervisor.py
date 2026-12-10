@@ -247,6 +247,9 @@ class Supervisor:
         self._watch = crash_reason.StartupWatch()
         self._phase = start_phase.StartPhase()
         self.progress_s = progress_s
+        # The crash the engine was last restarted from by this process, for this generation.
+        self._last_crash: dict[str, Any] | None = None
+        self._last_crash_gen: int | None = None
         self.models_url = health_url.removesuffix("/health") + "/v1/models"
         self._served_name = ""
         self._stop = False
@@ -273,6 +276,8 @@ class Supervisor:
         return lg
 
     def _state(self, gen: int, state: str, **kw: Any) -> None:
+        if self._last_crash is not None and self._last_crash_gen == gen:
+            kw.setdefault("last_crash", self._last_crash)
         cf.write_state(self.control_dir, gen, state, **kw)
 
     def _ready(self) -> bool:
@@ -506,11 +511,14 @@ class Supervisor:
                 return
             code = self._terminate()
             say(f"engine_exit code={code}")
+            # Codes and numbers only, also for a crash while serving (crash markers only are read
+            # after ready); the phase reached says which.
+            crash = self._watch.result(code, self._memory_peak_mib(), self._phase.report())
             if retried:
-                crash = None if ready else self._watch.result(code, self._memory_peak_mib())
                 self._state(gen, cf.EXITED, exit_code=code, crash=crash)
                 say(f"engine_state=exited generation={gen}")
                 return
+            self._last_crash, self._last_crash_gen = crash, gen  # shown while the restart runs
             retried = True  # one automatic restart
 
 

@@ -29,6 +29,15 @@ _INT = r"([0-9][0-9,]*)"
 # before the exit wins: the engine prints the cause last, before its generic wrapper error.
 _PATTERNS: list[tuple[str, re.Pattern[str], tuple[tuple[str, int, str], ...]]] = [
     (
+        "unsupported_gpu_arch",
+        re.compile(
+            r"no kernel image is available for execution on the device"
+            r"|is only supported on GPUs with compute capability"
+            r"|not supported on (?:this|the current) (?:GPU|device)"
+        ),
+        (),
+    ),
+    (
         "gpu_out_of_memory",
         re.compile(
             r"CUDA out of memory\.?(?:.*?Tried to allocate " + _MEMORY + r")?"
@@ -103,6 +112,37 @@ _PATTERNS: list[tuple[str, re.Pattern[str], tuple[tuple[str, int, str], ...]]] =
         (),
     ),
     (
+        "cuda_error",
+        re.compile(r"CUDA error|CUBLAS_STATUS_|CUDNN_STATUS_|cudaError[A-Z]"),
+        (),
+    ),
+    (
+        "nccl_error",
+        re.compile(r"NCCL error|nccl(?:Internal|System|UnhandledCuda|Invalid|Remote)Error"),
+        (),
+    ),
+    (
+        "weights_corrupt",
+        re.compile(
+            r"SafetensorError|Error while deserializing header|HeaderTooLarge"
+            r"|MetadataIncompleteBuffer|invalid load key|PytorchStreamReader failed"
+        ),
+        (),
+    ),
+    (
+        "model_config_invalid",
+        re.compile(
+            r"validation errors? for (?:Model|Vllm|Cache|Parallel|Scheduler|Load|Device)Config"
+            r"|Unrecognized model in"
+        ),
+        (),
+    ),
+    (
+        "port_in_use",
+        re.compile(r"Address already in use|\[Errno 98\]"),
+        (),
+    ),
+    (
         "weights_missing",
         re.compile(
             r"Cannot find any model weights|does not appear to have a file named"
@@ -119,11 +159,29 @@ _FACTS: list[tuple[re.Pattern[str], tuple[tuple[str, int, str], ...]]] = [
     (re.compile(r"GPU KV cache size: " + _INT + r" tokens"), (("kv_tokens", 1, "int"),)),
 ]
 
-REASONS = frozenset({UNKNOWN} | {reason for reason, _, _ in _PATTERNS})
+# No known line, but the engine was ended by a signal (the host's OOM killer, a kill).
+ENGINE_KILLED = "engine_killed"
+REASONS = frozenset({UNKNOWN, ENGINE_KILLED} | {reason for reason, _, _ in _PATTERNS})
+# After the engine is ready only these are looked for (operator 10 Dec): a crash while serving,
+# never a request line. The code alone leaves the box, like every other reason.
+CRASH_MARKERS = frozenset({"gpu_out_of_memory", "cuda_error", "nccl_error"})
+# The start-up phase reached (box protocol engine_phase list; a test keeps them equal).
+PHASES = frozenset(
+    {
+        "process_started",
+        "loading_weights",
+        "weights_loaded",
+        "compiling",
+        "capturing_graphs",
+        "kv_cache_ready",
+        "api_up",
+    }
+)
+_SHARD_PHASES = frozenset({"loading_weights", "weights_loaded"})
 NUMBER_SLOTS = frozenset(
     {slot for _, _, slots in _PATTERNS for slot, _, _ in slots}
     | {slot for _, slots in _FACTS for slot, _, _ in slots}
-    | {"host_mem_peak_mib"}
+    | {"host_mem_peak_mib", "shards_loaded", "shards_total", "gpu_mem_used_mib"}
 )
 SIGNALS = frozenset({"sigkill", "sigsegv", "sigabrt", "sigterm", "sigbus", "sigill", "sigfpe"})
 
@@ -151,8 +209,9 @@ def _numbers(match: re.Match[str], slots: tuple[tuple[str, int, str], ...]) -> d
 
 
 class StartupWatch:
-    """Reads one engine run's start-up lines. `ready()` stops it for good: lines after that are
-    never looked at, so nothing a customer sent can reach the reason."""
+    """Reads one engine run's lines in memory. Before `ready()`: every known failure and the
+    start-up facts. After it: crash markers only (CRASH_MARKERS), never facts or anything else.
+    Only a code and named numbers ever leave, so nothing a customer sent can reach the report."""
 
     def __init__(self) -> None:
         self.reason = UNKNOWN
@@ -164,14 +223,16 @@ class StartupWatch:
         self.is_ready = True
 
     def feed(self, line: str) -> None:
-        if self.is_ready:
-            return
         line = line[:MAX_LINE]
         for reason, pattern, slots in _PATTERNS:
+            if self.is_ready and reason not in CRASH_MARKERS:
+                continue
             match = pattern.search(line)
             if match:
                 self.reason, self.numbers = reason, _numbers(match, slots)
                 return
+        if self.is_ready:
+            return
         for pattern, slots in _FACTS:
             match = pattern.search(line)
             if match:
@@ -179,14 +240,24 @@ class StartupWatch:
                 return
 
     def result(
-        self, returncode: int | None, host_mem_peak_mib: int | None = None
+        self,
+        returncode: int | None,
+        host_mem_peak_mib: int | None = None,
+        phase: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """The crash report for this run's exit (`returncode` as Popen gives it)."""
-        report: dict[str, Any] = {"reason": self.reason, **exit_of(returncode)}
-        if self.reason != UNKNOWN:
+        """The crash report for this run's exit (`returncode` as Popen gives it). `phase`: the
+        start-up phase reached (start_phase's report), with the shards loaded if it counts them."""
+        exited = exit_of(returncode)
+        reason = ENGINE_KILLED if self.reason == UNKNOWN and "signal" in exited else self.reason
+        report: dict[str, Any] = {"reason": reason, **exited}
+        if phase and phase.get("phase") in PHASES:
+            report["phase"] = phase["phase"]
+        if reason != UNKNOWN:
             numbers = {**self.facts, **self.numbers}
             if host_mem_peak_mib is not None:
                 numbers["host_mem_peak_mib"] = host_mem_peak_mib
+            if phase and phase.get("phase") in _SHARD_PHASES and "total" in phase:
+                numbers["shards_loaded"], numbers["shards_total"] = phase["done"], phase["total"]
             if numbers:
                 report["numbers"] = numbers
         return clean(report) or {"reason": UNKNOWN, "exit_code": 0}
@@ -221,6 +292,8 @@ def clean(report: Any) -> dict[str, Any] | None:
     out: dict[str, Any] = {"reason": reason, "exit_code": code}
     if report.get("signal") in SIGNALS:
         out["signal"] = report["signal"]
+    if report.get("phase") in PHASES:
+        out["phase"] = report["phase"]
     numbers = report.get("numbers")
     if isinstance(numbers, dict):
         kept = {

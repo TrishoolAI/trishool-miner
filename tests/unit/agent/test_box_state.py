@@ -18,6 +18,7 @@ from .test_n62_replay import restart_agent
 from .test_runtime import (
     MakeBox,
     Release,
+    do_load,
     order_and_wait,
     request_body,
     start_box,
@@ -526,3 +527,45 @@ async def test_an_engine_quiet_past_the_window_is_only_logged_never_failed(
 
     assert plat.result_of(conn, order["order_id"])["ok"]  # type: ignore[index]
     assert [r.getMessage() for r in caplog.records].count("engine_would_give_up") == 1
+
+
+# ---- engine failures without any log text (operator 10 Dec) -----------------------------------
+
+
+async def test_a_start_up_crash_says_the_gpu_memory_in_use_when_it_failed(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    from trishool_miner.agent.engine.errors import EngineError
+
+    gpu = FakeGpu()
+    box, conn = await start_box(plat, make_box, release, gpu_reader=gpu, engine_progress_s=0.01)
+    box.engine.start_gate = asyncio.Event()
+    crash = {"reason": "cuda_error", "exit_code": 1, "phase": "loading_weights"}
+    box.engine.fail_start = EngineError("engine_crash", crash=crash)
+    order = await plat.order(conn, "load_model", release.load_args(conn))
+    await plat.wait_for(lambda: any(s["step"] == "engine_starting" for s in statuses(conn)))
+    gpu.used = 30_000
+    await plat.wait_for(lambda: box.runtime._engine_gpu_mib == 30_000)
+
+    box.engine.start_gate.set()
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+
+    last = statuses(conn)[-1]
+    assert last["detail"]["crash"] == {**crash, "numbers": {"gpu_mem_used_mib": 30_000}}
+
+
+async def test_a_crash_while_serving_carries_the_engine_s_report(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box = make_box(plat, http=release.server.client(), engine_watch_s=0.01)
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    box.engine.crash = {"reason": "nccl_error", "exit_code": 1, "phase": "api_up"}
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(
+        lambda: any(s["error_code"] == "engine_crash" for s in statuses(conn)), timeout=2
+    )
+
+    [failed] = [s for s in statuses(conn) if s["error_code"] == "engine_crash"][:1]
+    assert failed["detail"]["crash"] == {"reason": "nccl_error", "exit_code": 1, "phase": "api_up"}

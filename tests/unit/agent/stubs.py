@@ -25,6 +25,8 @@ class StubEngine:
         self.adopted: list[str] = []
         # What the supervisor says about a start in progress (phase, counter, CPU ticks).
         self.progress: dict[str, Any] = {}
+        # The supervisor's report of the last crash (codes and numbers), as the controller reads it.
+        self.crash: dict[str, Any] | None = None
 
     async def adopt(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
@@ -40,10 +42,10 @@ class StubEngine:
     async def start(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
     ) -> None:
-        if self.fail_start is not None:
-            raise self.fail_start
         if self.start_gate is not None:
             await self.start_gate.wait()
+        if self.fail_start is not None:
+            raise self.fail_start
         self.started.append((model_dir, model_release_id, engine_settings))
         self.model_release_id = model_release_id
         self.engine_settings = dict(engine_settings)
@@ -80,6 +82,9 @@ class StubEngine:
 
     def exit_error(self) -> str | None:
         return self.exit_code
+
+    def crash_report(self) -> dict[str, Any] | None:
+        return self.crash
 
 
 class StubServer:

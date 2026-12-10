@@ -235,6 +235,18 @@ class EngineController:
             return None
         return "engine_crash"
 
+    def crash_report(self) -> dict[str, Any] | None:
+        """The supervisor's report for this start: the crash it exited with, else the one it
+        last restarted from while serving. Cleaned (codes and numbers only); None if neither."""
+        if self._generation is None:
+            return None
+        st = cf.read_state(self.control_dir)
+        if st is None or st.get("generation") != self._generation:
+            return None
+        if st.get("state") == cf.EXITED and st.get("crash") is not None:
+            return crash_reason.clean(st["crash"])
+        return crash_reason.clean(st.get("last_crash"))
+
     async def is_ready(self) -> bool:
         if self._generation is None:
             return False

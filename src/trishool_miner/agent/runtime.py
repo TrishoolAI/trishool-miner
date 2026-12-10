@@ -23,6 +23,7 @@ from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
 from trishool_miner.agent.attest.gpu_report import GpuReportReader
 from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
 from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.engine import crash_reason
 from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
 from trishool_miner.agent.engine_progress import EngineStartWatch
@@ -227,6 +228,9 @@ class AgentRuntime:
         # Whole-box NVML reads, shared with the heartbeat (one reader, never two at once).
         self.gpu_reader = gpu_reader or NvmlReader()
         self._engine_progress_s = engine_progress_s
+        # Whole-box GPU memory in use at the last read while the engine started (MiB): what a
+        # start-up crash report says it was when it failed.
+        self._engine_gpu_mib: int | None = None
         self._clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.keys = keys or BoxKeys.generate(self._clock_ms())
         self._e2e_lock = asyncio.Lock()
@@ -922,7 +926,7 @@ class AgentRuntime:
                 await self._status(
                     FAILED,
                     error_code=getattr(exc, "code", "engine_failed"),
-                    detail=_crash_detail(exc),
+                    detail=self._crash_detail(exc),
                 )
                 return "engine_error"
             self.engine_started_at = started
@@ -1109,9 +1113,8 @@ class AgentRuntime:
             if getattr(exc, "code", "") == "engine_start_timeout":
                 await self._stop_late_engine()
             self.state = FAILED
-            await self._status(
-                FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
-            )
+            code = getattr(exc, "code", "engine_failed")
+            await self._status(FAILED, error_code=code, detail=self._crash_detail(exc))
             return "engine_error"
         self.engine_started_at = started
         self.state = ACTIVE
@@ -1138,13 +1141,14 @@ class AgentRuntime:
         nothing moved, in a status at once on a new phase and every 30 s otherwise (out-of-step
         N2, N3). Past the no-progress window it only logs that it would give up (N5 log-only)."""
         watch = EngineStartWatch(now=self._monotonic())
+        self._engine_gpu_mib = None
         # The memory in use before the engine loads anything is what "loaded" counts from.
-        watch.observe(await self.gpu_reader.read(), {}, self._monotonic())
+        watch.observe(await self._read_gpu(), {}, self._monotonic())
         sent_at, last_phase, warned = self._monotonic(), None, False
         while True:
             await asyncio.sleep(self._engine_progress_s)
             now = self._monotonic()
-            fields = watch.observe(await self.gpu_reader.read(), await self._start_progress(), now)
+            fields = watch.observe(await self._read_gpu(), await self._start_progress(), now)
             phase = (fields.get("engine_phase"), fields.get("engine_phase_done"))
             if phase != last_phase or now - sent_at >= PROGRESS_REPORT_S:
                 last_phase, sent_at = phase, now
@@ -1154,6 +1158,23 @@ class AgentRuntime:
                 log_event(
                     log, "engine_would_give_up", level=logging.WARNING, idle_s=fields["idle_s"]
                 )
+
+    async def _read_gpu(self) -> dict[str, int]:
+        gpu = await self.gpu_reader.read()
+        if isinstance(gpu.get("gpu_mem_used_mib"), int):
+            self._engine_gpu_mib = gpu["gpu_mem_used_mib"]
+        return gpu
+
+    def _crash_detail(self, exc: BaseException) -> dict[str, Any] | None:
+        """A crash report for `status.detail.crash` (box protocol, Status): the engine's codes
+        and numbers, plus the GPU memory in use at the last read before it failed."""
+        crash = getattr(exc, "crash", None)
+        if not isinstance(crash, dict):
+            return None
+        if self._engine_gpu_mib is not None:
+            numbers = {**crash.get("numbers", {}), "gpu_mem_used_mib": self._engine_gpu_mib}
+            crash = crash_reason.clean({**crash, "numbers": numbers}) or crash
+        return {"crash": crash}
 
     async def _start_progress(self) -> dict[str, Any]:
         read = getattr(self.engine, "start_progress", None)
@@ -1594,9 +1615,8 @@ class AgentRuntime:
             if getattr(exc, "code", "") == "engine_start_timeout":
                 await self._stop_late_engine()
             self.state = FAILED
-            await self._status(
-                FAILED, error_code=getattr(exc, "code", "engine_failed"), detail=_crash_detail(exc)
-            )
+            code = getattr(exc, "code", "engine_failed")
+            await self._status(FAILED, error_code=code, detail=self._crash_detail(exc))
             return "engine_error"
         finally:
             watcher.cancel()
@@ -1716,8 +1736,14 @@ class AgentRuntime:
             if not code or self.state != ACTIVE:
                 continue
             self.state = FAILED
-            await self._status(FAILED, error_code=code)
+            await self._status(FAILED, error_code=code, detail=self._serving_crash())
             await self._heal_engine()
+
+    def _serving_crash(self) -> dict[str, Any] | None:
+        """The engine's own report of a crash while serving (codes only), if it has one."""
+        report = getattr(self.engine, "crash_report", None)
+        crash = report() if report is not None else None
+        return {"crash": crash} if isinstance(crash, dict) else None
 
     async def _heal_engine(self) -> None:
         """Restart only the engine (never the agent or the box), at each wait in turn. Stops as
@@ -1863,9 +1889,3 @@ def _model_action(args: Shape) -> bool:
     if isinstance(args, LoadModelArgs | RestartEngineArgs):
         return True
     return isinstance(args, CleanArgs) and not args.reset
-
-
-def _crash_detail(exc: BaseException) -> dict[str, Any] | None:
-    """A start-up crash's safe reason for `status.detail.crash` (box protocol, Status)."""
-    crash = getattr(exc, "crash", None)
-    return {"crash": crash} if isinstance(crash, dict) else None

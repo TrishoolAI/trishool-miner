@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from trishool_miner.agent.engine.crash_reason import StartupWatch, clean, exit_of
+from trishool_miner.agent.engine.crash_reason import (
+    NUMBER_SLOTS,
+    REASONS,
+    StartupWatch,
+    clean,
+    exit_of,
+)
 
 
 def watch_of(*lines: str) -> StartupWatch:
@@ -129,12 +137,101 @@ def test_no_output_at_all_is_unknown() -> None:
     assert StartupWatch().result(1) == {"reason": "unknown", "exit_code": 1}
 
 
-def test_nothing_after_ready_is_read() -> None:
+def test_after_ready_only_crash_markers_are_read() -> None:
+    """Operator 10 Dec: after the API is up the box looks only for crash markers (OOM, CUDA,
+    NCCL), never for anything else, and still keeps only the code."""
     watch = watch_of("INFO Model loading took 51.2 GiB and 120 seconds")
     watch.ready()
-    watch.feed("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB")
+    watch.feed("ValueError: No available memory for the cache blocks.")
+    watch.feed("Model architectures ['X'] are not supported")
+    watch.feed("RuntimeError: CUDA error: an illegal memory access was encountered")
+
+    # the start-up fact read before ready (weights memory) rides along; nothing after it does
+    assert watch.result(1) == {
+        "reason": "cuda_error",
+        "exit_code": 1,
+        "numbers": {"weights_mib": 52429},
+    }
+
+
+def test_after_ready_a_line_that_is_no_crash_marker_is_unknown() -> None:
+    watch = StartupWatch()
+    watch.ready()
+    watch.feed("ValueError: No available memory for the cache blocks.")
 
     assert watch.result(1) == {"reason": "unknown", "exit_code": 1}
+
+
+MARKER = "TRISHOOL-LEAK-MARKER-ab12"
+
+
+@pytest.mark.parametrize(
+    ("line", "reason"),
+    [
+        ("RuntimeError: CUDA error: an illegal memory access was encountered", "cuda_error"),
+        ("torch.AcceleratorError: CUDA error: unspecified launch failure", "cuda_error"),
+        ("RuntimeError: CUBLAS_STATUS_EXECUTION_FAILED when calling cublasGemmEx", "cuda_error"),
+        ("RuntimeError: NCCL error in: ../nccl.cpp:1, unhandled system error", "nccl_error"),
+        (
+            "torch.distributed.DistBackendError: ncclInternalError: Internal check failed",
+            "nccl_error",
+        ),
+        (
+            "safetensors_rust.SafetensorError: Error while deserializing header: HeaderTooLarge",
+            "weights_corrupt",
+        ),
+        ("_pickle.UnpicklingError: invalid load key, '<'.", "weights_corrupt"),
+        (
+            "RuntimeError: CUDA error: no kernel image is available for execution on the device",
+            "unsupported_gpu_arch",
+        ),
+        (
+            "ValueError: Bfloat16 is only supported on GPUs with compute capability of at "
+            "least 8.0",
+            "unsupported_gpu_arch",
+        ),
+        (
+            "pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig",
+            "model_config_invalid",
+        ),
+        (
+            "ValueError: Unrecognized model in /weights/rel. Should have a `model_type` key",
+            "model_config_invalid",
+        ),
+        ("OSError: [Errno 98] Address already in use", "port_in_use"),
+    ],
+)
+def test_each_new_cause_gives_its_code_and_no_text(line: str, reason: str) -> None:
+    report = watch_of("INFO starting", line + " " + MARKER).result(1)
+
+    assert report["reason"] == reason
+    assert MARKER not in json.dumps(report) and "/weights" not in json.dumps(report)
+
+
+def test_an_engine_ended_by_a_signal_with_no_known_line_was_killed() -> None:
+    report = watch_of("INFO starting").result(-9)
+
+    assert report == {"reason": "engine_killed", "exit_code": 137, "signal": "sigkill"}
+
+
+def test_the_phase_reached_and_the_shards_loaded_ride_along() -> None:
+    report = watch_of("RuntimeError: CUDA error: an illegal memory access").result(
+        1, phase={"phase": "loading_weights", "done": 9, "total": 20}
+    )
+
+    assert report["phase"] == "loading_weights"
+    assert report["numbers"] == {"shards_loaded": 9, "shards_total": 20}
+
+
+def test_an_exception_message_carrying_a_prompt_gives_the_code_only() -> None:
+    """Worst case: a prompt inside an exception the engine prints (operator 10 Dec, test 4)."""
+    report = watch_of(
+        f"ValueError: Unrecognized model in /weights/rel: {MARKER} user said hello",
+        f"RuntimeError: CUDA error: an illegal memory access was encountered ({MARKER})",
+    ).result(1, phase={"phase": "api_up"})
+
+    assert report == {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"}
+    assert MARKER not in json.dumps(clean(report))
 
 
 def test_last_known_line_wins_over_the_generic_wrapper() -> None:
@@ -206,3 +303,20 @@ def test_clean_drops_unknown_slots_signals_floats_and_bad_numbers() -> None:
         "exit_code": 137,
         "numbers": {"tried_mib": 2048},
     }
+
+
+def _spec_list(field: str) -> set[str]:
+    """The names the box protocol lists for one crash-report field (docs, byte for byte)."""
+    doc = (Path(__file__).parents[4] / "docs" / "box_protocol_v1.md").read_text()
+    start = doc.index(f"- `{field}`")
+    end = doc.index("\n- `", start + 1)
+    return set(re.findall(r"`([a-z_0-9]+)`", doc[start:end])) - {field}
+
+
+def test_every_crash_reason_the_box_sends_is_one_the_protocol_lists() -> None:
+    """The hub drops a reason it does not list: a new code ships only after the vectors."""
+    assert _spec_list("reason") >= REASONS
+
+
+def test_every_crash_number_the_box_sends_is_one_the_protocol_lists() -> None:
+    assert _spec_list("numbers") >= NUMBER_SLOTS
