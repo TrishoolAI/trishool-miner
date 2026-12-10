@@ -314,6 +314,24 @@ def test_the_tee_engine_base_s_environment_is_all_reviewed() -> None:
     assert sup.unreviewed_env(image_env) == []
 
 
+def test_the_build_tool_s_own_names_in_a_build_step_are_reviewed() -> None:
+    """BuildKit adds its tracing names and a locale to every RUN step (seen building combined-9
+    on 11 Dec): tracing is dropped like any switch that sends data out; the locale is kept."""
+    build_step = dict.fromkeys(
+        [
+            "TRACEPARENT",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+            "OTEL_TRACES_EXPORTER",
+            "LC_CTYPE",
+        ],
+        "x",
+    )
+
+    assert sup.unreviewed_env(build_step) == []
+    assert sup.engine_env(build_step) == {"LC_CTYPE": "x", **sup.ENGINE_ENV_FIXED}
+
+
 def test_an_unreviewed_name_in_the_image_environment_is_found() -> None:
     """The image build fails on an environment name that is neither kept, fixed nor known to
     be dropped (review of #78): a new base image cannot add a name nobody looked at."""
