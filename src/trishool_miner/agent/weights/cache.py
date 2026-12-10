@@ -6,6 +6,8 @@ model and the roll-back model named in the order). If deleting every unprotected
 still not be enough, nothing is deleted and the load fails `disk_full`: never a partial clean-up
 that leaves the box worse off for nothing. "Used" is the folder's modification time, set when a
 model starts serving.
+
+Only this module deletes under `models`, and never outside it: no link is followed out of it.
 """
 
 from __future__ import annotations
@@ -21,6 +23,10 @@ from .errors import WeightsError
 
 # Room kept free on top of the model itself: temp files and logs (design D3).
 MARGIN_PCT = 5
+# A download writes `<file>.partial` (and the wenc loader a `<file>.partial.json` sidecar).
+PARTIAL_SUFFIXES = (".partial", ".partial.json")
+# The start-up sweep leaves younger partials for the next load to resume (review R1).
+SWEEP_AFTER_S = 24 * 3600
 
 DiskUsage = Callable[[Path], tuple[int, int]]  # (total bytes, free bytes)
 
@@ -33,6 +39,13 @@ def room_needed(total: int, have: int) -> int:
 def _disk_usage(path: Path) -> tuple[int, int]:
     usage = shutil.disk_usage(path)
     return usage.total, usage.free
+
+
+@dataclass(frozen=True)
+class Partial:
+    name: str  # path under `models`, e.g. "rel-1/a.bin.partial"
+    size: int
+    modified: float
 
 
 @dataclass(frozen=True)
@@ -62,12 +75,9 @@ class ModelCache:
 
     def models(self) -> list[CachedModel]:
         """Every model folder, least recently used first."""
-        if not self.models_dir.is_dir():
-            return []
         found = [
             CachedModel(p.name, self.folder_bytes(p.name), p.stat().st_mtime)
-            for p in self.models_dir.iterdir()
-            if p.is_dir() and not p.name.startswith(".")
+            for p in self._real_folders()
         ]
         return sorted(found, key=lambda m: (m.last_used, m.name))
 
@@ -108,3 +118,42 @@ class ModelCache:
             self.version += 1
         self._report = models
         return dict(models)
+
+    def partials(self) -> list[Partial]:
+        """Every unfinished download under `models` (sidecars are not counted). Links are not
+        followed, so nothing outside `models` is ever listed."""
+        found: list[Partial] = []
+        for folder in self._real_folders():
+            for path in folder.rglob("*.partial"):
+                inside = path.resolve().is_relative_to(self.models_dir.resolve())
+                if inside and path.is_file() and not path.is_symlink():
+                    stat = path.stat()
+                    name = path.relative_to(self.models_dir).as_posix()
+                    found.append(Partial(name, stat.st_size, stat.st_mtime))
+        return sorted(found, key=lambda p: p.name)
+
+    def sweep_partials(self, now: float | None = None) -> list[str]:
+        """At start-up (no download runs yet): delete partial downloads (and their sidecars)
+        last written more than SWEEP_AFTER_S ago. Folders and finished files are never touched.
+        The names deleted."""
+        cutoff = (time.time() if now is None else now) - SWEEP_AFTER_S
+        swept: list[str] = []
+        for partial in self.partials():
+            if partial.modified > cutoff:
+                continue
+            path = self.models_dir / partial.name
+            for suffix in ("", ".json"):
+                path.with_name(path.name + suffix).unlink(missing_ok=True)
+            swept.append(partial.name)
+        if swept:
+            self.version += 1
+        return swept
+
+    def _real_folders(self) -> list[Path]:
+        if not self.models_dir.is_dir():
+            return []
+        return [
+            p
+            for p in self.models_dir.iterdir()
+            if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")
+        ]

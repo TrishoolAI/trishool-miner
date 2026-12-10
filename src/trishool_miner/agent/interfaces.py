@@ -74,6 +74,7 @@ class Engine(Protocol):
     async def is_ready(self) -> bool: ...
     def exit_error(self) -> str | None: ...  # engine_crash once the process has exited
     async def served_model(self) -> str | None: ...
+    async def serving_release(self) -> str: ...  # its model folder, from the engine; "" if none
 
 
 class Server(Protocol):  # request serving + receipts

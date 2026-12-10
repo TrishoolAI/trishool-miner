@@ -31,7 +31,7 @@ async def test_join_then_heartbeats_and_status(hub: StrictHub, make_real_box: Ma
     assert signing.from_text(conn.hello["session_key"]) == box.keys.session_pubkey
     assert conn.of("evidence")[0]["evidence"]["report_data"] == box.runtime.client.attestation_id
     assert hub.verdicts[0].ok
-    assert states(conn)[0] == ("hardware_verified", "", "")
+    assert states(conn)[0] == ("hardware_verified", "idle", "")
     assert conn.of("heartbeat")[0]["in_flight"] == 0
     assert conn.encrypted == hub.encrypted
 
@@ -167,3 +167,30 @@ def _payload(rid: str) -> dict[str, Any]:
         "trishool": {"client_nonce": "n-1", "cache_salt": "salt-1"},
     }
     return {"request_id": rid, "payload": json.dumps(payload)}
+
+
+@pytest.mark.frames("order", "status", "order_result")
+@pytest.mark.orders("clean", "load_model")
+async def test_clean_and_target_gen_end_to_end(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    """Box state: a gen-carrying load, its re-send, a stale one, then a clean keeping only the
+    serving release. Every status the box sends passes the strict hub with the new fields."""
+    box, conn = await active_box(hub, make_real_box, release)
+    old = box.runtime.config.data_dir / "models" / "rel-old"
+    old.mkdir(parents=True)
+    (old / "w.bin").write_bytes(b"x" * 64)
+    args = {**release.load_args(conn), "target_gen": 2}
+    assert (await hub.order_wait(conn, "load_model", args))["ok"]
+
+    again = await hub.order_wait(conn, "load_model", {**release.load_args(conn), "target_gen": 2})
+    stale = await hub.order_wait(conn, "load_model", {**release.load_args(conn), "target_gen": 1})
+    cleaned = await hub.order_wait(conn, "clean", {"target_gen": 3, "keep": [RID]})
+
+    assert (again["ok"], again["code"]) == (True, "ok")
+    assert (stale["ok"], stale["code"]) == (False, "stale")
+    assert (cleaned["ok"], cleaned["code"]) == (True, "ok")
+    last = conn.of("status")[-1]
+    assert last["observed_gen"] == 3 and last["serving_release"] == RID
+    assert set(last["inventory"]["folders"]) == {RID}
+    assert not old.exists()

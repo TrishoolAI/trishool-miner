@@ -3056,5 +3056,1196 @@
         "e2e": "AAAAAAAAAAAAAAABkIFz777LjbAxzrIS4/nmgHy10yfg/Q=="
       }
     ]
+  },
+  "box_state": {
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "messages": {
+      "status": {
+        "from": "box",
+        "fields": {
+          "state": "str",
+          "step": "str",
+          "error_code": "str",
+          "detail": "object",
+          "observed_gen": "int",
+          "serving_release": "str",
+          "inventory": "object",
+          "proof_kind": "str"
+        },
+        "optional": [
+          "observed_gen",
+          "serving_release",
+          "inventory",
+          "proof_kind"
+        ]
+      }
+    },
+    "order_args": {
+      "load_model": {
+        "target_gen?": "int >= 0",
+        "gives_up?": "model folder name: the release a `replace` load deletes (R10). Sent with disk = replace to a box that declared box_state; the box refuses a replace whose served folder differs from gives_up (refused, nothing deleted). The platform sends it only when gives_up is not in the server's keep_releases, or staff approved giving it up."
+      },
+      "restart_engine": {
+        "target_gen?": "int >= 0"
+      },
+      "clean": {
+        "target_gen": "int >= 1",
+        "keep": "list of model folder names, at most 64"
+      }
+    },
+    "order_result_codes_added": [
+      "stale",
+      "in_progress"
+    ],
+    "proof_kinds": [
+      "nras",
+      "self_report"
+    ],
+    "model_folder_pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+    "partial_name_rule": "path relative to models/, segments of [A-Za-z0-9._-], none '.' or '..', ends with .partial, at most 512 characters",
+    "limits": {
+      "inventory_folders": 64,
+      "inventory_partials": 256
+    },
+    "gen_decisions": {
+      "about": "What the box does with a model order (load_model, restart_engine, clean), given its current gen (the gen of the job running, else of the last job, else 0 after an agent restart). Absent target_gen = legacy order: no gen check, the box's gen does not change. The box binds its gen to the server_id it was admitted as: admitted under a different server_id, its gen goes back to 0. A box that did not declare box_state never sees target_gen.",
+      "cases": [
+        {
+          "name": "legacy_order_no_gen",
+          "box_gen": 7,
+          "job_running": false,
+          "order_gen": null,
+          "action": "run_as_today",
+          "order_result": "per action",
+          "box_gen_after": 7
+        },
+        {
+          "name": "higher_gen_idle",
+          "box_gen": 7,
+          "job_running": false,
+          "order_gen": 8,
+          "action": "new_job",
+          "order_result": "per action",
+          "box_gen_after": 8
+        },
+        {
+          "name": "higher_gen_while_job_runs",
+          "box_gen": 7,
+          "job_running": true,
+          "order_gen": 8,
+          "action": "refuse_busy",
+          "order_result": "busy",
+          "box_gen_after": 7
+        },
+        {
+          "name": "same_gen_while_job_runs",
+          "box_gen": 7,
+          "job_running": true,
+          "order_gen": 7,
+          "action": "report_only_send_status",
+          "order_result": "in_progress (ok false); the job's own order_result follows when it ends, for the order that started it",
+          "box_gen_after": 7
+        },
+        {
+          "name": "same_gen_job_done_in_sync",
+          "box_gen": 7,
+          "job_running": false,
+          "order_gen": 7,
+          "action": "report_only_send_status",
+          "order_result": "ok",
+          "box_gen_after": 7
+        },
+        {
+          "name": "same_gen_job_failed",
+          "box_gen": 7,
+          "job_running": false,
+          "order_gen": 7,
+          "action": "report_only_send_status",
+          "order_result": "the failed job's code",
+          "box_gen_after": 7
+        },
+        {
+          "name": "lower_gen",
+          "box_gen": 7,
+          "job_running": false,
+          "order_gen": 6,
+          "action": "nothing_send_status",
+          "order_result": "stale",
+          "box_gen_after": 7
+        },
+        {
+          "name": "lower_gen_while_job_runs",
+          "box_gen": 7,
+          "job_running": true,
+          "order_gen": 6,
+          "action": "nothing_send_status",
+          "order_result": "stale",
+          "box_gen_after": 7
+        },
+        {
+          "name": "after_restart_content_matches",
+          "box_gen": 0,
+          "job_running": false,
+          "order_gen": 7,
+          "action": "adopt_no_work",
+          "order_result": "ok",
+          "box_gen_after": 7
+        },
+        {
+          "name": "after_restart_content_differs",
+          "box_gen": 0,
+          "job_running": false,
+          "order_gen": 7,
+          "action": "new_job",
+          "order_result": "per action",
+          "box_gen_after": 7
+        },
+        {
+          "name": "admitted_as_other_server",
+          "box_gen": 7,
+          "job_running": false,
+          "order_gen": 3,
+          "admitted_as_new_server_id": true,
+          "action": "gen_reset_to_0_then_new_job",
+          "order_result": "per action",
+          "box_gen_after": 3
+        }
+      ]
+    },
+    "clean_cases": {
+      "about": "What `clean` does. The box deletes every folder under models/ not in keep (and inactive partials inside them), verifies the space (delete steps as for a load), then sends status with inventory. It never deletes the folder its engine serves, never touches anything outside models/. The platform's keep always includes target_release and every release of keep_releases, so a clean never races the download it ordered (R3); `busy` while a model job runs. Emptying a box that serves (training \u00a74a step 3) needs the engine stopped first: `reset: true` is NOT in this version, pending design \u00a79 Q3.",
+      "cases": [
+        {
+          "name": "keeps_exactly_the_list",
+          "folders": [
+            "rel-1",
+            "rel-2",
+            "rel-3"
+          ],
+          "serving": "rel-1",
+          "keep": [
+            "rel-1",
+            "rel-3"
+          ],
+          "job_running": false,
+          "order_result": "ok",
+          "folders_after": [
+            "rel-1",
+            "rel-3"
+          ]
+        },
+        {
+          "name": "serving_folder_not_kept_refused",
+          "folders": [
+            "rel-1",
+            "rel-2"
+          ],
+          "serving": "rel-1",
+          "keep": [
+            "rel-2"
+          ],
+          "job_running": false,
+          "order_result": "refused",
+          "folders_after": [
+            "rel-1",
+            "rel-2"
+          ]
+        },
+        {
+          "name": "empty_keep_nothing_serving",
+          "folders": [
+            "rel-1",
+            "rel-2"
+          ],
+          "serving": "",
+          "keep": [],
+          "job_running": false,
+          "order_result": "ok",
+          "folders_after": []
+        },
+        {
+          "name": "keep_names_missing_folder_ok",
+          "folders": [
+            "rel-1"
+          ],
+          "serving": "rel-1",
+          "keep": [
+            "rel-1",
+            "rel-9"
+          ],
+          "job_running": false,
+          "order_result": "ok",
+          "folders_after": [
+            "rel-1"
+          ]
+        },
+        {
+          "name": "model_job_running_busy",
+          "folders": [
+            "rel-1",
+            "rel-2"
+          ],
+          "serving": "rel-1",
+          "keep": [
+            "rel-1"
+          ],
+          "job_running": true,
+          "order_result": "busy",
+          "folders_after": [
+            "rel-1",
+            "rel-2"
+          ]
+        }
+      ],
+      "open": [
+        "reset: true (unload the serving model; names the next release) \u2014 operator \u00a79 Q3 (R3)."
+      ]
+    },
+    "in_sync": {
+      "about": "Platform reconcile (design \u00a73). in_sync = observed_gen == target_gen and serving_release == target_release and every keep release is on disk (or being downloaded under this gen). A status without observed_gen (old box) is never a mismatch: result `unknown`. observed_gen 0 with matching content is `adopt` (re-send the same target_gen, no work). Releases are compared by model folder name.",
+      "cases": [
+        {
+          "name": "in_sync",
+          "target_gen": 7,
+          "target_release": "rel-1",
+          "keep_releases": [
+            "rel-1",
+            "rel-0"
+          ],
+          "observed_gen": 7,
+          "serving_release": "rel-1",
+          "folders": [
+            "rel-1",
+            "rel-0"
+          ],
+          "downloading": [],
+          "result": "in_sync"
+        },
+        {
+          "name": "old_box_no_fields",
+          "target_gen": 7,
+          "target_release": "rel-1",
+          "keep_releases": [
+            "rel-1"
+          ],
+          "observed_gen": null,
+          "serving_release": null,
+          "folders": null,
+          "downloading": null,
+          "result": "unknown"
+        },
+        {
+          "name": "platform_never_set_gen",
+          "target_gen": 0,
+          "target_release": null,
+          "keep_releases": [],
+          "observed_gen": 0,
+          "serving_release": "rel-1",
+          "folders": [
+            "rel-1"
+          ],
+          "downloading": [],
+          "result": "unknown"
+        },
+        {
+          "name": "restart_content_matches",
+          "target_gen": 7,
+          "target_release": "rel-1",
+          "keep_releases": [
+            "rel-1"
+          ],
+          "observed_gen": 0,
+          "serving_release": "rel-1",
+          "folders": [
+            "rel-1"
+          ],
+          "downloading": [],
+          "result": "adopt"
+        },
+        {
+          "name": "restart_content_differs",
+          "target_gen": 7,
+          "target_release": "rel-1",
+          "keep_releases": [
+            "rel-1"
+          ],
+          "observed_gen": 0,
+          "serving_release": "rel-0",
+          "folders": [
+            "rel-0"
+          ],
+          "downloading": [],
+          "result": "mismatch",
+          "reasons": [
+            "serving_release",
+            "keep_missing"
+          ]
+        },
+        {
+          "name": "gen_behind_job_running",
+          "target_gen": 8,
+          "target_release": "rel-2",
+          "keep_releases": [
+            "rel-2",
+            "rel-1"
+          ],
+          "observed_gen": 7,
+          "serving_release": "rel-1",
+          "folders": [
+            "rel-1"
+          ],
+          "downloading": [],
+          "result": "mismatch",
+          "reasons": [
+            "observed_gen",
+            "serving_release",
+            "keep_missing"
+          ]
+        },
+        {
+          "name": "downloading_under_this_gen",
+          "target_gen": 8,
+          "target_release": "rel-2",
+          "keep_releases": [
+            "rel-2",
+            "rel-1"
+          ],
+          "observed_gen": 8,
+          "serving_release": "rel-1",
+          "folders": [
+            "rel-1"
+          ],
+          "downloading": [
+            "rel-2"
+          ],
+          "result": "mismatch",
+          "reasons": [
+            "serving_release"
+          ]
+        },
+        {
+          "name": "n62_forgot_running_release",
+          "target_gen": 7,
+          "target_release": "rel-1",
+          "keep_releases": [
+            "rel-1"
+          ],
+          "observed_gen": 7,
+          "serving_release": "",
+          "folders": [
+            "rel-1"
+          ],
+          "downloading": [],
+          "result": "mismatch",
+          "reasons": [
+            "serving_release"
+          ]
+        },
+        {
+          "name": "gen_ahead_of_platform",
+          "target_gen": 7,
+          "target_release": "rel-1",
+          "keep_releases": [
+            "rel-1"
+          ],
+          "observed_gen": 9,
+          "serving_release": "rel-1",
+          "folders": [
+            "rel-1"
+          ],
+          "downloading": [],
+          "result": "mismatch",
+          "reasons": [
+            "observed_gen"
+          ]
+        },
+        {
+          "name": "fallback_deleted",
+          "target_gen": 7,
+          "target_release": "rel-1",
+          "keep_releases": [
+            "rel-1",
+            "rel-0"
+          ],
+          "observed_gen": 7,
+          "serving_release": "rel-1",
+          "folders": [
+            "rel-1"
+          ],
+          "downloading": [],
+          "result": "mismatch",
+          "reasons": [
+            "keep_missing"
+          ]
+        }
+      ]
+    },
+    "failure_causes": {
+      "about": "Design \u00a76, fail closed. `code` is the cause as the box sends it in status.error_code (the platform stores a box load failure as servers.state_reason `load_failed_<code>`), or as the hub/platform names it. Only class `load` may come back as itself. Any code with no row counts as `trust`. Rows marked `fail_closed_default` are codes the spec names that \u00a76 does not list: they are `trust` until the operator moves one. Each side has a test that every code it can emit has a row. Rollout order (R8): the platform with this table ships before any box image that emits a new code; a box adds a code here (both repos) before it may emit it.",
+      "classes": {
+        "load": "may come back as itself",
+        "trust": "never comes back"
+      },
+      "unknown_code_class": "trust",
+      "rows": [
+        {
+          "code": "disk_full",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Disk full",
+          "meaning": "Not enough room for the model, even after deleting unprotected ones"
+        },
+        {
+          "code": "load_stalled",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "hub",
+          "label": "Load stalled",
+          "meaning": "The hub's stall timer: no load progress for too long"
+        },
+        {
+          "code": "weights_download_stalled",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Download stalled",
+          "meaning": "No bytes for 10 minutes after one retry"
+        },
+        {
+          "code": "weights_download_failed",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Download failed",
+          "meaning": "The weights download failed"
+        },
+        {
+          "code": "hf_exchange_failed",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Hugging Face access failed",
+          "meaning": "The Hugging Face ticket exchange failed"
+        },
+        {
+          "code": "hf_ticket_timeout",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Hugging Face ticket late",
+          "meaning": "No Hugging Face ticket within 120 s"
+        },
+        {
+          "code": "weights_urls_timeout",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Download links late",
+          "meaning": "No new signed links within 120 s"
+        },
+        {
+          "code": "engine_crash",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Engine crashed",
+          "meaning": "The engine process exited"
+        },
+        {
+          "code": "engine_error",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Engine error",
+          "meaning": "The engine failed to start or serve"
+        },
+        {
+          "code": "engine_start_timeout",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Engine start too slow",
+          "meaning": "The engine missed its start deadline and was stopped"
+        },
+        {
+          "code": "engine_heal_gave_up",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Engine restarts failed",
+          "meaning": "Three engine restarts in a row failed"
+        },
+        {
+          "code": "load_interrupted",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Load interrupted",
+          "meaning": "The agent stopped in the middle of a load"
+        },
+        {
+          "code": "delete_verify_failed",
+          "class": "load",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Delete check failed",
+          "meaning": "Deleted model folders did not free the expected room"
+        },
+        {
+          "code": "attestation_refused",
+          "class": "trust",
+          "source": "\u00a76",
+          "emitted_by": "platform",
+          "label": "Proof refused",
+          "meaning": "The box's hardware proof was refused"
+        },
+        {
+          "code": "box_changed_since_approval",
+          "class": "trust",
+          "source": "\u00a76",
+          "emitted_by": "platform",
+          "label": "Box changed",
+          "meaning": "The box differs from what staff approved"
+        },
+        {
+          "code": "weights_grant_refused",
+          "class": "trust",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Download grant refused",
+          "meaning": "The platform refused a new download grant"
+        },
+        {
+          "code": "weights_mismatch",
+          "class": "trust",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Weights do not match",
+          "meaning": "Hugging Face files do not match the release"
+        },
+        {
+          "code": "weights_hash_mismatch",
+          "class": "trust",
+          "source": "\u00a76",
+          "emitted_by": "box",
+          "label": "Weights hash wrong",
+          "meaning": "A weights file failed its hash"
+        },
+        {
+          "code": "refused",
+          "class": "trust",
+          "source": "\u00a76",
+          "emitted_by": "platform",
+          "label": "Order refused",
+          "meaning": "A box's order_result `refused` on a load (stored load_failed_refused)"
+        },
+        {
+          "code": "revoked",
+          "class": "trust",
+          "source": "\u00a76",
+          "emitted_by": "platform",
+          "label": "Revoked",
+          "meaning": "Staff revoked the box"
+        },
+        {
+          "code": "deleted",
+          "class": "trust",
+          "source": "\u00a76",
+          "emitted_by": "platform",
+          "label": "Deleted",
+          "meaning": "The box was deleted"
+        },
+        {
+          "code": "recheck_refused",
+          "class": "trust",
+          "source": "\u00a76",
+          "emitted_by": "platform",
+          "label": "Recheck refused",
+          "meaning": "The platform's name for \u00a76 `refused (recheck)`: a recheck proof was refused"
+        },
+        {
+          "code": "load_failed",
+          "class": "trust",
+          "source": "\u00a76",
+          "emitted_by": "platform",
+          "label": "Load failed, no reason",
+          "meaning": "A load failed and the box gave no code (a failure with no code never comes back)"
+        },
+        {
+          "code": "line_dropped_during_proof",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Line dropped during proof",
+          "meaning": "The line dropped while the box sent its proof"
+        },
+        {
+          "code": "spawn_failed",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Engine did not start",
+          "meaning": "The engine supervisor could not start the engine"
+        },
+        {
+          "code": "engine_file_failed",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Engine file failed",
+          "meaning": "The supervisor could not write the engine's file"
+        },
+        {
+          "code": "bad_generation",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Bad engine generation",
+          "meaning": "The supervisor refused the start's generation"
+        },
+        {
+          "code": "bad_model_dir",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Bad model folder",
+          "meaning": "The supervisor refused the model folder"
+        },
+        {
+          "code": "model_dir_outside_data",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Model folder outside data",
+          "meaning": "The model folder is outside the data folder"
+        },
+        {
+          "code": "trust_remote_code",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Remote code refused",
+          "meaning": "The settings asked to run the model's own code"
+        },
+        {
+          "code": "bad_settings",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Bad engine settings",
+          "meaning": "The supervisor refused the engine settings"
+        },
+        {
+          "code": "weights_links_refused",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Download links refused",
+          "meaning": "Storage refused three sets of signed links in a row"
+        },
+        {
+          "code": "hf_access_denied",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Hugging Face refused",
+          "meaning": "Hugging Face refused access to the model"
+        },
+        {
+          "code": "bad_weights",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Bad weights",
+          "meaning": "The weights could not be used"
+        },
+        {
+          "code": "delete_failed",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Delete failed",
+          "meaning": "A model folder was still there after deleting it"
+        },
+        {
+          "code": "folder_still_there",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Folder still there",
+          "meaning": "Delete check: a deleted folder is still listed"
+        },
+        {
+          "code": "freed_less_than_expected",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Freed less than expected",
+          "meaning": "Delete check: less room freed than the folders held (the load goes on)"
+        },
+        {
+          "code": "weights_key_timeout",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Weights key late",
+          "meaning": "No weights key within 120 s"
+        },
+        {
+          "code": "unknown_model",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Unknown model",
+          "meaning": "The box got no key or links for the release"
+        },
+        {
+          "code": "bad_load_model",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Bad load order",
+          "meaning": "The load order's arguments were refused"
+        },
+        {
+          "code": "internal_error",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Box internal error",
+          "meaning": "The box's handler broke"
+        }
+      ],
+      "lookups": [
+        {
+          "state_reason": "load_failed_engine_heal_gave_up",
+          "class": "load"
+        },
+        {
+          "state_reason": "load_failed",
+          "class": "trust"
+        },
+        {
+          "state_reason": "recheck_refused",
+          "class": "trust"
+        },
+        {
+          "state_reason": "load_failed_disk_full",
+          "class": "load"
+        },
+        {
+          "state_reason": "load_stalled",
+          "class": "load"
+        },
+        {
+          "state_reason": "load_failed_attestation_refused",
+          "class": "trust"
+        },
+        {
+          "state_reason": "load_failed_box_changed_since_approval",
+          "class": "trust"
+        },
+        {
+          "state_reason": "load_failed_spawn_failed",
+          "class": "trust"
+        },
+        {
+          "state_reason": "load_failed_never_heard_of_this",
+          "class": "trust"
+        },
+        {
+          "state_reason": "load_failed_",
+          "class": "trust"
+        },
+        {
+          "state_reason": "",
+          "class": "trust"
+        },
+        {
+          "state_reason": "revoked",
+          "class": "trust"
+        }
+      ],
+      "lookup_rule": "A servers.state_reason maps to a row by removing one leading `load_failed_` (when something follows it); otherwise it is looked up as it is. No row \u2192 trust."
+    },
+    "absence": {
+      "about": "Both sides tolerate absence during rollout.",
+      "rules": [
+        "A status without observed_gen, serving_release, inventory or proof_kind is accepted and stored as unknown; reconcile gives `unknown`, never a mismatch (old box).",
+        "A load_model or restart_engine without target_gen is a legacy order: the box runs it as today and keeps its gen (old platform). The main list's order_load_model is that frame. The platform never sends target_gen or clean to a box that did not declare box_state >= 1 (old box).",
+        "A box that sends the new fields sends them all in the status after `admitted` and keeps sending observed_gen and serving_release in every status; inventory after `admitted` and on every `starting` step change.",
+        "An old hub refuses `clean` (unknown action) and the new status fields (bad_field); the platform sends neither until the hub that accepts them is live."
+      ],
+      "frames": {
+        "old_box_status": "contract_status_minimal",
+        "old_platform_load_model": "order_load_model",
+        "old_platform_restart_engine": "order_restart_engine"
+      }
+    },
+    "model_folder_rule": "the same rule as heartbeat disk_models names (a release id or hf-<merkle root>)",
+    "declared_added": {
+      "box_state?": "int; 1 = this box understands target_gen, clean and the new status fields. The platform sends target_gen and clean only to a box that declared box_state >= 1 (an order with target_gen refuses on an older box: its order args are strict)."
+    },
+    "steps": {
+      "about": "status.step words (free strings on the wire) and the heartbeat word each maps to. Heartbeat step stays the closed set it is today (finishing_requests, unloading, deleting, downloading, checking_files, loading, self_test): a new status step uses an existing heartbeat word until the hub accepts a new one. Receivers keep an unknown status.step as it is. `rename_of`: the platform accepts both words during rollout.",
+      "new": [
+        {
+          "step": "checking_disk",
+          "heartbeat": "checking_files",
+          "rename_of": "checking",
+          "meaning": "checking what is already on disk"
+        },
+        {
+          "step": "making_room",
+          "heartbeat": "deleting",
+          "meaning": "deciding what to delete to fit the new release"
+        },
+        {
+          "step": "verifying",
+          "heartbeat": "checking_files",
+          "meaning": "checking file hashes (was hidden inside the download)"
+        },
+        {
+          "step": "returning",
+          "heartbeat": "loading",
+          "meaning": "going back to the kept release"
+        },
+        {
+          "step": "serving",
+          "heartbeat": null,
+          "meaning": "the engine serves (after engine_ready)"
+        },
+        {
+          "step": "idle",
+          "heartbeat": null,
+          "meaning": "proven, no model"
+        }
+      ],
+      "open": [
+        "loading (heartbeat word for weights_verified, weights_reused, engine_starting, engine_adopted, engine_settings, engine_restart): Miner proposes retiring it (first two -> verifying, the engine ones -> engine_starting). Operator decision (design \u00a79 Q4)."
+      ]
+    },
+    "sweep": "Box only: at start-up the box deletes a .partial (+ .partial.json) inside models/ only when no download runs and it was last written more than 24 h ago; younger ones stay for download_resuming. clean still removes partials of folders not in keep.",
+    "inventory_rule": "Inventory goes after `admitted` and on each `starting` step change, never on byte ticks (bytes stay in detail.bytes_done / bytes_total). At most 64 folders, 256 partials (R7). The hub keeps only observed_gen and serving_release in Redis box:{id}, never inventory (R6).",
+    "stale_rule": "The platform treats order_result stale as an alert (the box's gen is ahead of the platform's: a restored database, a new row), never as a reason to retry (R2).",
+    "valid": [
+      {
+        "name": "bs_order_load_model_target_gen",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20001,\"body\":{\"order_id\":\"o-bs-1\",\"action\":\"load_model\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]}},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":7},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"0JQL6YSnnxf1-bCecSLV3zhEOZYO7q0jhjkR2dK2ZgaYuY-DMSprC70zbA3KyzC_g-KLnhoVW8t3ZqmyAWvqBQ\"}",
+        "canonical": "{\"body\":{\"action\":\"load_model\",\"args\":{\"manifest\":{\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]},\"files\":[{\"chunks\":1,\"path\":\"model.safetensors\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":10}],\"model_release_id\":\"rel-1\"},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"model_release_id\":\"rel-1\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":7},\"expires_at\":1800000060000,\"order_id\":\"o-bs-1\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20001,\"type\":\"order\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_load_model_resend_same_gen",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20002,\"body\":{\"order_id\":\"o-bs-2\",\"action\":\"load_model\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]}},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":7},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"OnQS2h-Qon4sN2l9KPpShF5ecpzEPeIRe6rtFaGSnOS0zH3xVSqG78cpBtGBOsSr1D6ro5p2IlY5ZKrMRWasBQ\"}",
+        "canonical": "{\"body\":{\"action\":\"load_model\",\"args\":{\"manifest\":{\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]},\"files\":[{\"chunks\":1,\"path\":\"model.safetensors\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":10}],\"model_release_id\":\"rel-1\"},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"model_release_id\":\"rel-1\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":7},\"expires_at\":1800000060000,\"order_id\":\"o-bs-2\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20002,\"type\":\"order\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_load_model_replace_gives_up",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20012,\"body\":{\"order_id\":\"o-bs-12\",\"action\":\"load_model\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]}},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":12,\"disk\":\"replace\",\"gives_up\":\"rel-0\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"PUJX1RaXfgqAOJvTPIJlNT1_vHWCGQE2b01VUgk7gkN1DXsLagjvdgRvChadfEWtGGMNlsMBCdfV2Vw0M7RCAQ\"}",
+        "canonical": "{\"body\":{\"action\":\"load_model\",\"args\":{\"disk\":\"replace\",\"gives_up\":\"rel-0\",\"manifest\":{\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]},\"files\":[{\"chunks\":1,\"path\":\"model.safetensors\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":10}],\"model_release_id\":\"rel-1\"},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"model_release_id\":\"rel-1\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":12},\"expires_at\":1800000060000,\"order_id\":\"o-bs-12\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20012,\"type\":\"order\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_restart_engine_target_gen",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20003,\"body\":{\"order_id\":\"o-bs-3\",\"action\":\"restart_engine\",\"args\":{\"reason\":\"\",\"target_gen\":7},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"dswC5kEUdPnoycITv5mbksfFUdnnoN17rJLdTN5QWvBy2XG_9hC1e9fuoFvM7Nm0-kzOsU8tvO3239VPjyhxCg\"}",
+        "canonical": "{\"body\":{\"action\":\"restart_engine\",\"args\":{\"reason\":\"\",\"target_gen\":7},\"expires_at\":1800000060000,\"order_id\":\"o-bs-3\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20003,\"type\":\"order\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_clean",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20004,\"body\":{\"order_id\":\"o-bs-4\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":[\"rel-1\",\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"ePmxnYrM49X84SeUi7FEqmQD7BOVfNzR5Z0mBJfhWpEfj0Azh5LfpV8RR5AH9BIDhDasUNZVap2h2UH3sFEEAw\"}",
+        "canonical": "{\"body\":{\"action\":\"clean\",\"args\":{\"keep\":[\"rel-1\",\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"target_gen\":8},\"expires_at\":1800000060000,\"order_id\":\"o-bs-4\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20004,\"type\":\"order\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_clean_keep_nothing",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20005,\"body\":{\"order_id\":\"o-bs-5\",\"action\":\"clean\",\"args\":{\"target_gen\":9,\"keep\":[]},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"PbSmL6Gru0db3e_mij2PtnHVwgwMErg2Jq7LX_1vq2zq3AcB5N2_d3r7M_dtan5eFSabX3-4s9qFrPJMCVcKAw\"}",
+        "canonical": "{\"body\":{\"action\":\"clean\",\"args\":{\"keep\":[],\"target_gen\":9},\"expires_at\":1800000060000,\"order_id\":\"o-bs-5\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20005,\"type\":\"order\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_result_stale",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"order_result\",\"seq\":20006,\"body\":{\"order_id\":\"o-bs-6\",\"ok\":false,\"code\":\"stale\"},\"sig\":\"1vhefAJI0NvcJn7uIk1b4l5wh7esrEnXVC5aqhFPLanm346yq4y8OyU883mLo1IYyDpCiqO6i8aROnUZtU6pAA\"}",
+        "canonical": "{\"body\":{\"code\":\"stale\",\"ok\":false,\"order_id\":\"o-bs-6\"},\"seq\":20006,\"type\":\"order_result\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_result_in_progress",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"order_result\",\"seq\":20011,\"body\":{\"order_id\":\"o-bs-2\",\"ok\":false,\"code\":\"in_progress\"},\"sig\":\"SXx6ArnE-WJWhfMqFI5CkHoWmFLatRS6za2AvKAT7H8XrdgKcF4B3UH4J8I7nw4ECRsAv0CbBpLbB0VXFk4fDQ\"}",
+        "canonical": "{\"body\":{\"code\":\"in_progress\",\"ok\":false,\"order_id\":\"o-bs-2\"},\"seq\":20011,\"type\":\"order_result\",\"v\":1}"
+      },
+      {
+        "name": "bs_hello_declares_box_state",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"max_in_flight\":8,\"profile\":\"profile-a\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"hardware\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"patch_id\":null,\"agent_version\":\"0.2.0\",\"box_state\":1}},\"sig\":\"1hdRhpkylw3hZ2ASyUluw5n4gwHInpr9QcGjrrtB5eHPGJQ3yEoqvx7hKIKTE58Nx0mRiAddt-EvSAvh2i5jCQ\"}",
+        "canonical": "{\"body\":{\"declared\":{\"agent_version\":\"0.2.0\",\"box_state\":1,\"hardware\":[{\"cc_mode\":\"on\",\"index\":0,\"memory_mib\":143771,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\"}],\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"max_in_flight\":8,\"patch_id\":null,\"profile\":\"profile-a\"},\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":1,\"type\":\"hello\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_all_fields",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20007,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"nras\"},\"sig\":\"RXn9102HUCm982q5FzuedlcKOundb9lJiZdh8_GyS10pU3ucl0_3l5A66e7b7rvRBo3gxm3r_bh5YHRxAuSPBg\"}",
+        "canonical": "{\"body\":{\"detail\":{},\"error_code\":\"\",\"inventory\":{\"folders\":{\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000,\"rel-1\":15000000000},\"free_bytes\":327000000000,\"partials\":[{\"active\":true,\"bytes\":1200000000,\"name\":\"rel-2/model.safetensors.partial\"}]},\"observed_gen\":7,\"proof_kind\":\"nras\",\"serving_release\":\"rel-1\",\"state\":\"active\",\"step\":\"engine_ready\"},\"seq\":20007,\"type\":\"status\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_after_restart_gen_zero",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20008,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":0,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"self_report\"},\"sig\":\"diI8M3RJ-vhtlmQabStNbXqGd5t7DcwAp9kI8UbR_3TzFOCa7ceHwtovyQFT-Mq1dhrIQwRn6Un4Ett97FN9AQ\"}",
+        "canonical": "{\"body\":{\"detail\":{},\"error_code\":\"\",\"inventory\":{\"folders\":{\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000,\"rel-1\":15000000000},\"free_bytes\":327000000000,\"partials\":[{\"active\":true,\"bytes\":1200000000,\"name\":\"rel-2/model.safetensors.partial\"}]},\"observed_gen\":0,\"proof_kind\":\"self_report\",\"serving_release\":\"rel-1\",\"state\":\"active\",\"step\":\"engine_ready\"},\"seq\":20008,\"type\":\"status\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_nothing_serving",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20009,\"body\":{\"state\":\"hardware_verified\",\"step\":\"\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":9,\"serving_release\":\"\",\"inventory\":{\"folders\":{},\"partials\":[],\"free_bytes\":400000000000}},\"sig\":\"peGFNZXlV_pcbbzcsKHgrqTM6615wnB214kjJcAvLBnW89BbtnGWoNSqHWU33BhBTdl7FwArERnZYM2SvbVpCQ\"}",
+        "canonical": "{\"body\":{\"detail\":{},\"error_code\":\"\",\"inventory\":{\"folders\":{},\"free_bytes\":400000000000,\"partials\":[]},\"observed_gen\":9,\"serving_release\":\"\",\"state\":\"hardware_verified\",\"step\":\"\"},\"seq\":20009,\"type\":\"status\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_downloading_inventory",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20010,\"body\":{\"state\":\"starting\",\"step\":\"downloading\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":10,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000}},\"sig\":\"qrsx9wJgVvubcn1Bm_1Z7aJgRxOxghtuf6rp0zWg2CXHDNqZTci6A62q9ZpSxmnoesdtkUntRoaeRxduYYFVAQ\"}",
+        "canonical": "{\"body\":{\"detail\":{},\"error_code\":\"\",\"inventory\":{\"folders\":{\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000,\"rel-1\":15000000000},\"free_bytes\":327000000000,\"partials\":[{\"active\":true,\"bytes\":1200000000,\"name\":\"rel-2/model.safetensors.partial\"}]},\"observed_gen\":10,\"serving_release\":\"rel-1\",\"state\":\"starting\",\"step\":\"downloading\"},\"seq\":20010,\"type\":\"status\",\"v\":1}"
+      }
+    ],
+    "invalid": [
+      {
+        "name": "bs_order_target_gen_negative",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20101,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"load_model\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]}},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":-1},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"SNjc-DiN2TWOb_j4NHVl82hyJE3HSRy2SMs47Ak4hSR0yvBAE1qy9c8qSK1fMQ4z-0S_18Lxich-CPcvjotoAg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_target_gen_string",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20102,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"restart_engine\",\"args\":{\"reason\":\"\",\"target_gen\":\"7\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"HuzaO4T5iTh_ktp3dDnTMYfHnBuh91H0sNmEhtwnyOcTW2BLOYR0GAYUlgDYLm5zmF597Stw8LtGjsvUlTtVBg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_target_gen_bool",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20103,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"restart_engine\",\"args\":{\"reason\":\"\",\"target_gen\":true},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"VKKM3Ue28KISFMVDsfOlFA3n9Jhkywm8LBDW3WqRXmGvhHybqBIzZ7-MSkqQEfwGwr7ZYgOzKto_9NUkjbLvAw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_gives_up_bad_folder",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20122,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"load_model\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]}},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":12,\"disk\":\"replace\",\"gives_up\":\"../rel-0\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"aZEdXplIX8VD9mJusNhm5gb_ybFwrmzfGj_lgjDgO24V-QD_D57IEEe_R7o3U9WgBjyiXyTVI3PF8kJSoMbNDw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_gives_up_wrong_type",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20123,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"load_model\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"]}},\"manifest_sig\":\"PNIUsoLtQzryHBj0wDtf4_HNHxMIIp3TXPtdG5bLIl-PajnID_dwHF9lWnJC4GlaR30FHkWqAq5-1HB-6JnUCQ\",\"nonce\":\"bm9uY2Utb25l\",\"target_gen\":12,\"disk\":\"replace\",\"gives_up\":[\"rel-0\"]},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"sKnvA1dAtEOYh4g0bUNWmV4W5OStzK1JDuyw3MhuBD5A4Y3r8_rSnu7YmCQSsr3drxtV2HdIfwen57ukygECAA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_clean_without_target_gen",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20104,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"keep\":[\"rel-1\"]},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"g2oulml1ols5SrGeBiLvSSadp_JjPQr-BHYBs_fqCGLqXiEPq4dVLhrXRPIv8j4J7WUBnhjLDq-sm6NgAj8DCA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_clean_target_gen_zero",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20105,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":0,\"keep\":[\"rel-1\"]},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"MnLDLWCoMFWLYFt3r5m0AZvKR4EoMtUXsrtaiGWMEPkmYWthFKM5eSfBHDAVgg0_e_-zUoRVWAKH4IVgc-NdCQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_clean_keep_not_list",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20106,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":\"rel-1\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"OV3QITHhEEtIJoDLG275x1DeLhBYOyoE441b-Tv_qDJ9hyeGTygGLtHmwyRS1gMUsKbT3nihZT5-ZgsZJQuLCw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_clean_keep_bad_folder",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20107,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":[\"../etc\"]},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"zyiYZQeOqjUzJ7UnQdutzFDk2PvfDbG1zLDd4CiBu1fCnv81HuuYTwKVsBvILak6VhBX_VCksVQq5aU_Na5KCg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_clean_unknown_arg",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20108,\"body\":{\"order_id\":\"o-bs-x\",\"action\":\"clean\",\"args\":{\"target_gen\":8,\"keep\":[],\"reset\":true},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"nH_Eb8oEvd1ZjcVvhAPhtytoIT4vK7nQWJDxPQH-FzDa8lBQZpjkd08aKSff17VcyGrnzK56vk-j26tCuIdTBg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_observed_gen_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20109,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":\"7\",\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"nras\"},\"sig\":\"-Qx2vEXAGx3t5kAug63jfJdfNYygO8BhaJA10OH7AsXBk3t48i_H86rAd1_zQAXnWLOs7-p_cbcG4pMxIoktCA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_observed_gen_negative",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20110,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":-1,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"nras\"},\"sig\":\"v-xBrl8PUocsPI_KMUbhlnMeq1YPJbh6nbmDiyHW06Fax54KlAWy3nEz4ttJysNCz7pBnIh9uUQwIPpfBOWlDg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_serving_release_bad_folder",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20111,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"../rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"nras\"},\"sig\":\"Jv0D1dMRLJivdVTZYklx9CibC8IPkQ4sGvZADqshqPjREl4TrETX-tQM7D3B58odwsl1Fss1gdClP4cd4MJIDA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_serving_release_null",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20112,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":null,\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"nras\"},\"sig\":\"XKwpptiadb4oygTp_I3NhXSF2hpbx006_p12f2jtoKbr-eatDep4u-tBqf2hXdkaut1jeTZQtSflKXGTiTBvDw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_inventory_missing_free_bytes",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20113,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{},\"partials\":[]},\"proof_kind\":\"nras\"},\"sig\":\"3Nf2gi-CzCHfeSi07iRdCBtsSg4Mf39qMjm4IFH9wux_WVALrre0MKVq8DsYR_dLX2Icb3_nr2fzDiCUcUl_BA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_inventory_extra_field",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20114,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{},\"partials\":[],\"free_bytes\":400000000000,\"extra\":1},\"proof_kind\":\"nras\"},\"sig\":\"1tMiGFzKg1VeKWdA1f2mvDW4HTOMcvGfbKFIsA_oC4qtsmGC9vIHtu-ZM2hu2uPT6ryK7-HgP9KwhYHZvh0hAQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_inventory_bad_folder",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20115,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"../etc\":1},\"partials\":[],\"free_bytes\":400000000000},\"proof_kind\":\"nras\"},\"sig\":\"egXa1pRJemyTnOmnFVAVuCLfESyS2PHPxWB28X5zdKkHCE-2uM56kC67kfleIoYAurbqTiBYnzJqxV_QpesCCA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_inventory_negative_bytes",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20116,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":-1},\"partials\":[],\"free_bytes\":400000000000},\"proof_kind\":\"nras\"},\"sig\":\"e2vjHLQj5zD5-vEWeRes9Xrz04-uKLnZMesbu5REb0hnruJQL_vrNIbWr9jgFtmoUJ8FjaMS7rPFv10jvatjAg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_inventory_partial_escapes",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20117,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{},\"partials\":[{\"name\":\"../../etc/passwd.partial\",\"bytes\":1,\"active\":false}],\"free_bytes\":400000000000},\"proof_kind\":\"nras\"},\"sig\":\"E5sBHp06e4Yze00GpMLWQEOLc3HdMD-RIHHh7LLxzt8MHM1NofUID4RV7pQ9Bn9RBy8gkahTMDcYXvLvT5hsAw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_inventory_partial_not_partial",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20118,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{},\"partials\":[{\"name\":\"rel-1/model.safetensors\",\"bytes\":1,\"active\":false}],\"free_bytes\":400000000000},\"proof_kind\":\"nras\"},\"sig\":\"P74W-PRlc2ktYPfEZikqm3_4LPBayrjTDhwl3oCjPZWsc6typs9T_ODt4mRH6ZfLySLDqHA1id0uqhjs6QZTCA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_inventory_partial_extra_field",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20119,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{},\"partials\":[{\"name\":\"rel-1/a.partial\",\"bytes\":1,\"active\":false,\"x\":1}],\"free_bytes\":400000000000},\"proof_kind\":\"nras\"},\"sig\":\"Mu3duEbCuPS9DTHEvCt4wNFSF65lJdZ7_jssiaNkAc_iJ0skK6i-XZGP87b5bnaOaBYQpbEy5Gc7ukhnBDe5CQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_proof_kind_unknown",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20120,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000},\"proof_kind\":\"tpm\"},\"sig\":\"g1c7qsV77KRNBh4F7HcmKleL5FajDFtt1rw6cKgjzTOw6b2ZWNmxxIdgbGGH1oTLviBUR-KnP1tANzvVVgfrDQ\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_inventory_not_object",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20121,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":[],\"proof_kind\":\"nras\"},\"sig\":\"aXC79D_vctUUEleRaoTYskvZn1hGkjDFMrcmHjssJldy6fBDQnpBPsVE_JBd2GsddbbZcsrXMfWeUsVoG1oYAg\"}",
+        "code": "bad_field"
+      }
+    ],
+    "training": {
+      "about": "key_rotated joins the message table in the training stage (design \u00a74b), not in stage 1. Until then the hub refuses it (unknown_type).",
+      "box_key_seed_texts": {
+        "old": "trishool box protocol v1 test box_key_old",
+        "new": "trishool box protocol v1 test box_key_new"
+      },
+      "public_keys": {
+        "box_key_old": "cV5aV2xojay90dRcjgQWBZRzeEB051FS5op9bGVYhgI",
+        "box_key_new": "oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw"
+      },
+      "messages": {
+        "key_rotated": {
+          "from": "box",
+          "fields": {
+            "new_box_key": "str",
+            "target_gen": "int",
+            "old_box_key_sig": "str"
+          },
+          "optional": []
+        }
+      },
+      "statement": {
+        "purpose": "trishool.box_key.rotated.v1",
+        "old_box_key": "cV5aV2xojay90dRcjgQWBZRzeEB051FS5op9bGVYhgI",
+        "new_box_key": "oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw",
+        "session_key": "CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY",
+        "target_gen": 11
+      },
+      "statement_canonical": "{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"old_box_key\":\"cV5aV2xojay90dRcjgQWBZRzeEB051FS5op9bGVYhgI\",\"purpose\":\"trishool.box_key.rotated.v1\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"target_gen\":11}",
+      "valid": [
+        {
+          "name": "bs_key_rotated",
+          "sender": "box",
+          "signed_by": "box_session",
+          "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20201,\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"target_gen\":11,\"old_box_key_sig\":\"51irfUK09qY5urvXIGdJZHGb_gPExr-WIvekcqEVsRYuZW2dK57Bxq17JB22j9eNu7PGe9Qn7zZrOqU1psQmBA\"},\"sig\":\"k0dZZvz_oKmdlGkWmrMBjsi7pA4SoyaxgSFR7JvNA6bcY_X1rGzC4l0q7Pn25ggjpFjd55qDjAkZVTo_6EmfDg\"}",
+          "canonical": "{\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"old_box_key_sig\":\"51irfUK09qY5urvXIGdJZHGb_gPExr-WIvekcqEVsRYuZW2dK57Bxq17JB22j9eNu7PGe9Qn7zZrOqU1psQmBA\",\"target_gen\":11},\"seq\":20201,\"type\":\"key_rotated\",\"v\":1}"
+        }
+      ],
+      "invalid": [
+        {
+          "name": "bs_key_rotated_signed_by_new_key",
+          "sender": "box",
+          "signed_by": "box_session",
+          "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20202,\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"target_gen\":11,\"old_box_key_sig\":\"AhaPBXkKKiwl3KQxG4zvPTiPFg4dhwXc6CY0SQ6z68GegOKHvxvgFZb8AC9VOuGk1fOe0UIHX7HU4xe2UzfFCQ\"},\"sig\":\"eAg5zCT-hw7Uyxbb7eH7UM2NGZV3vtEKJZpqvxE5lc20ph1dz942MSUsH_SbG14kYjr_2dkjgAgkeudrhxbEBw\"}",
+          "code": "old_box_key_sig_invalid"
+        },
+        {
+          "name": "bs_key_rotated_missing_target_gen",
+          "sender": "box",
+          "signed_by": "box_session",
+          "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20203,\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"old_box_key_sig\":\"51irfUK09qY5urvXIGdJZHGb_gPExr-WIvekcqEVsRYuZW2dK57Bxq17JB22j9eNu7PGe9Qn7zZrOqU1psQmBA\"},\"sig\":\"qNENMHahGx1UkIulqvYn1HGcMbNYRbX9Snt_hOJQ0WQfDUXRRQsitFXwsiKtPAPM5b7KxOGHxakrlJ8zJ8_XCQ\"}",
+          "code": "bad_field"
+        },
+        {
+          "name": "bs_key_rotated_signed_by_old_box_key",
+          "sender": "box",
+          "signed_by": "box_key_old",
+          "frame": "{\"v\":1,\"type\":\"key_rotated\",\"seq\":20204,\"body\":{\"new_box_key\":\"oAOQA3CECWHxGW1rud_PnBdQLv_hAlMVSTy0zc1R0sw\",\"target_gen\":11,\"old_box_key_sig\":\"51irfUK09qY5urvXIGdJZHGb_gPExr-WIvekcqEVsRYuZW2dK57Bxq17JB22j9eNu7PGe9Qn7zZrOqU1psQmBA\"},\"sig\":\"Q5ipoy2uzW7jBJNjNxMHIEY-OPwK1-BHOEPCO1f7JGik3lL_hCxjNzw5CETLZQUAdEA_paMOT0FRszbWfCXuDg\"}",
+          "code": "bad_signature"
+        }
+      ]
+    }
   }
 }

@@ -1,0 +1,357 @@
+"""Box state, stage 1: the box reports what it really runs and holds, and model orders are
+idempotent through the platform's `target_gen` (box state + reconcile design §2, §5)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from trishool_miner.agent.runtime import proof_kind
+
+from .line.fakeplat import FakePlatform, PlatConn
+from .test_n62_replay import restart_agent
+from .test_runtime import (
+    MakeBox,
+    Release,
+    order_and_wait,
+    start_box,
+    statuses,
+)
+from .weights.conftest import RID
+
+
+@pytest.fixture
+def release(tmp_path: Path, plat: FakePlatform) -> Release:
+    return Release(tmp_path, plat)
+
+
+async def load(plat: FakePlatform, conn: PlatConn, release: Release, gen: int) -> dict[str, Any]:
+    return await order_and_wait(
+        plat, conn, "load_model", {**release.load_args(conn), "target_gen": gen}
+    )
+
+
+def last_status(conn: PlatConn) -> dict[str, Any]:
+    return statuses(conn)[-1]
+
+
+async def first_status(plat: FakePlatform, conn: PlatConn) -> dict[str, Any]:
+    """The status the box sends once admitted."""
+    await plat.wait_for(lambda: len(statuses(conn)) > 0)
+    return statuses(conn)[0]
+
+
+# ---- what every status says -----------------------------------------------------------------
+
+
+async def test_the_status_after_admitted_says_gen_serving_release_inventory_and_proof_kind(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    _box, conn = await start_box(plat, make_box, release)
+
+    first = await first_status(plat, conn)
+
+    assert first["observed_gen"] == 0
+    assert first["serving_release"] == ""
+    assert first["inventory"]["folders"] == {} and first["inventory"]["partials"] == []
+    assert first["inventory"]["free_bytes"] > 0
+    assert first["proof_kind"] == "nras"
+
+
+@pytest.mark.parametrize(
+    ("tee_mode", "kind"), [("dstack", "nras"), ("fake", "nras"), ("operator", "self_report")]
+)
+def test_the_proof_kind_follows_the_tee_mode(tee_mode: str, kind: str) -> None:
+    assert proof_kind(tee_mode) == kind
+
+
+async def test_a_load_reports_its_gen_and_the_release_the_engine_serves(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    _box, conn = await start_box(plat, make_box, release)
+
+    result = await load(plat, conn, release, 5)
+
+    assert result["ok"], result
+    assert last_status(conn)["observed_gen"] == 5
+    assert last_status(conn)["serving_release"] == RID
+
+
+async def test_a_restarted_agent_reports_gen_0_and_what_its_engine_really_serves(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """S1-2: the gen is never saved; the content comes from the engine, not memory."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 5))["ok"]
+
+    box, conn = await restart_agent(plat, make_box, release, box)
+
+    first = await first_status(plat, conn)
+    assert first["observed_gen"] == 0
+    assert first["serving_release"] == RID
+    assert first["inventory"]["folders"] == {RID: box.runtime.cache.folder_bytes(RID)}
+
+
+async def test_serving_release_follows_the_engine_not_the_agents_memory(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """S1-4: the engine stopped serving behind the agent's back; the next order's status says
+    so, whatever the agent last loaded."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 5))["ok"]
+    box.engine.ready = False
+
+    await order_and_wait(plat, conn, "drain", {"deadline_s": 1})
+
+    assert last_status(conn)["serving_release"] == ""
+
+
+# ---- target_gen -------------------------------------------------------------------------------
+
+
+async def test_the_same_gen_sent_again_after_it_is_done_is_reported_and_nothing_else(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """S1-1: a re-send (new order id, same gen) of a load already serving: no proof, no new
+    `starting`, the engine untouched; one status says where the box is."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 5))["ok"]
+    evidence_before, sent_before = len(conn.of("evidence")), len(statuses(conn))
+
+    result = await load(plat, conn, release, 5)
+
+    assert result == {**result, "ok": True, "code": "ok"}
+    assert len(conn.of("evidence")) == evidence_before
+    after = statuses(conn)[sent_before:]
+    assert [(s["state"], s["observed_gen"], s["serving_release"]) for s in after] == [
+        ("active", 5, RID)
+    ]
+    assert len(box.engine.started) == 1 and box.server.drains == []
+
+
+async def test_the_same_gen_sent_again_while_it_runs_is_not_a_second_job(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """S1-1: the platform re-sends while the engine is still starting. The box says it is on
+    it (not `busy`, which reads as a failure) and the first order still finishes."""
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.start_gate = asyncio.Event()
+    first = await plat.order(conn, "load_model", {**release.load_args(conn), "target_gen": 5})
+    await plat.wait_for(lambda: any(s["step"] == "engine_starting" for s in statuses(conn)))
+
+    again = await load(plat, conn, release, 5)
+    box.engine.start_gate.set()
+    await plat.wait_for(lambda: plat.result_of(conn, first["order_id"]) is not None)
+
+    assert again["ok"] is False and again["code"] == "in_progress"
+    assert plat.result_of(conn, first["order_id"])["ok"]  # type: ignore[index]
+    assert len(box.engine.started) == 1
+
+
+async def test_a_lower_gen_is_answered_stale_and_nothing_is_done(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """S1-3: nothing is done; one status says where the box is."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 5))["ok"]
+    evidence_before, sent_before = len(conn.of("evidence")), len(statuses(conn))
+
+    result = await load(plat, conn, release, 4)
+
+    assert result["ok"] is False and result["code"] == "stale"
+    assert len(conn.of("evidence")) == evidence_before
+    assert [s["observed_gen"] for s in statuses(conn)[sent_before:]] == [5]
+    assert len(box.engine.started) == 1
+
+
+async def test_the_same_gen_after_a_failure_answers_that_failure_and_a_new_gen_retries(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Vectors `same_gen_job_failed`: a re-send only reports the failed job's code; the platform
+    raises the gen to try again."""
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.fail_start = RuntimeError("boom")
+    failed = await load(plat, conn, release, 5)
+    box.engine.fail_start = None
+
+    again = await load(plat, conn, release, 5)
+    retry = await load(plat, conn, release, 6)
+
+    assert again == {**again, "ok": False, "code": failed["code"]}
+    assert len(box.engine.started) == 1  # only the retry started it
+    assert retry["ok"], retry
+    assert last_status(conn)["observed_gen"] == 6
+
+
+async def test_the_same_gen_runs_again_when_the_engine_no_longer_serves_it(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Content is the truth (§2.1): a done gen whose release is not served any more is redone."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 5))["ok"]
+    box.engine.ready = False
+    box.engine.model_release_id = None
+
+    result = await load(plat, conn, release, 5)
+
+    assert result["ok"], result
+    assert len(box.engine.started) == 2
+
+
+async def test_a_new_server_row_starts_the_gen_again(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Review R2: admitted as another server row, the box's gen belongs to the old row; the new
+    row's gen 1 is a new job, never `stale`."""
+    _box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 7))["ok"]
+    plat.server_id = "srv-2"
+    await plat.drop_connections()
+    conn = await plat.wait_admitted(2)
+
+    result = await load(plat, conn, release, 1)
+
+    assert (await first_status(plat, conn))["observed_gen"] == 0
+    assert result["ok"], result
+
+
+async def test_orders_without_a_gen_work_as_before(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """V7: a platform that sends no `target_gen` still loads; the box reports gen 0."""
+    _box, conn = await start_box(plat, make_box, release)
+
+    result = await order_and_wait(plat, conn, "load_model", release.load_args(conn))
+
+    assert result["ok"], result
+    assert last_status(conn)["observed_gen"] == 0
+
+
+# ---- inventory --------------------------------------------------------------------------------
+
+
+async def test_inventory_goes_out_on_each_new_starting_step_and_not_on_byte_ticks(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """S1-7 (review R7)."""
+    _box, conn = await start_box(plat, make_box, release)
+
+    assert (await load(plat, conn, release, 5))["ok"]
+
+    starting = [s for s in statuses(conn) if s["state"] == "starting"]
+    steps = [s["step"] for s in starting]
+    changed = [n for n, step in enumerate(steps) if n == 0 or step != steps[n - 1]]
+    assert all("inventory" in starting[n] for n in changed)
+    assert all("inventory" not in s for n, s in enumerate(starting) if n not in changed)
+
+
+# ---- start-up sweep ---------------------------------------------------------------------------
+
+
+def _aged(path: Path, data: bytes, hours: float) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    stamp = time.time() - hours * 3600
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+async def test_the_start_up_sweep_removes_only_old_partials_inside_models(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """S1-5 (review R1): old `.partial` files and their sidecars go; a young one stays for the
+    download to resume; finished files, folders and anything outside `models` are never
+    touched."""
+    models = tmp_path / "data" / "models"
+    old = _aged(models / "rel-old" / "a.bin.partial", b"x" * 10, 30)
+    old_sidecar = _aged(models / "rel-old" / "a.bin.partial.json", b"{}", 30)
+    young = _aged(models / "rel-new" / "a.bin.partial", b"x" * 10, 1)
+    finished = _aged(models / "rel-old" / "b.bin", b"x" * 10, 30)
+    outside = _aged(tmp_path / "data" / "keep.partial", b"x", 30)
+
+    _box, conn = await start_box(plat, make_box, release)
+
+    assert not old.exists() and not old_sidecar.exists()
+    assert young.exists() and finished.exists() and outside.exists()
+    assert (models / "rel-old").is_dir()
+    assert (await first_status(plat, conn))["inventory"]["partials"] == [
+        {"name": "rel-new/a.bin.partial", "bytes": 10, "active": False}
+    ]
+
+
+async def test_the_sweep_never_follows_a_link_out_of_models(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    outside = _aged(tmp_path / "elsewhere" / "x.partial", b"x", 30)
+    models = tmp_path / "data" / "models"
+    models.mkdir(parents=True)
+    (models / "linked").symlink_to(outside.parent, target_is_directory=True)
+
+    await start_box(plat, make_box, release)
+
+    assert outside.exists()
+
+
+async def test_a_resend_after_the_line_drops_mid_load_finds_the_job_still_running(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """A line drop cancels the line's wait for the answer, never the job or its gen."""
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.start_gate = asyncio.Event()
+    await plat.order(conn, "load_model", {**release.load_args(conn), "target_gen": 5})
+    await plat.wait_for(lambda: any(s["step"] == "engine_starting" for s in statuses(conn)))
+    await plat.drop_connections()
+    conn = await plat.wait_admitted(2)
+
+    again = await load(plat, conn, release, 5)
+    box.engine.start_gate.set()
+    await plat.wait_for(lambda: last_status(conn)["state"] == "active")
+
+    assert (again["ok"], again["code"]) == (False, "in_progress")
+    assert last_status(conn)["observed_gen"] == 5
+    assert len(box.engine.started) == 1
+
+
+async def test_a_replace_that_gives_up_another_folder_is_refused_and_deletes_nothing(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    """R10: the platform approved deleting `gives_up`; the engine serves something else."""
+    box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 1))["ok"]
+    second = Release(tmp_path, plat, rid="rel-2")
+    args = {**second.load_args(conn), "target_gen": 2, "disk": "replace", "gives_up": "rel-other"}
+
+    result = await order_and_wait(plat, conn, "load_model", args)
+
+    assert (result["ok"], result["code"]) == (False, "refused")
+    assert box.engine.stops == [] and RID in box.runtime.cache.report()
+    assert box.runtime.state == "active"
+
+
+async def test_a_replace_that_gives_up_the_served_folder_runs(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
+) -> None:
+    _box, conn = await start_box(plat, make_box, release)
+    assert (await load(plat, conn, release, 1))["ok"]
+    second = Release(tmp_path, plat, rid="rel-2")
+    release.server.root = second.server.root
+    args = {**second.load_args(conn), "target_gen": 2, "disk": "replace", "gives_up": RID}
+
+    result = await order_and_wait(plat, conn, "load_model", args)
+
+    assert result["ok"], result
+    assert last_status(conn)["serving_release"] == "rel-2"
+
+
+async def test_the_hello_declares_box_state(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """The platform sends target_gen and clean only to a box that declares it."""
+    _box, conn = await start_box(plat, make_box, release)
+
+    assert conn.hello["declared"]["box_state"] == 1

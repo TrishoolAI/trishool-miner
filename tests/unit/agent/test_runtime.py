@@ -866,7 +866,7 @@ async def test_a_failed_keep_load_leaves_the_old_engine_to_take_back_at_once(
 
     assert result["ok"], result
     after = [(s["state"], s["step"]) for s in statuses(conn)[sent_before:]]
-    assert after == [("starting", "proof"), ("active", "engine_ready")]
+    assert after == [("starting", "returning"), ("starting", "proof"), ("active", "engine_ready")]
     assert len(box.engine.started) == 1
     assert box.runtime.loaded_release == RID
 
@@ -890,7 +890,7 @@ async def test_a_failed_keep_load_sent_again_still_leaves_the_old_engine_to_take
 
     assert result["ok"], result
     after = [(s["state"], s["step"]) for s in statuses(conn)[sent_before:]]
-    assert after == [("starting", "proof"), ("active", "engine_ready")]
+    assert after == [("starting", "returning"), ("starting", "proof"), ("active", "engine_ready")]
     assert len(box.engine.started) == 1
     assert box.runtime.loaded_release == RID
 
@@ -1044,7 +1044,7 @@ def delete_steps(conn: PlatConn) -> list[tuple[str, str, str]]:
     start = [step for _, step, _ in sent].index("unloading_old_model")
     out = []
     for item in sent[start:]:
-        if item[1] in ("downloading", "ready", "checking"):
+        if item[1] in ("downloading", "ready", "checking_disk"):
             break
         out.append(item)
     return out
@@ -1066,6 +1066,7 @@ async def test_a_replace_checks_its_delete_and_says_verified(
     assert result["ok"], result
     assert delete_steps(conn) == [
         ("starting", "unloading_old_model", ""),
+        ("starting", "making_room", ""),
         ("starting", "deleting_old_model", ""),
         ("starting", "old_model_deleted", ""),
         ("starting", "delete_verified", ""),
@@ -1115,6 +1116,7 @@ async def test_a_folder_that_survives_its_delete_fails_the_check_and_the_load(
     assert not result["ok"]
     assert delete_steps(conn) == [
         ("starting", "unloading_old_model", ""),
+        ("starting", "making_room", ""),
         ("starting", "deleting_old_model", ""),
         ("starting", "old_model_deleted", ""),
         ("starting", "delete_verify_failed", "folder_still_there"),
@@ -1208,3 +1210,39 @@ async def test_an_engine_that_never_got_ready_is_stopped(
 
     assert statuses(conn)[-1]["error_code"] == "engine_start_timeout"
     assert len(box.engine.stops) == 1
+
+
+@pytest.mark.parametrize("xid", [48, 63, 79, 94, 119])
+async def test_an_engine_that_crashed_after_a_gpu_hardware_fault_is_never_restarted(
+    plat: FakePlatform, make_box: MakeBox, release: Release, xid: int
+) -> None:
+    """Design §12a: a model action can't fix a GPU. After a hardware-class XID the box stays
+    failed with no self-heal; it serves again only through a fresh join that re-proves the GPUs."""
+    box = make_box(
+        plat, http=release.server.client(), engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    box.runtime.client.xid_watcher().record("0000:01:00.0", xid)
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: box.runtime.state == "failed", timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert box.engine.restarts == []
+    assert statuses(conn)[-1]["error_code"] == "engine_crash"
+
+
+async def test_an_application_xid_does_not_stop_the_self_heal(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """XID 13 (a bad kernel, severity 1) is not a hardware fault: the engine heals as usual."""
+    box = make_box(
+        plat, http=release.server.client(), engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    box.runtime.client.xid_watcher().record("0000:01:00.0", 13)
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: box.engine.restarts == ["self_heal"], timeout=2)

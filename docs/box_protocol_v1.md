@@ -1181,6 +1181,89 @@ running answers finish for up to 20 s, ends the rest (receipt outcome `interrupt
 closes with `1001` and the reason `shutdown`, all within 25 s. It does not redial. The platform
 moves its traffic at once instead of waiting for a ping timeout.
 
+## Box state and reconcile†
+
+Agreed as vectors before code (10 Dec 2026; the `box_state` object in the vectors). Everything
+here is additive and optional during rollout: a box or hub without it works as before. From
+stage 1, each side's message table is `messages` with `box_state.messages` laid over it, and
+`box_state.valid` / `box_state.invalid` run through the same checks as the main lists.
+`box_state.training` (`key_rotated`) is for the training stage, not stage 1.
+
+**Generation.** The platform keeps a desired generation per box, `target_gen`, and raises it
+only when it wants something different (a new release, a roll back, a `clean`). The box keeps
+the gen of the job it is running, else of its last job; after an agent restart it starts at 0
+and never reloads a saved one. A re-sent order reuses its `target_gen` (a new `order_id` is
+fine).
+
+- `load_model`, `restart_engine` and `clean` carry `args.target_gen` (int ≥ 0; required and
+  ≥ 1 on `clean`). Absent on `load_model` / `restart_engine`: a legacy order, run as today, the
+  box's gen unchanged.
+- **Only to a box that says it understands it.** A box declares `box_state: 1` in
+  `hello.declared` (optional int). The platform sends `target_gen` and `clean` only to such a box:
+  an older box's order args are strict and it would refuse the order.
+- The box decides by `box_state.gen_decisions`: higher → new job (`busy` while another model job
+  runs); same while that job runs → `status` repeating the current step and `order_result`
+  `ok: false`, code `in_progress` (the job's own result follows when it ends, for the order that
+  started it); same after it ended → `status` and the job's result at once (`ok` when in sync);
+  lower → nothing, `status`, `order_result` code `stale` (the platform alerts on `stale`, never
+  retries). After a restart (gen 0) a higher gen whose content already matches is an adopt: no
+  work, `ok`. The box binds its gen to the `server_id` it was admitted as; admitted under another
+  `server_id`, its gen goes back to 0.
+- **Steps.** New sub-states travel in `status.step` (`box_state.steps`, with the heartbeat word
+  each maps to). The heartbeat `step` keeps its closed set until the hub accepts new words.
+  `checking_disk` replaces `checking`; the platform accepts both during rollout.
+- **Start-up sweep** (box only): a `.partial` (and its `.partial.json`) under `models/` is deleted
+  only when no download runs and it was last written more than 24 hours ago.
+
+**Status fields** (all optional; a box that sends one sends all four after `admitted`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `observed_gen` | int | the box's gen as above; 0 after an agent restart |
+| `serving_release` | str | the model folder name the engine serves, read from the engine (`state.json` + `/v1/models`), never from memory; `""` when nothing serves |
+| `inventory` | object | `{folders: {name: int}, partials: [{name: str, bytes: int, active: bool}], free_bytes: int}`, strict |
+| `proof_kind` | str | `nras` (TEE) or `self_report` (operator-attested) |
+
+Folder names follow the `disk_models` rule (`box_state.model_folder_pattern`), at most 64.
+A partial's `name` is its path under `models/`, plain segments, no `.` or `..`, ending
+`.partial`, at most 256 entries; `active` says a download is writing it. `observed_gen` and
+`serving_release` go in every `status`; `inventory` after `admitted` and on every `starting`
+step change, never on byte ticks (bytes stay in `detail`). Heartbeat `disk_models` stays as it
+is. The hub keeps only `observed_gen` and `serving_release` in its live box record, never
+`inventory`.
+
+**Replace loads name what they give up.** A `load_model` with `disk: replace` to a box that
+declared `box_state` carries `gives_up` (a model folder name): the release the replace deletes.
+The box refuses (`refused`, nothing deleted) when the folder its engine serves is not
+`gives_up`. The platform sends it only when that release is not one it keeps, or staff approved
+giving it up.
+
+**`clean`** (platform, control key): `args {target_gen: int ≥ 1, keep: [model folder names]}`,
+nothing else. The box deletes every folder under `models/` not in `keep` (with the delete steps
+and checks of [Making room on the disk](#making-room-on-the-disk)), then sends `status` with
+`inventory`. It never deletes the folder its engine serves (`refused`, nothing deleted, when
+`keep` leaves it out), never anything outside `models/`, and answers `busy` while a model job
+runs. Answers: `ok`, `busy`, `refused`, `stale`. Cases: `box_state.clean_cases`. The
+platform's `keep` always holds its target release and every kept release, so a `clean` never
+races the download it ordered. Emptying a box whose engine serves (`reset: true`) is not in this
+version: it waits for an operator decision.
+
+**Platform side.** Reconcile compares each status/heartbeat with the desired state by
+`box_state.in_sync`: in sync when `observed_gen == target_gen`, `serving_release ==
+target_release` and every kept release is on disk or downloading under this gen. A box without
+the fields is `unknown`, never a mismatch.
+
+**Failure causes** (fail closed): `box_state.failure_causes`, one row per code with its class.
+Only `load` may come back as itself; a code with no row counts as `trust`. Each side has a test
+that every code it can emit has a row. The platform with the table ships before any box image
+that emits a new code; a box adds its code here (both repos) before it may send it. An
+`order_result` `stale` is an alert for the platform (the box is ahead of it), never a retry.
+
+**`key_rotated`** (box, training stage only): `new_box_key: str`, `target_gen: int`,
+`old_box_key_sig: str`. The envelope is signed by the session key; `old_box_key_sig` is the old
+box key's signature over the canonical statement `{purpose: "trishool.box_key.rotated.v1",
+old_box_key, new_box_key, session_key, target_gen}`. The hub refuses it until then.
+
 ## Changes from the tested draft
 
 The vectors of the tested draft are unchanged and every one of them still passes. What the
@@ -1347,6 +1430,7 @@ which release it names. The platform must recompute it.
   and `disk_models` follows a download as it grows
   (before, the list was measured only after a delete or a load, so it showed a new model's folder
   at its first size until the model loaded). Optional for the platform; older platforms ignore it.
+- Box state and reconcile (10 Dec 2026): `hello.declared.box_state`, `target_gen` on model orders, `order_result` `stale` and `in_progress`, status `observed_gen`, `serving_release`, `inventory`, `proof_kind`, the `clean` action, the failure-cause table and (training stage) `key_rotated`; all optional during rollout. See [Box state and reconcile](#box-state-and-reconcile).
 
 ## Test vectors
 
@@ -1381,3 +1465,4 @@ which release it names. The platform must recompute it.
   optional fields, one with all of them, and frames with a missing field, an unknown field and
   each field of the wrong type. Each side runs every frame through the code it runs on the line:
   what it sends must pass its outgoing check, what it receives its incoming one.
+- `box_state`: the [Box state and reconcile](#box-state-and-reconcile) contract: its message overlay, frames, gen decisions, `clean` cases, in-sync cases, failure causes and absence rules.

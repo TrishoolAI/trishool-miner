@@ -41,6 +41,9 @@ _SEVERITY: dict[int, int] = {
 }
 
 
+HARDWARE_SEVERITY = 2
+
+
 def severity(code: int) -> int:
     return _SEVERITY.get(code, 1)
 
@@ -50,6 +53,7 @@ class _Gpu:
     count: int = 0
     last: int = 0
     seq: int = 0  # when `last` arrived, for ties between GPUs of the same severity
+    worst: int = 0  # the highest severity this GPU reported since the agent started
 
 
 class XidWatcher:
@@ -85,6 +89,7 @@ class XidWatcher:
             state = self._gpus.setdefault(gpu, _Gpu())
             state.count += 1
             state.last, state.seq = code, self._seq
+            state.worst = max(state.worst, severity(code))
 
     def _decide(self, source: str) -> None:
         with self._lock:
@@ -103,6 +108,12 @@ class XidWatcher:
                 "gpu_xid_errors": sum(g.count for g in self._gpus.values()),
                 "gpu_xid_last": worst.last if worst is not None else 0,
             }
+
+    def hardware_fault(self) -> bool:
+        """A GPU reported a hardware-class XID (severity 2 or 3) since the agent started. Then
+        nothing on the box retries: a restart or reload can't fix a GPU (design §12a)."""
+        with self._lock:
+            return any(gpu.worst >= HARDWARE_SEVERITY for gpu in self._gpus.values())
 
     # ---- the background thread ----------------------------------------------------------------
 

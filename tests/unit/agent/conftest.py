@@ -73,8 +73,10 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
         recheck_budget_s = kw.pop("recheck_budget_s", None)
         dstack = kw.pop("dstack", None)
         clock_ms = kw.pop("clock_ms", None)
+        # An engine passed in outlives the agent: an agent restart keeps the engine running.
+        engine = kw.pop("engine", None) or StubEngine()
         cfg = make_config(plat, tmp_path, **kw)
-        engine, server, gw = StubEngine(), StubServer(), StubGateway()
+        server, gw = StubServer(), StubGateway()
         exits: list[int] = []
         wd = Watchdog(cfg.state_file, cfg.restart_after_s, cfg.reboot_after_s, exit_fn=exits.append)
         extra: dict[str, Any] = {"heal_delays_s": heal_delays_s}

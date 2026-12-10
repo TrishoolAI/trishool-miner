@@ -20,21 +20,29 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from pydantic import ValidationError
 
+from tests.unit.box_state_overlay import bad_order_args, overlaid, raw_vectors
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.client import LineClient, _Connection
-from trishool_miner.protocol import messages, signing
+from trishool_miner.protocol import messages, objects, signing
 from trishool_miner.protocol.errors import ProtocolError
 
 ROOT = Path(__file__).parents[3]
-VECTORS = json.loads((ROOT / "tests" / "vectors" / "box_protocol_v1.json").read_text())
+VECTORS = overlaid(raw_vectors())
 SPEC = (ROOT / "docs" / "box_protocol_v1.md").read_text()
 CONTRACT = VECTORS["messages"]
 PLATFORM_TYPES = frozenset(name for name, spec in CONTRACT.items() if spec["from"] != "box")
 
 _SPEC_FROM = {"box": "box", "platform": "platform", "both ways": "both"}
-_WRONG = {"int": "1", "str": 1, "bool": "true", "object": [], "str_list": "x"}
+_WRONG = {
+    "int": "1",
+    "str": 1,
+    "bool": "true",
+    "object": [],
+    "str_list": "x",
+}
 
 
 def spec_message_types() -> dict[str, str]:
@@ -190,7 +198,10 @@ def _connection(client: LineClient, out_seq: int = 0) -> _Connection:
 
 BOX_VALID = [v for v in VECTORS["valid"] if v["sender"] == "box"]
 PLATFORM_VALID = [v for v in VECTORS["valid"] if v["sender"] == "platform"]
-PLATFORM_INVALID = [v for v in VECTORS["invalid"] if v["sender"] == "platform"]
+BOX_STATE_BAD_ARGS = bad_order_args()
+PLATFORM_INVALID = [
+    v for v in VECTORS["invalid"] if v["sender"] == "platform" and v not in BOX_STATE_BAD_ARGS
+]
 
 
 def _sendable(vector: dict[str, Any]) -> bool:
@@ -267,3 +278,11 @@ def test_line_client_drops_every_invalid_platform_frame_with_its_code(
 
     assert env is None
     assert _dropped(caplog) == [vector["code"]]
+
+
+@pytest.mark.parametrize("vector", BOX_STATE_BAD_ARGS, ids=lambda vector: vector["name"])
+def test_a_box_state_order_with_bad_args_is_refused_by_its_shape(vector: dict) -> None:
+    body = json.loads(vector["frame"])["body"]
+
+    with pytest.raises(ValidationError):
+        objects.ARGS[body["action"]].model_validate(body["args"])

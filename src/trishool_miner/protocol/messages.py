@@ -88,6 +88,13 @@ FEATURE_FIELDS = (
     "proofs_made",
 )
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
+# How the box's hardware is proven: a TEE quote checked by NVIDIA's NRAS, or the box's own signed
+# report (operator-attested boxes).
+PROOF_KINDS = frozenset({"nras", "self_report"})
+MAX_PARTIALS = 256
+MAX_PARTIAL_NAME = 512
+# A partial's name: its path under models/, plain segments, ending .partial.
+_PARTIAL_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
 
 MESSAGES: dict[str, MessageSpec] = {
     # Box → platform. `hello` is signed by the session key it carries.
@@ -183,8 +190,21 @@ MESSAGES: dict[str, MessageSpec] = {
         {"order_id": "str", "action": "str", "args": "object", "to": "str", "expires_at": "int"},
     ),
     # Additions to the tested draft (see "Changes from the tested draft" in the spec).
+    # Box state (stage 1): the job gen it reached (0 = just restarted), the release its engine
+    # really serves, what is on its disk, and how its hardware is proven.
     "status": MessageSpec(
-        "box", {"state": "str", "step": "str", "error_code": "str", "detail": "object"}
+        "box",
+        {
+            "state": "str",
+            "step": "str",
+            "error_code": "str",
+            "detail": "object",
+            "observed_gen": "int",
+            "serving_release": "str",
+            "inventory": "object",
+            "proof_kind": "str",
+        },
+        optional=frozenset({"observed_gen", "serving_release", "inventory", "proof_kind"}),
     ),
     # `urls` / `urls_expires_at`: short-lived signed links to the release's ciphertext, wrapped to
     # the box (then `ciphertext_base_url` is not used); `weights_urls` renews them when the box
@@ -355,6 +375,37 @@ def _check_disk_models(models: dict[str, Any]) -> None:
             raise ProtocolError("bad_field", "disk_models")
 
 
+def _check_inventory(inventory: dict[str, Any]) -> None:
+    """{folders: {model folder: bytes}, partials: [{name, bytes, active}], free_bytes}."""
+    folders, partials = inventory.get("folders"), inventory.get("partials")
+    free = inventory.get("free_bytes")
+    if (
+        set(inventory) != {"folders", "partials", "free_bytes"}
+        or not isinstance(folders, dict)
+        or not isinstance(partials, list)
+        or len(partials) > MAX_PARTIALS
+        or not _has_type(free, "int")
+    ):
+        raise ProtocolError("bad_field", "inventory")
+    _check_disk_models(folders)
+    for partial in partials:
+        if (
+            not isinstance(partial, dict)
+            or set(partial) != {"name", "bytes", "active"}
+            or not _partial_name_ok(partial["name"])
+            or not _has_type(partial["bytes"], "int")
+            or not isinstance(partial["active"], bool)
+        ):
+            raise ProtocolError("bad_field", "inventory")
+
+
+def _partial_name_ok(name: Any) -> bool:
+    if not isinstance(name, str) or not name.endswith(".partial") or len(name) > MAX_PARTIAL_NAME:
+        return False
+    segments = name.split("/")
+    return all(_PARTIAL_SEGMENT.fullmatch(s) and s not in (".", "..") for s in segments)
+
+
 def check_body(message_type: str, body: Any) -> None:
     spec = MESSAGES[message_type]
     required = set(spec.fields) - set(spec.optional)
@@ -385,6 +436,13 @@ def check_body(message_type: str, body: Any) -> None:
         engine = body["detail"].get("engine")
         if "engine" in body["detail"]:
             _check_engine(engine)
+        if "inventory" in body:
+            _check_inventory(body["inventory"])
+        serving = body.get("serving_release", "")
+        if serving and not _MODEL_FOLDER.fullmatch(serving):
+            raise ProtocolError("bad_field", "serving_release")
+        if body.get("proof_kind", "nras") not in PROOF_KINDS:
+            raise ProtocolError("bad_field", "proof_kind")
     if message_type == "admitted":
         _check_admitted(body)
     if message_type == "attest_result":

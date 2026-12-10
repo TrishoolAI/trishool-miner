@@ -483,6 +483,10 @@ class LineClient:
                 await hb_task
         return True
 
+    def xid_watcher(self) -> XidWatcher | None:
+        """The agent's XID watcher, once the first admission started it."""
+        return getattr(self, "_xid", None)
+
     async def _send_hello(self) -> None:
         c = self.config
         declared = Declared(
@@ -496,6 +500,7 @@ class LineClient:
             patch_id=c.patch_id,
             agent_version=__version__,
             receipt_versions=[1, 2],
+            box_state=1,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:

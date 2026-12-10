@@ -238,6 +238,8 @@ class HfLoader:
                 if own:
                     await client.aclose()
 
+        if todo:
+            await self._emit("verifying")
         actual = merkle_root([(f.path, report.files[f.path]) for f in spec.manifest])
         if actual != spec.merkle_root:
             raise WeightsError("weights_mismatch", "merkle_root")
@@ -245,6 +247,10 @@ class HfLoader:
         report.reused = not todo
         await self._emit("weights_reused" if report.reused else "weights_verified")
         return report
+
+    def on_disk(self, spec: WeightsSpec) -> bool:
+        """Every file of the release is on disk at its size (hashes are checked by `load`)."""
+        return self._sizes_match(self.model_dir(spec.merkle_root), spec.manifest)
 
     # ---- cache ------------------------------------------------------------------------------
 
@@ -281,7 +287,7 @@ class HfLoader:
             todo.append(f)
 
         if any((root_dir / f.path).is_file() for f in files):
-            await self._emit("checking")
+            await self._emit("checking_disk")
         await asyncio.gather(*(check(f) for f in files))
         return sorted(todo, key=lambda f: f.path.encode())
 

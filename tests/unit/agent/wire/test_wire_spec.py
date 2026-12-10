@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 import pytest
 
+from tests.unit.box_state_overlay import bad_order_args
 from trishool_miner.protocol import messages, orders, signing
 from trishool_miner.protocol.errors import ProtocolError
 
@@ -120,7 +121,11 @@ def test_the_hub_accepts_every_valid_vector(entry: dict[str, Any]) -> None:
     assert doc_violations(env.type, env.body, entry["sender"], legacy=True) == []
 
 
-@pytest.mark.parametrize("entry", vectors()["invalid"], ids=lambda e: e["name"])
+@pytest.mark.parametrize(
+    "entry",
+    [e for e in vectors()["invalid"] if e not in bad_order_args()],
+    ids=lambda e: e["name"],
+)
 def test_the_hub_refuses_every_invalid_vector(entry: dict[str, Any]) -> None:
     with pytest.raises(ProtocolError) as refused:
         _check(entry)
