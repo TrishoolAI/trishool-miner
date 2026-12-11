@@ -1,8 +1,8 @@
-"""Image build check: the pinned vLLM defines every flag the engine command needs to keep request,
-stats and access logging off. STDLIB ONLY; never imports vLLM (its help screen must find a GPU,
+"""Image build check: the pinned vLLM defines every flag the engine command needs to keep request
+and access logging off. STDLIB ONLY; never imports vLLM (its help screen must find a GPU,
 the build machine has none): it reads vLLM's installed source.
 
-    python3 check_vllm_flags.py --no-enable-log-requests --disable-log-stats ...
+    python3 check_vllm_flags.py --no-enable-log-requests --disable-uvicorn-access-log
 
 A flag counts when its `"--name"` is in a vLLM source file or its field name (`name_with_
 underscores`, for options vLLM builds from a dataclass); a `--no-name` form also needs that file to

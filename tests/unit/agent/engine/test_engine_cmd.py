@@ -30,7 +30,6 @@ def test_argv_has_only_allowed_flags_and_request_logging_forced_off() -> None:
         "--max-num-seqs",
         "256",
         "--no-enable-log-requests",
-        "--disable-log-stats",
         "--disable-uvicorn-access-log",
     ]
 
@@ -417,3 +416,13 @@ def test_the_flag_check_reports_a_flag_vllm_does_not_define(
 ) -> None:
     """A `--no-` form needs the flag defined as a BooleanOptionalAction."""
     assert _flag_check().missing_flags(fake_vllm(tmp_path, source), [flag]) == [flag]
+
+
+def test_engine_keeps_its_metrics_page() -> None:
+    """vLLM 0.35's `--disable-log-stats` also turns off every `vllm:*` metric (log_stats=False
+    drops its default stat loggers, Prometheus included). Without them the box reports no room
+    and the router never sends it a request (combined-9/10, 11 Dec). Serving stats lines carry
+    counts only; request and access logging stay off."""
+    assert "--disable-log-stats" not in engine_cmd.REQUEST_LOG_FLAGS
+    assert "--no-enable-log-requests" in engine_cmd.REQUEST_LOG_FLAGS
+    assert "--disable-uvicorn-access-log" in engine_cmd.REQUEST_LOG_FLAGS
