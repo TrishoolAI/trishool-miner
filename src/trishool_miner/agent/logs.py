@@ -17,6 +17,7 @@ from typing import Any
 ALLOWED_FIELDS = frozenset(
     {
         "request_id",
+        "names",
         "server_id",
         "code",
         "step",

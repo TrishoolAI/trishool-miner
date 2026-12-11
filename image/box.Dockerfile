@@ -42,20 +42,27 @@ ARG DEV_CONTROL_PUBKEY=
 COPY --from=agent /opt/trishool-agent /opt/trishool-agent
 COPY image/defaults/ /etc/trishool/
 RUN set -eu; \
-    case "$ENGINE_DIGEST" in sha256:????????????????????????????????????????????????????????????????) ;; *) echo "ENGINE_DIGEST must be sha256:<64 hex>"; exit 1;; esac; \
-    case "$AGENT_DIGEST" in sha256:????????????????????????????????????????????????????????????????) ;; *) echo "AGENT_DIGEST must be sha256:<64 hex>"; exit 1;; esac; \
+    hex64() { printf '%s' "$2" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "$1 must be sha256:<64 hex>"; exit 1; }; }; \
+    both() { if [ -n "$2" ] && [ -n "$3" ]; then return 0; fi; if [ -z "$2$3" ]; then return 1; fi; echo "$1: set both or neither"; exit 1; }; \
+    hex64 ENGINE_DIGEST "$ENGINE_DIGEST"; hex64 AGENT_DIGEST "$AGENT_DIGEST"; \
     case "$ENGINE_IMAGE" in *@"$ENGINE_DIGEST") ;; *) echo "ENGINE_IMAGE must be pinned @ENGINE_DIGEST"; exit 1;; esac; \
     test -n "$BOX_RELEASE_ID"; \
     printf 'TRISHOOL_AGENT_IMAGE_DIGEST=%s\nTRISHOOL_ENGINE_IMAGE_DIGEST=%s\nTRISHOOL_BOX_RELEASE_ID=%s\n' \
         "$AGENT_DIGEST" "$ENGINE_DIGEST" "$BOX_RELEASE_ID" >> /etc/trishool/box.env; \
-    if [ -n "$PLATFORM_LINE_URL" ]; then \
+    if both PLATFORM_LINE_URL/PLATFORM_CONTROL_PUBKEY "$PLATFORM_LINE_URL" "$PLATFORM_CONTROL_PUBKEY"; then \
         printf 'TRISHOOL_LINE_URL=%s\nTRISHOOL_CONTROL_PUBKEY=%s\n' "$PLATFORM_LINE_URL" "$PLATFORM_CONTROL_PUBKEY" >> /etc/trishool/box.env; \
     fi; \
-    if [ -n "$DEV_LINE_URL" ]; then \
+    if both DEV_LINE_URL/DEV_CONTROL_PUBKEY "$DEV_LINE_URL" "$DEV_CONTROL_PUBKEY"; then \
         printf 'TRISHOOL_LINE_URL=%s\nTRISHOOL_CONTROL_PUBKEY=%s\n' "$DEV_LINE_URL" "$DEV_CONTROL_PUBKEY" > /etc/trishool/env/dev.env; \
+    else \
+        rm /etc/trishool/env/dev.env; \
     fi; \
     id -u 10001 >/dev/null 2>&1 || useradd --uid 10001 --user-group --no-create-home --shell /bin/sh trishool; \
-    /opt/trishool-agent/venv/bin/python -c "from pathlib import Path; from trishool_miner.agent.config import read_env_file as r; r(Path('/etc/trishool/box.env')); r(Path('/etc/trishool/env/dev.env'))"
+    for network in "" $(ls /etc/trishool/env | sed 's/\.env$//'); do \
+        if [ -z "$network" ] && [ -z "$PLATFORM_LINE_URL" ]; then continue; fi; \
+        TRISHOOL_ENV="$network" TRISHOOL_MINER_KEY=trmk_build_check /opt/trishool-agent/venv/bin/python -c \
+            "from trishool_miner.agent.config import AgentConfig; AgentConfig.from_env()"; \
+    done
 
-# No EXPOSE and no ports: the box only dials out; vLLM's port 8000 is reachable only inside the container.
 ENTRYPOINT ["/opt/trishool-agent/venv/bin/python", "-m", "trishool_miner.agent.one_box"]
+CMD []

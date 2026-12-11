@@ -99,7 +99,7 @@ def test_unknown_or_bad_network_name_stops_the_box(tmp_path: Path, name: str) ->
 
 def test_no_platform_key_in_the_image_says_what_to_do(tmp_path: Path) -> None:
     d = str(_defaults(tmp_path, "TRISHOOL_LINE_URL=wss://line.example/v1/box/connect\n"))
-    with pytest.raises(ConfigError, match="TRISHOOL_ENV=dev"):
+    with pytest.raises(ConfigError, match="TRISHOOL_CONTROL_PUBKEY"):
         AgentConfig.from_env({**KEY, "TRISHOOL_DEFAULTS_DIR": d})
 
 

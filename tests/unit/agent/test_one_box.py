@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from trishool_miner.agent import one_box
+from trishool_miner.agent.config import AgentConfig
 
 ENV = {
     "TRISHOOL_MINER_KEY": "trmk_secret",
@@ -31,12 +32,14 @@ def test_miner_key_reaches_only_the_agent() -> None:
     assert agent.user == (10001, 10001)
 
 
-def test_image_defaults_reach_both(tmp_path: Path) -> None:
+def test_image_defaults_reach_the_supervisor_and_the_agent_reads_them_itself(
+    tmp_path: Path,
+) -> None:
     (tmp_path / "box.env").write_text("TRISHOOL_WEIGHTS_DIR=/data/models\n")
     supervisor, agent = one_box.plan({**ENV, "TRISHOOL_DEFAULTS_DIR": str(tmp_path)})
 
     assert supervisor.env["TRISHOOL_WEIGHTS_DIR"] == "/data/models"
-    assert agent.env["TRISHOOL_WEIGHTS_DIR"] == "/data/models"
+    assert "TRISHOOL_WEIGHTS_DIR" not in agent.env  # the agent reads the defaults file itself
 
 
 @pytest.mark.parametrize("env", [{}, {"TRISHOOL_MINER_KEY": ""}])
@@ -45,31 +48,18 @@ def test_no_miner_key_starts_nothing(env: dict[str, str]) -> None:
         one_box.plan({**ENV, **env, "TRISHOOL_MINER_KEY": env.get("TRISHOOL_MINER_KEY", "")})
 
 
-def test_prepare_data_makes_the_dirs_and_hands_them_to_the_agent(tmp_path: Path) -> None:
-    owned: list[Path] = []
-
-    one_box.prepare_data(tmp_path, (10001, 10001), chown=lambda path, uid, gid: owned.append(path))
-
-    assert (tmp_path / "models").is_dir() and (tmp_path / ".trishool").is_dir()
-    assert owned == [tmp_path, tmp_path / "models", tmp_path / ".trishool"]
-
-
-def _child(code: str) -> one_box.Child:
-    return one_box.Child("child", [sys.executable, "-c", code], {"PATH": "/usr/bin"}, None)
-
-
-def test_one_child_ending_stops_the_other_and_passes_its_code() -> None:
-    box = one_box.Box([_child("import time; time.sleep(60)"), _child("raise SystemExit(3)")])
-
-    assert box.run(kill_after_s=5) == 3
-
-
-def test_stop_ends_both_cleanly() -> None:
-    box = one_box.Box(
-        [_child("import time; time.sleep(60)"), _child("import time; time.sleep(60)")]
+def test_only_the_key_names_nothing_redundant(tmp_path: Path) -> None:
+    (tmp_path / "box.env").write_text("TRISHOOL_TEE_MODE=operator\n")
+    (tmp_path / "env").mkdir()
+    (tmp_path / "env" / "dev.env").write_text(
+        "TRISHOOL_LINE_URL=wss://l.example/v1/box/connect\n"
+        "TRISHOOL_CONTROL_PUBKEY=AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\n"
     )
-    box.start()
+    _, agent = one_box.plan({**ENV, "TRISHOOL_DEFAULTS_DIR": str(tmp_path), "TRISHOOL_ENV": "dev"})
 
-    box.stop()
+    assert AgentConfig.from_env(agent.env).redundant_env == ()
 
-    assert box.wait(kill_after_s=5) == 0
+
+@pytest.mark.parametrize(("returncode", "code"), [(3, 3), (0, 0), (-9, 137), (-15, 143)])
+def test_exit_code_like_a_shell(returncode: int, code: int) -> None:
+    assert one_box.exit_code(returncode) == code

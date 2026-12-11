@@ -1,7 +1,9 @@
 """The one-container box (non-TEE, `docker run` with only the Miner Key): starts the engine
-supervisor as root and the agent as uid 10001, both with the image's defaults. The Miner Key and
-the agent's import path never reach the supervisor or vLLM. When either child ends, the other is
-stopped and the container exits with that code, so Docker's restart policy restarts the box.
+supervisor as root and the agent as uid 10001, both with the image's defaults. The Miner Key is
+never in the supervisor's or vLLM's environment (it stays in this process's start-up environment,
+which root in the container can read: on a non-TEE box the miner owns the host anyway). When
+either child ends, the other is stopped and the container exits with that code, so Docker's
+restart policy restarts the box.
 Never used on a TEE box: there the agent and engine stay two containers on separate networks."""
 
 from __future__ import annotations
@@ -49,7 +51,10 @@ def plan(environ: Mapping[str, str]) -> tuple[Child, Child]:
         raise StartError(str(exc)) from exc
     engine_env = {name: value for name, value in env.items() if name not in AGENT_ONLY}
     supervisor = Child("engine", [ENGINE_PYTHON, SUPERVISOR], engine_env, None)
-    agent = Child("agent", [sys.executable, "-m", "trishool_miner.agent"], env, AGENT_USER)
+    # The agent applies the image defaults itself, so it can tell what the miner really set.
+    agent = Child(
+        "agent", [sys.executable, "-m", "trishool_miner.agent"], dict(environ), AGENT_USER
+    )
     return supervisor, agent
 
 
@@ -64,6 +69,11 @@ def prepare_data(
     for path in paths:
         path.mkdir(parents=True, exist_ok=True)
         chown(path, *user)
+
+
+def exit_code(returncode: int) -> int:
+    """A child killed by a signal reports -N; a shell would say 128 + N."""
+    return 128 - returncode if returncode < 0 else returncode
 
 
 class Box:
@@ -98,7 +108,7 @@ class Box:
         while code is None:
             for child, process in zip(self.children, self.processes, strict=True):
                 if process.poll() is not None:
-                    code = 0 if self.stopping else process.returncode
+                    code = 0 if self.stopping else exit_code(process.returncode)
                     log_event(log, "box_child_exited", child=child.name, code=process.returncode)
                     break
             else:

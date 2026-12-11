@@ -27,8 +27,8 @@ logged once as `env_redundant` and still honoured (old composes keep working).
 
 | Setting | Class | Where it comes from |
 |---|---|---|
-| `TRISHOOL_MINER_KEY` (or `_FILE`) | **keep** | the miner: `-e` (non-TEE) or the encrypted `.env` (TEE) |
-| `LINE_URL`, `CONTROL_PUBKEY` | default | box image build args `PLATFORM_*` (`DEV_*` → `env/dev.env`); TEE: measured compose |
+| `TRISHOOL_MINER_KEY` (or `_FILE`: mode 0400, owned by uid 10001) | **keep** | the miner: `-e` (non-TEE) or the encrypted `.env` (TEE) |
+| `LINE_URL`, `CONTROL_PUBKEY` | default | box image build args `PLATFORM_*` (`DEV_*` → `env/dev.env`, else that file is removed); TEE: measured compose |
 | `BOX_RELEASE_ID`, `AGENT_IMAGE_DIGEST`, `ENGINE_IMAGE_DIGEST` | default | stamped by the box image build; TEE/compose: the compose |
 | `TEE_MODE`, `CONFIDENTIAL`, `EXPECT_GPUS`, `GPU_REPORT`, `ALLOW_INSECURE_LINE`, `DATA_DIR`, `ENGINE_URL`, `KV_EVENTS_URL`, `ENGINE_HEALTH_URL`, `ENGINE_LOG`, `WEIGHTS_DIR` | default | `defaults/box.env`; TEE: measured compose |
 | `DSTACK_SOCKET`, `STATE_FILE`, `SSH_PRINCIPAL`, `CONTROL_DIR`, `ENGINE_LOG_DIR`, `ENGINE_FILE`, timing/tuning (`*_S`, `GPU_EVERY`, `MAX_IN_FLIGHT`, `BACKUP_AFTER`, `ENGINE_LOG_MAX_BYTES`, `SUPERVISOR_POLL_S`) | default | code defaults |
@@ -42,13 +42,14 @@ public and fixed per image, or a security setting that must be measured (TEE) or
 ## Non-TEE box (one container)
 
     mkdir -p /data/trishool/runtime /data/trishool/models
-    docker run -d --name trishool-box --restart always --gpus all --shm-size 16g \
+    docker run -d --name trishool-box --restart always --init --stop-timeout 45 \
+      --gpus all --shm-size 16g \
       -e TRISHOOL_MINER_KEY="trmk_..." \
       -v /data/trishool/runtime:/data -v /data/trishool/models:/data/models \
       REGISTRY/trishool-box@sha256:<digest>
 
-The supervisor runs as root and the agent as uid 10001; the Miner Key and the agent's import path
-reach only the agent. On a non-TEE box the miner controls the host, so the TEE compose's split
+The supervisor runs as root and the agent as uid 10001; the Miner Key is only in the agent's
+environment (root in the container can still read the starter's; the miner owns this host). On a non-TEE box the miner controls the host, so the TEE compose's split
 networks would protect nothing; the box's trust stays `operator_attested` (staff approve its box
 key and build). XID faults are read through NVML (no `/dev/kmsg` device is passed).
 

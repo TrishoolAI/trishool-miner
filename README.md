@@ -5,13 +5,15 @@ Trishool miner for Bittensor subnet 23: sealed-VM bootstrap, worker agent, engin
 ## Run a box
 
 You need one secret: your **Miner Key** (`trmk_…`, from the subnet site's miner pages).
-Everything else is built into the image.
+Everything else is built into the image. `--stop-timeout 45` lets the engine stop cleanly;
+`--init` reaps stray processes.
 
 **Non-TEE server** (one container):
 
 ```bash
 mkdir -p /data/trishool/runtime /data/trishool/models
-docker run -d --name trishool-box --restart always --gpus all --shm-size 16g \
+docker run -d --name trishool-box --restart always --init --stop-timeout 45 \
+  --gpus all --shm-size 16g \
   -e TRISHOOL_MINER_KEY="trmk_..." \
   -v /data/trishool/runtime:/data -v /data/trishool/models:/data/models \
   "<box image reference>"

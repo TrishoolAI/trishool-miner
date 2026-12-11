@@ -183,9 +183,8 @@ class AgentConfig:
         )
         if not self.line_url or not self.control_pubkey:
             raise ConfigError(
-                "no platform address or key for this network in the image: "
-                "set TRISHOOL_ENV=dev for the dev network (or TRISHOOL_LINE_URL and "
-                "TRISHOOL_CONTROL_PUBKEY)"
+                "this image has no platform address or key: TRISHOOL_LINE_URL and "
+                "TRISHOOL_CONTROL_PUBKEY are required (staff: TRISHOOL_ENV)"
             )
         _check_url("TRISHOOL_LINE_URL", self.line_url, self.allow_insecure)
         if self.line_backup_url:
