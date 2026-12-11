@@ -63,3 +63,10 @@ def test_only_the_key_names_nothing_redundant(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("returncode", "code"), [(3, 3), (0, 0), (-9, 137), (-15, 143)])
 def test_exit_code_like_a_shell(returncode: int, code: int) -> None:
     assert one_box.exit_code(returncode) == code
+
+
+def test_data_dir_follows_the_image_defaults(tmp_path: Path) -> None:
+    (tmp_path / "box.env").write_text("TRISHOOL_DATA_DIR=/srv/box\n")
+    supervisor, _ = one_box.plan({**ENV, "TRISHOOL_DEFAULTS_DIR": str(tmp_path)})
+
+    assert one_box.data_dir(supervisor) == Path("/srv/box")

@@ -58,6 +58,11 @@ def plan(environ: Mapping[str, str]) -> tuple[Child, Child]:
     return supervisor, agent
 
 
+def data_dir(supervisor: Child) -> Path:
+    """From the supervisor's settings: they have the image defaults applied (the agent's don't)."""
+    return Path(supervisor.env.get("TRISHOOL_DATA_DIR", "/data"))
+
+
 def prepare_data(
     data_dir: Path,
     user: tuple[int, int],
@@ -135,7 +140,7 @@ def main() -> int:
     except StartError as exc:
         log_event(log, "config_error", level=logging.ERROR, reason=str(exc))
         return 2
-    prepare_data(Path(agent.env.get("TRISHOOL_DATA_DIR", "/data")), AGENT_USER)
+    prepare_data(data_dir(supervisor), AGENT_USER)
     box = Box([supervisor, agent])
     signal.signal(signal.SIGTERM, lambda *_: box.stop())
     signal.signal(signal.SIGINT, lambda *_: box.stop())
