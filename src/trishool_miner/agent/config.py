@@ -1,8 +1,11 @@
-"""Agent configuration, loaded from the environment (measured compose file + Miner Key)."""
+"""Agent configuration: the image's defaults file, an optional second network (TRISHOOL_ENV), then
+the environment (measured compose file + Miner Key). The Miner Key only ever comes from the
+environment or its secret file, never from a defaults file."""
 
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +19,11 @@ from trishool_miner.protocol.messages import MAX_FRAME_BYTES
 # The platform counts a declared value above this as this.
 MAX_IN_FLIGHT_LIMIT = 256
 DEFAULT_STATE_RELPATH = Path(".trishool") / "line-state.json"
+DEFAULTS_DIR = Path("/etc/trishool")
+_ENV_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+_SETTING = re.compile(r"TRISHOOL_[A-Z0-9_]+")
+# Settings the agent no longer reads; still accepted so old composes start.
+UNUSED_ENV = frozenset({"TRISHOOL_DECLARED_PROFILE"})
 
 
 class ConfigError(ValueError):
@@ -38,6 +46,48 @@ def split_keys(value: str | None) -> list[str]:
         if part:
             out.append(part)
     return out
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    """`TRISHOOL_NAME=value` lines; `#` comments and blank lines skipped; one pair of quotes off.
+    Refuses the Miner Key and any other name: a defaults file only carries our settings."""
+    out: dict[str, str] = {}
+    for number, raw in enumerate(Path(path).read_text().splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, sep, value = line.partition("=")
+        name, value = name.strip(), value.strip()
+        if not sep or not _SETTING.fullmatch(name):
+            raise ConfigError(f"{path} line {number}: not a TRISHOOL_ setting")
+        if name.startswith("TRISHOOL_MINER_KEY"):
+            raise ConfigError(f"{path} line {number}: the Miner Key never goes in a defaults file")
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        out[name] = value
+    return out
+
+
+def image_defaults(env: Mapping[str, str], defaults_dir: Path) -> dict[str, str]:
+    """The image's `box.env`, then `env/<TRISHOOL_ENV>.env` on top when TRISHOOL_ENV is set."""
+    defaults: dict[str, str] = {}
+    box = Path(defaults_dir) / "box.env"
+    if box.is_file():
+        defaults.update(read_env_file(box))
+    name = env.get("TRISHOOL_ENV", "")
+    if name:
+        overlay = Path(defaults_dir) / "env" / f"{name}.env"
+        if not _ENV_NAME.fullmatch(name) or not overlay.is_file():
+            raise ConfigError(f"TRISHOOL_ENV={name!r}: this image has no such network")
+        defaults.update(read_env_file(overlay))
+    return defaults
+
+
+def layered_env(env: Mapping[str, str], defaults_dir: Path) -> dict[str, str]:
+    """Image defaults < TRISHOOL_ENV overlay < the environment (an empty value counts as unset)."""
+    merged = image_defaults(env, defaults_dir)
+    merged.update({name: value for name, value in env.items() if value != ""})
+    return merged
 
 
 def _check_url(name: str, url: str, allow_insecure: bool) -> None:
@@ -121,6 +171,8 @@ class AgentConfig:
     open_timeout_s: float = 15.0
     max_message_bytes: int = MAX_FRAME_BYTES
     max_in_flight: int = 64  # answers run at once; declared in `hello`, enforced by the server
+    # Set in the environment though the image already carries them (or never read): logged once.
+    redundant_env: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         self.data_dir = Path(self.data_dir)
@@ -129,8 +181,12 @@ class AgentConfig:
             if self.state_file is None
             else Path(self.state_file)
         )
-        if not self.line_url:
-            raise ConfigError("TRISHOOL_LINE_URL is required")
+        if not self.line_url or not self.control_pubkey:
+            raise ConfigError(
+                "no platform address or key for this network in the image: "
+                "set TRISHOOL_ENV=dev for the dev network (or TRISHOOL_LINE_URL and "
+                "TRISHOOL_CONTROL_PUBKEY)"
+            )
         _check_url("TRISHOOL_LINE_URL", self.line_url, self.allow_insecure)
         if self.line_backup_url:
             _check_url("TRISHOOL_LINE_BACKUP_URL", self.line_backup_url, self.allow_insecure)
@@ -161,7 +217,15 @@ class AgentConfig:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> AgentConfig:
-        e = os.environ if env is None else env
+        given = os.environ if env is None else env
+        defaults_dir = Path(given.get("TRISHOOL_DEFAULTS_DIR") or DEFAULTS_DIR)
+        defaults = image_defaults(given, defaults_dir)
+        e = layered_env(given, defaults_dir)
+        redundant = sorted(
+            name
+            for name, value in given.items()
+            if name in UNUSED_ENV or (value != "" and defaults.get(name) == value)
+        )
 
         def get(name: str, default: str = "") -> str:
             v = e.get(name)
@@ -215,4 +279,5 @@ class AgentConfig:
             backup_after=int(num("TRISHOOL_BACKUP_AFTER", 3)),
             restart_after_s=num("TRISHOOL_RESTART_AFTER_S", 300.0),
             reboot_after_s=num("TRISHOOL_REBOOT_AFTER_S", 900.0),
+            redundant_env=tuple(redundant),
         )

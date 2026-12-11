@@ -1,0 +1,136 @@
+"""The one-container box (non-TEE, `docker run` with only the Miner Key): starts the engine
+supervisor as root and the agent as uid 10001, both with the image's defaults. The Miner Key and
+the agent's import path never reach the supervisor or vLLM. When either child ends, the other is
+stopped and the container exits with that code, so Docker's restart policy restarts the box.
+Never used on a TEE box: there the agent and engine stay two containers on separate networks."""
+
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from trishool_miner.agent.config import DEFAULTS_DIR, ConfigError, layered_env
+from trishool_miner.agent.logs import configure_logging, log_event
+
+log = logging.getLogger("trishool_miner.agent.one_box")
+
+AGENT_USER = (10001, 10001)
+SUPERVISOR = "/opt/trishool/supervisor.py"
+# The supervisor runs on the engine image's own Python (vLLM's); the agent on its own Python 3.12.
+ENGINE_PYTHON = "/usr/bin/python3"
+AGENT_ONLY = ("TRISHOOL_MINER_KEY", "TRISHOOL_MINER_KEY_FILE", "PYTHONPATH")
+
+
+class StartError(RuntimeError):
+    pass
+
+
+@dataclass
+class Child:
+    name: str
+    command: list[str]
+    env: dict[str, str]
+    user: tuple[int, int] | None  # None: stay root
+
+
+def plan(environ: Mapping[str, str]) -> tuple[Child, Child]:
+    if not environ.get("TRISHOOL_MINER_KEY") and not environ.get("TRISHOOL_MINER_KEY_FILE"):
+        raise StartError("TRISHOOL_MINER_KEY is required (docker run -e TRISHOOL_MINER_KEY=...)")
+    try:
+        env = layered_env(environ, Path(environ.get("TRISHOOL_DEFAULTS_DIR") or DEFAULTS_DIR))
+    except ConfigError as exc:
+        raise StartError(str(exc)) from exc
+    engine_env = {name: value for name, value in env.items() if name not in AGENT_ONLY}
+    supervisor = Child("engine", [ENGINE_PYTHON, SUPERVISOR], engine_env, None)
+    agent = Child("agent", [sys.executable, "-m", "trishool_miner.agent"], env, AGENT_USER)
+    return supervisor, agent
+
+
+def prepare_data(
+    data_dir: Path,
+    user: tuple[int, int],
+    chown: Callable[[Path, int, int], None] = lambda path, uid, gid: os.chown(path, uid, gid),
+) -> None:
+    """Host folders mounted by `docker run -v` start root-owned; the agent writes its state and
+    the weights there. Only these three are handed over: never a walk through the weights."""
+    paths = [data_dir, data_dir / "models", data_dir / ".trishool"]
+    for path in paths:
+        path.mkdir(parents=True, exist_ok=True)
+        chown(path, *user)
+
+
+class Box:
+    def __init__(self, children: list[Child]) -> None:
+        self.children = children
+        self.processes: list[subprocess.Popen[bytes]] = []
+        self.stopping = False
+
+    def start(self) -> None:
+        for child in self.children:
+            uid, gid = child.user if child.user else (None, None)
+            self.processes.append(
+                subprocess.Popen(  # noqa: S603 - fixed commands from plan()
+                    child.command,
+                    env=child.env,
+                    user=uid,
+                    group=gid,
+                    extra_groups=[] if child.user else None,
+                )
+            )
+            log_event(log, "box_child_started", child=child.name)
+
+    def stop(self) -> None:
+        self.stopping = True
+        for process in self.processes:
+            if process.poll() is None:
+                process.terminate()
+
+    def wait(self, kill_after_s: float) -> int:
+        """First child to end decides the exit code (0 when we were asked to stop)."""
+        code: int | None = None
+        while code is None:
+            for child, process in zip(self.children, self.processes, strict=True):
+                if process.poll() is not None:
+                    code = 0 if self.stopping else process.returncode
+                    log_event(log, "box_child_exited", child=child.name, code=process.returncode)
+                    break
+            else:
+                time.sleep(0.2)
+        self.stop()
+        deadline = time.monotonic() + kill_after_s
+        for process in self.processes:
+            try:
+                process.wait(timeout=max(deadline - time.monotonic(), 0.1))
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        return code
+
+    def run(self, kill_after_s: float) -> int:
+        self.start()
+        return self.wait(kill_after_s)
+
+
+def main() -> int:
+    configure_logging()
+    try:
+        supervisor, agent = plan(os.environ)
+    except StartError as exc:
+        log_event(log, "config_error", level=logging.ERROR, reason=str(exc))
+        return 2
+    prepare_data(Path(agent.env.get("TRISHOOL_DATA_DIR", "/data")), AGENT_USER)
+    box = Box([supervisor, agent])
+    signal.signal(signal.SIGTERM, lambda *_: box.stop())
+    signal.signal(signal.SIGINT, lambda *_: box.stop())
+    return box.run(kill_after_s=30)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
