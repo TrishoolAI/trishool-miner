@@ -67,6 +67,9 @@ def main() -> int:
     except ConfigError as exc:
         log_event(log, "config_error", level=logging.ERROR, reason=str(exc))
         return 2
+    if config.redundant_env:
+        # Old composes set what the image now carries: still honoured, safe to remove.
+        log_event(log, "env_redundant", names=",".join(config.redundant_env))
     try:
         return asyncio.run(amain(config, box_key))
     except KeyboardInterrupt:

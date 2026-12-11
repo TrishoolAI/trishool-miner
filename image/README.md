@@ -12,8 +12,46 @@ Layout
   (dev CPU-only VM) — **generated** from the dict (`make compose-template`; a test keeps them in sync).
 - `compose/docker-compose.dev.yml` — local `docker compose` testing (fake TEE, not a release).
 - `values.dev.json`, `values.dev-cpu.json` — example values (placeholders for keys/URLs).
-- Non-TEE mode is out of scope: no compose variant. (`TRISHOOL_TEE_MODE=fake` is dev only; the
-  release lint rejects it.)
+- `box.Dockerfile` — the one-container **non-TEE** box (engine image + agent, started by
+  `trishool_miner.agent.one_box`), run with one `docker run` and only the Miner Key (below).
+  `defaults/` — its baked-in settings. (`TRISHOOL_TEE_MODE=fake` is dev only; the release lint
+  rejects it.)
+
+## Settings (one-key start)
+
+A miner gives one value, `TRISHOOL_MINER_KEY`. The agent reads, lowest first: the image's
+`/etc/trishool/box.env` → `/etc/trishool/env/<TRISHOOL_ENV>.env` (staff only, e.g. `dev`; an
+unknown name stops the box) → the environment. A defaults file never holds the Miner Key. Names
+set in the environment that equal the image's value, or that the agent no longer reads, are
+logged once as `env_redundant` and still honoured (old composes keep working).
+
+| Setting | Class | Where it comes from |
+|---|---|---|
+| `TRISHOOL_MINER_KEY` (or `_FILE`: mode 0400, owned by uid 10001) | **keep** | the miner: `-e` (non-TEE) or the encrypted `.env` (TEE) |
+| `LINE_URL`, `CONTROL_PUBKEY` | default | box image build args `PLATFORM_*` (`DEV_*` → `env/dev.env`, else that file is removed); TEE: measured compose |
+| `BOX_RELEASE_ID`, `AGENT_IMAGE_DIGEST`, `ENGINE_IMAGE_DIGEST` | default | stamped by the box image build; TEE/compose: the compose |
+| `TEE_MODE`, `CONFIDENTIAL`, `EXPECT_GPUS`, `GPU_REPORT`, `ALLOW_INSECURE_LINE`, `DATA_DIR`, `ENGINE_URL`, `KV_EVENTS_URL`, `ENGINE_HEALTH_URL`, `ENGINE_LOG`, `WEIGHTS_DIR` | default | `defaults/box.env`; TEE: measured compose |
+| `DSTACK_SOCKET`, `STATE_FILE`, `SSH_PRINCIPAL`, `CONTROL_DIR`, `ENGINE_LOG_DIR`, `ENGINE_FILE`, timing/tuning (`*_S`, `GPU_EVERY`, `MAX_IN_FLIGHT`, `BACKUP_AFTER`, `ENGINE_LOG_MAX_BYTES`, `SUPERVISOR_POLL_S`) | default | code defaults |
+| `LINE_BACKUP_URL`, `SSH_CA_PUBKEYS`, `PATCH_ID` | default (empty) | none at launch; set by the platform's release when used |
+| `ENV`, `DEFAULTS_DIR`, `REBOOT_COMMAND`, `BOOT_ID_FILE`, `MEMORY_PEAK_FILE`, `AGENT_UID/GID` | dev-only | tests and staff |
+| `DECLARED_PROFILE` | unused | ignored (logged); the platform reads the box type from the hardware |
+
+Nothing is fetched from the platform after the key authenticates: every value above is either
+public and fixed per image, or a security setting that must be measured (TEE) or stamped (non-TEE).
+
+## Non-TEE box (one container)
+
+    mkdir -p /data/trishool/runtime /data/trishool/models
+    docker run -d --name trishool-box --restart always --init --stop-timeout 45 \
+      --gpus all --shm-size 16g \
+      -e TRISHOOL_MINER_KEY="trmk_..." \
+      -v /data/trishool/runtime:/data -v /data/trishool/models:/data/models \
+      REGISTRY/trishool-box@sha256:<digest>
+
+The supervisor runs as root and the agent as uid 10001; the Miner Key is only in the agent's
+environment (root in the container can still read the starter's; the miner owns this host). On a non-TEE box the miner controls the host, so the TEE compose's split
+networks would protect nothing; the box's trust stays `operator_attested` (staff approve its box
+key and build). XID faults are read through NVML (no `/dev/kmsg` device is passed).
 
 ## Rules enforced
 Exactly two services `trishool-agent` + `engine`; images by digest only; no `ports`/`expose`,
