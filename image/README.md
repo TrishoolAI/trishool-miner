@@ -192,8 +192,11 @@ platform. Verify GPU attestation passes in the guest before the app starts.
 - [ ] Encrypted env with `KEY_PROVIDER=local` (docs say undecryptable env stops boot without a KMS).
 - [ ] `docker compose` GPU reservation `count: all` + `utility` works under dstack's runtime; nvidia-smi
   injected into the agent.
-- [ ] vLLM v0.34.0 request logging default (we rely on `VLLM_LOGGING_LEVEL=WARNING`, supervisor does
-  not pass `--enable-log-requests`); marker-prompt test over all logs.
+- [x] vLLM request logging: the engine passes `--no-enable-log-requests --disable-uvicorn-access-log`
+  (the image build checks both exist in the pinned vLLM). Serving stats stay on (vLLM 0.35's
+  `--disable-log-stats` also removes the metrics the router needs); reviewed 11 Dec in 0.35's
+  source: counts and server-config labels only. Still needed per image: the marker-prompt test over
+  every log, the stats output and /data.
 - [ ] TDX quote `report_data` offset (bytes 568..632 of the v4 quote body) used by the verifier.
 - [ ] Compose hash: confirm `compose-hash` from a real quote's event log == `compose-hash.txt`.
 - [ ] `read_only` agent rootfs + `cap_drop: ALL` don't break the SSH server / ops shell.

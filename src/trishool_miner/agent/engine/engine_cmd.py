@@ -15,12 +15,18 @@ from typing import Any
 VLLM_HOST = "0.0.0.0"  # inside the engine container; no published port, internal network only  # noqa: S104
 VLLM_PORT = 8000
 # The engine runs at INFO (start-up phases), so every log that could carry a request is switched
-# off explicitly, read in vLLM 0.34.0's source: `enable_log_requests` (default off,
+# off explicitly, read in the pinned vLLM 0.35's source: `enable_log_requests` (default off,
 # BooleanOptionalAction; output logging needs it) and uvicorn's access log. No setting can turn
-# either back on: none is in VLLM_KEYS. Serving stats stay ON: in vLLM 0.35 `--disable-log-stats`
-# also removes every `vllm:*` metric, and the agent reads /metrics for the room it reports (no
-# room reported = no request routed). Stats lines carry counts only. The supervisor also keeps no
-# raw engine line (start_phase): these flags are the first guard, not the only one.
+# either back on: none is in VLLM_KEYS. Serving stats stay ON on purpose: in vLLM 0.35
+# `--disable-log-stats` also removes every `vllm:*` metric, and the agent reads /metrics for the
+# room it reports (no room reported = no request routed; combined-9/10, 11 Dec). Privacy review
+# of 0.35's source (11 Dec): the stats line (v1/metrics/loggers.py) is counts, rates and cache
+# use only; `vllm:*` labels come from server config or fixed enums (model_name, engine, reason,
+# finished_reason, ...), never a request id, the OpenAI `user` field, cache_salt, prompt or output.
+# What could add per-request detail is refused by the allowlist (not in VLLM_KEYS): LoRA (adapter
+# names become labels), OTLP tracing, iteration-detail logs, MFU and CUDA-graph metrics. The
+# served model name comes from the release, never a customer. The supervisor also keeps no raw
+# engine line (start_phase): these flags are the first guard, not the only one.
 REQUEST_LOG_FLAGS: tuple[str, ...] = (
     "--no-enable-log-requests",
     "--disable-uvicorn-access-log",
