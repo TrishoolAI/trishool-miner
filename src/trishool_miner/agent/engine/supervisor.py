@@ -67,6 +67,7 @@ ENGINE_ENV_KEPT = frozenset(
         "HOME",
         "LANG",
         "LC_ALL",
+        "LC_CTYPE",
         "TZ",
         "LD_LIBRARY_PATH",
         "CUDA_HOME",
@@ -79,6 +80,7 @@ ENGINE_ENV_KEPT = frozenset(
         "NV_CUDA_CUDART_VERSION",
         "TORCH_CUDA_ARCH_LIST",
         "VLLM_ENABLE_CUDA_COMPATIBILITY",
+        "VLLM_CUDA_COMPATIBILITY_PATH",  # where that switch finds the CUDA compat libs (vLLM 0.35)
         "VLLM_CACHE_ROOT",
     }
 )
@@ -143,6 +145,11 @@ ENGINE_ENV_DROPPED_KNOWN = frozenset(
         "VLLM_BUILD_URL",
         "VLLM_IMAGE_TAG",
         "HOSTNAME",
+        # BuildKit adds these to every build step (its own tracing): never the engine's.
+        "TRACEPARENT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+        "OTEL_TRACES_EXPORTER",
         "PWD",
         "OLDPWD",
         "SHLVL",
