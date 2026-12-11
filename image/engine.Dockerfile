@@ -18,6 +18,9 @@ ENV VLLM_LOGGING_LEVEL=INFO \
 # The flags that keep request and access logging off (engine_cmd.py REQUEST_LOG_FLAGS; a
 # unit test keeps this list equal to it) must exist in the pinned vLLM, or the build fails. Read
 # from vLLM's source: its help screen needs a GPU, the build machine has none. Not left in the image.
+# `--disable-log-stats` is deliberately NOT in this list: in vLLM 0.35 it also removes every
+# `vllm:*` metric, so the box would report no room and get no requests. Its stats line and metrics
+# carry counts and server-config labels only (engine_cmd.py has the review).
 RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
     python3 /tmp/check_vllm_flags.py --no-enable-log-requests --disable-uvicorn-access-log
 

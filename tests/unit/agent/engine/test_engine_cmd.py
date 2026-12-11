@@ -12,9 +12,9 @@ from trishool_miner.agent.engine import engine_cmd
 
 
 def test_argv_has_only_allowed_flags_and_request_logging_forced_off() -> None:
-    """The engine runs at INFO, so request logging, serving stats and the HTTP access log are
-    switched off explicitly (vLLM 0.34.0: `enable_log_requests` is BooleanOptionalAction, and
-    output logging needs request logging)."""
+    """The engine runs at INFO, so request logging and the HTTP access log are switched off
+    explicitly (vLLM 0.35: `enable_log_requests` is BooleanOptionalAction, and output logging
+    needs request logging). Serving stats stay on: they feed the metrics the router needs."""
     argv = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m", "max_num_seqs": 256})
     assert argv == [
         "vllm",
@@ -49,10 +49,16 @@ def test_argv_has_only_allowed_flags_and_request_logging_forced_off() -> None:
         {"disable_access_log_for_endpoints": "/health"},
         {"otlp_traces_endpoint": "http://collector:4317"},
         {"collect_detailed_traces": "all"},
+        {"enable_lora": True},
+        {"enable_logging_iteration_details": True},
+        {"enable_mfu_metrics": True},
+        {"cudagraph_metrics": True},
     ],
 )
 def test_a_setting_about_engine_logging_is_refused(setting: dict[str, Any]) -> None:
-    """Fail closed: no release can turn request, output, stats or access logging back on."""
+    """Fail closed: no release can turn request, output or access logging back on, or add
+    per-request detail to the stats (LoRA adapter names as metric labels, tracing, iteration
+    logs; privacy review of vLLM 0.35, 11 Dec)."""
     with pytest.raises(engine_cmd.SettingsError):
         engine_cmd.build_argv("/weights/rel", {"served_model_name": "m", **setting})
 
