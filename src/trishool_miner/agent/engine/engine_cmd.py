@@ -16,12 +16,13 @@ VLLM_HOST = "0.0.0.0"  # inside the engine container; no published port, interna
 VLLM_PORT = 8000
 # The engine runs at INFO (start-up phases), so every log that could carry a request is switched
 # off explicitly, read in vLLM 0.34.0's source: `enable_log_requests` (default off,
-# BooleanOptionalAction; output logging needs it), serving stats, and uvicorn's access log. No
-# setting can turn any of them back on: none is in VLLM_KEYS. The supervisor also keeps no raw
-# engine line (start_phase): these flags are the first guard, not the only one.
+# BooleanOptionalAction; output logging needs it) and uvicorn's access log. No setting can turn
+# either back on: none is in VLLM_KEYS. Serving stats stay ON: in vLLM 0.35 `--disable-log-stats`
+# also removes every `vllm:*` metric, and the agent reads /metrics for the room it reports (no
+# room reported = no request routed). Stats lines carry counts only. The supervisor also keeps no
+# raw engine line (start_phase): these flags are the first guard, not the only one.
 REQUEST_LOG_FLAGS: tuple[str, ...] = (
     "--no-enable-log-requests",
-    "--disable-log-stats",
     "--disable-uvicorn-access-log",
 )
 # Published only inside the engine container. Compose puts that container on the internal
