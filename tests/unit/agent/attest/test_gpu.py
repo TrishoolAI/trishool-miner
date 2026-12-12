@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from trishool_miner.agent.attest.gpu import (
     EXIT_TIMED_OUT,
     HEALTH_QUERY,
@@ -7,6 +9,7 @@ from trishool_miner.agent.attest.gpu import (
     GpuTools,
     gpu_health,
     gpu_inventory,
+    parse_multi_gpu_mode,
 )
 
 INV = "0, NVIDIA H100 80GB HBM3, GPU-aaa, 81559\n1, NVIDIA H100 80GB HBM3, GPU-bbb, 81559\n"
@@ -168,3 +171,46 @@ async def test_nvattest_answers_are_never_kept() -> None:
 
     assert smi.runs == 3
     assert not any(key[0] == "nvattest" for key in tools._kept)
+
+
+# NVIDIA's guest deployment guide, "Validating the GPU State" (Hopper PPCIe on Intel TDX):
+# https://docs.nvidia.com/confidential-computing/virtual-machines/deployment-guide/guest.md
+CONF_COMPUTE_Q = """==============NVSMI CONF-COMPUTE LOG==============
+
+    CC State                   : ON
+    Multi-GPU Mode             : Protected PCIe
+    CPU CC Capabilities        : INTEL TDX
+    GPU CC Capabilities        : CC Capable
+    CC GPUs Ready State        : Ready
+"""
+
+
+def runner_by_flag(q: tuple[int, str]):  # type: ignore[no-untyped-def]
+    async def run(argv: list[str]) -> tuple[int, str]:
+        if "conf-compute" not in argv:
+            return 0, INV
+        return q if "-q" in argv else (0, "CC status: ON\n")
+
+    return run
+
+
+async def test_inventory_reports_the_multi_gpu_mode_nvidia_smi_shows() -> None:
+    items = await gpu_inventory(runner_by_flag((0, CONF_COMPUTE_Q)))
+
+    assert [i["multi_gpu_mode"] for i in items] == ["Protected PCIe", "Protected PCIe"]
+    assert items[0]["cc_mode"] == "on"
+
+
+async def test_a_driver_without_conf_compute_q_reports_no_multi_gpu_mode() -> None:
+    items = await gpu_inventory(runner_by_flag((2, "")))
+
+    assert items[0]["multi_gpu_mode"] is None and items[0]["cc_mode"] == "on"
+
+
+@pytest.mark.parametrize("value", ["N/A", "[Not Supported]", ""])
+def test_an_unknown_multi_gpu_mode_is_none(value: str) -> None:
+    assert parse_multi_gpu_mode(f"    Multi-GPU Mode             : {value}\n") is None
+
+
+def test_a_long_multi_gpu_mode_is_cut_to_its_limit() -> None:
+    assert parse_multi_gpu_mode("Multi-GPU Mode : " + "x" * 200) == "x" * 64

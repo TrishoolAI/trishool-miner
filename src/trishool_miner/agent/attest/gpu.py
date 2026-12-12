@@ -136,6 +136,18 @@ def parse_cc_mode(output: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
+MULTI_GPU_MODE_LIMIT = 64
+
+
+def parse_multi_gpu_mode(output: str) -> str | None:
+    """`nvidia-smi conf-compute -q`'s "Multi-GPU Mode" line (e.g. "Protected PCIe"), as printed.
+    NVIDIA documents only some of its values, so the text is kept, cut to a bounded length."""
+    m = re.search(r"Multi-GPU\s+Mode\s*:[ \t]*([^\n]*)", output, re.IGNORECASE)
+    if m is None or _na(m.group(1)):
+        return None
+    return m.group(1).strip()[:MULTI_GPU_MODE_LIMIT]
+
+
 async def gpu_inventory(runner: Runner | None = None) -> list[dict[str, Any]]:
     run = runner or default_runner
     code, out = await run(
@@ -145,6 +157,9 @@ async def gpu_inventory(runner: Runner | None = None) -> list[dict[str, Any]]:
         return []
     cc_code, cc_out = await run(["nvidia-smi", "conf-compute", "-f"])
     cc_mode = parse_cc_mode(cc_out) if cc_code == 0 else None
+    # Multi-GPU mode (Hopper PPCIe, Blackwell multi-GPU) is only in -q (nvidia-smi 570 on).
+    query_code, query_out = await run(["nvidia-smi", "conf-compute", "-q"])
+    multi_gpu_mode = parse_multi_gpu_mode(query_out) if query_code == 0 else None
     items: list[dict[str, Any]] = []
     for line in out.splitlines():
         parts = [p.strip() for p in line.split(",")]
@@ -160,6 +175,7 @@ async def gpu_inventory(runner: Runner | None = None) -> list[dict[str, Any]]:
                 "uuid": parts[-2],
                 "memory_mib": mem or 0,
                 "cc_mode": cc_mode,
+                "multi_gpu_mode": multi_gpu_mode,
             }
         )
     return items

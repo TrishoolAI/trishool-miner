@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializationInfo,
+    SerializerFunctionWrapHandler,
     ValidationInfo,
     field_validator,
     model_serializer,
@@ -36,6 +37,15 @@ class Hardware(Shape):
     uuid: str
     memory_mib: int
     cc_mode: str | None = None
+    # Sent only when known: a hub from before it refuses unknown keys.
+    multi_gpu_mode: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_unknown_mode(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        wire = handler(self)
+        if wire.get("multi_gpu_mode") is None:
+            wire.pop("multi_gpu_mode", None)
+        return wire
 
 
 class Declared(Shape):
