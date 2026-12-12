@@ -42,6 +42,7 @@ async def main() -> dict:
         "rel-1",
         "cd" * 32,
         keyset_digest=keyset.fingerprint(attestor.card()),
+        served_tee="fake",
     )
     engine = Engine(parts=sse(ROLE, delta("Hel"), delta("lo"), finish("stop"), usage()))
     server = RequestServer(
