@@ -107,7 +107,7 @@ all listed fields are always present unless a default is given.
 | `e2e_key` | str, unpadded base64url ML-KEM-768 public key, 1184 bytes. Always present |
 | `receipt_key` | str, unpadded base64url Ed25519 public key, 32 bytes. Always present |
 | `host_key?` | str, the box's SSH host public key in OpenSSH text form |
-| `hardware` | list of `{index: int, name: str, uuid: str, memory_mib: int, cc_mode?: str}` |
+| `hardware` | list of `{index: int, name: str, uuid: str, memory_mib: int, cc_mode?: str, multi_gpu_mode?: str}`. `multi_gpu_mode` is `nvidia-smi conf-compute -q`'s "Multi-GPU Mode" as printed (e.g. `Protected PCIe`), at most 64 characters; sent only when known (a hub from before 12 Dec 2026 refuses it) |
 | `patch_id?` | str |
 | `agent_version` | str |
 
