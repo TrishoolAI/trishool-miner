@@ -200,7 +200,11 @@ def _compact(value: Any) -> str:
 
 
 def build_argv(
-    model_dir: str | Path, settings: dict[str, Any], *, cache_events: bool = False
+    model_dir: str | Path,
+    settings: dict[str, Any],
+    *,
+    cache_events: bool = False,
+    eager: bool = False,
 ) -> list[str]:
     """`vllm serve <model_dir> --host .. --port .. <allowed flags>`; raises SettingsError."""
     if not isinstance(settings, dict) or any(key not in VLLM_KEYS for key in settings):
@@ -302,21 +306,25 @@ def build_argv(
     ]
     if cache_events:
         argv.extend(["--kv-events-config", KV_EVENTS_CONFIG])
+    if eager:
+        # Set by the box (CPU compose), never by a release: vLLM's compile step stalled the
+        # CPU engine inside a sealed VM until its worker died.
+        argv.append("--enforce-eager")
     return argv
 
 
 def load_engine_file(path: Path) -> tuple[str, dict[str, Any]]:
     """Read `engine.json`; raises SettingsError if it is missing, malformed or not allowed."""
-    model_dir, settings, _cache_events = _read_engine_file(path)
+    model_dir, settings, _cache_events, _eager = _read_engine_file(path)
     return model_dir, settings
 
 
 def argv_from_file(path: Path) -> list[str]:
-    model_dir, settings, cache_events = _read_engine_file(path)
-    return build_argv(model_dir, settings, cache_events=cache_events)
+    model_dir, settings, cache_events, eager = _read_engine_file(path)
+    return build_argv(model_dir, settings, cache_events=cache_events, eager=eager)
 
 
-def _read_engine_file(path: Path) -> tuple[str, dict[str, Any], bool]:
+def _read_engine_file(path: Path) -> tuple[str, dict[str, Any], bool, bool]:
     try:
         with open(path, encoding="utf-8") as handle:
             body = json.load(handle)
@@ -328,7 +336,8 @@ def _read_engine_file(path: Path) -> tuple[str, dict[str, Any], bool]:
     if not isinstance(settings, dict):
         raise SettingsError("engine_file_malformed")
     cache_events = body.get("cache_events", False)
-    if not isinstance(cache_events, bool):
+    eager = body.get("eager", False)
+    if not isinstance(cache_events, bool) or not isinstance(eager, bool):
         raise SettingsError("bad_setting")
     build_argv(body["model_dir"], settings)
-    return body["model_dir"], settings, cache_events
+    return body["model_dir"], settings, cache_events, eager

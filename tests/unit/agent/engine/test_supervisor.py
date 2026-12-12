@@ -712,6 +712,30 @@ def test_control_dir_not_chowned_when_not_root(
     assert calls == []
 
 
+def test_an_eager_box_writes_eager_into_the_engine_file_and_the_command(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    sup = Supervisor(
+        data,
+        data / "control",
+        tmp_path / "logs",
+        engine_file=tmp_path / "run" / "engine.json",
+        weights_dir=Path("/weights"),
+        eager=True,
+    )
+    start = cf.write_start(sup.control_dir, 1, str(data / "models" / "rel"), "rel", SETTINGS)
+
+    argv = sup._write_engine_file(start)
+
+    assert "--enforce-eager" in argv
+    assert argv == engine_cmd.argv_from_file(sup.engine_file)
+    assert json.loads(sup.engine_file.read_text())["eager"] is True
+
+
+def test_the_eager_switch_is_read_from_the_box_environment() -> None:
+    assert sup.eager_from_env({"TRISHOOL_ENGINE_EAGER": "1"}) is True
+    assert sup.eager_from_env({}) is False
+
+
 def test_command_comes_from_engine_json_not_start_json(tmp_path: Path) -> None:
     data = tmp_path / "data"
     sup = Supervisor(

@@ -231,6 +231,9 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         # GiB; a sealed 8 GB box had 1.87 GiB left after the weights, and the small dev test
         # models CPU boxes run need far less.
         engine["environment"]["VLLM_CPU_KVCACHE_SPACE"] = "1"
+        # vLLM's compile step stalled the CPU engine inside a sealed VM until its worker died
+        # (12 Dec); eager served in under two minutes. The supervisor adds --enforce-eager.
+        engine["environment"]["TRISHOOL_ENGINE_EAGER"] = "1"
     return {
         "services": {AGENT: agent, ENGINE: engine},
         "networks": {"egress": {"driver": "bridge"}, "box": {"driver": "bridge", "internal": True}},
