@@ -225,11 +225,12 @@ def test_the_cpu_engine_may_load_the_kernels_it_compiles_in_tmp() -> None:
 
 def test_the_cpu_engine_sizes_its_kv_cache_instead_of_taking_most_of_the_ram() -> None:
     """vLLM on CPU otherwise asks for 92% of the RAM, more than an 8 GB box has free once the
-    weights and the compile are in: the engine exits 1 at its memory check."""
+    weights and the compile are in: the engine exits 1 at its memory check. A sealed 8 GB box had
+    1.87 GiB left for it, so the size stays under that."""
     cpu = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
     gpu = rel.build_compose(values())
 
-    assert cpu["services"]["engine"]["environment"]["VLLM_CPU_KVCACHE_SPACE"] == "2"
+    assert cpu["services"]["engine"]["environment"]["VLLM_CPU_KVCACHE_SPACE"] == "1"
     assert "VLLM_CPU_KVCACHE_SPACE" not in gpu["services"]["engine"]["environment"]
 
 
