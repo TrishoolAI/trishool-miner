@@ -228,8 +228,9 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         # noexec, so the engine exited 1 right after the weights loaded. GPU keeps noexec.
         engine["tmpfs"] = ["/tmp:exec"]  # noqa: S108
         # vLLM on CPU otherwise reserves 92% of the RAM and an 8 GB box fails its memory check.
-        # GiB; enough for the small dev test models CPU boxes run.
-        engine["environment"]["VLLM_CPU_KVCACHE_SPACE"] = "2"
+        # GiB; a sealed 8 GB box had 1.87 GiB left after the weights, and the small dev test
+        # models CPU boxes run need far less.
+        engine["environment"]["VLLM_CPU_KVCACHE_SPACE"] = "1"
     return {
         "services": {AGENT: agent, ENGINE: engine},
         "networks": {"egress": {"driver": "bridge"}, "box": {"driver": "bridge", "internal": True}},
