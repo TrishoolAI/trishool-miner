@@ -347,6 +347,54 @@ def test_an_unreviewed_name_in_the_image_environment_is_found() -> None:
     assert sup.unreviewed_env(image_env) == ["LIBRARY_PATH", "NCCL_SOCKET_IFNAME"]
 
 
+CPU_BASE_LD_PRELOAD = "/usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4:/opt/venv/lib/libiomp5.so"
+
+
+def test_the_cpu_engine_base_s_environment_is_all_reviewed() -> None:
+    """The vLLM v0.35.0 x86 CPU base (read from its image config, 12 Dec) builds: compiler and
+    build-cache names are dropped, the venv is kept, and the base's own allocator preload is
+    kept."""
+    image_env = {
+        "PATH": "/opt/venv/bin:/usr/bin",
+        "MAX_JOBS": "16",
+        "SCCACHE_BUCKET": "",
+        "SCCACHE_REGION": "",
+        "SCCACHE_S3_NO_CREDENTIALS": "",
+        "SCCACHE_IDLE_TIMEOUT": "",
+        "CC": "/usr/bin/gcc-15",
+        "CXX": "/usr/bin/g++-15",
+        "CCACHE_DIR": "/root/.cache/ccache",
+        "CMAKE_CXX_COMPILER_LAUNCHER": "ccache",
+        "COMPILER_PATH": "/opt/binutils/bin",
+        "VIRTUAL_ENV": "/opt/venv",
+        "UV_PYTHON_INSTALL_DIR": "/opt/uv/python",
+        "UV_HTTP_TIMEOUT": "500",
+        "UV_INDEX_STRATEGY": "unsafe-best-match",
+        "UV_LINK_MODE": "copy",
+        "TARGETARCH": "amd64",
+        "UV_COMPILE_BYTECODE": "1",
+        "LD_PRELOAD": CPU_BASE_LD_PRELOAD,
+    }
+
+    assert sup.unreviewed_env(image_env) == []
+    assert sup.engine_env(image_env) == {
+        "PATH": "/opt/venv/bin:/usr/bin",
+        "VIRTUAL_ENV": "/opt/venv",
+        "LD_PRELOAD": CPU_BASE_LD_PRELOAD,
+        **sup.ENGINE_ENV_FIXED,
+    }
+
+
+@pytest.mark.parametrize("value", ["/data/evil.so", CPU_BASE_LD_PRELOAD + ":/data/evil.so", ""])
+def test_a_preload_other_than_the_pinned_base_s_is_never_passed_on(value: str) -> None:
+    """LD_PRELOAD loads code into the engine: only the pinned base's exact value is kept. Any
+    other value is dropped at run time and fails the image build (review of the CPU base)."""
+    env = {"PATH": "/usr/bin", "LD_PRELOAD": value}
+
+    assert "LD_PRELOAD" not in sup.engine_env(env)
+    assert sup.unreviewed_env(env) == ["LD_PRELOAD"]
+
+
 def test_the_engine_image_build_runs_the_environment_review() -> None:
     dockerfile = (SUPERVISOR.parents[4] / "image" / "engine.Dockerfile").read_text()
     check = dockerfile.index("supervisor.unreviewed_env(")
