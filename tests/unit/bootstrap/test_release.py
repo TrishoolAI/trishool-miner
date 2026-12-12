@@ -510,3 +510,156 @@ def test_a_service_that_may_write_a_core_dump_is_refused(service: str, mutate: A
 
     with pytest.raises(rel.ReleaseError, match="core dumps"):
         rel.lint_compose(c)
+
+
+# PPCIe (operator, 9 Dec 2026: "yes Borrow from OS"): the agent borrows the dstack OS's own
+# nvattest and NSCQ, read-only, plus the NVSwitch devices, only when GPU_PROOF=ppcie and the box
+# type has NVSwitches. How many GPUs and NVSwitches comes from the release, never from code.
+
+
+def switch_devices(count: int) -> list[str]:
+    return [
+        "/dev/nvidia-nvswitchctl:/dev/nvidia-nvswitchctl:rw",
+        *(f"/dev/nvidia-nvswitch{n}:/dev/nvidia-nvswitch{n}:rw" for n in range(count)),
+    ]
+
+
+def ppcie_values(gpus: Any = 8, switches: Any = 4, **over: Any) -> dict[str, Any]:
+    return values(GPU_PROOF="ppcie", GPU_COUNT=gpus, NVSWITCH_COUNT=switches, **over)
+
+
+def ppcie_agent(gpus: int = 8, switches: int = 4) -> dict[str, Any]:
+    return rel.build_compose(ppcie_values(gpus, switches))["services"][rel.AGENT]  # type: ignore[no-any-return]
+
+
+def test_a_boot_record_release_borrows_nothing_from_the_os() -> None:
+    release = rel.build_release(values())
+    agent = rel.build_compose(values())["services"][rel.AGENT]
+
+    assert "devices" not in agent
+    assert rel.HOST_OS_MOUNT not in agent["volumes"]
+    assert "TRISHOOL_GPU_PROOF" not in agent["environment"]
+    assert "requirements" not in json.loads(release["app_compose"])
+
+
+@pytest.mark.parametrize(("gpus", "switches"), [(8, 4), (4, 2), (8, 6), (16, 12)])
+def test_a_ppcie_release_renders_its_counts_and_exactly_that_many_nvswitches(
+    gpus: int, switches: int
+) -> None:
+    agent = ppcie_agent(gpus, switches)
+
+    assert agent["devices"] == switch_devices(switches)
+    assert agent["volumes"][-1] == rel.HOST_OS_MOUNT == "/usr:/run/dstack-os/usr:ro"
+    assert agent["environment"]["TRISHOOL_GPU_PROOF"] == "ppcie"
+    assert agent["environment"]["TRISHOOL_GPU_COUNT"] == str(gpus)
+    assert agent["environment"]["TRISHOOL_NVSWITCH_COUNT"] == str(switches)
+    rel.lint_compose(rel.build_compose(ppcie_values(gpus, switches)))
+
+
+def test_a_ppcie_release_without_nvswitches_borrows_nothing_from_the_os() -> None:
+    agent = ppcie_agent(4, 0)
+
+    assert "devices" not in agent
+    assert rel.HOST_OS_MOUNT not in agent["volumes"]
+    assert agent["environment"]["TRISHOOL_NVSWITCH_COUNT"] == "0"
+    rel.lint_compose(rel.build_compose(ppcie_values(4, 0)))
+
+
+def test_a_ppcie_release_pins_dstacks_gpu_policy_and_records_its_counts() -> None:
+    release = rel.build_release(ppcie_values(HARDWARE_PROFILE="8xH200"))
+
+    assert json.loads(release["app_compose"])["requirements"] == {
+        "gpu_policy": {"attest_gpu": False}
+    }
+    assert {k: release["record"][k] for k in ("gpu_proof", "gpu_count", "nvswitch_count")} == {
+        "gpu_proof": "ppcie",
+        "gpu_count": 8,
+        "nvswitch_count": 4,
+    }
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        values(GPU_PROOF="none"),
+        values(GPU_PROOF="ppcie"),
+        ppcie_values(gpus=None),
+        ppcie_values(switches=None),
+        ppcie_values(gpus=0),
+        ppcie_values(gpus=17),
+        ppcie_values(switches=-1),
+        ppcie_values(switches=17),
+        ppcie_values(gpus="8"),
+        ppcie_values(gpus=True),
+        values(GPU_COUNT=8),
+        values(NVSWITCH_COUNT=4),
+    ],
+    ids=[
+        "unknown-proof",
+        "no-counts",
+        "no-gpu-count",
+        "no-switch-count",
+        "zero-gpus",
+        "too-many-gpus",
+        "negative-switches",
+        "too-many-switches",
+        "text-count",
+        "bool-count",
+        "gpu-count-without-ppcie",
+        "switch-count-without-ppcie",
+    ],
+)
+def test_a_gpu_proof_without_sane_counts_is_refused(bad: dict[str, Any]) -> None:
+    with pytest.raises(rel.ReleaseError):
+        rel.build_compose(bad)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c["services"][rel.AGENT].update(devices=switch_devices(4)),
+        lambda c: c["services"][rel.AGENT]["volumes"].append(rel.HOST_OS_MOUNT),
+    ],
+    ids=["devices", "os-mount"],
+)
+def test_the_os_borrow_is_refused_without_ppcie(mutate: Any) -> None:
+    compose = good_compose()
+    mutate(compose)
+
+    with pytest.raises(rel.ReleaseError):
+        rel.lint_compose(compose)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c["services"][rel.AGENT]["devices"].append("/dev/sda:/dev/sda:rw"),
+        lambda c: c["services"][rel.AGENT]["devices"].append(switch_devices(5)[-1]),
+        lambda c: c["services"][rel.AGENT]["devices"].pop(),
+        lambda c: c["services"][rel.AGENT]["environment"].update(TRISHOOL_NVSWITCH_COUNT="5"),
+        lambda c: c["services"][rel.AGENT]["environment"].update(TRISHOOL_NVSWITCH_COUNT="0"),
+        lambda c: c["services"][rel.AGENT]["environment"].update(TRISHOOL_GPU_COUNT="0"),
+        lambda c: c["services"][rel.AGENT]["environment"].pop("TRISHOOL_GPU_COUNT"),
+        lambda c: c["services"][rel.AGENT]["volumes"].__setitem__(-1, "/usr:/run/dstack-os/usr"),
+        lambda c: c["services"][rel.AGENT]["volumes"].append("/etc:/run/dstack-os/etc:ro"),
+        lambda c: c["services"][rel.ENGINE]["volumes"].append(rel.HOST_OS_MOUNT),
+    ],
+    ids=[
+        "other-device",
+        "an-extra-switch",
+        "a-missing-switch",
+        "count-says-more",
+        "count-says-none",
+        "no-gpus",
+        "gpu-count-gone",
+        "writable-os",
+        "other-host-path",
+        "engine-mount",
+    ],
+)
+def test_a_ppcie_release_borrows_exactly_what_its_counts_render(mutate: Any) -> None:
+    compose = rel.build_compose(ppcie_values())
+    mutate(compose)
+
+    with pytest.raises(rel.ReleaseError):
+        rel.lint_compose(compose)
