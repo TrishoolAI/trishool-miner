@@ -288,8 +288,10 @@ once); local faults still reboot. If a re-check ends any other way, the watchdog
 outage back, timed from then.
 
 A Miner Key the miner rotated or revoked is refused `miner_key_rotated` or `miner_key_revoked`
-(`refused` + `4403`). After a rotate, a box already on its line keeps serving on the old key
-until it reconnects or restarts; the refusal comes at that next `hello`. A revoke is immediate:
+(`refused` + `4403`). After a rotate, a box already on its line keeps serving on the old key,
+and comes back on it after a line drop on the session it already proved (a platform restart
+must not end it); the refusal comes at the first `hello` on a new session (the box restarted),
+or once the miner revokes. A revoke is immediate:
 the platform sends `refused` `miner_key_revoked` on every live line that joined on that key and
 closes it, without a drain, so answers in flight end. Either way the key can never become valid
 again and the box reads its key only at start, so the box does not re-check: it stops dialling,
