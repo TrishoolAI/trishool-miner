@@ -82,7 +82,14 @@ ENGINE_ENV_KEPT = frozenset(
         "VLLM_ENABLE_CUDA_COMPATIBILITY",
         "VLLM_CUDA_COMPATIBILITY_PATH",  # where that switch finds the CUDA compat libs (vLLM 0.35)
         "VLLM_CACHE_ROOT",
+        "VIRTUAL_ENV",  # the vLLM CPU base's venv (a path; PATH already names it)
     }
+)
+# LD_PRELOAD loads code into the engine, so it is kept only with an exact value read from a pinned
+# base image: the vLLM v0.35.0 x86 CPU base preloads its allocator and OpenMP runtime. Any other
+# value is dropped at run time and fails the image build.
+ENGINE_LD_PRELOAD_PINNED = frozenset(
+    {"/usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4:/opt/venv/lib/libiomp5.so"}
 )
 ENGINE_ENV_FIXED = {
     "VLLM_LOGGING_LEVEL": "INFO",  # start-up phases; nothing the engine prints is written
@@ -144,6 +151,18 @@ ENGINE_ENV_DROPPED_KNOWN = frozenset(
         "VLLM_BUILD_PIPELINE",
         "VLLM_BUILD_URL",
         "VLLM_IMAGE_TAG",
+        # The vLLM CPU base's compiler and build-cache settings (12 Dec): build-time only.
+        "CC",
+        "CXX",
+        "CCACHE_DIR",
+        "CMAKE_CXX_COMPILER_LAUNCHER",
+        "COMPILER_PATH",
+        "MAX_JOBS",
+        "SCCACHE_BUCKET",
+        "SCCACHE_REGION",
+        "SCCACHE_S3_NO_CREDENTIALS",
+        "SCCACHE_IDLE_TIMEOUT",
+        "TARGETARCH",
         "HOSTNAME",
         # BuildKit adds these to every build step (its own tracing): never the engine's.
         "TRACEPARENT",
@@ -162,12 +181,16 @@ def unreviewed_env(image_env: dict[str, str]) -> list[str]:
     """Names in the image's environment nobody reviewed: neither kept, fixed nor known to be
     dropped. The image build fails on any (a new base image must be looked at first)."""
     reviewed = ENGINE_ENV_KEPT | set(ENGINE_ENV_FIXED) | ENGINE_ENV_DROPPED_KNOWN
+    if image_env.get("LD_PRELOAD") in ENGINE_LD_PRELOAD_PINNED:
+        reviewed |= {"LD_PRELOAD"}
     return sorted(name for name in image_env if name not in reviewed)
 
 
 def engine_env(environ: dict[str, str]) -> dict[str, str]:
     """The engine's environment: the allow-listed names it was given, then the fixed ones."""
     kept = {name: value for name, value in environ.items() if name in ENGINE_ENV_KEPT}
+    if environ.get("LD_PRELOAD") in ENGINE_LD_PRELOAD_PINNED:
+        kept["LD_PRELOAD"] = environ["LD_PRELOAD"]
     return {**kept, **ENGINE_ENV_FIXED}
 
 
