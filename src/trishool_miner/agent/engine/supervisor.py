@@ -23,6 +23,7 @@ TRISHOOL_ENGINE_LOG_DIR (<data>/engine/logs), TRISHOOL_ENGINE_LOG (unset: the fi
 (http://127.0.0.1:8000/health), TRISHOOL_ENGINE_LOG_MAX_BYTES (50 MB), TRISHOOL_SUPERVISOR_POLL_S
 (1.0), TRISHOOL_ENGINE_KILL_AFTER_S (30), TRISHOOL_ENGINE_FILE (/run/trishool/engine.json),
 TRISHOOL_MEMORY_PEAK_FILE (/sys/fs/cgroup/memory.peak: the container's host-RAM peak, if any),
+TRISHOOL_ENGINE_EAGER (unset; `1`, set by the CPU compose: run vLLM with --enforce-eager),
 TRISHOOL_WEIGHTS_DIR (/weights; read-only mount of <data>/models), TRISHOOL_AGENT_UID /
 TRISHOOL_AGENT_GID (10001; owner of the control dir, so the non-root agent can write `start.json`).
 
@@ -270,11 +271,12 @@ class Supervisor:
         log_memory: bool = False,
         memory_peak_file: Path = Path("/sys/fs/cgroup/memory.peak"),
         progress_s: float = 5.0,
+        eager: bool = False,
     ) -> None:
         self.data_dir, self.control_dir, self.log_dir = data_dir, control_dir, log_dir
         self.engine_file, self.weights_dir = engine_file, weights_dir
         self.health_url, self.poll_s, self.kill_after_s = health_url, poll_s, kill_after_s
-        self.log_memory = log_memory
+        self.log_memory, self.eager = log_memory, eager
         self.memory_peak_file = memory_peak_file
         self._watch = crash_reason.StartupWatch()
         self._phase = start_phase.StartPhase()
@@ -347,6 +349,8 @@ class Supervisor:
         body: dict[str, Any] = {"model_dir": str(weights), "settings": start["settings"]}
         if start.get("cache_events") is True:
             body["cache_events"] = True
+        if self.eager:
+            body["eager"] = True
         cf.write_json_atomic(self.engine_file, body, 0o644)
         _, settings = engine_cmd.load_engine_file(self.engine_file)
         self._served_name = engine_cmd.served_model_name(settings)
@@ -572,6 +576,11 @@ class Supervisor:
             retried = True  # one automatic restart
 
 
+def eager_from_env(environ: dict[str, str]) -> bool:
+    """TRISHOOL_ENGINE_EAGER=1 is set by the CPU compose (measured), never by a release."""
+    return environ.get("TRISHOOL_ENGINE_EAGER", "").strip() == "1"
+
+
 def main() -> int:
     no_core_dumps()
     data = Path(os.environ.get("TRISHOOL_DATA_DIR", "/data"))
@@ -590,6 +599,7 @@ def main() -> int:
             os.environ.get("TRISHOOL_MEMORY_PEAK_FILE", "/sys/fs/cgroup/memory.peak")
         ),
         progress_s=float(os.environ.get("TRISHOOL_ENGINE_PROGRESS_S", "5.0")),
+        eager=eager_from_env(dict(os.environ)),
     )
     signal.signal(signal.SIGTERM, lambda *_: sup.stop())
     signal.signal(signal.SIGINT, lambda *_: sup.stop())

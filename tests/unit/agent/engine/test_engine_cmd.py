@@ -170,6 +170,15 @@ def test_image_limit_edges_are_accepted() -> None:
     assert high[high.index("--mm-processor-kwargs") + 1] == '{"max_pixels":67108864}'
 
 
+def test_eager_is_off_unless_the_box_asks() -> None:
+    """A CPU box runs eager: vLLM's compile step stalled the engine inside a sealed CPU VM."""
+    off = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m"})
+    on = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m"}, eager=True)
+
+    assert "--enforce-eager" not in off
+    assert on.count("--enforce-eager") == 1
+
+
 def test_cache_events_are_off_unless_the_release_asks_and_stay_inside_the_box() -> None:
     off = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m"})
     assert "--kv-events-config" not in off

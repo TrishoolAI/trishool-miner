@@ -234,6 +234,16 @@ def test_the_cpu_engine_sizes_its_kv_cache_instead_of_taking_most_of_the_ram() -
     assert "VLLM_CPU_KVCACHE_SPACE" not in gpu["services"]["engine"]["environment"]
 
 
+def test_the_cpu_engine_runs_eager_and_the_gpu_engine_keeps_compile() -> None:
+    """vLLM's compile step stalled the CPU engine inside a sealed VM until its worker died
+    (12 Dec); eager served in under two minutes. GPU keeps compile."""
+    cpu = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
+    gpu = rel.build_compose(values())
+
+    assert cpu["services"]["engine"]["environment"]["TRISHOOL_ENGINE_EAGER"] == "1"
+    assert "TRISHOOL_ENGINE_EAGER" not in gpu["services"]["engine"]["environment"]
+
+
 def test_the_gpu_engine_keeps_a_noexec_tmp() -> None:
     compose = rel.build_compose(values())
 
