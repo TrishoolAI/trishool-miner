@@ -39,8 +39,8 @@ REFUSED_CLOSE_CODES = frozenset({4401, 4403})
 KEY_REFUSED_CODE = 4401
 # A refusal (`refused`, close 4403) stands the box down when redialling soon cannot change it:
 # the key, miner or server is gone for good, or the box runs an image the platform does not
-# accept. A stood-down box re-checks on its own, 15 minutes doubling to an hour, in case the
-# platform changed its mind; the watchdog is held meanwhile.
+# accept. A stood-down box re-checks on its own, after 1, 2 and 5 minutes then every 15, in
+# case the platform changed its mind; the watchdog is held meanwhile.
 PERMANENT_REASONS = frozenset(
     {
         "bad_key",
@@ -393,7 +393,7 @@ class LineClient:
 
     def _stand_down(self, reason: str) -> float:
         """A permanent refusal is not redialled soon: the reason has to change on the platform
-        first. The box re-checks after 15 minutes doubling to an hour (jittered), with a normal
+        first. The box re-checks after 1, 2 and 5 minutes, then every 15 (jittered), with a normal
         join: key and miner refusals come before the challenge, so those re-checks cost the
         platform no proof check; image and server refusals are only known after one. The
         watchdog is held so it neither restarts nor reboots the box into a redial loop.

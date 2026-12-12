@@ -271,15 +271,18 @@ session key until it reboots, so it comes back as the same server after answerin
 reason says the key, miner or server is gone for good (`bad_key`, `unknown_key`, `key_revoked`,
 `banned`, `unknown_miner`, `server_revoked`, `server_deleted`, `server_superseded`) or that the
 box runs an image the platform does not accept (`wrong_compose`, `wrong_os_image`,
-`wrong_key_provider`, `wrong_release`, `wrong_tee`, `debug_td`, `tcb_out_of_date`). The box stops redialling at once and re-checks on its own instead: 15
-minutes later, then doubling to at most 1 hour, each wait from four fifths to all of that
-(`TRISHOOL_STANDDOWN_RECHECK_S`, `TRISHOOL_STANDDOWN_RECHECK_CAP_S`, at least 60 s each), in
-case the platform changed its mind (a new allowed image, a restored miner). A re-check is a
+`wrong_key_provider`, `wrong_release`, `wrong_tee`, `debug_td`, `tcb_out_of_date`). The box
+stops redialling at once and re-checks on its own instead: after 1, 2 and 5 minutes, then every
+15 minutes, each wait from four fifths to all of that (`TRISHOOL_STANDDOWN_RECHECK_S` is the
+first wait, 60 s, the next two are 2 and 5 times it; `TRISHOOL_STANDDOWN_RECHECK_CAP_S`, 900 s,
+is every later one and a cap on all; at least 60 s each), in case the platform changed its mind
+(a new allowed image, a settings change, a restored miner): a fix is picked up within minutes.
+A re-check is a
 normal join; there is no lighter "may I join?" call on the box line. The platform refuses key
 and miner reasons at `hello`, before any `challenge`, so re-checking those costs it no proof
 check; image and server reasons are only known from the proof, so those re-checks are a full
 join, at most once per wait. A re-check that is admitted carries on as a normal line; one
-refused for good again waits the next, longer, step. While stood down the line-down watchdog
+refused for good again waits the next step. While stood down the line-down watchdog
 neither restarts the agent nor uses the 4-hour safety net (a restart would only redial at
 once); local faults still reboot. If a re-check ends any other way, the watchdog takes the
 outage back, timed from then.
