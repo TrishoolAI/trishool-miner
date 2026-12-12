@@ -6,9 +6,10 @@ final, the waits double from 30 s to at most 15 minutes, each from half to all o
 try is a full proof the platform checks again, so a box whose proof keeps failing must not
 redial in a tight loop, and it still comes back on its own once the cause clears.
 
-A box stood down for a permanent refusal re-checks 15 minutes later, doubling to at most an
-hour, each wait from four fifths to all of that: the platform may change its mind (a new
-allowed image, a restored miner), and the cap stays a true upper bound.
+A box stood down for a permanent refusal re-checks after 1, 2 and 5 minutes, then every 15
+minutes, each wait from four fifths to all of that: the platform may change its mind (a new
+allowed image, a settings change, a restored miner), so a fix is picked up within minutes, and a
+box that stays refused costs one re-check every 15 minutes. The cap stays a true upper bound.
 """
 
 from __future__ import annotations
@@ -18,8 +19,11 @@ from collections.abc import Callable
 
 REFUSED_FIRST_S = 30.0
 REFUSED_CAP_S = 900.0
-STANDDOWN_FIRST_S = 900.0
-STANDDOWN_CAP_S = 3600.0
+STANDDOWN_FIRST_S = 60.0
+STANDDOWN_CAP_S = 900.0
+# The first re-checks after a stand-down, as multiples of the first wait (1, 2 and 5 minutes by
+# default); every later one waits the cap.
+STANDDOWN_LADDER = (1, 2, 5)
 STANDDOWN_JITTER = 0.2  # a stood-down wait is from (1 - this) of its step up to the step
 
 
@@ -81,9 +85,12 @@ class Backoff:
         return step * (0.5 + 0.5 * self._rng())
 
     def stood_down(self) -> float:
-        """A permanent refusal: wait `standdown_first` doubling to `standdown_cap` before the
-        next re-check, each from four fifths to all of that."""
-        step = min(self.standdown_first * 2 ** min(self.standdowns, 32), self.standdown_cap)
+        """A permanent refusal: wait 1, 2 and 5 times `standdown_first`, then `standdown_cap`,
+        before the next re-check, each capped and from four fifths to all of that."""
+        if self.standdowns < len(STANDDOWN_LADDER):
+            step = min(self.standdown_first * STANDDOWN_LADDER[self.standdowns], self.standdown_cap)
+        else:
+            step = self.standdown_cap
         self.standdowns += 1
         return step * (1.0 - STANDDOWN_JITTER * (1.0 - self._rng()))
 

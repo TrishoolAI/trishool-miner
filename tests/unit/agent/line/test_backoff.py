@@ -98,24 +98,26 @@ def test_admission_resets_the_refusal_waits() -> None:
     assert b.refused() == 30
 
 
-def test_a_stood_down_box_rechecks_after_15_minutes_doubling_to_an_hour() -> None:
+def test_a_stood_down_box_rechecks_at_1_2_and_5_minutes_then_every_15() -> None:
+    """G8 option A (12 Dec): a refusal fixed by a settings change is picked up within
+    minutes, and a box that stays refused settles at one re-check every 15 minutes."""
     b = Backoff(rng=lambda: 1.0)
 
-    assert [b.stood_down() for _ in range(5)] == [900, 1800, 3600, 3600, 3600]
+    assert [b.stood_down() for _ in range(6)] == [60, 120, 300, 900, 900, 900]
 
 
 def test_a_stood_down_recheck_is_jittered_down_to_four_fifths_never_past_the_cap() -> None:
     low = Backoff(rng=lambda: 0.0)
     high = Backoff(rng=lambda: 0.999999)
 
-    assert [low.stood_down() for _ in range(4)] == [720, 1440, 2880, 2880]
-    assert all(w <= 3600 for w in (high.stood_down() for _ in range(10)))
+    assert [low.stood_down() for _ in range(5)] == [48, 96, 240, 720, 720]
+    assert all(w <= 900 for w in (high.stood_down() for _ in range(10)))
 
 
 def test_stood_down_rechecks_follow_their_own_first_wait_and_cap() -> None:
-    b = Backoff(standdown_first=2.0, standdown_cap=5.0, rng=lambda: 1.0)
+    b = Backoff(standdown_first=2.0, standdown_cap=7.0, rng=lambda: 1.0)
 
-    assert [b.stood_down() for _ in range(4)] == [2.0, 4.0, 5.0, 5.0]
+    assert [b.stood_down() for _ in range(5)] == [2.0, 4.0, 7.0, 7.0, 7.0]
 
 
 def test_admission_resets_the_stood_down_rechecks() -> None:
@@ -125,4 +127,4 @@ def test_admission_resets_the_stood_down_rechecks() -> None:
 
     b.reset()
 
-    assert b.stood_down() == 900
+    assert b.stood_down() == 60

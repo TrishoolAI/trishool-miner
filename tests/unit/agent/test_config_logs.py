@@ -25,7 +25,7 @@ def test_from_env_defaults_and_mask() -> None:
     assert cfg.gpu_every == 4 and cfg.backup_after == 3 and cfg.max_in_flight == 64
     assert (cfg.backoff_base_s, cfg.backoff_cap_s) == (1, 10)
     assert (cfg.refusal_backoff_s, cfg.refusal_backoff_cap_s) == (30, 900)
-    assert (cfg.standdown_recheck_s, cfg.standdown_recheck_cap_s) == (900, 3600)
+    assert (cfg.standdown_recheck_s, cfg.standdown_recheck_cap_s) == (60, 900)
     assert (cfg.ping_interval_s, cfg.ping_timeout_s) == (20, 30)
     assert cfg.max_message_bytes == 64 * 1024 * 1024
     assert (cfg.restart_after_s, cfg.reboot_after_s) == (300, 900)

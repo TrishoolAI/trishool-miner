@@ -13,8 +13,8 @@ so a bad model or bad settings can't take the box down. While a model or engine 
 progress (busy_probe) nothing reboots or restarts except the safety net.
 
 A box stood down for a permanent refusal holds the watchdog (`hold`): it re-checks on its own
-every 15 minutes to an hour, so neither the restart nor the safety net runs while it waits (a
-restart would only redial at once, a reboot changes nothing the platform refused). Local
+after 1, 2 and 5 minutes then every 15, so neither the restart nor the safety net runs while it
+waits (a restart would only redial at once, a reboot changes nothing the platform refused). Local
 faults still reboot. The hold is kept across a process restart on the same boot, and ends when
 the line comes up or a re-check ends any other way (`release`, which restarts the outage
 clock).
