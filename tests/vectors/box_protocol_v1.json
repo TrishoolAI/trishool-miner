@@ -4164,6 +4164,38 @@
           "meaning": "The box saw no GPUs for its proof"
         },
         {
+          "code": "gpu_evidence_unavailable",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "GPU proof unavailable",
+          "meaning": "The box could not read a GPU proof from the NVIDIA driver"
+        },
+        {
+          "code": "tsm_bad_response",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Bad CPU quote",
+          "meaning": "The TDX quote from configfs-tsm was short or carried the wrong binding"
+        },
+        {
+          "code": "tsm_not_tdx",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "Not a TDX guest",
+          "meaning": "configfs-tsm is present but its provider is not TDX"
+        },
+        {
+          "code": "tsm_unavailable",
+          "class": "trust",
+          "source": "fail_closed_default",
+          "emitted_by": "box",
+          "label": "configfs-tsm unavailable",
+          "meaning": "The box could not reach configfs-tsm for its CPU quote"
+        },
+        {
           "code": "no_boot_gpu_evidence",
           "class": "trust",
           "source": "fail_closed_default",

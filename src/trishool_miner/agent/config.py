@@ -24,6 +24,13 @@ _ENV_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _SETTING = re.compile(r"TRISHOOL_[A-Z0-9_]+")
 # Settings the agent no longer reads; still accepted so old composes start.
 UNUSED_ENV = frozenset({"TRISHOOL_DECLARED_PROFILE"})
+TEE_MODES = frozenset({"dstack", "tsm", "auto", "fake", "operator"})
+TSM_ROOT = "/sys/kernel/config/tsm/report"
+NO_QUOTE_PATH = (
+    "this box can't get a TDX quote: mount dstack's socket "
+    "(-v /var/run/dstack.sock:/var/run/dstack.sock) or, in any other TDX guest, configfs-tsm "
+    "(-v /sys/kernel/config:/sys/kernel/config, so /sys/kernel/config/tsm/report is there)"
+)
 
 
 class ConfigError(ValueError):
@@ -90,6 +97,18 @@ def layered_env(env: Mapping[str, str], defaults_dir: Path) -> dict[str, str]:
     return merged
 
 
+def resolve_tee_mode(mode: str, dstack_socket: str, tsm_root: str = TSM_ROOT) -> str:
+    """`auto` becomes `dstack` when dstack's socket is mounted, else `tsm` when configfs-tsm is;
+    any other mode is kept as it is."""
+    if mode != "auto":
+        return mode
+    if Path(dstack_socket).exists():
+        return "dstack"
+    if Path(tsm_root).is_dir():
+        return "tsm"
+    raise ConfigError(NO_QUOTE_PATH)
+
+
 def _check_url(name: str, url: str, allow_insecure: bool) -> None:
     scheme = urlparse(url).scheme
     if scheme == "wss":
@@ -146,7 +165,9 @@ class AgentConfig:
     state_file: Path = None  # type: ignore[assignment]  # resolved from data_dir
     reboot_command: str = ""
     boot_id_file: Path | None = None  # tests: stand-in for /proc/sys/kernel/random/boot_id
-    tee_mode: str = "dstack"  # 'dstack' | 'fake' | 'operator' (operator-attested: no TEE)
+    # 'dstack' | 'tsm' (any TDX guest, configfs-tsm) | 'auto' (whichever is mounted) | 'fake' |
+    # 'operator' (operator-attested: no TEE)
+    tee_mode: str = "dstack"
     # operator mode: the digests of the images this box runs, written into its compose file.
     agent_image_digest: str = ""
     engine_image_digest: str = ""
@@ -191,8 +212,11 @@ class AgentConfig:
             _check_url("TRISHOOL_LINE_BACKUP_URL", self.line_backup_url, self.allow_insecure)
         else:
             self.line_backup_url = None
-        if self.tee_mode not in {"dstack", "fake", "operator"}:
-            raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack', 'fake' or 'operator'")
+        if self.tee_mode not in TEE_MODES:
+            raise ConfigError(
+                "TRISHOOL_TEE_MODE must be 'dstack', 'tsm', 'auto', 'fake' or 'operator'"
+            )
+        self.tee_mode = resolve_tee_mode(self.tee_mode, self.dstack_socket)
         if not 1 <= self.max_in_flight <= MAX_IN_FLIGHT_LIMIT:
             raise ConfigError(f"TRISHOOL_MAX_IN_FLIGHT must be 1 to {MAX_IN_FLIGHT_LIMIT}")
         try:

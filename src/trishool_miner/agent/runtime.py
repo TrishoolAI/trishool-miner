@@ -21,7 +21,10 @@ from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
 from trishool_miner.agent.attest.gpu_report import GpuReportReader
+from trishool_miner.agent.attest.nvml_evidence import gpu_evidence
 from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
+from trishool_miner.agent.attest.plain import PlainTdxCollector
+from trishool_miner.agent.attest.tsm import TsmQuoter
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine import crash_reason
 from trishool_miner.agent.engine.errors import EngineError
@@ -312,7 +315,7 @@ class AgentRuntime:
         self.gpu_tools = GpuTools(gpu_runner)
         # Operator mode (a Trishool-run box with no TEE) never opens the dstack socket.
         self.box_key: BoxKey | None = None
-        self.collector: EvidenceCollector | OperatorEvidenceCollector
+        self.collector: EvidenceCollector | OperatorEvidenceCollector | PlainTdxCollector
         if config.tee_mode == "operator":
             self.box_key = box_key or BoxKey.load_or_create(config.data_dir)
             dstack = None
@@ -326,6 +329,17 @@ class AgentRuntime:
                 served_model=self.engine.served_model,
                 expect_gpus=config.expect_gpus,
                 gpu_report=GpuReportReader() if config.gpu_report else None,
+            )
+        elif config.tee_mode == "tsm":
+            dstack = None
+            self.collector = PlainTdxCollector(
+                self.keys,
+                TsmQuoter(),
+                gpu_evidence,
+                gpu_runner=self.gpu_tools,
+                weight_report=self._report,
+                served_model=self.engine.served_model,
+                expect_gpus=config.expect_gpus,
             )
         else:
             if dstack is None:
