@@ -223,6 +223,13 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         # compute: libcuda; utility: NVML. vLLM cannot find the GPU without both.
         engine["deploy"] = _gpu_reservation(["gpu", "compute", "utility"])
         engine.update(copy.deepcopy(ENGINE_KMSG_GRANT))  # GPU XIDs from the kernel log
+    else:
+        # vLLM on CPU compiles its kernels into /tmp and loads them; Docker mounts a tmpfs
+        # noexec, so the engine exited 1 right after the weights loaded. GPU keeps noexec.
+        engine["tmpfs"] = ["/tmp:exec"]  # noqa: S108
+        # vLLM on CPU otherwise reserves 92% of the RAM and an 8 GB box fails its memory check.
+        # GiB; enough for the small dev test models CPU boxes run.
+        engine["environment"]["VLLM_CPU_KVCACHE_SPACE"] = "2"
     return {
         "services": {AGENT: agent, ENGINE: engine},
         "networks": {"egress": {"driver": "bridge"}, "box": {"driver": "bridge", "internal": True}},

@@ -215,6 +215,31 @@ def test_cpu_variant_has_no_gpu_reservation_and_is_dev_only() -> None:
     )
 
 
+def test_the_cpu_engine_may_load_the_kernels_it_compiles_in_tmp() -> None:
+    """On CPU, vLLM compiles its kernels into /tmp and loads them; a noexec /tmp (Docker's
+    default for tmpfs) makes the engine exit 1 right after the weights load."""
+    compose = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
+
+    assert compose["services"]["engine"]["tmpfs"] == ["/tmp:exec"]  # noqa: S108
+
+
+def test_the_cpu_engine_sizes_its_kv_cache_instead_of_taking_most_of_the_ram() -> None:
+    """vLLM on CPU otherwise asks for 92% of the RAM, more than an 8 GB box has free once the
+    weights and the compile are in: the engine exits 1 at its memory check."""
+    cpu = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
+    gpu = rel.build_compose(values())
+
+    assert cpu["services"]["engine"]["environment"]["VLLM_CPU_KVCACHE_SPACE"] == "2"
+    assert "VLLM_CPU_KVCACHE_SPACE" not in gpu["services"]["engine"]["environment"]
+
+
+def test_the_gpu_engine_keeps_a_noexec_tmp() -> None:
+    compose = rel.build_compose(values())
+
+    assert compose["services"]["engine"]["tmpfs"] == ["/tmp"]  # noqa: S108
+    assert compose["services"]["trishool-agent"]["tmpfs"] == ["/tmp"]  # noqa: S108
+
+
 def test_compose_hash_deterministic_and_sensitive() -> None:
     a = rel.build_release(values())
     b = rel.build_release(values())

@@ -83,6 +83,7 @@ ENGINE_ENV_KEPT = frozenset(
         "VLLM_CUDA_COMPATIBILITY_PATH",  # where that switch finds the CUDA compat libs (vLLM 0.35)
         "VLLM_CACHE_ROOT",
         "VIRTUAL_ENV",  # the vLLM CPU base's venv (a path; PATH already names it)
+        "VLLM_CPU_KVCACHE_SPACE",  # the CPU box's KV cache size in GiB (CPU compose only)
     }
 )
 # LD_PRELOAD loads code into the engine, so it is kept only with an exact value read from a pinned
