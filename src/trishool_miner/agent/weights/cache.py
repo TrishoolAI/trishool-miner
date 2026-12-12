@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -39,6 +40,16 @@ def room_needed(total: int, have: int) -> int:
 def _disk_usage(path: Path) -> tuple[int, int]:
     usage = shutil.disk_usage(path)
     return usage.total, usage.free
+
+
+def _file_size(path: Path) -> int:
+    """A file's size; 0 for a folder, or for a file a running download renamed or deleted after
+    it was listed (a status report measures folders while files are being written)."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return 0
+    return info.st_size if stat.S_ISREG(info.st_mode) else 0
 
 
 @dataclass(frozen=True)
@@ -71,7 +82,7 @@ class ModelCache:
         folder = self.models_dir / name
         if not folder.is_dir():
             return 0
-        return sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
+        return sum(_file_size(p) for p in folder.rglob("*"))
 
     def models(self) -> list[CachedModel]:
         """Every model folder, least recently used first."""

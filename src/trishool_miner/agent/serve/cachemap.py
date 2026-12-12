@@ -11,7 +11,7 @@ import contextlib
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -80,12 +80,14 @@ class CacheReporter:
         events_url: str = "tcp://engine:5557",
         now: Callable[[], float] | None = None,
         interval_s: float = REPORT_INTERVAL_S,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._base = base_url.rstrip("/")
         self._http = http
         self._events_url = events_url
         self._now = now or time.time
         self.interval_s = interval_s
+        self._sleep = sleep
         self.enabled = False
         self.block_tokens = 0
         self.index = BlockIndex()
@@ -242,7 +244,7 @@ class CacheReporter:
         try:
             while self.enabled:
                 await self._send_pending()
-                await asyncio.sleep(self.interval_s)
+                await self._sleep(self.interval_s)
         except asyncio.CancelledError:
             raise
 
