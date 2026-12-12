@@ -247,6 +247,7 @@ COMPILE_CACHES = {
     "TRITON_CACHE_DIR": CACHE_ROOT + "/triton",
     "TORCH_EXTENSIONS_DIR": CACHE_ROOT + "/torch_extensions",
     "CUDA_CACHE_PATH": CACHE_ROOT + "/cuda",
+    "FLASHINFER_WORKSPACE_BASE": CACHE_ROOT + "/flashinfer",
 }
 
 

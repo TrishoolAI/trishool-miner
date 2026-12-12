@@ -110,13 +110,15 @@ ENGINE_ENV_FIXED = {
 # Where compiled code goes, under <data>/engine/cache, whatever the image or compose says: the
 # engine's /tmp is a noexec tmpfs, so code compiled there cannot be loaded (the CPU engine crashed
 # that way). vLLM's own cache, then torch.compile (Inductor), Triton kernels, torch C++/CUDA
-# extensions and the CUDA driver's JIT cache. Kernels only: no request data is written there.
+# extensions, the CUDA driver's JIT cache and FlashInfer's JIT kernels (which otherwise go under
+# the home folder). Kernels only: no request data is written there.
 ENGINE_COMPILE_CACHES = {
     "VLLM_CACHE_ROOT": "",
     "TORCHINDUCTOR_CACHE_DIR": "torchinductor",
     "TRITON_CACHE_DIR": "triton",
     "TORCH_EXTENSIONS_DIR": "torch_extensions",
     "CUDA_CACHE_PATH": "cuda",
+    "FLASHINFER_WORKSPACE_BASE": "flashinfer",
 }
 DEFAULT_CACHE_ROOT = "/data/engine/cache"
 # Engine output with no line break is cut into pieces of at most this size (memory stays bounded).
