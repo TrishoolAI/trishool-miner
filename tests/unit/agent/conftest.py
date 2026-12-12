@@ -35,7 +35,6 @@ def make_config(plat: FakePlatform, tmp_path: Path, **kw: Any) -> AgentConfig:
         "control_pubkey": plat.control_pubkey,
         "miner_key": MINER_KEY,
         "box_release_id": "box-1",
-        "declared_profile": "dev-h100x1",
         "data_dir": tmp_path / "data",
         "state_file": tmp_path / "state.json",
         "tee_mode": "fake",

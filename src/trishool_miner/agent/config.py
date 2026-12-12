@@ -134,7 +134,6 @@ class AgentConfig:
     confidential: bool = False
     box_release_id: str = "dev"
     patch_id: str | None = None
-    declared_profile: str | None = None
     data_dir: Path = Path("/data")
     dstack_socket: str = "/var/run/dstack.sock"
     engine_url: str = "http://engine:8000"
@@ -250,7 +249,6 @@ class AgentConfig:
             miner_key=miner_key,
             box_release_id=get("TRISHOOL_BOX_RELEASE_ID", "dev"),
             patch_id=get("TRISHOOL_PATCH_ID") or None,
-            declared_profile=get("TRISHOOL_DECLARED_PROFILE") or None,
             data_dir=data_dir,
             dstack_socket=get("TRISHOOL_DSTACK_SOCKET", "/var/run/dstack.sock"),
             engine_url=get("TRISHOOL_ENGINE_URL", "http://engine:8000"),
