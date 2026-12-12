@@ -173,7 +173,7 @@ def test_signed_image_limits_reach_vllm(tmp_path: Path) -> None:
         {"max_model_len": 128, "limit_mm_per_prompt": 2, "max_pixels": 784},
     )
     assert argv[argv.index("--max-model-len") + 1] == "128"
-    assert argv[argv.index("--limit-mm-per-prompt") + 1] == '{"image":2}'
+    assert argv[argv.index("--limit-mm-per-prompt") + 1] == '{"image":2,"video":0,"audio":0}'
     assert argv[argv.index("--mm-processor-kwargs") + 1] == '{"max_pixels":784}'
 
 

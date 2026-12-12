@@ -284,6 +284,7 @@ def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
         "DO_NOT_TRACK": "1",
         "HF_HUB_OFFLINE": "1",
         "PYTHONUNBUFFERED": "1",
+        "VLLM_MEDIA_URL_ALLOW_REDIRECTS": "0",
     }
 
 
@@ -744,6 +745,41 @@ def test_an_eager_box_writes_eager_into_the_engine_file_and_the_command(tmp_path
     assert "--enforce-eager" in argv
     assert argv == engine_cmd.argv_from_file(sup.engine_file)
     assert json.loads(sup.engine_file.read_text())["eager"] is True
+
+
+def test_a_loopback_box_writes_loopback_into_the_engine_file_and_the_command(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "data"
+    sup = Supervisor(
+        data,
+        data / "control",
+        tmp_path / "logs",
+        engine_file=tmp_path / "run" / "engine.json",
+        weights_dir=Path("/weights"),
+        loopback=True,
+    )
+    start = cf.write_start(sup.control_dir, 1, str(data / "models" / "rel"), "rel", SETTINGS)
+
+    argv = sup._write_engine_file(start)
+
+    assert argv[argv.index("--host") + 1] == "127.0.0.1"
+    assert argv == engine_cmd.argv_from_file(sup.engine_file)
+    assert json.loads(sup.engine_file.read_text())["loopback"] is True
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({"TRISHOOL_ENGINE_LOOPBACK": "1"}, True),
+        ({}, False),
+        ({"TRISHOOL_ENGINE_LOOPBACK": "0"}, False),
+    ],
+)
+def test_the_loopback_switch_is_read_from_the_box_environment(
+    environ: dict[str, str], expected: bool
+) -> None:
+    assert sup.loopback_from_env(environ) is expected
 
 
 def test_the_eager_switch_is_read_from_the_box_environment() -> None:

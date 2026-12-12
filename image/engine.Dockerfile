@@ -1,9 +1,10 @@
 # engine image: pinned vLLM + our supervisor. Build context = repo root (trishool-miner/).
 #   docker buildx build --platform linux/amd64 -f image/engine.Dockerfile \
 #       --build-arg VLLM_IMAGE=vllm/vllm-openai@sha256:<digest> -t trishool-engine:dev .
-# Local builds default to the v0.34.0 tag; release builds MUST pass the digest form (a tag
-# cannot be written as `@${DIGEST}`, so the whole reference is the build arg).
-ARG VLLM_IMAGE=vllm/vllm-openai:v0.34.0
+# The default is vLLM v0.35.0's multi-arch index by digest (37 published advisories against 0.34
+# are fixed in 0.35.0). Another base is the whole reference as the build arg, by digest (a tag
+# cannot be written as `@${DIGEST}`); the check below still requires vLLM 0.35.0.
+ARG VLLM_IMAGE=vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
 FROM ${VLLM_IMAGE}
 
 # The supervisor starts vLLM with an allow-listed environment and fixes these privacy values itself
@@ -13,16 +14,18 @@ ENV VLLM_LOGGING_LEVEL=INFO \
     HF_HUB_OFFLINE=1 \
     VLLM_NO_USAGE_STATS=1 \
     DO_NOT_TRACK=1 \
+    VLLM_MEDIA_URL_ALLOW_REDIRECTS=0 \
     VLLM_CACHE_ROOT=/data/engine/cache
 
-# The flags that keep request and access logging off (engine_cmd.py REQUEST_LOG_FLAGS; a
-# unit test keeps this list equal to it) must exist in the pinned vLLM, or the build fails. Read
+# The installed vLLM must be 0.35.0, and the flags that keep request and access logging off and
+# media fetching closed (engine_cmd.py IMAGE_CHECKED_FLAGS; a unit test keeps this list equal to
+# it) must exist in it, or the build fails. Read
 # from vLLM's source: its help screen needs a GPU, the build machine has none. Not left in the image.
 # `--disable-log-stats` is deliberately NOT in this list: in vLLM 0.35 it also removes every
 # `vllm:*` metric, so the box would report no room and get no requests. Its stats line and metrics
 # carry counts and server-config labels only (engine_cmd.py has the review).
 RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
-    python3 /tmp/check_vllm_flags.py --no-enable-log-requests --disable-uvicorn-access-log
+    python3 /tmp/check_vllm_flags.py --vllm-version 0.35.0 --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt
 
 # supervisor.py + controlfile.py + engine_cmd.py + crash_reason.py + start_phase.py are stdlib-only
 # and live flat next to each other.
