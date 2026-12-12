@@ -46,7 +46,7 @@ def receipt(**changes):
         "req_sha256": "ef" * 32,
         "resp_sha256": answer_sha256("Hello"),
         "e2ee": None,
-        "tee": "tdx+h100-cc",
+        "tee": "dstack-gcp-tdx+nvidia-cc",
         "keyset_digest": None,
         "private_key": KEY,
     } | changes
@@ -75,7 +75,7 @@ def test_a_plain_receipt_carries_the_platforms_context_and_hashes() -> None:
     assert signed["weights_manifest_hash"] == "sha256:" + "cd" * 32
     assert signed["served"] == {
         "zdr": True,
-        "tee": "tdx+h100-cc",
+        "tee": "dstack-gcp-tdx+nvidia-cc",
         "trust": "hardware",
         "sealed": False,
     }

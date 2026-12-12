@@ -23,13 +23,13 @@
     "resp_sha256": "6c8e0cd5ebab111987520d695cb42ac183179d48a31a494f09e54de65e545c60",
     "served": {
       "sealed": false,
-      "tee": "tdx+h100-cc",
+      "tee": "dstack-gcp-tdx+nvidia-cc",
       "trust": "hardware",
       "zdr": true
     },
     "served_at": 1800000002000,
     "session_id": "sha256:7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
-    "signature": "2MvaYq1XWehVXGM3nb2byKTXJWYC6AHcGWM5ZbvosezsjZGneQt3gHodZdejjU6muhkxixZTxyuKjBtviff7CA",
+    "signature": "FvLcHRYMIi4V5JQ0lYYF2ZYQbegc9-2zHddyBrymmZR3RZNPJwyiRmvJ0dLPpHfQ41mVRPXOjw5zqW_teNfnCA",
     "status": 200,
     "times": {
       "finished_at": 1800000002000,
@@ -77,10 +77,10 @@
       {
         "type": "trishool.receipt_v2",
         "receipt_id": "rcpt-01JF0000000000000000000000",
-        "receipt_sha256": "15636ca26e2d022a429036d4e947c6fb17ec7f302f5d2c09bbf8aee38aa7360b"
+        "receipt_sha256": "58c90f3378622ee945e45e26fa72d36986c901db1ef26c1ade271ec7bf8c3f4f"
       }
     ],
     "key_id": "ed25519:56475aa75463474c0285df5dbf2bcab7",
-    "signature": "8286561dc52a00c163bca3b6501d2d010620fe8da217b459ec68fb3aaac13440f974cc0eb1433671a661c8816befffec03d507bd4c852faa1f6b4fa0ce7e4a00"
+    "signature": "7f88c86dd5b476770e4d0f3298cbded40734e5091d3ccb21544ad33da539a4e80386bde45b01e43c8f889cd502e219ff4ac14218fa97b176b479fe0bf2097c0d"
   }
 }

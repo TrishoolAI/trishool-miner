@@ -567,7 +567,8 @@ over the exact statement bytes a TEE box binds into its quote
 against a card the operator signs for that box.
 
 **Receipts.** An operator-attested box writes `served.tee = "none"` and
-`served.trust = "operator_attested"` in receipt v2. TEE boxes keep `tdx+h100-cc` and `hardware`.
+`served.trust = "operator_attested"` in receipt v2. A TEE box writes `hardware` and the
+`served.tee` its own last proof carried (see [Receipt v2](#receipt-v2)).
 
 **Compose.** `release.py render-operator --values <file> --out <dir>` writes a plain Docker
 Compose file (template: `image/compose/docker-compose.operator.template.yml`): the same two
@@ -1095,6 +1096,14 @@ caller signature) when present. A box that did not declare it never gets one. Fo
 `workload_keyset_digest` (or null), `key_id` (as `session_key_id`), `e2ee`, `toploc_commitment`
 (null), `cache` and `signature`: Ed25519 by the session key over the canonical JSON of the receipt
 without `signature` (no prefix line).
+
+`served.tee` states only what the box's own last evidence proved: `dstack-` plus the versioned
+attestation's `platform.kind` (`dstack-tdx`, `dstack-gcp-tdx`), then `+nvidia-cc` only when that
+evidence carries the boot GPU record (`boot_gpu_evidence`). For example a CPU-only bare-metal TDX
+box writes `dstack-tdx`, a Google H100 box `dstack-gcp-tdx+nvidia-cc`. It never comes from config
+or a constant, and GPU count and model are not in it. A TEE box whose evidence names no platform
+kind (or that has not proved yet) signs no v2 receipt. Boxes before 12 Dec wrote `tdx+h100-cc`;
+checkers read that as TDX plus a GPU claim, which needs a passed GPU proof.
 
 `weights_root`† (Hugging Face releases only; absent for wenc) is the Merkle root (hex) of the
 weights the box serves, see [Hugging Face weights](#hugging-face-weights).

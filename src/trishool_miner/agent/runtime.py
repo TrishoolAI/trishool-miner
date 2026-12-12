@@ -581,18 +581,21 @@ class AgentRuntime:
         return self.client.attestation_id
 
     def receipt_context(self) -> ReceiptContext | None:
-        """Receipt fields for the current admission; None until admitted with a loaded model.
+        """Receipt fields for the current admission; None until admitted with a loaded model and
+        a proof that names served.tee (fail closed: no proven label, no receipts).
 
         worker_id is the server_id: one box is one worker.
         """
         c = self.client
         attestation_id = self.attestation_for_receipts()
         manifest_hash = self._weight_report.get("manifest_hash")
+        served_tee = self.collector.served_tee
         if (
             c.server_id is None
             or attestation_id is None
             or self.loaded_release is None
             or not manifest_hash
+            or served_tee is None
         ):
             return None
         return ReceiptContext(
@@ -605,6 +608,7 @@ class AgentRuntime:
             weights_manifest_hash=str(manifest_hash),
             keyset_digest=keyset.fingerprint(self.attestor.card()),
             weights_root=self.weights_root,
+            served_tee=served_tee,
         )
 
     # ---- line callbacks ---------------------------------------------------------------------
