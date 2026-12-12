@@ -240,6 +240,16 @@ GPU_BASE_LD_LIBRARY_PATH = (
     "/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64"
 )
 
+CACHE_ROOT = "/data/engine/cache"
+COMPILE_CACHES = {
+    "VLLM_CACHE_ROOT": CACHE_ROOT,
+    "TORCHINDUCTOR_CACHE_DIR": CACHE_ROOT + "/torchinductor",
+    "TRITON_CACHE_DIR": CACHE_ROOT + "/triton",
+    "TORCH_EXTENSIONS_DIR": CACHE_ROOT + "/torch_extensions",
+    "CUDA_CACHE_PATH": CACHE_ROOT + "/cuda",
+    "FLASHINFER_WORKSPACE_BASE": CACHE_ROOT + "/flashinfer",
+}
+
 
 def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
     """An allow-list, not a deny-list (review of #78): anything that could log, trace, profile,
@@ -268,7 +278,7 @@ def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
         "PATH": "/usr/bin",
         "LD_LIBRARY_PATH": GPU_BASE_LD_LIBRARY_PATH,
         "NVIDIA_VISIBLE_DEVICES": "all",
-        "VLLM_CACHE_ROOT": "/data/engine/cache",
+        **COMPILE_CACHES,
         "VLLM_LOGGING_LEVEL": "INFO",
         "VLLM_NO_USAGE_STATS": "1",
         "DO_NOT_TRACK": "1",
@@ -345,7 +355,11 @@ def test_the_build_tool_s_own_names_in_a_build_step_are_reviewed() -> None:
     )
 
     assert sup.unreviewed_env(build_step) == []
-    assert sup.engine_env(build_step) == {"LC_CTYPE": "x", **sup.ENGINE_ENV_FIXED}
+    assert sup.engine_env(build_step) == {
+        "LC_CTYPE": "x",
+        **COMPILE_CACHES,
+        **sup.ENGINE_ENV_FIXED,
+    }
 
 
 def test_an_unreviewed_name_in_the_image_environment_is_found() -> None:
@@ -397,6 +411,7 @@ def test_the_cpu_engine_base_s_environment_is_all_reviewed() -> None:
         "PATH": "/opt/venv/bin:/usr/bin",
         "VIRTUAL_ENV": "/opt/venv",
         "LD_PRELOAD": CPU_BASE_LD_PRELOAD,
+        **COMPILE_CACHES,
         **sup.ENGINE_ENV_FIXED,
     }
 
@@ -944,3 +959,35 @@ def test_the_gpu_bases_library_path_is_kept_exactly() -> None:
 
     assert sup.engine_env(env)["LD_LIBRARY_PATH"] == GPU_BASE_LD_LIBRARY_PATH
     assert sup.unreviewed_env(env) == []
+
+
+def test_every_compiled_code_cache_is_on_the_data_disk() -> None:
+    """The engine's /tmp is a noexec tmpfs: code compiled there cannot be loaded (G16, the CPU
+    engine's crash). GPU boxes worked only because vLLM's own cache was set; every compiler's
+    cache is now fixed under <data>/engine/cache, so a vLLM upgrade cannot bring that crash."""
+    env = sup.engine_env({"PATH": "/usr/bin"}, cache_root=CACHE_ROOT)
+
+    assert {name: env[name] for name in COMPILE_CACHES} == COMPILE_CACHES
+
+
+def test_a_compile_cache_given_elsewhere_is_moved_to_the_data_disk() -> None:
+    """A base image or compose naming /tmp (or anywhere else) never decides where code is
+    compiled."""
+    inherited = dict.fromkeys(COMPILE_CACHES, "/tmp/somewhere")  # noqa: S108
+
+    env = sup.engine_env(inherited, cache_root=CACHE_ROOT)
+
+    assert {name: env[name] for name in COMPILE_CACHES} == COMPILE_CACHES
+
+
+def test_the_cache_root_follows_the_data_dir() -> None:
+    env = sup.engine_env({}, cache_root="/mnt/box/engine/cache")
+
+    assert env["TRITON_CACHE_DIR"] == "/mnt/box/engine/cache/triton"
+
+
+def test_a_base_image_setting_a_compile_cache_still_builds() -> None:
+    """The supervisor overrides these, so a base that sets one needs no new review."""
+    image_env = dict.fromkeys(COMPILE_CACHES, "/root/.cache/x")
+
+    assert sup.unreviewed_env(image_env) == []
