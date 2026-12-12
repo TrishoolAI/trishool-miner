@@ -52,7 +52,6 @@ PERMANENT_REASONS = frozenset(
         "server_deleted",
         "server_superseded",
         "wrong_compose",
-        "wrong_app_id",
         "wrong_os_image",
         "wrong_key_provider",
         "wrong_release",

@@ -220,6 +220,7 @@ async def test_close_4401_4403_stands_down(
         "dstack_verifier_unavailable",
         "not_registered",
         "server_failed",
+        "wrong_app_id",  # retired 12 Dec 2026: the app id is no longer checked, so never final
         "a_code_this_box_has_never_heard_of",
     ],
 )
@@ -256,7 +257,6 @@ async def test_a_box_comes_back_once_the_refusal_clears(
     "reason",
     [
         "wrong_compose",
-        "wrong_app_id",
         "wrong_os_image",
         "wrong_tee",
         "server_deleted",
