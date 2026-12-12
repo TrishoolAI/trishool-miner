@@ -270,9 +270,8 @@ session key until it reboots, so it comes back as the same server after answerin
 `challenge`. A permanent refusal is not redialled: close `4401`, or a `4403`/`refused` whose
 reason says the key, miner or server is gone for good (`bad_key`, `unknown_key`, `key_revoked`,
 `banned`, `unknown_miner`, `server_revoked`, `server_deleted`, `server_superseded`) or that the
-box runs an image the platform does not accept (`wrong_compose`, `wrong_app_id`,
-`wrong_os_image`, `wrong_key_provider`, `wrong_release`, `wrong_tee`, `debug_td`,
-`tcb_out_of_date`). The box stops redialling at once and re-checks on its own instead: 15
+box runs an image the platform does not accept (`wrong_compose`, `wrong_os_image`,
+`wrong_key_provider`, `wrong_release`, `wrong_tee`, `debug_td`, `tcb_out_of_date`). The box stops redialling at once and re-checks on its own instead: 15
 minutes later, then doubling to at most 1 hour, each wait from four fifths to all of that
 (`TRISHOOL_STANDDOWN_RECHECK_S`, `TRISHOOL_STANDDOWN_RECHECK_CAP_S`, at least 60 s each), in
 case the platform changed its mind (a new allowed image, a restored miner). A re-check is a
