@@ -42,6 +42,11 @@ class FabricInfo:
         self.status = self.cliqueId = self.state = 0
 
 
+class Pdi:
+    def __init__(self) -> None:
+        self.version = self.value = 0
+
+
 class FakeNvml:
     """pynvml as an HGX H100 box answers. ppcie=True: Protected PCIe, production, CC feature off
     (what a PPCIe box shows); False: everything off, as on a non-TEE cloud VM."""
@@ -49,7 +54,9 @@ class FakeNvml:
     NVMLError = NvmlError
     c_nvmlSystemConfComputeSettings_v1_t = Settings
     c_nvmlGpuFabricInfo_t = FabricInfo
+    c_nvmlPdi_t = Pdi
     nvmlSystemConfComputeSettings_v1 = 0x1000014
+    nvmlPdi_v1 = 0x1000010
 
     def __init__(self, gpus: int = 8, links: int = 18, ppcie: bool = True) -> None:
         self.gpus, self.links, self.ppcie = gpus, links, ppcie
@@ -108,6 +115,25 @@ class FakeNvml:
         self._call("nvmlDeviceGetUUID")
         return f"GPU-{handle}"
 
+    def nvmlDeviceGetSerial(self, handle: int) -> str:
+        self._call("nvmlDeviceGetSerial")
+        return f"165222000000{handle}"
+
+    def nvmlDeviceGetModuleId(self, handle: int) -> int:
+        self._call("nvmlDeviceGetModuleId")
+        return handle + 1
+
+    def _nvmlGetFunctionPointer(self, name: str) -> Any:
+        def get_pdi(handle: int, pdi: Pdi) -> int:
+            self._call(name)
+            if pdi.version != self.nvmlPdi_v1:
+                return 25  # NVML_ERROR_ARGUMENT_VERSION_MISMATCH
+            pdi.value = 0x1A2B3C4D5E6F7000 + handle
+            return 0
+
+        assert name == "nvmlDeviceGetPdi"
+        return get_pdi
+
     def nvmlDeviceGetBoardPartNumber(self, handle: int) -> bytes:
         self._call("nvmlDeviceGetBoardPartNumber")
         return b"692-2G520-0200-000"
@@ -164,6 +190,9 @@ def test_reads_count_board_cc_settings_and_nvlink_of_a_ppcie_box() -> None:
         "index": 0,
         "name": "NVIDIA H100 80GB HBM3",
         "uuid": "GPU-0",
+        "serial": "1652220000000",
+        "pdi": "1A2B3C4D5E6F7000",
+        "module_id": 1,
         "board_part_number": "692-2G520-0200-000",
         "memory_mib": 81559,
         "vbios": "96.00.DB.00.02",
@@ -215,10 +244,16 @@ def test_a_gpu_without_nvlink_or_fabric_reports_zero_links_and_no_fabric() -> No
 
 
 @pytest.mark.parametrize(
-    "optional", ["nvmlDeviceGetBoardPartNumber", "nvmlSystemGetConfComputeGpusReadyState"]
+    ("optional", "field"),
+    [
+        ("nvmlDeviceGetBoardPartNumber", "board_part_number"),
+        ("nvmlDeviceGetSerial", "serial"),
+        ("nvmlDeviceGetPdi", "pdi"),
+        ("nvmlDeviceGetModuleId", "module_id"),
+    ],
 )
-def test_an_optional_field_nvml_cannot_give_is_null_and_the_report_still_goes_out(
-    optional: str,
+def test_an_optional_gpu_field_nvml_cannot_give_is_null_and_the_report_still_goes_out(
+    optional: str, field: str
 ) -> None:
     nvml = FakeNvml()
     nvml.fail_on = {optional}
@@ -226,7 +261,14 @@ def test_an_optional_field_nvml_cannot_give_is_null_and_the_report_still_goes_ou
     setup = read_gpu_setup(nvml)
 
     assert setup["gpu_count"] == 8
-    assert None in (setup["gpus"][0]["board_part_number"], setup["cc"]["ready"])
+    assert setup["gpus"][0][field] is None
+
+
+def test_a_ready_state_nvml_cannot_give_is_null() -> None:
+    nvml = FakeNvml()
+    nvml.fail_on = {"nvmlSystemGetConfComputeGpusReadyState"}
+
+    assert read_gpu_setup(nvml)["cc"]["ready"] is None
 
 
 def test_a_settings_call_that_answers_an_error_code_falls_back_to_the_state_call() -> None:
@@ -334,3 +376,10 @@ def test_the_shared_vector_holds_what_the_box_sends() -> None:
     assert list(_ENVIRONMENTS.values()) == VECTOR["environment"]
     assert list(_MULTI_GPU_MODES.values()) == VECTOR["multi_gpu"]
     assert list(_FABRIC_STATES.values()) == VECTOR["fabric_state"]
+
+
+def test_every_gpu_carries_its_own_identifiers_to_match_one_signed_report() -> None:
+    gpus = read_gpu_setup(FakeNvml())["gpus"]
+
+    for name in ("uuid", "serial", "pdi", "module_id", "pci_bus_id"):
+        assert len({gpu[name] for gpu in gpus}) == len(gpus), name

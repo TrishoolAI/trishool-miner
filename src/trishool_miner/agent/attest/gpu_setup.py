@@ -82,11 +82,31 @@ def _ready(nvml: Any) -> bool | None:
         return None
 
 
-def _board_part_number(nvml: Any, handle: Any) -> str | None:
+def _optional_text(nvml: Any, call: str, handle: Any) -> str | None:
     try:
-        return _text(nvml.nvmlDeviceGetBoardPartNumber(handle))
+        return _text(getattr(nvml, call)(handle))
     except nvml.NVMLError:
         return None
+
+
+def _module_id(nvml: Any, handle: Any) -> int | None:
+    try:
+        return int(nvml.nvmlDeviceGetModuleId(handle))
+    except nvml.NVMLError:
+        return None
+
+
+def _pdi(nvml: Any, handle: Any) -> str | None:
+    """The chip's platform data identifier, 16 upper-case hex digits: the id NVIDIA's signed
+    switch reports list GPUs by. pynvml's own wrapper leaves the struct version 0, which the
+    driver refuses, so the call is made here with the version set (driver 580 on)."""
+    pdi = nvml.c_nvmlPdi_t()
+    pdi.version = nvml.nvmlPdi_v1
+    try:
+        _checked(nvml, nvml._nvmlGetFunctionPointer("nvmlDeviceGetPdi")(handle, nvml.byref(pdi)))
+    except nvml.NVMLError:
+        return None
+    return f"{int(pdi.value):016X}"
 
 
 def _fabric(nvml: Any, handle: Any) -> dict[str, Any] | None:
@@ -128,7 +148,10 @@ def _gpu(nvml: Any, index: int, switches: set[str]) -> dict[str, Any]:
         "index": index,
         "name": _text(nvml.nvmlDeviceGetName(handle)),
         "uuid": _text(nvml.nvmlDeviceGetUUID(handle)),
-        "board_part_number": _board_part_number(nvml, handle),
+        "serial": _optional_text(nvml, "nvmlDeviceGetSerial", handle),
+        "pdi": _pdi(nvml, handle),
+        "module_id": _module_id(nvml, handle),
+        "board_part_number": _optional_text(nvml, "nvmlDeviceGetBoardPartNumber", handle),
         "memory_mib": int(nvml.nvmlDeviceGetMemoryInfo(handle).total) // MIB,
         "vbios": _text(nvml.nvmlDeviceGetVbiosVersion(handle)),
         "pci_bus_id": _text(nvml.nvmlDeviceGetPciInfo_v3(handle).busId),

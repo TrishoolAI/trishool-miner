@@ -143,6 +143,7 @@ none, not protected_pcie", "7 of 8 GPUs"). It never replaces the signed evidence
  "cc": {"environment": "production", "feature": "off", "devtools": "off",
         "multi_gpu": "protected_pcie", "ready": true},
  "gpus": [{"index": 0, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-…",
+           "serial": "1653923037162", "pdi": "7B834255D9F59F77", "module_id": 8,
            "board_part_number": "692-2G520-0200-000", "memory_mib": 81559,
            "vbios": "96.00.DB.00.02", "pci_bus_id": "00000000:04:00.0", "nvlinks_up": 18,
            "fabric": {"state": "completed", "status": 0, "clique_id": 0,
@@ -157,10 +158,29 @@ none, not protected_pcie", "7 of 8 GPUs"). It never replaces the signed evidence
 | `cc.multi_gpu` | `none`, `protected_pcie`, `nvle`; `null` on a driver too old to say |
 | `cc.ready` | the CC GPUs-ready state; `null` when NVML can't say |
 | `cc` | `null` when the driver has no CC query at all |
-| `gpus[].board_part_number` | `null` when NVML can't say |
+| `gpus[].pdi` | the chip's platform data identifier, 16 upper-case hex digits; `null` when NVML can't say (driver before 580) |
+| `gpus[].serial`, `gpus[].module_id` | board serial and baseboard slot; `null` when NVML can't say |
+| `gpus[].board_part_number` | `null` when NVML can't say. The suffix after the board code varies between GPUs of one box (`692-2G520-0200-000` and `965-2G520-6300-0R1` side by side on one Google 8×H100), so only the board code (`G520`) is compared |
 | `gpus[].nvlinks_up` | NVLink links up on that GPU (0 on a GPU without NVLink) |
 | `gpus[].fabric` | NVSwitch fabric registration; `null` on a GPU with none |
 | `nvswitch_count` | distinct NVSwitches the GPUs' links reach, by their PCI bus id. A cloud VM may hide switches behind the links; then the platform reads this as "not reported", never as proof |
+
+**Matching it to the signed evidence.** The self-report is a cross-check, never the source of
+truth: the GPU count and model come from the signed reports. Each NVML GPU is tied to exactly one
+signed GPU report by its `pdi`; a GPU in one list and missing from the other is a mismatch. Seen
+on a Google confidential H100 (driver 580.196.07, 13 Dec 2026):
+
+| NVML field | Signed field | How they match |
+|---|---|---|
+| `gpus[].pdi` | serial number of the GPU's device-identity certificate ("GH100 A01 GSP BROM") in its signed certificate chain | the certificate serial is `41` followed by the PDI (`417B834255D9F59F77` ↔ `7B834255D9F59F77`) |
+| `driver` | opaque field DRIVER_VERSION (3) | equal text |
+| `gpus[].vbios` | opaque field VBIOS_VERSION (6) | bytes 3, 2, 1, 0, 4 as two hex digits each, dot-separated (`00db009602…` ↔ `96.00.DB.00.02`) |
+| `gpus[].board_part_number` | opaque fields PROJECT (17), PROJECT_SKU (18) | the board code only (`G520`) |
+| `cc.feature`, `cc.environment` | the signed report's CC claims | `on` / `production` on a CC box |
+| `uuid`, `serial`, `module_id`, `pci_bus_id` | none | shown to people, never matched |
+
+`nvswitch_count` is information only: it reads 1 on Google's 1-, 2-, 4- and 8-GPU VMs, which hide
+their switches. Switches are proven only by signed switch evidence.
 
 Unknown enum values come as `unknown_<n>`. Integers, text, booleans and `null` only. When NVML
 can't be read the object is `{"v": 1, "source": "nvml", "read_ms", "error"}` with `error` one of
