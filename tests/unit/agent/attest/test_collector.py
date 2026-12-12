@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.unit.agent.attest.test_versioned import attestation
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack, fake_quote_report_data
@@ -196,3 +197,86 @@ def test_an_eight_gpu_boot_record_fits_in_one_frame() -> None:
     }
     # 1 MiB is the hub's limit on messages the box sends.
     assert len(messages.canonical(message)) < 1024 * 1024
+
+
+# served.tee (box_protocol_v1.md, Receipt v2): the label comes from the evidence the box just
+# proved with, never from a constant: `dstack-<platform.kind>`, plus `+nvidia-cc` only when the
+# evidence carries dstack's measured boot GPU record.
+
+
+class V1Dstack(FakeDstack):
+    """A dstack answering with a VersionedAttestation of `kind`, with or without a boot record."""
+
+    def __init__(self, kind: str, boot_gpu: bool) -> None:
+        super().__init__(n_gpus=1 if boot_gpu else 0)
+        self.kind = kind
+
+    async def attest(self, report_data64: bytes) -> dict[str, Any]:
+        answer = await super().attest(report_data64)
+        answer.pop("quote")
+        answer["attestation"] = attestation(self.kind, rd=report_data64).hex()
+        return answer
+
+
+@pytest.mark.parametrize(
+    ("kind", "boot_gpu", "label"),
+    [
+        ("tdx", False, "dstack-tdx"),
+        ("gcp-tdx", False, "dstack-gcp-tdx"),
+        ("tdx", True, "dstack-tdx+nvidia-cc"),
+        ("gcp-tdx", True, "dstack-gcp-tdx+nvidia-cc"),
+    ],
+)
+async def test_the_served_tee_label_is_what_the_evidence_proves(
+    kind: str, boot_gpu: bool, label: str
+) -> None:
+    col, _, _ = setup(expect_gpus=boot_gpu)
+    col._dstack = V1Dstack(kind, boot_gpu)
+
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert ev["cpu"]["raw"]["platform_kind"] == kind
+    assert ("boot_gpu_evidence" in ev) is boot_gpu
+    assert col.served_tee == label
+
+
+async def test_no_label_before_any_proof() -> None:
+    col, _, _ = setup()
+
+    assert col.served_tee is None
+
+
+async def test_a_legacy_dstack_answer_names_no_platform_so_no_label() -> None:
+    class Legacy(FakeDstack):
+        async def attest(self, report_data64: bytes) -> dict[str, Any]:
+            answer = await super().attest(report_data64)
+            answer["quote"] = "04" * 600  # a real-looking quote, no platform kind anywhere
+            return answer
+
+    col, _, _ = setup(expect_gpus=False)
+    col._dstack = Legacy(n_gpus=0)
+
+    await col.collect(nonce(), expires(), None)
+
+    assert col.served_tee is None
+
+
+async def test_a_fake_dstack_quote_is_labelled_fake() -> None:
+    col, _, _ = setup()
+
+    await col.collect(nonce(), expires(), None)
+
+    assert col.served_tee == "fake"
+
+
+async def test_a_failed_proof_keeps_the_last_proven_label() -> None:
+    col, _, _ = setup(expect_gpus=False)
+    col._dstack = V1Dstack("tdx", boot_gpu=False)
+    await col.collect(nonce(), expires(), None)
+    n = nonce()
+    await col.collect(n, expires(), None)
+
+    with pytest.raises(AttestError):
+        await col.collect(n, expires(), None)  # reused nonce
+
+    assert col.served_tee == "dstack-tdx"

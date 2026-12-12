@@ -121,6 +121,9 @@ def parse_nvattest(code: int, output: str) -> tuple[list[Any] | None, str]:
 class OperatorEvidenceCollector:
     """Same interface and nonce rules as EvidenceCollector, for a box with no TEE."""
 
+    # served.tee: no TEE, whatever it has proved.
+    served_tee: str | None = "none"
+
     def __init__(
         self,
         keys: BoxKeys,
