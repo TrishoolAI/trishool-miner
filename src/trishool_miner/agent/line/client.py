@@ -497,7 +497,6 @@ class LineClient:
         c = self.config
         declared = Declared(
             max_in_flight=c.max_in_flight,
-            profile=c.declared_profile,
             kex_key=signing.to_text(self._keys.kex_pubkey),
             e2e_key=self._keys.e2e_key,
             receipt_key=self._keys.receipt_key,
