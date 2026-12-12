@@ -80,7 +80,6 @@ ENGINE_ENV_KEPT = frozenset(
         "TORCH_CUDA_ARCH_LIST",
         "VLLM_ENABLE_CUDA_COMPATIBILITY",
         "VLLM_CUDA_COMPATIBILITY_PATH",  # where that switch finds the CUDA compat libs (vLLM 0.35)
-        "VLLM_CACHE_ROOT",
         "VIRTUAL_ENV",  # the vLLM CPU base's venv (a path; PATH already names it)
         "VLLM_CPU_KVCACHE_SPACE",  # the CPU box's KV cache size in GiB (CPU compose only)
     }
@@ -108,6 +107,18 @@ ENGINE_ENV_FIXED = {
     "HF_HUB_OFFLINE": "1",
     "PYTHONUNBUFFERED": "1",
 }
+# Where compiled code goes, under <data>/engine/cache, whatever the image or compose says: the
+# engine's /tmp is a noexec tmpfs, so code compiled there cannot be loaded (the CPU engine crashed
+# that way). vLLM's own cache, then torch.compile (Inductor), Triton kernels, torch C++/CUDA
+# extensions and the CUDA driver's JIT cache. Kernels only: no request data is written there.
+ENGINE_COMPILE_CACHES = {
+    "VLLM_CACHE_ROOT": "",
+    "TORCHINDUCTOR_CACHE_DIR": "torchinductor",
+    "TRITON_CACHE_DIR": "triton",
+    "TORCH_EXTENSIONS_DIR": "torch_extensions",
+    "CUDA_CACHE_PATH": "cuda",
+}
+DEFAULT_CACHE_ROOT = "/data/engine/cache"
 # Engine output with no line break is cut into pieces of at most this size (memory stays bounded).
 MAX_PENDING = 1024 * 1024
 KMSG_PATH = "/dev/kmsg"
@@ -191,6 +202,7 @@ def unreviewed_env(image_env: dict[str, str]) -> list[str]:
     """Names in the image's environment nobody reviewed: neither kept, fixed nor known to be
     dropped. The image build fails on any (a new base image must be looked at first)."""
     reviewed = ENGINE_ENV_KEPT | set(ENGINE_ENV_FIXED) | ENGINE_ENV_DROPPED_KNOWN
+    reviewed |= set(ENGINE_COMPILE_CACHES)
     reviewed |= set(_pinned_values(image_env))
     return sorted(name for name in image_env if name not in reviewed)
 
@@ -204,10 +216,15 @@ def _pinned_values(environ: dict[str, str]) -> dict[str, str]:
     }
 
 
-def engine_env(environ: dict[str, str]) -> dict[str, str]:
-    """The engine's environment: the allow-listed names it was given, then the fixed ones."""
+def engine_env(environ: dict[str, str], *, cache_root: str = DEFAULT_CACHE_ROOT) -> dict[str, str]:
+    """The engine's environment: the allow-listed names it was given, then the fixed ones, with
+    every compiled-code cache under `cache_root`."""
     kept = {name: value for name, value in environ.items() if name in ENGINE_ENV_KEPT}
-    return {**kept, **_pinned_values(environ), **ENGINE_ENV_FIXED}
+    caches = {
+        name: str(Path(cache_root) / sub) if sub else cache_root
+        for name, sub in ENGINE_COMPILE_CACHES.items()
+    }
+    return {**kept, **_pinned_values(environ), **caches, **ENGINE_ENV_FIXED}
 
 
 def no_core_dumps() -> None:
@@ -388,7 +405,7 @@ class Supervisor:
         say("toploc=started")
 
     def _spawn(self, argv: list[str]) -> subprocess.Popen[bytes]:
-        env = engine_env(dict(os.environ))
+        env = engine_env(dict(os.environ), cache_root=str(self.data_dir / "engine" / "cache"))
         proc = subprocess.Popen(  # noqa: S603
             argv,
             env=env,
