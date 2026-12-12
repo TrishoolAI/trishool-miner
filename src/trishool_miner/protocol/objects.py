@@ -118,11 +118,15 @@ class EvidenceObject(Shape):
     # as the release's reference config when its sha256 is the measured compose hash. Absent
     # when dstack does not give it.
     app_compose: str | None = None
+    # The box's unsigned NVML self-report of its GPU setup (box_protocol_v1.md "GPU setup"), sent
+    # with a full GPU proof only. The platform checks it against the signed evidence; absent when
+    # the box doesn't read it.
+    gpu_setup: dict[str, Any] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_absent_boot_gpu(self, handler: Any, _info: SerializationInfo) -> dict[str, Any]:
         dumped = handler(self)
-        for name in ("boot_gpu_evidence", "app_compose"):
+        for name in ("boot_gpu_evidence", "app_compose", "gpu_setup"):
             if dumped.get(name) is None:
                 dumped.pop(name, None)
         return dumped

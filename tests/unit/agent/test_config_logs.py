@@ -301,6 +301,11 @@ def test_a_miner_key_file_that_is_not_text_is_refused_not_a_crash(tmp_path: Any)
         AgentConfig.from_env({**env, "TRISHOOL_MINER_KEY_FILE": str(secret)})
 
 
+def test_the_gpu_setup_report_is_on_by_default_and_switched_off_by_its_setting() -> None:
+    assert AgentConfig.from_env(ENV).gpu_setup
+    assert not AgentConfig.from_env({**ENV, "TRISHOOL_GPU_SETUP": "0"}).gpu_setup
+
+
 def test_the_gpu_self_report_is_switched_on_only_by_its_setting() -> None:
     cfg = AgentConfig.from_env({**ENV, "TRISHOOL_GPU_REPORT": "1"})
 

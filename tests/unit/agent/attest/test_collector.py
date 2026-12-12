@@ -196,3 +196,41 @@ def test_an_eight_gpu_boot_record_fits_in_one_frame() -> None:
     }
     # 1 MiB is the hub's limit on messages the box sends.
     assert len(messages.canonical(message)) < 1024 * 1024
+
+
+class FakeGpuSetup:
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def read(self) -> dict[str, Any]:
+        self.reads += 1
+        return {"v": 1, "source": "nvml", "read_ms": 40, "gpu_count": 1}
+
+
+async def test_a_full_proof_carries_the_gpu_setup_self_report_beside_the_signed_evidence() -> None:
+    gpu_setup = FakeGpuSetup()
+    col, _, _ = setup(gpu_setup=gpu_setup)
+
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert ev["gpu_setup"]["gpu_count"] == 1
+    assert ev["boot_gpu_evidence"]  # the self-report sits beside the proof, never replaces it
+    assert EvidenceObject.model_validate(ev).gpu_setup == ev["gpu_setup"]
+
+
+async def test_a_tdx_only_proof_reads_no_gpu_setup() -> None:
+    gpu_setup = FakeGpuSetup()
+    col, _, _ = setup(gpu_setup=gpu_setup)
+
+    ev = await col.collect(nonce(), expires(), "mr-1", full_gpu=False)
+
+    assert "gpu_setup" not in ev
+    assert gpu_setup.reads == 0
+
+
+async def test_a_box_with_the_gpu_setup_switched_off_sends_no_gpu_setup_key() -> None:
+    col, _, _ = setup()
+
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert "gpu_setup" not in ev

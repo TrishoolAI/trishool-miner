@@ -125,9 +125,48 @@ same-session reconnect, see Joining)
 | `weight_hashes` | `{manifest_hash?: str, files: {path: sha256 hex}}`; `files` is empty until weights are on disk |
 | `served_model?` | str, what the engine says it serves |
 | `break_glass` | bool |
+| `gpu_setup?` | object, the box's [GPU setup](#gpu-setup) self-report; only with a full GPU proof (the join, a recheck with `full_gpu`), never with a TDX-only one. Absent when the box's `TRISHOOL_GPU_SETUP` is off, and from boxes built before it |
 
 Numbers from tools that print decimals are rounded to integers by the box, so no float ever
 reaches the line.
+
+#### GPU setup
+
+What NVML itself says about the box's GPUs, read on a worker thread when the box sends a full
+GPU proof. It is **unsigned** (no GPU signs it): the platform compares it with the signed
+evidence and the box type, and refuses on any mismatch, with a plain reason ("multi-GPU mode is
+none, not protected_pcie", "7 of 8 GPUs"). It never replaces the signed evidence. On by default
+(`TRISHOOL_GPU_SETUP`, default `1`); switch it off once dstack reports these facts itself.
+
+```
+{"v": 1, "source": "nvml", "read_ms": 412, "driver": "580.196.07", "gpu_count": 8,
+ "cc": {"environment": "production", "feature": "off", "devtools": "off",
+        "multi_gpu": "protected_pcie", "ready": true},
+ "gpus": [{"index": 0, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-…",
+           "board_part_number": "692-2G520-0200-000", "memory_mib": 81559,
+           "vbios": "96.00.DB.00.02", "pci_bus_id": "00000000:04:00.0", "nvlinks_up": 18,
+           "fabric": {"state": "completed", "status": 0, "clique_id": 0,
+                      "cluster_uuid": "<32 hex>"}}, …],
+ "nvswitch_count": 4}
+```
+
+| Field | Meaning |
+|---|---|
+| `cc.environment` | `production`, `simulation`, `unavailable` (NVML's CC environment) |
+| `cc.feature` | `on`/`off`: the CC feature. **`off` is correct on a PPCIe box** (each GPU runs with CC off; the protection is the multi-GPU mode) |
+| `cc.multi_gpu` | `none`, `protected_pcie`, `nvle`; `null` on a driver too old to say |
+| `cc.ready` | the CC GPUs-ready state; `null` when NVML can't say |
+| `cc` | `null` when the driver has no CC query at all |
+| `gpus[].board_part_number` | `null` when NVML can't say |
+| `gpus[].nvlinks_up` | NVLink links up on that GPU (0 on a GPU without NVLink) |
+| `gpus[].fabric` | NVSwitch fabric registration; `null` on a GPU with none |
+| `nvswitch_count` | distinct NVSwitches the GPUs' links reach, by their PCI bus id. A cloud VM may hide switches behind the links; then the platform reads this as "not reported", never as proof |
+
+Unknown enum values come as `unknown_<n>`. Integers, text, booleans and `null` only. When NVML
+can't be read the object is `{"v": 1, "source": "nvml", "read_ms", "error"}` with `error` one of
+`nvml_unavailable` (no libnvidia-ml), `nvml_failed` (a required call failed), `nvml_timeout`
+(over 10 s) or `nvml_busy` (an earlier read is still stuck), and the box logs
+`gpu_setup_unavailable`. The box never refuses to prove because of it; the platform decides.
 
 **`status.detail`**: an object, `{}` when there is nothing to add. Keys the box uses:
 `gpu_health` (list of `{index, xid_errors, ecc_errors, throttle_reasons: [str], temp_c?,
@@ -1696,3 +1735,5 @@ which release it names. The platform must recompute it.
   each field of the wrong type. Each side runs every frame through the code it runs on the line:
   what it sends must pass its outgoing check, what it receives its incoming one.
 - `box_state`: the [Box state and reconcile](#box-state-and-reconcile) contract: its message overlay, frames, gen decisions, `clean` cases, in-sync cases, failure causes and absence rules.
+  `box_state.gpu_setup` holds a [GPU setup](#gpu-setup) report as a 2-GPU PPCIe box sends it,
+  the unreadable shape, its error codes and the enum words.

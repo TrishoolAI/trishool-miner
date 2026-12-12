@@ -5462,6 +5462,86 @@
         "never_automatic": "Only a staff action, or the platform carrying out a staff-approved end time (close then end) or acknowledging a recorded hand-over (reboot), sends training; no reconcile or auto-fix rule ever does.",
         "tee_rule": "TEE boxes: the platform refuses a claim up front (box not operator-attested, or no declared.training); a TEE box that still receives one answers training_unavailable, until P2 (SSH on TEE) passes."
       }
+    },
+    "gpu_setup": {
+      "about": "evidence.gpu_setup (docs/box_protocol_v1.md 'GPU setup'): the box's unsigned NVML self-report, sent with a full GPU proof only. `ppcie_box` is what a 2-GPU Protected PCIe box sends; `unreadable` is the shape when NVML can't be read. The platform compares it with the signed evidence and refuses on a mismatch.",
+      "ppcie_box": {
+        "v": 1,
+        "source": "nvml",
+        "driver": "580.196.07",
+        "gpu_count": 2,
+        "cc": {
+          "environment": "production",
+          "feature": "off",
+          "devtools": "off",
+          "multi_gpu": "protected_pcie",
+          "ready": true
+        },
+        "gpus": [
+          {
+            "index": 0,
+            "name": "NVIDIA H100 80GB HBM3",
+            "uuid": "GPU-0",
+            "board_part_number": "692-2G520-0200-000",
+            "memory_mib": 81559,
+            "vbios": "96.00.DB.00.02",
+            "pci_bus_id": "00000000:00:00.0",
+            "nvlinks_up": 18,
+            "fabric": {
+              "state": "completed",
+              "status": 0,
+              "clique_id": 7,
+              "cluster_uuid": "00000000000000000000000000000000"
+            }
+          },
+          {
+            "index": 1,
+            "name": "NVIDIA H100 80GB HBM3",
+            "uuid": "GPU-1",
+            "board_part_number": "692-2G520-0200-000",
+            "memory_mib": 81559,
+            "vbios": "96.00.DB.00.02",
+            "pci_bus_id": "00000000:01:00.0",
+            "nvlinks_up": 18,
+            "fabric": {
+              "state": "completed",
+              "status": 0,
+              "clique_id": 7,
+              "cluster_uuid": "00000000000000000000000000000000"
+            }
+          }
+        ],
+        "nvswitch_count": 4,
+        "read_ms": 412
+      },
+      "unreadable": {
+        "v": 1,
+        "source": "nvml",
+        "read_ms": 3,
+        "error": "nvml_unavailable"
+      },
+      "errors": [
+        "nvml_unavailable",
+        "nvml_failed",
+        "nvml_timeout",
+        "nvml_busy"
+      ],
+      "environment": [
+        "unavailable",
+        "simulation",
+        "production"
+      ],
+      "multi_gpu": [
+        "none",
+        "protected_pcie",
+        "nvle"
+      ],
+      "fabric_state": [
+        "not_supported",
+        "not_started",
+        "in_progress",
+        "completed"
+      ]
     }
   }
 }

@@ -32,6 +32,10 @@ class DstackLike(Protocol):
     async def attest(self, report_data64: bytes) -> dict[str, Any]: ...
 
 
+class GpuSetupSource(Protocol):
+    async def read(self) -> dict[str, Any]: ...
+
+
 # How the box proves its GPUs: dstack's boot record (CC on, the default), or, on a multi-GPU
 # box booted with attest_gpu false, fresh GPU + NVSwitch evidence (ppcie.py).
 GPU_PROOFS = ("boot_record", "ppcie")
@@ -232,6 +236,7 @@ class EvidenceCollector:
         gpu_count: int = 0,
         nvswitch_count: int = 0,
         quiet: QuietMoment | None = None,
+        gpu_setup: GpuSetupSource | None = None,
     ) -> None:
         if gpu_proof not in GPU_PROOFS:
             raise ValueError(f"gpu_proof must be one of {GPU_PROOFS}")
@@ -242,6 +247,7 @@ class EvidenceCollector:
         self._gpu_count = gpu_count
         self._nvswitch_count = nvswitch_count
         self._quiet = quiet
+        self._gpu_setup = gpu_setup
         self._keys = keys
         self._dstack = dstack
         self._gpu_runner = gpu_runner
@@ -273,7 +279,8 @@ class EvidenceCollector:
     ) -> dict[str, Any]:
         """The evidence object for `nonce`, bound to `model_release_id` (None: nothing loaded).
         A ppcie box sends fresh GPU + NVSwitch evidence only when `full_gpu` (its join and a
-        recheck that asks for it); otherwise the TDX side only, with `gpus` empty."""
+        recheck that asks for it); otherwise the TDX side only, with `gpus` empty. The GPU setup
+        self-report goes with a full proof only, on every box kind."""
         self.check_nonce(nonce, expires_at)
         digest = binding.report_data(nonce, self._keys.session_pubkey, model_release_id)
         tdx_digest = binding.tdx_report_data(digest)
@@ -299,6 +306,7 @@ class EvidenceCollector:
             weight_hashes=weights,
             served_model=await self._served_model() if self._served_model else None,
             app_compose=await self._app_compose(),
+            gpu_setup=await self._gpu_setup.read() if full_gpu and self._gpu_setup else None,
         )
         dumped = without_floats(evidence.model_dump(mode="json"))
         if boot_gpu is None:

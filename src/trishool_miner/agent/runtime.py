@@ -21,6 +21,7 @@ from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
 from trishool_miner.agent.attest.gpu_report import GpuReportReader
+from trishool_miner.agent.attest.gpu_setup import GpuSetupReader
 from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine import crash_reason
@@ -356,6 +357,7 @@ class AgentRuntime:
                 gpu_count=config.gpu_count,
                 nvswitch_count=config.nvswitch_count,
                 quiet=self._quiet_moment,
+                gpu_setup=GpuSetupReader() if config.gpu_setup and config.expect_gpus else None,
             )
         self.dstack = dstack
         self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)

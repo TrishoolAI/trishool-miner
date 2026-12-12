@@ -155,6 +155,7 @@ def ppcie_collector(
     gpu_count: int = 8,
     nvswitch_count: int = 4,
     quiet: Quiet | None = None,
+    gpu_setup: Any = None,
 ) -> tuple[EvidenceCollector, BoxKeys, PpcieDstack, list[list[str]], Quiet]:
     keys, switch_calls = BoxKeys.generate(), []
     dstack = dstack or PpcieDstack()
@@ -178,6 +179,7 @@ def ppcie_collector(
         gpu_count=gpu_count,
         nvswitch_count=nvswitch_count,
         quiet=quiet,
+        gpu_setup=gpu_setup,
     )
     return collector, keys, dstack, switch_calls, quiet
 
@@ -361,3 +363,17 @@ async def test_without_the_os_mount_nvattest_is_unavailable() -> None:
         await ppcie.collect_switches(NONCE, ppcie.nvattest_runner)
 
     assert refused.value.code == "nvattest_unavailable"
+
+
+async def test_a_ppcie_join_sends_the_gpu_setup_and_a_tdx_only_proof_does_not() -> None:
+    class Setup:
+        async def read(self) -> dict[str, Any]:
+            return {"v": 1, "source": "nvml", "read_ms": 5, "gpu_count": 8}
+
+    collector, *_ = ppcie_collector(gpu_setup=Setup())
+
+    join = await collector.collect(signing.to_text(os.urandom(32)), expires(), None)
+    load = await collector.collect(signing.to_text(os.urandom(32)), expires(), "rel-1", False)
+
+    assert join["gpu_setup"]["gpu_count"] == 8
+    assert "gpu_setup" not in load
