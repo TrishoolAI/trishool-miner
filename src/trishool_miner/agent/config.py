@@ -25,11 +25,13 @@ _SETTING = re.compile(r"TRISHOOL_[A-Z0-9_]+")
 # Settings the agent no longer reads; still accepted so old composes start.
 UNUSED_ENV = frozenset({"TRISHOOL_DECLARED_PROFILE"})
 TEE_MODES = frozenset({"dstack", "tsm", "auto", "fake", "operator"})
-TSM_ROOT = "/sys/kernel/config/tsm/report"
+# Docker's AppArmor profile refuses writes under /sys inside a container, so the mount outside
+# /sys comes first; the /sys path still works where the container runs unconfined.
+TSM_ROOTS = ("/run/tsm-report", "/sys/kernel/config/tsm/report")
 NO_QUOTE_PATH = (
     "this box can't get a TDX quote: mount dstack's socket "
     "(-v /var/run/dstack.sock:/var/run/dstack.sock) or, in any other TDX guest, configfs-tsm "
-    "(-v /sys/kernel/config:/sys/kernel/config, so /sys/kernel/config/tsm/report is there)"
+    "(-v /sys/kernel/config/tsm/report:/run/tsm-report)"
 )
 
 
@@ -97,14 +99,21 @@ def layered_env(env: Mapping[str, str], defaults_dir: Path) -> dict[str, str]:
     return merged
 
 
-def resolve_tee_mode(mode: str, dstack_socket: str, tsm_root: str = TSM_ROOT) -> str:
+def find_tsm_root(roots: tuple[str, ...] = TSM_ROOTS) -> str | None:
+    for root in roots:
+        if Path(root).is_dir():
+            return root
+    return None
+
+
+def resolve_tee_mode(mode: str, dstack_socket: str, tsm_roots: tuple[str, ...] = TSM_ROOTS) -> str:
     """`auto` becomes `dstack` when dstack's socket is mounted, else `tsm` when configfs-tsm is;
     any other mode is kept as it is."""
     if mode != "auto":
         return mode
     if Path(dstack_socket).exists():
         return "dstack"
-    if Path(tsm_root).is_dir():
+    if find_tsm_root(tsm_roots) is not None:
         return "tsm"
     raise ConfigError(NO_QUOTE_PATH)
 

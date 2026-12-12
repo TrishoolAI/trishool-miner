@@ -15,7 +15,7 @@ from trishool_miner.agent.attest import AttestError
 from trishool_miner.agent.attest.nvml_evidence import gpu_evidence
 from trishool_miner.agent.attest.plain import PLAIN_TDX_FORMAT, PlainTdxCollector
 from trishool_miner.agent.attest.tsm import TsmQuoter
-from trishool_miner.agent.config import ConfigError, resolve_tee_mode
+from trishool_miner.agent.config import TSM_ROOTS, ConfigError, find_tsm_root, resolve_tee_mode
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.protocol import binding, signing
 
@@ -242,14 +242,39 @@ def test_auto_picks_the_path_from_what_the_host_mounted(
     if has_tsm:
         tsm.mkdir()
 
-    assert resolve_tee_mode("auto", str(socket), str(tsm)) == mode
+    assert resolve_tee_mode("auto", str(socket), (str(tsm),)) == mode
 
 
 def test_auto_with_neither_mount_says_the_two_lines(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match=r"/var/run/dstack.sock.*tsm/report"):
-        resolve_tee_mode("auto", str(tmp_path / "none.sock"), str(tmp_path / "none"))
+    with pytest.raises(ConfigError, match=r"/var/run/dstack.sock.*/run/tsm-report"):
+        resolve_tee_mode("auto", str(tmp_path / "none.sock"), (str(tmp_path / "none"),))
 
 
 @pytest.mark.parametrize("mode", ["dstack", "tsm", "fake", "operator"])
 def test_an_explicit_mode_is_kept(tmp_path: Path, mode: str) -> None:
-    assert resolve_tee_mode(mode, str(tmp_path / "x"), str(tmp_path / "y")) == mode
+    assert resolve_tee_mode(mode, str(tmp_path / "x"), (str(tmp_path / "y"),)) == mode
+
+
+def test_the_quote_path_outside_sys_comes_first(tmp_path: Path) -> None:
+    """Docker's AppArmor profile refuses writes under /sys in a container (seen on a GCP TDX
+    guest, 13 Dec), so the mount at /run/tsm-report is the one that works without unconfining."""
+    run_path, sys_path = tmp_path / "run-tsm", tmp_path / "sys-tsm"
+    run_path.mkdir()
+    sys_path.mkdir()
+
+    assert find_tsm_root((str(run_path), str(sys_path))) == str(run_path)
+
+
+def test_the_sys_quote_path_is_still_found(tmp_path: Path) -> None:
+    sys_path = tmp_path / "sys-tsm"
+    sys_path.mkdir()
+
+    assert find_tsm_root((str(tmp_path / "none"), str(sys_path))) == str(sys_path)
+
+
+def test_no_quote_path_is_none(tmp_path: Path) -> None:
+    assert find_tsm_root((str(tmp_path / "none"),)) is None
+
+
+def test_the_run_path_is_the_default_first_choice() -> None:
+    assert TSM_ROOTS[0] == "/run/tsm-report"

@@ -25,7 +25,7 @@ from trishool_miner.agent.attest.nvml_evidence import gpu_evidence
 from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
 from trishool_miner.agent.attest.plain import PlainTdxCollector
 from trishool_miner.agent.attest.tsm import TsmQuoter
-from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.config import TSM_ROOTS, AgentConfig, find_tsm_root
 from trishool_miner.agent.engine import crash_reason
 from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
@@ -334,7 +334,7 @@ class AgentRuntime:
             dstack = None
             self.collector = PlainTdxCollector(
                 self.keys,
-                TsmQuoter(),
+                TsmQuoter(find_tsm_root() or TSM_ROOTS[0]),
                 gpu_evidence,
                 gpu_runner=self.gpu_tools,
                 weight_report=self._report,
