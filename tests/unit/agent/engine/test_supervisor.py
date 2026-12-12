@@ -233,12 +233,20 @@ def test_a_crash_after_lines_with_a_prompt_leaves_it_out_of_the_report(
     assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
 
 
+# The GPU bases' library path: vLLM v0.34.0 and v0.35.0 (CUDA image layers) and the TEE engine
+# built on them, read from their image configs on 12 Dec.
+GPU_BASE_LD_LIBRARY_PATH = (
+    "/usr/local/nvidia/lib64:/usr/local/cuda/lib64:/usr/local/cuda/lib64:"
+    "/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64"
+)
+
+
 def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
     """An allow-list, not a deny-list (review of #78): anything that could log, trace, profile,
     dump or send data is left out because it is not named; privacy switches are fixed."""
     inherited = {
         "PATH": "/usr/bin",
-        "LD_LIBRARY_PATH": "/usr/local/cuda/lib64",
+        "LD_LIBRARY_PATH": GPU_BASE_LD_LIBRARY_PATH,
         "NVIDIA_VISIBLE_DEVICES": "all",
         "VLLM_CACHE_ROOT": "/data/engine/cache",
         "VLLM_LOGGING_LEVEL": "DEBUG",
@@ -258,7 +266,7 @@ def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
 
     assert env == {
         "PATH": "/usr/bin",
-        "LD_LIBRARY_PATH": "/usr/local/cuda/lib64",
+        "LD_LIBRARY_PATH": GPU_BASE_LD_LIBRARY_PATH,
         "NVIDIA_VISIBLE_DEVICES": "all",
         "VLLM_CACHE_ROOT": "/data/engine/cache",
         "VLLM_LOGGING_LEVEL": "INFO",
@@ -317,6 +325,7 @@ def test_the_tee_engine_base_s_environment_is_all_reviewed() -> None:
         ],
         "x",
     )
+    image_env["LD_LIBRARY_PATH"] = GPU_BASE_LD_LIBRARY_PATH
 
     assert sup.unreviewed_env(image_env) == []
 
@@ -883,3 +892,31 @@ def test_a_malformed_xid_report_is_ignored(tmp_path: Path, doc: dict) -> None:
     cf.write_json_atomic(tmp_path / cf.XID_FILE, doc)
 
     assert cf.read_xid(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "/data/evil",
+        "/data/evil:" + GPU_BASE_LD_LIBRARY_PATH,
+        GPU_BASE_LD_LIBRARY_PATH + ":/data/evil",
+        "/usr/local/cuda/lib64",
+        "",
+    ],
+)
+def test_a_library_path_other_than_the_pinned_base_s_is_never_passed_on(value: str) -> None:
+    """G10b: LD_LIBRARY_PATH decides which shared libraries the engine loads, so like LD_PRELOAD
+    only the pinned GPU bases' exact value is kept. Any other value is dropped at run time and
+    fails the image build."""
+    env = {"PATH": "/usr/bin", "LD_LIBRARY_PATH": value}
+
+    assert "LD_LIBRARY_PATH" not in sup.engine_env(env)
+    assert sup.unreviewed_env(env) == ["LD_LIBRARY_PATH"]
+
+
+def test_the_gpu_bases_library_path_is_kept_exactly() -> None:
+    """G10b: the GPU bases' own value reaches the engine unchanged and passes the build review."""
+    env = {"PATH": "/usr/bin", "LD_LIBRARY_PATH": GPU_BASE_LD_LIBRARY_PATH}
+
+    assert sup.engine_env(env)["LD_LIBRARY_PATH"] == GPU_BASE_LD_LIBRARY_PATH
+    assert sup.unreviewed_env(env) == []

@@ -69,7 +69,6 @@ ENGINE_ENV_KEPT = frozenset(
         "LC_ALL",
         "LC_CTYPE",
         "TZ",
-        "LD_LIBRARY_PATH",
         "CUDA_HOME",
         "CUDA_VERSION",
         "CUDA_VISIBLE_DEVICES",
@@ -86,12 +85,22 @@ ENGINE_ENV_KEPT = frozenset(
         "VLLM_CPU_KVCACHE_SPACE",  # the CPU box's KV cache size in GiB (CPU compose only)
     }
 )
-# LD_PRELOAD loads code into the engine, so it is kept only with an exact value read from a pinned
-# base image: the vLLM v0.35.0 x86 CPU base preloads its allocator and OpenMP runtime. Any other
-# value is dropped at run time and fails the image build.
-ENGINE_LD_PRELOAD_PINNED = frozenset(
-    {"/usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4:/opt/venv/lib/libiomp5.so"}
-)
+# Names that decide which code the engine loads, kept only with an exact value read from a
+# pinned base image; any other value is dropped at run time and fails the image build.
+# LD_PRELOAD: the vLLM v0.35.0 x86 CPU base preloads its allocator and OpenMP runtime.
+# LD_LIBRARY_PATH: the vLLM v0.34.0 and v0.35.0 GPU bases (their CUDA layers), read 12 Dec; the
+# CPU base sets none.
+ENGINE_ENV_PINNED = {
+    "LD_PRELOAD": frozenset(
+        {"/usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4:/opt/venv/lib/libiomp5.so"}
+    ),
+    "LD_LIBRARY_PATH": frozenset(
+        {
+            "/usr/local/nvidia/lib64:/usr/local/cuda/lib64:/usr/local/cuda/lib64:"
+            "/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64"
+        }
+    ),
+}
 ENGINE_ENV_FIXED = {
     "VLLM_LOGGING_LEVEL": "INFO",  # start-up phases; nothing the engine prints is written
     "VLLM_NO_USAGE_STATS": "1",
@@ -182,17 +191,23 @@ def unreviewed_env(image_env: dict[str, str]) -> list[str]:
     """Names in the image's environment nobody reviewed: neither kept, fixed nor known to be
     dropped. The image build fails on any (a new base image must be looked at first)."""
     reviewed = ENGINE_ENV_KEPT | set(ENGINE_ENV_FIXED) | ENGINE_ENV_DROPPED_KNOWN
-    if image_env.get("LD_PRELOAD") in ENGINE_LD_PRELOAD_PINNED:
-        reviewed |= {"LD_PRELOAD"}
+    reviewed |= set(_pinned_values(image_env))
     return sorted(name for name in image_env if name not in reviewed)
+
+
+def _pinned_values(environ: dict[str, str]) -> dict[str, str]:
+    """The pinned names whose value is exactly one their base image sets."""
+    return {
+        name: environ[name]
+        for name, allowed in ENGINE_ENV_PINNED.items()
+        if environ.get(name) in allowed
+    }
 
 
 def engine_env(environ: dict[str, str]) -> dict[str, str]:
     """The engine's environment: the allow-listed names it was given, then the fixed ones."""
     kept = {name: value for name, value in environ.items() if name in ENGINE_ENV_KEPT}
-    if environ.get("LD_PRELOAD") in ENGINE_LD_PRELOAD_PINNED:
-        kept["LD_PRELOAD"] = environ["LD_PRELOAD"]
-    return {**kept, **ENGINE_ENV_FIXED}
+    return {**kept, **_pinned_values(environ), **ENGINE_ENV_FIXED}
 
 
 def no_core_dumps() -> None:
