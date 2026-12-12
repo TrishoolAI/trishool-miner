@@ -188,6 +188,26 @@ async def test_the_same_gen_after_a_failure_runs_again(
     assert last_status(conn)["serving_release"] == RID
 
 
+async def test_the_next_gen_for_the_same_release_reuses_the_files_on_disk(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Platform B2 re-send (operator D5, 11 Dec): a failed load is re-sent at the NEXT gen with
+    the same target. The box takes it as a new job and finds the weights already on disk: it
+    loads again with no new download (an HF release says `weights_reused`)."""
+    box, conn = await start_box(plat, make_box, release)
+    box.engine.fail_start = RuntimeError("boom")
+    assert (await load(plat, conn, release, 5))["ok"] is False
+    box.engine.fail_start = None
+    downloaded = len(release.server.requests)
+
+    again = await load(plat, conn, release, 6)
+
+    assert again["ok"], again
+    assert downloaded > 0
+    assert len(release.server.requests) == downloaded
+    assert (last_status(conn)["observed_gen"], last_status(conn)["serving_release"]) == (6, RID)
+
+
 async def test_serving_release_is_empty_once_a_replace_has_stopped_the_engine(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path
 ) -> None:
