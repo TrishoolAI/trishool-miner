@@ -269,6 +269,13 @@ def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
     }
 
 
+def test_the_cpu_engine_keeps_its_kv_cache_size() -> None:
+    """The CPU compose sizes the KV cache (VLLM_CPU_KVCACHE_SPACE, GiB); the engine must see it."""
+    env = sup.engine_env({"VLLM_CPU_KVCACHE_SPACE": "2"})
+
+    assert env["VLLM_CPU_KVCACHE_SPACE"] == "2"
+
+
 def test_the_tee_engine_base_s_environment_is_all_reviewed() -> None:
     """The night13q base (vLLM 0.35.0rc1.dev499, read from its image config on 10 Dec) builds."""
     image_env = dict.fromkeys(

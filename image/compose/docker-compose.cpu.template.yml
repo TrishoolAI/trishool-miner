@@ -45,7 +45,7 @@
     "image": "{{ENGINE_IMAGE}}"
     "restart": "always"
     "tmpfs":
-      - "/tmp"
+      - "/tmp:exec"
     "security_opt":
       - "no-new-privileges:true"
     "ulimits":
@@ -53,6 +53,7 @@
     "environment":
       "TRISHOOL_DATA_DIR": "/data"
       "TRISHOOL_ENGINE_HEALTH_URL": "http://127.0.0.1:8000/health"
+      "VLLM_CPU_KVCACHE_SPACE": "2"
     "volumes":
       - "trishool-data:/data"
       - "type": "volume"
