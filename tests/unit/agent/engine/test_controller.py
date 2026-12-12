@@ -21,6 +21,8 @@ def engine_http(healthy: bool = True, model_id: str = "m") -> httpx.AsyncClient:
             return httpx.Response(200)
         if req.url.path == "/v1/models":
             return httpx.Response(200, json={"data": [{"id": model_id}]})
+        if req.url.path == "/v1/completions":
+            return httpx.Response(200, json={"choices": [{"text": "x"}]})
         return httpx.Response(404)
 
     return httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://engine:8000")
@@ -436,3 +438,87 @@ async def test_restart_report_of_none_or_a_bad_record_is_none(
     cf.write_state(c.control_dir, 1, cf.READY, restarts=restarts)
 
     assert c.restart_report() is None
+
+
+# Warm-up (12 Dec 2026, Phala CPU run): a fresh engine's first answers can take longer than the
+# platform waits for one (about 20 s on a 4-vCPU CPU box), so customers saw `model_unavailable`
+# for minutes after the box said it served. The box counts its engine ready only once it has
+# answered one short warm-up request of its own: a fixed prompt, never a customer's.
+
+
+def warm_up_http(answers: list[int], seen: list[dict[str, Any]]) -> httpx.AsyncClient:
+    """Healthy engine whose warm-up answers come from `answers` in order (the last repeats)."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/health":
+            return httpx.Response(200)
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        if req.url.path == "/v1/completions":
+            import json as _json
+
+            seen.append(_json.loads(req.content))
+            code = answers[min(len(seen), len(answers)) - 1]
+            return httpx.Response(code, json={"choices": [{"text": "x"}]})
+        return httpx.Response(404)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://engine:8000")
+
+
+def warm_up_controller(tmp_path: Path, answers: list[int], seen: list[dict[str, Any]]):
+    return EngineController(
+        tmp_path / "data" / "engine" / "control",
+        "http://engine:8000",
+        tmp_path / "data",
+        http=warm_up_http(answers, seen),
+        poll_interval_s=0.01,
+    )
+
+
+async def test_the_engine_is_ready_only_after_answering_one_warm_up_request(
+    tmp_path: Path,
+) -> None:
+    seen: list[dict[str, Any]] = []
+    c = warm_up_controller(tmp_path, [200], seen)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+    await c.wait_ready(1)
+    assert len(seen) == 1
+    body = seen[0]
+    assert body["model"] == "m"
+    assert body["prompt"] == "Hello"  # fixed; nothing a customer sent
+    assert 1 <= body["max_tokens"] <= 16
+    await c.wait_ready(1)  # already warm: no second warm-up for the same engine
+    assert len(seen) == 1
+
+
+async def test_a_failed_warm_up_is_tried_again_until_the_engine_answers(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+    c = warm_up_controller(tmp_path, [503, 500, 200], seen)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+    await c.wait_ready(1)
+    assert len(seen) == 3
+
+
+async def test_an_engine_that_never_answers_its_warm_up_is_not_ready(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+    c = warm_up_controller(tmp_path, [503], seen)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+    with pytest.raises(EngineError) as ei:
+        await c.wait_ready(0.2)
+    assert ei.value.code == "engine_start_timeout"
+    assert seen  # it did try
+
+
+async def test_a_restarted_engine_is_warmed_up_again(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+    c = warm_up_controller(tmp_path, [200], seen)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+    await c.wait_ready(1)
+    await c.restart("test")
+    cf.write_state(c.control_dir, 2, cf.READY, pid=6)
+    await c.wait_ready(1)
+    assert len(seen) == 2

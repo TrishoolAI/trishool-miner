@@ -29,6 +29,16 @@ log = logging.getLogger("trishool_miner.agent.engine")
 _RUN_ID = re.compile(r"[0-9a-f]{1,32}")
 
 
+# A fresh engine's first answers can take longer than the platform waits for one (about 20 s on
+# a 4-vCPU CPU box, 12 Dec 2026), so customers saw `model_unavailable` for minutes after the box
+# said it served. The engine counts as ready only after answering one short request of the box's
+# own: this fixed prompt, never anything a customer sent.
+WARM_UP_PROMPT = "Hello"
+WARM_UP_MAX_TOKENS = 8
+# The longest one warm-up attempt may take; a failed one is tried again until wait_ready's deadline.
+WARM_UP_ATTEMPT_S = 120.0
+
+
 class EngineController:
     def __init__(
         self,
@@ -49,6 +59,7 @@ class EngineController:
         self.engine_settings: dict[str, Any] = {}
         self.parsed: EngineSettings | None = None
         self._generation: int | None = None
+        self._warmed_generation: int | None = None
 
     @classmethod
     def from_config(cls, config: AgentConfig) -> EngineController:
@@ -213,7 +224,11 @@ class EngineController:
                     if isinstance(refused, str) and CODE.fullmatch(refused):
                         raise EngineError(refused)
                     raise EngineError("engine_crash", crash=crash_reason.clean(st.get("crash")))
-                if st.get("state") == cf.READY and await self._probe():
+                if (
+                    st.get("state") == cf.READY
+                    and await self._probe()
+                    and await self._warm_up(deadline)
+                ):
                     return
             elif not rewritten and time.monotonic() - start > self.ack_timeout_s:
                 # supervisor never acknowledged (e.g. it ignored a start file written before it
@@ -350,6 +365,36 @@ class EngineController:
 
     async def _probe(self) -> bool:
         return await self.served_model() is not None
+
+    async def _warm_up(self, deadline: float) -> bool:
+        """True once this engine generation has answered one warm-up completion."""
+        if self._generation is not None and self._warmed_generation == self._generation:
+            return True
+        name = self.parsed.served_model_name if self.parsed is not None else None
+        if name is None:
+            return False
+        wait_s = max(1.0, min(WARM_UP_ATTEMPT_S, deadline - time.monotonic()))
+        began = time.monotonic()
+        try:
+            r = await self._http.post(
+                f"{self.base_url}/v1/completions",
+                json={
+                    "model": name,
+                    "prompt": WARM_UP_PROMPT,
+                    "max_tokens": WARM_UP_MAX_TOKENS,
+                    "temperature": 0,
+                },
+                timeout=httpx.Timeout(wait_s),
+            )
+        except httpx.HTTPError:
+            log.debug("engine_warm_up_failed", exc_info=True)
+            return False
+        if r.status_code != 200:
+            log_event(log, "engine_warm_up_refused", status=r.status_code)
+            return False
+        self._warmed_generation = self._generation
+        log_event(log, "engine_warmed_up", ms=int((time.monotonic() - began) * 1000))
+        return True
 
 
 def _same_start(
