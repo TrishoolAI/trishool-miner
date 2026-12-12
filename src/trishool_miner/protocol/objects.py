@@ -177,6 +177,9 @@ class RestartEngineArgs(Shape):
 
 class RecheckArgs(Shape):
     nonce: str
+    # Multi-GPU (ppcie) boxes only: send fresh GPU + NVSwitch evidence, at a quiet moment.
+    # Absent or false: the TDX side only. A boot-record box sends the same evidence either way.
+    full_gpu: bool = False
 
 
 class WeightsFile(Shape):

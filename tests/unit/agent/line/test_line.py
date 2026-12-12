@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from trishool_miner.agent.interfaces import NotQuietError
 from trishool_miner.agent.runtime import RECHECK_SWITCH_MS
 from trishool_miner.protocol import signing
 
@@ -130,6 +131,57 @@ async def test_recheck_order_answers_with_evidence(plat: FakePlatform, make_box:
     }
     assert conn.of("evidence")[-1]["nonce"] == ch.nonce
     assert plat.verdicts[-1].ok and plat.refusals == [] and ch.used
+
+
+@pytest.mark.parametrize(
+    ("args", "full_gpu"),
+    [({}, False), ({"full_gpu": False}, False), ({"full_gpu": True}, True)],
+    ids=["absent", "false", "true"],
+)
+async def test_a_recheck_asks_for_a_full_gpu_proof_only_when_the_order_says_so(
+    plat: FakePlatform,
+    make_box: MakeBox,
+    monkeypatch: pytest.MonkeyPatch,
+    args: dict[str, Any],
+    full_gpu: bool,
+) -> None:
+    box, conn = await admitted(plat, make_box)
+    asked: list[bool] = []
+    collect = box.runtime.collector.collect
+
+    async def records(*a: Any, full_gpu: bool = True) -> dict[str, Any]:
+        asked.append(full_gpu)
+        return await collect(*a, full_gpu=full_gpu)
+
+    monkeypatch.setattr(box.runtime.collector, "collect", records)
+    ch = plat.issue(conn)
+
+    order = await plat.order(conn, "recheck", {"nonce": ch.nonce, **args})
+
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    assert asked == [full_gpu]
+
+
+async def test_a_full_gpu_recheck_with_no_quiet_moment_is_busy_and_sends_no_evidence(
+    plat: FakePlatform, make_box: MakeBox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box, conn = await admitted(plat, make_box)
+
+    async def never_quiet(*_: Any, **__: Any) -> dict[str, Any]:
+        raise NotQuietError
+
+    monkeypatch.setattr(box.runtime.collector, "collect", never_quiet)
+    ch = plat.issue(conn)
+
+    order = await plat.order(conn, "recheck", {"nonce": ch.nonce, "full_gpu": True})
+
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    assert plat.result_of(conn, order["order_id"]) == {
+        "order_id": order["order_id"],
+        "ok": False,
+        "code": "busy",
+    }
+    assert len(conn.of("evidence")) == 1  # the join's only
 
 
 async def test_reused_recheck_nonce_is_refused(plat: FakePlatform, make_box: MakeBox) -> None:
@@ -374,7 +426,7 @@ async def test_a_recheck_whose_evidence_stalls_is_answered_timeout(
 ) -> None:
     box, conn = await admitted(plat, make_box, recheck_budget_s=0.05)
 
-    async def stalls(*_: Any) -> dict[str, Any]:
+    async def stalls(*_: Any, **__: Any) -> dict[str, Any]:
         await asyncio.Event().wait()
         raise AssertionError
 

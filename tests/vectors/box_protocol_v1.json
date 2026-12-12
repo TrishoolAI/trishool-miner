@@ -3191,6 +3191,9 @@
         "keep": "list of model folder names, at most 64",
         "reset?": "true only: the explicit full reset (staff 'Empty this box'); requires keep = [] and then = \"empty\"",
         "then?": "\"empty\" only, required with reset"
+      },
+      "recheck": {
+        "full_gpu?": "bool, default false. Matters only to a box with TRISHOOL_GPU_PROOF=ppcie (box_protocol_v1.md 'PPCIe proof'): true asks for fresh GPU + NVSwitch evidence, collected at a quiet moment (no answer in flight); false or absent asks for the TDX side only (gpus: []). No quiet moment within 20 s: order_result busy, no evidence. A boot-record box sends the same evidence either way. Send it only to a box whose release has GPU_PROOF=ppcie: an older box refuses the unknown arg."
       }
     },
     "order_result_codes_added": [
@@ -4274,6 +4277,62 @@
           "emitted_by": "box",
           "label": "Engine start stalled",
           "meaning": "No sign of life from the starting engine for 10 minutes (memory, use, power, CPU time or phase)"
+        },
+        {
+          "code": "attest_gpu_unavailable",
+          "class": "trust",
+          "source": "multi-GPU proof, 12 Dec",
+          "emitted_by": "box",
+          "label": "Could not ask the GPUs",
+          "meaning": "A multi-GPU box's dstack could not give fresh GPU evidence (AttestGpu)"
+        },
+        {
+          "code": "nvattest_unavailable",
+          "class": "trust",
+          "source": "multi-GPU proof, 12 Dec",
+          "emitted_by": "box",
+          "label": "Could not ask the NVSwitches",
+          "meaning": "A multi-GPU box could not run the dstack OS's nvattest for its NVSwitches"
+        },
+        {
+          "code": "ppcie_gpu_evidence_bad",
+          "class": "trust",
+          "source": "multi-GPU proof, 12 Dec",
+          "emitted_by": "box",
+          "label": "GPU evidence unreadable",
+          "meaning": "dstack's fresh GPU evidence was not one list of NVIDIA reports"
+        },
+        {
+          "code": "ppcie_switch_evidence_bad",
+          "class": "trust",
+          "source": "multi-GPU proof, 12 Dec",
+          "emitted_by": "box",
+          "label": "NVSwitch evidence missing",
+          "meaning": "nvattest gave no NVSwitch reports, or failed"
+        },
+        {
+          "code": "ppcie_gpu_count_mismatch",
+          "class": "trust",
+          "source": "multi-GPU proof, 12 Dec",
+          "emitted_by": "box",
+          "label": "Wrong number of GPUs",
+          "meaning": "Fresh GPU reports are not exactly the release's GPU count"
+        },
+        {
+          "code": "ppcie_switch_count_mismatch",
+          "class": "trust",
+          "source": "multi-GPU proof, 12 Dec",
+          "emitted_by": "box",
+          "label": "Wrong number of NVSwitches",
+          "meaning": "NVSwitch reports are not exactly the release's NVSwitch count"
+        },
+        {
+          "code": "ppcie_collect_timeout",
+          "class": "trust",
+          "source": "multi-GPU proof, 12 Dec",
+          "emitted_by": "box",
+          "label": "GPU proof timed out",
+          "meaning": "Collecting fresh GPU and NVSwitch evidence took over 30 s"
         }
       ],
       "lookups": [

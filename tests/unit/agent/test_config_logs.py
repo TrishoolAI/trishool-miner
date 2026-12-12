@@ -78,6 +78,48 @@ def test_env_overrides_and_ssh_keys() -> None:
     assert split_keys(None) == []
 
 
+PPCIE_ENV = {
+    **ENV,
+    "TRISHOOL_GPU_PROOF": "ppcie",
+    "TRISHOOL_GPU_COUNT": "8",
+    "TRISHOOL_NVSWITCH_COUNT": "4",
+}
+
+
+def test_the_gpu_proof_defaults_to_the_boot_record_and_takes_ppcie_with_its_counts() -> None:
+    ppcie = AgentConfig.from_env(PPCIE_ENV)
+
+    assert AgentConfig.from_env(ENV).gpu_proof == "boot_record"
+    assert (ppcie.gpu_proof, ppcie.gpu_count, ppcie.nvswitch_count) == ("ppcie", 8, 4)
+
+
+def test_a_ppcie_box_without_nvswitches_starts() -> None:
+    assert AgentConfig.from_env({**PPCIE_ENV, "TRISHOOL_NVSWITCH_COUNT": "0"}).nvswitch_count == 0
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"TRISHOOL_GPU_COUNT": ""},
+        {"TRISHOOL_NVSWITCH_COUNT": ""},
+        {"TRISHOOL_GPU_COUNT": "0"},
+        {"TRISHOOL_GPU_COUNT": "17"},
+        {"TRISHOOL_GPU_COUNT": "8.0"},
+        {"TRISHOOL_NVSWITCH_COUNT": "-1"},
+        {"TRISHOOL_NVSWITCH_COUNT": "17"},
+    ],
+    ids=["no-gpus", "no-switches", "zero-gpus", "too-many-gpus", "not-whole", "negative", "many"],
+)
+def test_a_ppcie_box_without_sane_release_counts_stops_the_agent(patch: dict[str, str]) -> None:
+    with pytest.raises(ConfigError):
+        AgentConfig.from_env({**PPCIE_ENV, **patch})
+
+
+def test_an_unknown_gpu_proof_stops_the_agent() -> None:
+    with pytest.raises(ConfigError):
+        AgentConfig.from_env({**ENV, "TRISHOOL_GPU_PROOF": "none"})
+
+
 @pytest.mark.parametrize(
     "patch",
     [

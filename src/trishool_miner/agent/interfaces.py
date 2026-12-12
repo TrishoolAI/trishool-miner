@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -11,6 +12,10 @@ SendFn = Callable[
 
 
 class LineDownError(Exception): ...
+
+
+class NotQuietError(Exception):
+    """No quiet moment (no answer in flight) came in time for a full GPU proof."""
 
 
 @dataclass(frozen=True)
@@ -85,3 +90,5 @@ class Server(Protocol):  # request serving + receipts
     def cancel(self, request_id: str) -> None: ...  # stop one answer; nothing more is sent for it
     async def drain(self, deadline_s: float) -> None: ...  # stop accepting, wait, then interrupt
     def resume(self) -> None: ...  # accept again (after drain is lifted)
+    # no answer in flight and none accepted while open; NotQuietError if none within wait_s
+    def quiet_moment(self, wait_s: float) -> AbstractAsyncContextManager[None]: ...
