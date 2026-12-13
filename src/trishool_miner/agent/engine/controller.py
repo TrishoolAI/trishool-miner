@@ -35,10 +35,11 @@ _RUN_ID = re.compile(r"[0-9a-f]{1,32}")
 # own: this fixed prompt, never anything a customer sent.
 WARM_UP_PROMPT = "Hello"
 WARM_UP_MAX_TOKENS = 8
-# The longest one warm-up attempt may take; a failed one is tried again until wait_ready's deadline.
-# A cold 4-vCPU CPU engine took 156 s for its first answer (Phala tdx.large, 13 Dec 2026): a
-# shorter cap abandoned that answer every time and the box never left "engine starting".
-WARM_UP_ATTEMPT_S = 900.0
+# A warm-up answer still coming is never given up before wait_ready's start deadline: there is no
+# per-try cut. A cold 4-vCPU CPU engine took 156 s for its first answer (Phala tdx.large, 13 Dec
+# 2026); a 120 s cut threw that work away every try and the box never left "engine starting".
+# A cut gains nothing: an engine that crashes ends the request at once, and a stuck one is caught
+# by the same start deadline either way (13 Dec 2026).
 # A first 8-wide burst right after ready got no first token in 20 s (13 Dec 2026, H100 TDX): batch
 # shapes and kernels are compiled on first use. After the one-request warm-up the box also runs its
 # declared width of short streamed requests at once, plus one long prompt of the same fixed word,
@@ -59,6 +60,7 @@ class EngineController:
         ack_timeout_s: float = 20.0,
         warm_up_width: int = 0,
         warm_up_burst_s: float = WARM_UP_BURST_S,
+        warm_up_first_try_s: float = 0.0,
     ) -> None:
         self.control_dir = Path(control_dir)
         self.base_url = base_url.rstrip("/")
@@ -73,6 +75,9 @@ class EngineController:
         self._warmed_generation: int | None = None
         self.warm_up_width = warm_up_width  # the declared answers-at-once; 0: no burst
         self.warm_up_burst_s = warm_up_burst_s
+        # Dev test aid (TRISHOOL_WARM_UP_FIRST_TRY_S): cut each start's first try after this long.
+        self.warm_up_first_try_s = warm_up_first_try_s
+        self._warm_up_tries: tuple[int | None, int] = (None, 0)  # (generation, tries so far)
         # The last burst warm-up: {"width", "ok", "took_ms", "error"}; None before any.
         self.last_warm_up: dict[str, Any] | None = None
 
@@ -83,6 +88,7 @@ class EngineController:
             base_url=config.engine_url,
             data_dir=config.data_dir,
             warm_up_width=config.max_in_flight,
+            warm_up_first_try_s=config.warm_up_first_try_s,
         )
 
     # ---- Engine protocol --------------------------------------------------------------------
@@ -389,7 +395,12 @@ class EngineController:
         name = self.parsed.served_model_name if self.parsed is not None else None
         if name is None:
             return False
-        wait_s = max(1.0, min(WARM_UP_ATTEMPT_S, deadline - time.monotonic()))
+        wait_s = max(1.0, deadline - time.monotonic())
+        gen, tries = self._warm_up_tries
+        tries = tries + 1 if gen == self._generation else 1
+        self._warm_up_tries = (self._generation, tries)
+        if tries == 1 and self.warm_up_first_try_s > 0:
+            wait_s = max(1.0, min(wait_s, self.warm_up_first_try_s))
         began = time.monotonic()
         try:
             r = await self._http.post(
@@ -402,8 +413,14 @@ class EngineController:
                 },
                 timeout=httpx.Timeout(wait_s),
             )
-        except httpx.HTTPError:
-            log.debug("engine_warm_up_failed", exc_info=True)
+        except httpx.HTTPError as e:
+            log_event(
+                log,
+                "engine_warm_up_failed",
+                attempt=tries,
+                after_ms=int((time.monotonic() - began) * 1000),
+                error=type(e).__name__,
+            )
             return False
         if r.status_code != 200:
             log_event(log, "engine_warm_up_refused", status=r.status_code)

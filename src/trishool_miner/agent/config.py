@@ -160,6 +160,7 @@ class AgentConfig:
     standdown_recheck_cap_s: float = 900.0  # every re-check after those three
     backup_after: int = 3
     restart_after_s: float = 300.0
+    warm_up_first_try_s: float = 0.0  # dev only test aid; 0: no cut
     reboot_after_s: float = 900.0
     watchdog_interval_s: float = 5.0
     handshake_timeout_s: float = 30.0
@@ -275,6 +276,7 @@ class AgentConfig:
             max_in_flight=int(num("TRISHOOL_MAX_IN_FLIGHT", 64)),
             backup_after=int(num("TRISHOOL_BACKUP_AFTER", 3)),
             restart_after_s=num("TRISHOOL_RESTART_AFTER_S", 300.0),
+            warm_up_first_try_s=num("TRISHOOL_WARM_UP_FIRST_TRY_S", 0.0),
             reboot_after_s=num("TRISHOOL_REBOOT_AFTER_S", 900.0),
             redundant_env=tuple(redundant),
         )
