@@ -89,6 +89,10 @@ ENGINE_ENV_KEPT = frozenset(
         "VLLM_CUDA_COMPATIBILITY_PATH",  # where that switch finds the CUDA compat libs (vLLM 0.35)
         "VIRTUAL_ENV",  # the vLLM CPU base's venv (a path; PATH already names it)
         "VLLM_CPU_KVCACHE_SPACE",  # the CPU box's KV cache size in GiB (CPU compose only)
+        # vLLM's limit on one engine step (default 300 s). On a CPU box the first request
+        # carries ~150-170 s of one-time warm-up, and with TOPLOC on it passed 300 s: the engine
+        # was killed and restarted for ever (Phala Sierra Forest, 13 Dec). CPU compose only.
+        "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS",
     }
 )
 # Names that decide which code the engine loads, kept only with an exact value read from a

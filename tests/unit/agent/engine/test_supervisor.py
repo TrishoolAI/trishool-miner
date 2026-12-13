@@ -372,6 +372,14 @@ def test_the_cpu_engine_keeps_its_kv_cache_size() -> None:
     assert env["VLLM_CPU_KVCACHE_SPACE"] == "2"
 
 
+def test_the_cpu_engine_keeps_its_step_limit() -> None:
+    """The CPU compose raises vLLM's step limit (the first CPU request's warm-up with TOPLOC passed
+    300 s, 13 Dec); the engine must see it."""
+    env = sup.engine_env({"VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "900"})
+
+    assert env["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] == "900"
+
+
 def test_the_tee_engine_base_s_environment_is_all_reviewed() -> None:
     """The night13q base (vLLM 0.35.0rc1.dev499, read from its image config on 10 Dec) builds."""
     image_env = dict.fromkeys(

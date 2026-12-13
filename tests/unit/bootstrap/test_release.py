@@ -234,6 +234,16 @@ def test_the_cpu_engine_sizes_its_kv_cache_instead_of_taking_most_of_the_ram() -
     assert "VLLM_CPU_KVCACHE_SPACE" not in gpu["services"]["engine"]["environment"]
 
 
+def test_the_cpu_engine_allows_a_slow_first_step_and_the_gpu_engine_keeps_vllm_s_limit() -> None:
+    """On a CPU box the first request carries ~150-170 s of warm-up; with TOPLOC on one step passed
+    vLLM's 300 s limit and the engine restarted for ever (13 Dec). GPU keeps vLLM's default."""
+    cpu = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
+    gpu = rel.build_compose(values())
+
+    assert cpu["services"]["engine"]["environment"]["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] == "1800"
+    assert "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS" not in gpu["services"]["engine"]["environment"]
+
+
 def test_the_cpu_engine_runs_eager_and_the_gpu_engine_keeps_compile() -> None:
     """vLLM's compile step stalled the CPU engine inside a sealed VM until its worker died
     (12 Dec); eager served in under two minutes. GPU keeps compile."""
