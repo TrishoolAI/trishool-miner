@@ -16,6 +16,7 @@ import pytest
 
 from trishool_miner.agent.attest import AttestError, EvidenceCollector, ppcie
 from trishool_miner.agent.attest.fake import FakeDstack
+from trishool_miner.agent.attest.gpu_setup import GpuSetupReader
 from trishool_miner.agent.interfaces import NotQuietError
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.protocol import binding, signing
@@ -352,6 +353,37 @@ async def test_learn_reports_a_failure_passes_the_proof_and_stops_trying_this_bo
     }
     assert len(switch_calls) == 1
     assert len(dstack.gpu_nonces) == 2
+
+
+class CrashingNvml:
+    """An NVML binding that blows up with something no one planned for."""
+
+    class NVMLError(Exception):
+        pass
+
+    def nvmlInit(self) -> None:  # noqa: N802 (NVML's own name)
+        raise RuntimeError("driver went away")
+
+
+@pytest.mark.parametrize(
+    ("release", "label"), [(None, "join"), ("rel-1", "full-gpu-recheck")], ids=lambda v: str(v)
+)
+async def test_a_crashing_nvml_and_bad_switch_output_in_learn_mode_never_block_a_full_proof(
+    release: str | None, label: str
+) -> None:
+    collector, _, dstack, switch_calls, _ = ppcie_collector(
+        gpu_setup=GpuSetupReader(nvml=CrashingNvml()), switch_result=not_switch_evidence
+    )
+
+    evidence = await collector.collect(
+        "bm9uY2U", expires(), release, full_gpu=True, switch_evidence="learn"
+    )
+
+    assert evidence["gpus"] == VECTOR["gpus"][:1], label
+    assert len(dstack.gpu_nonces) == 1 and len(switch_calls) == 1
+    assert evidence["gpu_setup"]["error"] == "nvml_failed"
+    assert evidence["switch_learning"]["error"] == "ppcie_switch_evidence_bad"
+    assert evidence["cpu"]["quote"]
 
 
 async def test_learn_gives_up_on_a_hung_switch_collection_within_its_own_limit(

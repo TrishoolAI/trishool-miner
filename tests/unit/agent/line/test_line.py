@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from trishool_miner.agent.attest.gpu_setup import GpuSetupReader
 from trishool_miner.agent.interfaces import NotQuietError
 from trishool_miner.agent.runtime import RECHECK_SWITCH_MS
 from trishool_miner.protocol import signing
@@ -160,6 +161,36 @@ async def test_a_recheck_asks_for_a_full_gpu_proof_only_when_the_order_says_so(
 
     await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
     assert asked == [full_gpu]
+
+
+async def test_a_crashing_nvml_never_blocks_the_join_a_recheck_or_an_attest(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    class CrashingNvml:
+        class NVMLError(Exception):
+            pass
+
+        def nvmlInit(self) -> None:  # noqa: N802 (NVML's own name)
+            raise RuntimeError("driver went away")
+
+    plat.challenge_extra = {"switch_evidence": "learn"}
+    box = make_box(plat)
+    box.runtime.collector._gpu_setup = GpuSetupReader(nvml=CrashingNvml())
+    conn = await plat.wait_admitted()
+    ch = plat.issue(conn)
+    nonce = "0123456789abcdef" * 4
+
+    order = await plat.order(
+        conn, "recheck", {"nonce": ch.nonce, "full_gpu": True, "switch_evidence": "learn"}
+    )
+    await plat.send(conn, "attest", {"nonce": nonce, "switch_evidence": "learn"})
+
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    await plat.wait_for(lambda: len(conn.of("attest_result")) == 1)
+    join, recheck = (e["evidence"] for e in conn.of("evidence")[:2])
+    assert join["gpu_setup"]["error"] == recheck["gpu_setup"]["error"] == "nvml_failed"
+    assert plat.result_of(conn, order["order_id"])["ok"]
+    assert "card" in conn.of("attest_result")[0]
 
 
 async def test_the_box_declares_it_understands_switch_evidence(
