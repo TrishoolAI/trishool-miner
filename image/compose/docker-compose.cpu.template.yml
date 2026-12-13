@@ -55,6 +55,7 @@
       "TRISHOOL_ENGINE_HEALTH_URL": "http://127.0.0.1:8000/health"
       "VLLM_CPU_KVCACHE_SPACE": "1"
       "TRISHOOL_ENGINE_EAGER": "1"
+      "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "900"
     "volumes":
       - "trishool-data:/data"
       - "type": "volume"

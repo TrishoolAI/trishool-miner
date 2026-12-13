@@ -270,6 +270,10 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         # vLLM's compile step stalled the CPU engine inside a sealed VM until its worker died
         # (12 Dec); eager served in under two minutes. The supervisor adds --enforce-eager.
         engine["environment"]["TRISHOOL_ENGINE_EAGER"] = "1"
+        # The first request on a CPU box carries ~150-170 s of one-time warm-up; with TOPLOC on
+        # one step passed vLLM's 300 s limit and the engine was killed and restarted for ever
+        # (Phala Sierra Forest, 13 Dec). Warm requests then answered in about 1 s.
+        engine["environment"]["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] = "900"
     return {
         "services": {AGENT: agent, ENGINE: engine},
         "networks": {"egress": {"driver": "bridge"}, "box": {"driver": "bridge", "internal": True}},
