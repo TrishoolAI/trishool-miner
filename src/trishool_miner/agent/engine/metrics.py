@@ -8,6 +8,7 @@ vLLM (0.34):
 - cache use: `vllm:kv_cache_usage_perc` (0 to 1)
 - waiting: `vllm:num_requests_waiting`; running: `vllm:num_requests_running`
 - heartbeat health counters: `vllm:num_preemptions_total`, `vllm:generation_tokens_total`
+- stuck check: `vllm:prompt_tokens_total` with `vllm:generation_tokens_total`
 - speculative decoding (MTP), only when on: `vllm:spec_decode_num_draft_tokens_total`,
   `vllm:spec_decode_num_accepted_tokens_total`
 - block size and block count: labels `block_size` and `num_gpu_blocks` on `vllm:cache_config_info`
@@ -19,6 +20,7 @@ SGLang:
 - cache salt: request field `cache_salt`, kept separate from `extra_key`
 - cache use: `sglang:token_usage` (0 to 1)
 - waiting: `sglang:num_queue_reqs`
+- stuck check: `sglang:prompt_tokens_total`, `sglang:generation_tokens_total`
 - cached tokens: `cached_tokens` on the usage object, and the counter `sglang:cached_tokens_total`
 - block size: `sglang:page_size`; capacity: `sglang:max_total_num_tokens`
 - cache events: `--enable-kv-cache-events` (and `--kv-events-config` when the build has it)
@@ -54,6 +56,9 @@ class EngineSample:
     # tokens the model kept, totals since the engine started.
     spec_drafted_tokens: int | None = None
     spec_accepted_tokens: int | None = None
+    # Prompt tokens processed, total since the engine started: with generation_tokens_total,
+    # the progress a stuck check reads (a long prefill moves only this one).
+    prompt_tokens_total: int | None = None
 
 
 def percent_up(fraction: float) -> int | None:
@@ -84,6 +89,7 @@ def parse_metrics(text: str) -> EngineSample | None:
             _started(samples),
             _sum_ints(samples, "vllm:spec_decode_num_draft_tokens_total"),
             _sum_ints(samples, "vllm:spec_decode_num_accepted_tokens_total"),
+            _sum_ints(samples, "vllm:prompt_tokens_total"),
         )
     if _has(samples, "sglang:token_usage") or _has(samples, "sglang:num_queue_reqs"):
         return EngineSample(
@@ -93,7 +99,9 @@ def parse_metrics(text: str) -> EngineSample | None:
             _sum_ints(samples, "sglang:page_size"),
             _sum_ints(samples, "sglang:max_total_num_tokens"),
             _sum_ints(samples, "sglang:num_running_reqs"),
+            generation_tokens_total=_sum_ints(samples, "sglang:generation_tokens_total"),
             started_at=_started(samples),
+            prompt_tokens_total=_sum_ints(samples, "sglang:prompt_tokens_total"),
         )
     return None
 

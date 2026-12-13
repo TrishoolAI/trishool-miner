@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from trishool_miner.agent.engine_liveness import EngineLook
 from trishool_miner.agent.interfaces import ChatRequest, SendFn
 
 
@@ -30,6 +31,9 @@ class StubEngine:
         # (the run's key, automatic restarts so far, the crash it last came back from), as read.
         self.restart_record: tuple[str, int, dict[str, Any]] | None = None
         self.ready_waits: list[float] = []  # each wait_ready's timeout
+        self.ready_gate: asyncio.Event | None = None  # when set, wait_ready waits for it
+        # What a stuck check reads (slow vs stuck S1): healthy, token counters.
+        self.look = EngineLook(healthy=True, tokens=0)
 
     async def adopt(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
@@ -67,6 +71,11 @@ class StubEngine:
 
     async def wait_ready(self, timeout_s: float) -> None:
         self.ready_waits.append(timeout_s)
+        if self.ready_gate is not None:
+            await self.ready_gate.wait()
+
+    async def liveness(self, timeout_s: float) -> EngineLook:
+        return self.look
 
     async def start_progress(self) -> dict[str, Any]:
         return dict(self.progress)

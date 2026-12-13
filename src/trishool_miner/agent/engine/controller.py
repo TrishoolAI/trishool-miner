@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from trishool_miner.agent.config import AgentConfig
+from trishool_miner.agent.engine_liveness import EngineLook
 from trishool_miner.agent.logs import log_event
 
 from . import controlfile as cf
@@ -367,11 +368,32 @@ class EngineController:
             "cache_events": bool(self.parsed and self.parsed.cache_events),
         }
 
+    async def liveness(self, timeout_s: float) -> EngineLook:
+        """One stuck check (slow vs stuck S1): `/health` and the token counters, each bounded by
+        `timeout_s`. A miss is a failed health check or no counters, never an error."""
+        from trishool_miner.agent.engine.metrics import parse_metrics
+
+        healthy, metrics = await asyncio.gather(
+            self._healthy(timeout_s), self._text("/metrics", timeout_s)
+        )
+        sample = parse_metrics(metrics or "")
+        counters = (sample.prompt_tokens_total, sample.generation_tokens_total) if sample else ()
+        known = [count for count in counters if count is not None]
+        return EngineLook(healthy=healthy, tokens=sum(known) if known else None)
+
+    async def _healthy(self, timeout_s: float) -> bool:
+        try:
+            response = await self._http.get(f"{self.base_url}/health", timeout=timeout_s)
+        except httpx.HTTPError:
+            return False
+        return response.status_code == 200
+
     # ---- helpers ----------------------------------------------------------------------------
 
-    async def _text(self, path: str) -> str | None:
+    async def _text(self, path: str, timeout_s: float | None = None) -> str | None:
+        bound = {} if timeout_s is None else {"timeout": timeout_s}
         try:
-            response = await self._http.get(f"{self.base_url}{path}")
+            response = await self._http.get(f"{self.base_url}{path}", **bound)
         except httpx.HTTPError:
             return None
         return response.text if response.status_code == 200 else None

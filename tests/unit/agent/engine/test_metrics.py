@@ -47,3 +47,23 @@ sglang:max_total_num_tokens{model_name="m"} 1600
 def test_an_unreadable_page_is_not_an_engine() -> None:
     assert parse_metrics("") is None
     assert parse_metrics("not_metrics 1\n") is None
+
+
+def test_the_token_counters_a_stuck_check_reads() -> None:
+    """Slow vs stuck S1: prompt and generated token totals, from either engine."""
+    vllm = """
+vllm:kv_cache_usage_perc{engine="0"} 0.1
+vllm:prompt_tokens_total{engine="0"} 1200
+vllm:generation_tokens_total{engine="0"} 300
+"""
+    sglang = """
+sglang:token_usage{model_name="m"} 0.5
+sglang:prompt_tokens_total{model_name="m"} 70
+sglang:generation_tokens_total{model_name="m"} 9
+"""
+
+    left, right = parse_metrics(vllm), parse_metrics(sglang)
+
+    assert left is not None and right is not None
+    assert (left.prompt_tokens_total, left.generation_tokens_total) == (1200, 300)
+    assert (right.prompt_tokens_total, right.generation_tokens_total) == (70, 9)

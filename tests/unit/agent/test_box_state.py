@@ -523,32 +523,122 @@ async def test_an_engine_start_reports_gpu_memory_loaded_and_its_phase(
     assert plat.result_of(conn, order["order_id"])["ok"]  # type: ignore[index]
 
 
-async def test_an_engine_quiet_past_the_window_is_only_logged_never_failed(
-    plat: FakePlatform, make_box: MakeBox, release: Release, caplog: pytest.LogCaptureFixture
-) -> None:
-    """N5 ships log-only: the box says it would give up and the start still finishes."""
-    caplog.set_level("WARNING", logger="trishool_miner.agent.runtime")
-    box, conn = await start_box(
-        plat, make_box, release, gpu_reader=FakeGpu(), engine_progress_s=0.01
-    )
+def quiet_clock(box: Any, step_s: float = 120.0) -> None:
+    """Every read of the box's clock is `step_s` later; nothing else moves."""
     clock = [0.0]
 
     def tick() -> float:
-        clock[0] += 120.0  # every read is two minutes later; nothing moves
+        clock[0] += step_s
         return clock[0]
 
-    box.runtime._monotonic = tick  # type: ignore[method-assign]
-    box.engine.start_gate = asyncio.Event()
-    order = await plat.order(conn, "load_model", release.load_args(conn))
-    await plat.wait_for(
-        lambda: any(r.getMessage() == "engine_would_give_up" for r in caplog.records)
-    )
+    box.runtime._monotonic = tick
 
-    box.engine.start_gate.set()
+
+async def test_an_engine_silent_for_the_window_is_restarted_once_then_failed(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Slow vs stuck U1 (N5 live): no sign of life for 10 min, one restart; silent again, the
+    start fails engine_start_stalled and the engine is stopped (never ready later, unreported)."""
+    box, conn = await start_box(
+        plat, make_box, release, gpu_reader=FakeGpu(), engine_progress_s=0.01
+    )
+    quiet_clock(box)
+    box.engine.ready_gate = asyncio.Event()
+    order = await plat.order(conn, "load_model", release.load_args(conn))
+
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None, timeout=5)
+
+    assert not plat.result_of(conn, order["order_id"])["ok"]  # type: ignore[index]
+    assert box.engine.restarts == ["engine_start_stalled"]
+    assert any(s["step"] == "engine_restart" for s in statuses(conn))
+    assert statuses(conn)[-1]["state"] == "failed"
+    assert statuses(conn)[-1]["error_code"] == "engine_start_stalled"
+    assert box.engine.stops
+
+
+async def test_an_engine_that_comes_up_after_its_one_restart_serves(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(
+        plat, make_box, release, gpu_reader=FakeGpu(), engine_progress_s=0.01
+    )
+    quiet_clock(box)
+    box.engine.ready_gate = asyncio.Event()
+    order = await plat.order(conn, "load_model", release.load_args(conn))
+    await plat.wait_for(lambda: box.engine.restarts == ["engine_start_stalled"], timeout=5)
+
+    box.engine.ready_gate.set()
     await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
 
     assert plat.result_of(conn, order["order_id"])["ok"]  # type: ignore[index]
-    assert [r.getMessage() for r in caplog.records].count("engine_would_give_up") == 1
+    assert statuses(conn)[-1]["state"] == "active"
+
+
+async def stall_an_update(
+    plat: FakePlatform, conn: PlatConn, box: Any, release: Release, args: dict[str, Any]
+) -> dict[str, Any]:
+    """Serving, then an update whose engine never shows life: the update's result."""
+    quiet_clock(box)
+    box.engine.ready_gate = asyncio.Event()
+    order = await plat.order(conn, "load_model", args)
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None, timeout=5)
+    return plat.result_of(conn, order["order_id"])  # type: ignore[return-value]
+
+
+@pytest.mark.parametrize("update", ["model_switch", "settings_change"])
+async def test_an_engine_stuck_during_an_update_fails_the_update_and_takes_no_customers(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path, update: str
+) -> None:
+    """Slow vs stuck, updates (VarKrishin 13 Dec): a model switch (rollout, rollback) and a
+    settings change start the engine like a join does, so U1 holds there too. The update's step
+    fails engine_start_stalled, cleanly, so the platform's own rules (auto-fix, a rollout's
+    pause or rollback) take over; the box never accepts a customer on the stuck engine."""
+    box, conn = await start_box(
+        plat, make_box, release, gpu_reader=FakeGpu(), engine_progress_s=0.01
+    )
+    assert (await do_load(plat, conn, release))["ok"]
+    if update == "model_switch":
+        second = Release(tmp_path, plat, rid="rel-2")
+        release.server.root = second.server.root  # the box's CDN now serves rel-2's files
+        args = second.load_args(conn)
+    else:
+        release.manifest["engine_settings"] = {"max_num_seqs": 8}
+        args = release.load_args(conn)
+
+    result = await stall_an_update(plat, conn, box, release, args)
+
+    assert not result["ok"]
+    assert box.engine.restarts == ["engine_start_stalled"]
+    assert statuses(conn)[-1]["state"] == "failed"
+    assert statuses(conn)[-1]["error_code"] == "engine_start_stalled"
+    assert box.engine.stops
+    assert not box.server.accepting
+
+
+async def test_a_slow_start_whose_cpu_time_rises_is_never_called_stalled(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """A cold CPU start (156 s first answer on Phala) keeps its CPU busy: it waits, uncut."""
+    box, conn = await start_box(
+        plat, make_box, release, gpu_reader=FakeGpu(), engine_progress_s=0.01
+    )
+    quiet_clock(box)
+    box.engine.ready_gate = asyncio.Event()
+    ticks = [0]
+
+    async def busy() -> dict[str, Any]:
+        ticks[0] += 12_000 * 4  # four cores busy for the 120 s between reads
+        return {"phase": "compiling", "cpu_ticks": ticks[0]}
+
+    box.engine.start_progress = busy  # type: ignore[method-assign]
+    order = await plat.order(conn, "load_model", release.load_args(conn))
+    await plat.wait_for(lambda: ticks[0] >= 48_000 * 30)  # an hour of reads
+
+    box.engine.ready_gate.set()
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+
+    assert plat.result_of(conn, order["order_id"])["ok"]  # type: ignore[index]
+    assert box.engine.restarts == []
 
 
 # ---- engine failures without any log text (operator 10 Dec) -----------------------------------
@@ -798,3 +888,78 @@ async def test_a_taken_over_engine_s_reload_waits_as_long_as_its_release_allows(
     ]
 
     assert box.engine.ready_waits[-1] == 7200.0
+
+
+# ---- stuck while serving (slow vs stuck S1, D1) ------------------------------------------------
+
+
+async def serving_box(plat: FakePlatform, make_box: MakeBox, release: Release) -> tuple[Any, Any]:
+    box = make_box(plat, http=release.server.client(), serving_check_s=0.01)
+    quiet_clock(box, step_s=10.0)  # every check is 10 s later
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    return box, conn
+
+
+def hung(conn: Any) -> list[dict[str, Any]]:
+    return [s for s in statuses(conn) if s["error_code"] == "engine_hung"]
+
+
+async def test_work_in_flight_and_no_token_for_30_s_fails_engine_hung_and_heals(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await serving_box(plat, make_box, release)
+    box.server.in_flight = 2
+
+    await plat.wait_for(lambda: bool(hung(conn)), timeout=2)
+
+    assert hung(conn)[0]["state"] == "failed"
+    assert box.runtime.state == "failed"
+
+
+async def test_a_frozen_health_check_three_times_fails_engine_hung(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    from trishool_miner.agent.engine_liveness import EngineLook
+
+    box, conn = await serving_box(plat, make_box, release)
+    box.engine.look = EngineLook(healthy=False, tokens=None)
+
+    await plat.wait_for(lambda: bool(hung(conn)), timeout=2)
+
+
+async def test_a_slow_engine_moving_tokens_keeps_serving(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    from trishool_miner.agent.engine_liveness import EngineLook
+
+    box, conn = await serving_box(plat, make_box, release)
+    box.server.in_flight = 1
+    looks = [0]
+
+    async def slow(timeout_s: float) -> EngineLook:
+        looks[0] += 1
+        return EngineLook(healthy=True, tokens=looks[0])  # one token a check
+
+    box.engine.liveness = slow  # type: ignore[method-assign]
+    await plat.wait_for(lambda: looks[0] >= 50)
+
+    assert not hung(conn)
+    assert box.runtime.state == "active"
+
+
+async def test_an_idle_engine_is_never_called_hung(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await serving_box(plat, make_box, release)
+    looks = [0]
+    healthy = box.engine.liveness
+
+    async def counted(timeout_s: float) -> Any:
+        looks[0] += 1
+        return await healthy(timeout_s)
+
+    box.engine.liveness = counted  # type: ignore[method-assign]
+    await plat.wait_for(lambda: looks[0] >= 50)
+
+    assert not hung(conn)

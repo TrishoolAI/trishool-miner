@@ -27,6 +27,12 @@ from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine import crash_reason
 from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
+from trishool_miner.agent.engine_liveness import (
+    HEALTH_TIMEOUT_S,
+    SERVING_CHECK_S,
+    EngineLook,
+    ServingWatch,
+)
 from trishool_miner.agent.engine_progress import EngineStartWatch
 from trishool_miner.agent.health import NvmlReader
 from trishool_miner.agent.interfaces import (
@@ -143,6 +149,9 @@ QUIET_WAIT_S = 20.0
 TIMEOUT = "timeout"
 BUSY = "busy"
 GIVES_UP_MISMATCH = "gives_up_mismatch"
+# Slow vs stuck U1 (out-of-step N5): the starting engine showed no sign of life, also after one
+# restart.
+ENGINE_START_STALLED = "engine_start_stalled"
 GPU_FAULT = "gpu_fault"
 # The step a status says when nothing is in progress.
 RESTING_STEPS = {"active": "serving", "hardware_verified": "idle"}
@@ -244,6 +253,7 @@ class AgentRuntime:
         clock_ms: Callable[[], int] | None = None,
         gpu_reader: Any = None,
         engine_progress_s: float = ENGINE_PROGRESS_S,
+        serving_check_s: float = SERVING_CHECK_S,
     ) -> None:
         self.config = config
         self.engine = engine
@@ -251,6 +261,7 @@ class AgentRuntime:
         # Whole-box NVML reads, shared with the heartbeat (one reader, never two at once).
         self.gpu_reader = gpu_reader or NvmlReader()
         self._engine_progress_s = engine_progress_s
+        self._serving_check_s = serving_check_s
         # Whole-box GPU memory in use at the last read while the engine started (MiB): what a
         # start-up crash report says it was when it failed.
         self._engine_gpu_mib: int | None = None
@@ -985,9 +996,10 @@ class AgentRuntime:
                 reset()
             await self._status(STARTING, step="engine_restart")
             started = self._now_s()
+            watcher = asyncio.create_task(self._watch_engine_start("engine_restart"))
             try:
                 await self.engine.restart(reason)
-                await self.engine.wait_ready(self._ready_timeout_s)
+                await self._until_ready(watcher, self._ready_timeout_s)
             except Exception as exc:
                 log.warning("engine_restart_failed", exc_info=True)
                 self.state = FAILED
@@ -997,6 +1009,10 @@ class AgentRuntime:
                     detail=self._crash_detail(exc),
                 )
                 return "engine_error"
+            finally:
+                watcher.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await watcher
             self.engine_started_at = started
             # A good restart of a loaded engine serves again, also after an engine crash (FAILED).
             serving = prev in (ACTIVE, STARTING) or (
@@ -1173,21 +1189,27 @@ class AgentRuntime:
             reset()
         await self._status(STARTING, step="engine_settings")
         started = self._now_s()
+        # A settings change is an engine start too: the same no-progress watch (U1) applies.
+        watcher = asyncio.create_task(self._watch_engine_start("engine_settings"))
         try:
             await self.engine.start(
                 self._model_dir or self.loader.model_dir(release), release, settings
             )
-            await self.engine.wait_ready(timeout)
+            await self._until_ready(watcher, timeout)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.warning("engine_start_failed", exc_info=True)
-            if getattr(exc, "code", "") == "engine_start_timeout":
+            if getattr(exc, "code", "") in ("engine_start_timeout", ENGINE_START_STALLED):
                 await self._stop_late_engine()
             self.state = FAILED
             code = getattr(exc, "code", "engine_failed")
             await self._status(FAILED, error_code=code, detail=self._crash_detail(exc))
             return "engine_error"
+        finally:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await watcher
         self.engine_started_at = started
         self.state = ACTIVE
         self.server.resume()
@@ -1211,12 +1233,14 @@ class AgentRuntime:
     async def _watch_engine_start(self, step: str) -> None:
         """While the engine starts: GPU memory loaded, the supervisor's phase and how long
         nothing moved, in a status at once on a new phase and every 30 s otherwise (out-of-step
-        N2, N3). Past the no-progress window it only logs that it would give up (N5 log-only)."""
+        N2, N3). Past the no-progress window (U1, N5 live) the engine is restarted once; past it
+        again this returns, and the start fails `engine_start_stalled`. A slow start that shows
+        any sign of life never gets here."""
         watch = EngineStartWatch(now=self._monotonic())
         self._engine_gpu_mib = None
         # The memory in use before the engine loads anything is what "loaded" counts from.
         watch.observe(await self._read_gpu(), {}, self._monotonic())
-        sent_at, last_phase, warned = self._monotonic(), None, False
+        sent_at, last_phase, restarted = self._monotonic(), None, False
         while True:
             await asyncio.sleep(self._engine_progress_s)
             now = self._monotonic()
@@ -1225,11 +1249,39 @@ class AgentRuntime:
             if phase != last_phase or now - sent_at >= PROGRESS_REPORT_S:
                 last_phase, sent_at = phase, now
                 await self._status(STARTING, step=step, detail=fields)
-            if watch.would_give_up(now) and not warned:
-                warned = True
-                log_event(
-                    log, "engine_would_give_up", level=logging.WARNING, idle_s=fields["idle_s"]
-                )
+            if not watch.would_give_up(now):
+                continue
+            log_event(
+                log,
+                "engine_start_stalled",
+                level=logging.WARNING,
+                idle_s=fields["idle_s"],
+                restarted=restarted,
+            )
+            if restarted:
+                return
+            restarted = True
+            await self.engine.restart(ENGINE_START_STALLED)
+            watch.restarted(self._monotonic())
+            step = "engine_restart"
+            await self._status(STARTING, step=step, detail=fields)
+
+    async def _until_ready(self, watcher: asyncio.Task[None], timeout_s: float) -> None:
+        """The engine's wait_ready, unless the start watch gives up first (U1): then the start
+        fails `engine_start_stalled`. A watch that fails by a bug never fails a start."""
+        ready = asyncio.create_task(self.engine.wait_ready(timeout_s))
+        try:
+            await asyncio.wait({ready, watcher}, return_when=asyncio.FIRST_COMPLETED)
+            if ready.done() or watcher.exception() is not None:
+                if not ready.done():
+                    log.error("engine_start_watch_failed", exc_info=watcher.exception())
+                await ready
+                return
+            raise EngineError("engine_start_stalled")
+        finally:
+            ready.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ready
 
     async def _read_gpu(self) -> dict[str, int]:
         gpu = await self.gpu_reader.read()
@@ -1680,12 +1732,12 @@ class AgentRuntime:
         try:
             if not adopted:
                 await self.engine.start(model_dir, release, settings)
-            await self.engine.wait_ready(timeout)
+            await self._until_ready(watcher, timeout)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.warning("engine_start_failed", exc_info=True)
-            if getattr(exc, "code", "") == "engine_start_timeout":
+            if getattr(exc, "code", "") in ("engine_start_timeout", ENGINE_START_STALLED):
                 await self._stop_late_engine()
             self.state = FAILED
             code = getattr(exc, "code", "engine_failed")
@@ -1693,7 +1745,7 @@ class AgentRuntime:
             return "engine_error"
         finally:
             watcher.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await watcher
         # An adopted engine started before this agent: its start time comes from its metrics.
         self.engine_started_at = None if adopted else started
@@ -1754,6 +1806,7 @@ class AgentRuntime:
                 )
             ),
             asyncio.create_task(self._contained("engine_watch", self._watch_engine)),
+            asyncio.create_task(self._contained("engine_live", self._watch_engine_live)),
             asyncio.create_task(self._contained("e2e_lifetime", self._e2e_lifetime)),
         ]
         stop = asyncio.create_task(self._stop.wait())
@@ -1812,6 +1865,48 @@ class AgentRuntime:
             self.state = FAILED
             await self._status(FAILED, error_code=code, detail=self._serving_crash())
             await self._heal_engine()
+
+    async def _watch_engine_live(self) -> None:
+        """While the box is active, notice an engine that is alive but stuck (slow vs stuck S1):
+        it fails `engine_hung`, which takes it out of routing at once (as a crash does), and the
+        same self-heal restarts the engine. The watch starts afresh each time the box is active."""
+        watch: ServingWatch | None = None
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(self._stop.wait(), self._serving_check_s)
+            except TimeoutError:
+                pass
+            else:
+                return
+            if self.state != ACTIVE:
+                watch = None
+                continue
+            look = await self._engine_look()
+            if look is None or self.state != ACTIVE:
+                continue
+            now = self._monotonic()
+            watch = watch or ServingWatch(now=now)
+            reason = watch.observe(look, self.in_flight(), now)
+            if reason is None:
+                continue
+            log_event(
+                log,
+                "engine_hung",
+                level=logging.WARNING,
+                reason=reason,
+                idle_s=watch.idle_s(now),
+                in_flight=self.in_flight(),
+            )
+            watch = None
+            self.state = FAILED
+            await self._status(FAILED, error_code="engine_hung")
+            await self._heal_engine()
+
+    async def _engine_look(self) -> EngineLook | None:
+        look = getattr(self.engine, "liveness", None)
+        if look is None:
+            return None
+        return await look(HEALTH_TIMEOUT_S)
 
     async def _say_engine_restarted(self) -> None:
         """Operator 10 Dec (b): the engine crashed while serving and its automatic restart came

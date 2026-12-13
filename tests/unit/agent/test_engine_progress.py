@@ -3,6 +3,10 @@ how long nothing has moved. Readings are given; no GPU, no engine, no clock."""
 
 from __future__ import annotations
 
+from typing import Any
+
+import pytest
+
 from trishool_miner.agent.engine_progress import EngineStartWatch
 
 MIB = 1024 * 1024
@@ -58,13 +62,69 @@ def test_idle_counts_from_the_last_sign_of_life() -> None:
     assert fields["idle_s"] == 650
 
 
-def test_any_one_sign_of_life_resets_idle() -> None:
+@pytest.mark.parametrize(
+    ("gpu", "engine"),
+    [
+        ({**GPU, "gpu_mem_used_mib": 1001}, {"cpu_ticks": 100}),
+        ({**GPU, "gpu_util_pct": 5}, {"cpu_ticks": 100}),
+        ({**GPU, "gpu_power_w": 80}, {"cpu_ticks": 100}),
+        (GPU, {"cpu_ticks": 100 + 400}),
+        (GPU, {"cpu_ticks": 100, "phase": "loading_weights"}),
+    ],
+    ids=["gpu_memory", "gpu_use", "gpu_power", "cpu_time", "phase"],
+)
+def test_any_one_sign_of_life_resets_idle(gpu: dict[str, int], engine: dict[str, Any]) -> None:
     watch = EngineStartWatch(now=0.0)
     watch.observe(GPU, {"cpu_ticks": 100}, now=0.0)
 
-    fields = watch.observe(GPU, {"cpu_ticks": 101}, now=400.0)
+    fields = watch.observe(gpu, engine, now=400.0)
 
     assert fields["idle_s"] == 0
+
+
+@pytest.mark.parametrize(
+    ("gpu", "engine"),
+    [
+        ({**GPU, "gpu_util_pct": 4}, {"cpu_ticks": 100}),
+        ({**GPU, "gpu_power_w": 79}, {"cpu_ticks": 100}),
+        (GPU, {"cpu_ticks": 100 + 399}),
+    ],
+    ids=["gpu_use_jitter", "gpu_power_jitter", "background_cpu_ticks"],
+)
+def test_sensor_noise_and_background_ticks_are_not_life(
+    gpu: dict[str, int], engine: dict[str, Any]
+) -> None:
+    """Slow vs stuck U1: a hung engine still jitters its power reading and ticks its threads
+    now and then; less than 1 % of one core, or a few watts, is not work."""
+    watch = EngineStartWatch(now=0.0)
+    watch.observe(GPU, {"cpu_ticks": 100}, now=0.0)
+
+    fields = watch.observe(gpu, engine, now=400.0)
+
+    assert fields["idle_s"] == 400
+
+
+def test_a_cold_cpu_start_is_never_idle() -> None:
+    """Phala CPU box, 13 Dec: no GPU, one quiet phase, but whole cores busy for minutes."""
+    watch = EngineStartWatch(now=0.0, window_s=600.0)
+    ticks = 0
+    for second in range(0, 3600, 5):
+        ticks += 5 * 100 * 4  # four cores busy
+        watch.observe({}, {"phase": "compiling", "cpu_ticks": ticks}, now=float(second))
+
+    assert not watch.would_give_up(now=3600.0)
+
+
+def test_a_restart_starts_the_window_again() -> None:
+    watch = EngineStartWatch(now=0.0, window_s=600.0)
+    watch.observe(GPU, {}, now=0.0)
+    watch.observe(GPU, {}, now=600.0)
+    assert watch.would_give_up(now=600.0)
+
+    watch.restarted(now=600.0)
+
+    assert not watch.would_give_up(now=1199.0)
+    assert watch.would_give_up(now=1200.0)
 
 
 def test_with_no_reading_at_all_nothing_is_said_about_idle() -> None:
@@ -77,7 +137,6 @@ def test_with_no_reading_at_all_nothing_is_said_about_idle() -> None:
 
 
 def test_would_give_up_says_so_once_the_window_passes() -> None:
-    """N5 ships log-only: the box says it would give up and keeps waiting."""
     watch = EngineStartWatch(now=0.0, window_s=600.0)
     watch.observe(GPU, {}, now=0.0)
 
