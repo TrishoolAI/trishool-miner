@@ -164,8 +164,16 @@ class OperatorEvidenceCollector:
         self._seen_nonces.add(nonce)
 
     async def collect(
-        self, nonce: str, expires_at: int, model_release_id: str | None
+        self,
+        nonce: str,
+        expires_at: int,
+        model_release_id: str | None,
+        full_gpu: bool = True,
+        switch_evidence: str = "required",
     ) -> dict[str, Any]:
+        """Same call as the TEE collector's (the line client and the runtime pass `full_gpu` and
+        `switch_evidence` to whichever collector the box has). Both are ignored here: an operator
+        box sends its GPU self-report every time and has no NVSwitch (ppcie) evidence."""
         self.check_nonce(nonce, expires_at)
         images = self._checked_images()
         digest = binding.report_data(nonce, self._keys.session_pubkey, model_release_id)

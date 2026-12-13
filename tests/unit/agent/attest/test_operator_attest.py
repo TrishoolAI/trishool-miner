@@ -328,3 +328,18 @@ async def test_the_self_report_evidence_matches_the_shared_vector(make_collector
         canonical_json({k: v for k, v in statement.items() if k != "sig"}).decode()
         == vector["canonical_statement"]
     )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"full_gpu": False},  # a load or weights grant (runtime)
+        {"full_gpu": True, "switch_evidence": "required"},  # a recheck (runtime)
+        {"switch_evidence": "learn"},  # a join or reconnect (line client, #107)
+    ],
+)
+async def test_takes_the_same_call_as_the_tee_collector(make_collector: Make, kwargs: dict) -> None:
+    # 13 Dec 2026: miner #104/#107 passed these to every collector; this one raised TypeError, so
+    # no operator box could join, load or pass a recheck.
+    evidence = await make_collector().collect("n-k", EXPIRES, None, **kwargs)
+    assert evidence["format"]
