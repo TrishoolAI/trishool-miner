@@ -832,6 +832,20 @@ block_tokens: int, capacity_tokens: int, cache_events: bool}`. A missing `engine
 If the engine process exits while the box is `active`, the box sends `status` with state
 `failed` and `error_code` `engine_crash` within 30 s.
 
+**Stuck engine (13 Dec 2026).** A stuck engine is judged by activity, never by how long one answer
+takes; a slow engine is never failed.
+- While `active`, every 10 s the box reads the engine's `/health` (2 s timeout) and its prompt
+  and generated token counters (`/metrics`). With requests in flight and no counter moved for
+  30 s (an unreadable `/metrics` is no progress), or `/health` failing 3 times in a row, the box
+  sends `status` `failed` with `error_code` `engine_hung` and heals as after `engine_crash`
+  (the platform takes it out of routing at once; a ready check comes before it serves again).
+  With nothing in flight the 30 s clock does not run.
+- While the engine starts (also a restart's wait), no sign of life for 10 min (GPU memory, GPU
+  use ±5 points or power ±10 W, engine CPU time rising by at least 1 % of one core, phase or its
+  counter) restarts the engine once (step `engine_restart`); 10 more minutes without one fails
+  the start with `error_code` `engine_start_stalled` and stops the engine. A start that keeps
+  its CPU busy (a compile, a cold CPU start) is never stalled; the start deadline still applies.
+
 **Status steps.** Every `step` a box sends is one of these (loud steps, 9 Dec 2026); a box
 only sends the steps it does. The heartbeat word is the `heartbeat` `step` shown while Draining or
 Updating ("–": none).
@@ -1508,7 +1522,8 @@ which release it names. The platform must recompute it.
 - SSH allows 2 sessions. The principal is `trishool-ops`.
 - A receipt's `worker_id` is that box's `server_id`.
 - If the engine exits while the box is `active`, `status` reports state `failed` and
-  `error_code` `engine_crash` within 30 s.
+  `error_code` `engine_crash` within 30 s; if it stays alive but stuck, `engine_hung` within
+  40 s (see [Status](#status)).
 - `status` is sent once after `admitted`. Heartbeats carry only `in_flight`; GPU health arrives
   in `status.detail.gpu_health` on every 4th heartbeat. The box never sends the platform's own
   state names.
@@ -1586,6 +1601,10 @@ which release it names. The platform must recompute it.
   its code, also after a reconnect; new codes `engine_heal_gave_up`, `line_dropped_during_proof` and
   the supervisor's start refusals; an engine that misses its start deadline is stopped. Optional
   for the platform: unknown codes are kept as they are.
+- Stuck engine (13 Dec 2026): new code `engine_hung` (a serving engine alive but stuck), and
+  the start-up no-sign-of-life rule (N5) acts: one restart, then `engine_start_stalled`. Both are
+  class `load` in the failure-cause table, which ships on the platform before a box sends them.
+  See [Status](#status).
 - Unknown heartbeat fields (9 Dec 2026): the platform ignores a `heartbeat` field it does not
   know, whatever its value (before, only numbers, true/false and short text were ignored, and an
   unknown object or list closed the line). New heartbeat fields no longer need the hub first.

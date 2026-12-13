@@ -47,3 +47,4 @@ def test_the_scan_sees_the_codes_it_must() -> None:
 
     assert {"disk_full", "engine_crash", "weights_mismatch", "load_interrupted"} <= found
     assert {"gpu_gone", "hf_ticket_timeout", "spawn_failed"} <= found
+    assert {"engine_hung", "engine_start_stalled"} <= found

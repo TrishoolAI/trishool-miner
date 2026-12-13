@@ -74,6 +74,7 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
         clock_ms = kw.pop("clock_ms", None)
         gpu_reader = kw.pop("gpu_reader", None)
         engine_progress_s = kw.pop("engine_progress_s", None)
+        serving_check_s = kw.pop("serving_check_s", None)
         # An engine passed in outlives the agent: an agent restart keeps the engine running.
         engine = kw.pop("engine", None) or StubEngine()
         cfg = make_config(plat, tmp_path, **kw)
@@ -89,6 +90,8 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
             extra["gpu_reader"] = gpu_reader
         if engine_progress_s is not None:
             extra["engine_progress_s"] = engine_progress_s
+        if serving_check_s is not None:
+            extra["serving_check_s"] = serving_check_s
         rt = AgentRuntime(
             cfg,
             engine,

@@ -775,3 +775,57 @@ def test_from_config_warms_at_the_declared_width(tmp_path: Path) -> None:
     )
     c = EngineController.from_config(config)  # type: ignore[arg-type]
     assert c.warm_up_width == 7
+
+
+# ---- stuck check while serving (slow vs stuck S1) ----------------------------------------------
+
+
+def liveness_http(health: int | None, metrics: str | None) -> httpx.AsyncClient:
+    """`health` None: /health never answers; `metrics` None: /metrics never answers."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/health":
+            if health is None:
+                raise httpx.ReadTimeout("frozen")
+            return httpx.Response(health)
+        if req.url.path == "/metrics":
+            if metrics is None:
+                raise httpx.ReadTimeout("frozen")
+            return httpx.Response(200, text=metrics)
+        return httpx.Response(404)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://engine:8000")
+
+
+def liveness_controller(tmp_path: Path, client: httpx.AsyncClient) -> EngineController:
+    control = tmp_path / "data" / "engine" / "control"
+    return EngineController(control, "http://engine:8000", tmp_path / "data", http=client)
+
+
+async def test_liveness_reads_health_and_both_token_counters(tmp_path: Path) -> None:
+    page = (
+        "vllm:kv_cache_usage_perc 0.1\n"
+        "vllm:prompt_tokens_total 40\n"
+        "vllm:generation_tokens_total 2\n"
+    )
+    c = liveness_controller(tmp_path, liveness_http(200, page))
+
+    look = await c.liveness(2.0)
+
+    assert (look.healthy, look.tokens) == (True, 42)
+
+
+async def test_a_frozen_engine_reads_as_unhealthy_with_no_counters(tmp_path: Path) -> None:
+    c = liveness_controller(tmp_path, liveness_http(None, None))
+
+    look = await c.liveness(2.0)
+
+    assert (look.healthy, look.tokens) == (False, None)
+
+
+async def test_a_health_error_status_is_unhealthy(tmp_path: Path) -> None:
+    c = liveness_controller(tmp_path, liveness_http(503, "vllm:kv_cache_usage_perc 0.1\n"))
+
+    look = await c.liveness(2.0)
+
+    assert (look.healthy, look.tokens) == (False, None)
