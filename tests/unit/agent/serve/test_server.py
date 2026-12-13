@@ -85,7 +85,7 @@ async def test_param_filtering_and_model_lookup(rig: RigFactory) -> None:
     body = r.engine.seen[0]
     assert body["model"] == "served-m"  # from /v1/models
     assert body["temperature"] == 0.5 and body["max_tokens"] == 9 and body["n"] == 1
-    assert body["user"] == "bob"
+    assert "user" not in body
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert body["parallel_tool_calls"] is True
     assert body["reasoning_effort"] == "low"
