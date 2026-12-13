@@ -440,3 +440,12 @@ async def test_a_box_built_without_the_setup_reader_sends_no_gpu_setup_key(
     evidence = await make_collector().collect("s-6", EXPIRES, None)
 
     assert "gpu_setup" not in evidence["operator_attestation"]
+
+
+def test_both_collectors_are_typed_as_the_one_collector_protocol() -> None:
+    # mypy checks these assignments: a collect() signature drift fails `make check`.
+    from trishool_miner.agent.attest import Collector, EvidenceCollector
+
+    tee: type[Collector] = EvidenceCollector
+    operator: type[Collector] = OperatorEvidenceCollector
+    assert tee and operator

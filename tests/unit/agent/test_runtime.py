@@ -15,6 +15,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
 
+from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector
 from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.interfaces import ChatRequest, SendFn
 from trishool_miner.agent.logs import configure_logging
@@ -24,6 +25,7 @@ from trishool_miner.agent.weights.cli import encrypt_dir
 from trishool_miner.agent.weights.errors import WeightsError
 from trishool_miner.protocol import signing
 from trishool_miner.protocol.keyset import DAY_MS, HOUR_MS
+from trishool_miner.protocol.messages import OPERATOR_ATTESTED_FORMAT
 
 from .conftest import MINER_KEY, Box
 from .line.fakeplat import FakePlatform, PlatConn
@@ -1426,3 +1428,41 @@ async def test_a_gpu_fault_from_an_earlier_boot_does_not_stop_the_self_heal(
     box.engine.exit_code = "engine_crash"
 
     await plat.wait_for(lambda: box.engine.restarts == ["self_heal"], timeout=2)
+
+
+async def test_an_operator_box_joins_loads_and_passes_a_recheck_through_the_line(
+    plat: FakePlatform, make_box: MakeBox, release: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """13 Dec 2026: #104/#107 had the line client and the runtime pass `full_gpu` and
+    `switch_evidence` to the collector; the operator collector took neither, so every non-TEE box
+    failed its join, load and recheck live (TypeError). This runs those three through the real
+    line client and runtime with the operator collector, not a direct collect() call."""
+    facts = {
+        "cpu": {"model": "x", "cores": 8},
+        "memory_bytes": 1 << 36,
+        "disk": {"total_bytes": 1 << 40, "free_bytes": 1 << 39},
+    }
+    monkeypatch.setattr("trishool_miner.agent.runtime.read_host_facts", lambda _proc, _data: facts)
+    plat.challenge_extra = {"switch_evidence": "learn"}
+    box, conn = await start_box(
+        plat,
+        make_box,
+        release,
+        tee_mode="operator",
+        agent_image_digest="sha256:" + "a" * 64,
+        engine_image_digest="sha256:" + "e" * 64,
+        expect_gpus=False,  # no nvidia-smi here; the call shapes are what this checks
+    )
+    assert isinstance(box.runtime.collector, OperatorEvidenceCollector)
+    assert plat.refusals == []
+
+    result = await do_load(plat, conn, release)
+    assert result["ok"] and result["code"] == "ok"
+    assert box.runtime.state == "active"
+
+    ch, order = await plat.recheck(conn)
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    assert plat.result_of(conn, order["order_id"])["ok"]  # type: ignore[index]
+    last = conn.of("evidence")[-1]
+    assert last["nonce"] == ch.nonce and last["evidence"]["format"] == OPERATOR_ATTESTED_FORMAT
+    assert plat.refusals == []

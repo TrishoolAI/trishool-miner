@@ -16,7 +16,7 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from trishool_miner import __version__
-from trishool_miner.agent.attest import AttestError, EvidenceCollector
+from trishool_miner.agent.attest import AttestError, Collector
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.health import MachineReader, NvmlReader
 from trishool_miner.agent.interfaces import LineDownError, NotQuietError
@@ -213,7 +213,7 @@ class LineClient:
         self,
         config: AgentConfig,
         keys: BoxKeys,
-        collector: EvidenceCollector,
+        collector: Collector,
         handler: LineHandler,
         watchdog: Watchdog,
         *,
