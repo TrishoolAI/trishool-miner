@@ -179,7 +179,13 @@ MESSAGES: dict[str, MessageSpec] = {
     # On a plaintext line, request, e2e_request and cancel are signed by the line key
     # `admitted` introduces. On an encrypted line that signature is not required
     # (see protocol/linecrypt.py): the sig is "" and is not checked.
-    "challenge": MessageSpec("platform", {"nonce": "str", "expires_at": "int"}),
+    # want_switch_evidence: false lets a multi-GPU box skip its NVSwitch evidence (its layout is
+    # waived, or the platform does not check switch reports). Absent means true.
+    "challenge": MessageSpec(
+        "platform",
+        {"nonce": "str", "expires_at": "int", "want_switch_evidence": "bool"},
+        optional=frozenset({"want_switch_evidence"}),
+    ),
     "admitted": MessageSpec(
         "platform",
         {

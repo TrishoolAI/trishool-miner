@@ -149,9 +149,9 @@ async def test_a_recheck_asks_for_a_full_gpu_proof_only_when_the_order_says_so(
     asked: list[bool] = []
     collect = box.runtime.collector.collect
 
-    async def records(*a: Any, full_gpu: bool = True) -> dict[str, Any]:
+    async def records(*a: Any, full_gpu: bool = True, **kw: Any) -> dict[str, Any]:
         asked.append(full_gpu)
-        return await collect(*a, full_gpu=full_gpu)
+        return await collect(*a, full_gpu=full_gpu, **kw)
 
     monkeypatch.setattr(box.runtime.collector, "collect", records)
     ch = plat.issue(conn)
@@ -160,6 +160,68 @@ async def test_a_recheck_asks_for_a_full_gpu_proof_only_when_the_order_says_so(
 
     await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
     assert asked == [full_gpu]
+
+
+@pytest.mark.parametrize(
+    ("extra", "wanted"),
+    [({}, True), ({"want_switch_evidence": True}, True), ({"want_switch_evidence": False}, False)],
+    ids=["absent-means-yes", "yes", "no"],
+)
+async def test_a_join_skips_switch_evidence_only_when_the_challenge_says_so(
+    plat: FakePlatform,
+    make_box: MakeBox,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: dict[str, bool],
+    wanted: bool,
+) -> None:
+    plat.challenge_extra = extra
+    box = make_box(plat)
+    asked: list[bool] = []
+    collect = box.runtime.collector.collect
+
+    async def records(*a: Any, want_switch_evidence: bool = True, **kw: Any) -> dict[str, Any]:
+        asked.append(want_switch_evidence)
+        return await collect(*a, want_switch_evidence=want_switch_evidence, **kw)
+
+    monkeypatch.setattr(box.runtime.collector, "collect", records)
+
+    await plat.wait_admitted()
+
+    assert asked == [wanted]
+
+
+@pytest.mark.parametrize(
+    ("args", "wanted"),
+    [
+        ({"full_gpu": True}, True),
+        ({"full_gpu": True, "want_switch_evidence": True}, True),
+        ({"full_gpu": True, "want_switch_evidence": False}, False),
+    ],
+    ids=["absent-means-yes", "yes", "no"],
+)
+async def test_a_recheck_skips_switch_evidence_only_when_the_order_says_so(
+    plat: FakePlatform,
+    make_box: MakeBox,
+    monkeypatch: pytest.MonkeyPatch,
+    args: dict[str, Any],
+    wanted: bool,
+) -> None:
+    box, conn = await admitted(plat, make_box)
+    asked: list[bool] = []
+    collect = box.runtime.collector.collect
+
+    async def records(*a: Any, want_switch_evidence: bool = True, **kw: Any) -> dict[str, Any]:
+        asked.append(want_switch_evidence)
+        return await collect(*a, want_switch_evidence=want_switch_evidence, **kw)
+
+    monkeypatch.setattr(box.runtime.collector, "collect", records)
+    ch = plat.issue(conn)
+
+    order = await plat.order(conn, "recheck", {"nonce": ch.nonce, **args})
+
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    assert plat.result_of(conn, order["order_id"])["ok"]
+    assert asked == [wanted]
 
 
 async def test_a_full_gpu_recheck_with_no_quiet_moment_is_busy_and_sends_no_evidence(

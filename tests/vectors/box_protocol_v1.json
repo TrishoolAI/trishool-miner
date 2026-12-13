@@ -3176,6 +3176,17 @@
           "tool_requests",
           "weights_root"
         ]
+      },
+      "challenge": {
+        "from": "platform",
+        "fields": {
+          "nonce": "str",
+          "expires_at": "int",
+          "want_switch_evidence": "bool"
+        },
+        "optional": [
+          "want_switch_evidence"
+        ]
       }
     },
     "order_args": {
@@ -3193,7 +3204,8 @@
         "then?": "\"empty\" only, required with reset"
       },
       "recheck": {
-        "full_gpu?": "bool, default false. Matters only to a box with TRISHOOL_GPU_PROOF=ppcie (box_protocol_v1.md 'PPCIe proof'): true asks for fresh GPU + NVSwitch evidence, collected at a quiet moment (no answer in flight); false or absent asks for the TDX side only (gpus: []). No quiet moment within 20 s: order_result busy, no evidence. A boot-record box sends the same evidence either way. Send it only to a box whose release has GPU_PROOF=ppcie: an older box refuses the unknown arg."
+        "full_gpu?": "bool, default false. Matters only to a box with TRISHOOL_GPU_PROOF=ppcie (box_protocol_v1.md 'PPCIe proof'): true asks for fresh GPU + NVSwitch evidence, collected at a quiet moment (no answer in flight); false or absent asks for the TDX side only (gpus: []). No quiet moment within 20 s: order_result busy, no evidence. A boot-record box sends the same evidence either way. Send it only to a box whose release has GPU_PROOF=ppcie: an older box refuses the unknown arg.",
+        "want_switch_evidence?": "bool, default true. Read only with full_gpu true by a box with TRISHOOL_GPU_PROOF=ppcie: false sends the GPU bundle only and never runs the NVSwitch collection; GPU evidence is always sent. Absent means true (fail closed). The same field on `challenge` does the same for a join. The platform sends false when the box's layout is waived or it does not check NVSwitch reports. Send it only to a box that knows it: an older box refuses the unknown field (challenge: bad_field; recheck: refused)."
       }
     },
     "order_result_codes_added": [
@@ -4838,6 +4850,20 @@
         "signed_by": "box_session",
         "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20010,\"body\":{\"state\":\"starting\",\"step\":\"downloading\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":10,\"serving_release\":\"rel-1\",\"inventory\":{\"folders\":{\"rel-1\":15000000000,\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000},\"partials\":[{\"name\":\"rel-2/model.safetensors.partial\",\"bytes\":1200000000,\"active\":true}],\"free_bytes\":327000000000}},\"sig\":\"qrsx9wJgVvubcn1Bm_1Z7aJgRxOxghtuf6rp0zWg2CXHDNqZTci6A62q9ZpSxmnoesdtkUntRoaeRxduYYFVAQ\"}",
         "canonical": "{\"body\":{\"detail\":{},\"error_code\":\"\",\"inventory\":{\"folders\":{\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000,\"rel-1\":15000000000},\"free_bytes\":327000000000,\"partials\":[{\"active\":true,\"bytes\":1200000000,\"name\":\"rel-2/model.safetensors.partial\"}]},\"observed_gen\":10,\"serving_release\":\"rel-1\",\"state\":\"starting\",\"step\":\"downloading\"},\"seq\":20010,\"type\":\"status\",\"v\":1}"
+      },
+      {
+        "name": "bs_challenge_no_switch_evidence",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"challenge\",\"seq\":20141,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"expires_at\":1800000060000,\"want_switch_evidence\":false},\"sig\":\"OdayasVc0UC3VFQDAvWi1Sefdkz14I3ruzj49cI32DMPHcaJB7LtltvUFu5nsXMbWjTN2-wbgX7ICS1_p-JrDQ\"}",
+        "canonical": "{\"body\":{\"expires_at\":1800000060000,\"nonce\":\"bm9uY2Utb25l\",\"want_switch_evidence\":false},\"seq\":20141,\"type\":\"challenge\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_recheck_full_gpu_no_switch_evidence",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20142,\"body\":{\"order_id\":\"o-bs-sw\",\"action\":\"recheck\",\"args\":{\"nonce\":\"cmVjaGVjay1ub25jZQ\",\"full_gpu\":true,\"want_switch_evidence\":false},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"-7a8o1Hjxv_giotuREVW9fr9QjkfAS12ppsXdGqvFlyjNkB9ivXXSvsa1C0Hg8ceLweknD4yqC6H-fXC55geDw\"}",
+        "canonical": "{\"body\":{\"action\":\"recheck\",\"args\":{\"full_gpu\":true,\"nonce\":\"cmVjaGVjay1ub25jZQ\",\"want_switch_evidence\":false},\"expires_at\":1800000060000,\"order_id\":\"o-bs-sw\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20142,\"type\":\"order\",\"v\":1}"
       }
     ],
     "invalid": [
@@ -5133,6 +5159,20 @@
         "sender": "box",
         "signed_by": "box_session",
         "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20121,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"inventory\":[],\"proof_kind\":\"nras\"},\"sig\":\"aXC79D_vctUUEleRaoTYskvZn1hGkjDFMrcmHjssJldy6fBDQnpBPsVE_JBd2GsddbbZcsrXMfWeUsVoG1oYAg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_challenge_want_switch_evidence_wrong_type",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"challenge\",\"seq\":20143,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"expires_at\":1800000060000,\"want_switch_evidence\":\"no\"},\"sig\":\"YlBASCSYClhgZEZp-ezF_NriBPIOUPNLg4p9VtFMff8p74xgrJOFKpj7cnzd-JtRN4oCgp9Dq9TtM99qG6tSDg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_recheck_want_switch_evidence_wrong_type",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20144,\"body\":{\"order_id\":\"o-bs-sw2\",\"action\":\"recheck\",\"args\":{\"nonce\":\"cmVjaGVjay1ub25jZQ\",\"full_gpu\":true,\"want_switch_evidence\":\"maybe\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"-1urunBpZmfU_g_-CWgWNrh2jlMoERqIuGMltVPdRMUWT0vOqpcyKL3BFVwN-6KWkA-c9jTrp66T8emh6knMAg\"}",
         "code": "bad_field"
       }
     ],

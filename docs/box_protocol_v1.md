@@ -58,7 +58,7 @@ other key.
 | Type | From | Body |
 |---|---|---|
 | `hello` | box | `miner_key: str`, `release: str`, `session_key: str`, `declared: object` |
-| `challenge` | platform | `nonce: str`, `expires_at: int` (ms since the Unix epoch, UTC) |
+| `challenge` | platform | `nonce: str`, `expires_at: int` (ms since the Unix epoch, UTC), `want_switch_evidence?: bool` (multi-GPU boxes, see "PPCIe proof") |
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
@@ -490,6 +490,13 @@ recheck order with full_gpu: true  → full GPU + NVSwitch evidence, at a quiet 
   to the TD at launch and cannot change while the TD lives, so a fresh quote from the same TD
   speaks for the same GPUs; the platform decides when it wants fresh GPU evidence again.
 - **`load_model` and `grant_challenge`**: the TDX side only (the join proved this TD's GPUs).
+- **`want_switch_evidence`** (on `challenge`, and in `recheck` args next to `full_gpu: true`):
+  `false` means a full proof sends the GPU bundle only and never runs the NVSwitch collection;
+  GPU evidence is always sent. Absent means `true` (fail closed). The platform sends `false`
+  when the box's NVSwitch layout is waived for its host, or when it does not check NVSwitch
+  reports at all. An older box refuses the unknown field (`challenge`: `bad_field`, so the join
+  fails; `recheck`: `refused`), so the platform sends it only to a box that knows it, and
+  leaves it out when it is `true`.
 - **Quiet moment**: the box collects full evidence only when no answer is in flight, and turns
   new answers away (`failed`, `overloaded`) while it collects. It waits up to 20 s for one and
   never refuses work to make one. A `recheck` with `full_gpu: true` that finds none answers

@@ -184,6 +184,8 @@ class RecheckArgs(Shape):
     # Multi-GPU (ppcie) boxes only: send fresh GPU + NVSwitch evidence, at a quiet moment.
     # Absent or false: the TDX side only. A boot-record box sends the same evidence either way.
     full_gpu: bool = False
+    # With full_gpu: false skips the NVSwitch evidence (GPU evidence is always sent). Absent: true.
+    want_switch_evidence: bool = True
 
 
 class WeightsFile(Shape):

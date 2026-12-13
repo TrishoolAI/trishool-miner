@@ -87,9 +87,13 @@ async def collect(
     switch_runner: Runner,
     gpu_count: int,
     nvswitch_count: int,
+    want_switch_evidence: bool = True,
 ) -> list[dict[str, Any]]:
     """The `gpus` list for one GPU nonce: AttestGpu and nvattest side by side, then exactly the
-    release's counts. A box with no NVSwitches (nvswitch_count 0) never runs nvattest."""
+    release's counts. A box with no NVSwitches (nvswitch_count 0), or asked for no switch
+    evidence, never runs nvattest and sends the GPU bundle only."""
+    if not want_switch_evidence:
+        nvswitch_count = 0
 
     async def switches() -> list[dict[str, Any]]:
         if nvswitch_count == 0:

@@ -602,7 +602,10 @@ class LineClient:
         nonce, expires_at = challenge["nonce"], challenge["expires_at"]
         try:
             evidence = await self._collector.collect(
-                nonce, expires_at, self._handler.current_model_release_id()
+                nonce,
+                expires_at,
+                self._handler.current_model_release_id(),
+                want_switch_evidence=challenge.get("want_switch_evidence", True),
             )
         except AttestError as exc:
             raise _HandshakeFailedError(exc.code) from exc

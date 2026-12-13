@@ -254,6 +254,23 @@ async def test_missing_switch_evidence_is_refused() -> None:
     assert await refusal(collector) == "ppcie_switch_evidence_bad"
 
 
+@pytest.mark.parametrize(
+    ("asked", "switch_runs", "bundles"),
+    [({}, 1, 2), ({"want_switch_evidence": True}, 1, 2), ({"want_switch_evidence": False}, 0, 1)],
+    ids=["absent-means-yes", "yes", "no"],
+)
+async def test_switch_evidence_is_skipped_only_when_the_platform_says_it_does_not_want_it(
+    asked: dict[str, bool], switch_runs: int, bundles: int
+) -> None:
+    collector, _, dstack, switch_calls, _ = ppcie_collector()
+
+    evidence = await collector.collect("bm9uY2U", expires(), None, **asked)
+
+    assert len(switch_calls) == switch_runs
+    assert evidence["gpus"] == VECTOR["gpus"][:bundles]
+    assert len(dstack.gpu_nonces) == 1
+
+
 async def test_a_box_without_nvswitches_sends_the_gpu_bundle_only_and_never_runs_nvattest() -> None:
     collector, _, _, switch_calls, _ = ppcie_collector(nvswitch_count=0)
 
