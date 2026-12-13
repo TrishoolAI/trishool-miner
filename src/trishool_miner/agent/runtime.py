@@ -258,6 +258,10 @@ class AgentRuntime:
     ) -> None:
         self.config = config
         self.engine = engine
+        if hasattr(engine, "on_step"):
+            engine.on_step = self._engine_step
+        # The engine's last start-up step (engine_up, a warm-up try…): (step, detail, since).
+        self._engine_sub_step: tuple[str, dict[str, Any], float] | None = None
         self.server = server
         # Whole-box NVML reads, shared with the heartbeat (one reader, never two at once).
         self.gpu_reader = gpu_reader or NvmlReader()
@@ -1245,6 +1249,7 @@ class AgentRuntime:
         any sign of life never gets here."""
         watch = EngineStartWatch(now=self._monotonic())
         self._engine_gpu_mib = None
+        self._engine_sub_step = None
         # The memory in use before the engine loads anything is what "loaded" counts from.
         watch.observe(await self._read_gpu(), {}, self._monotonic())
         sent_at, last_phase, restarted = self._monotonic(), None, False
@@ -1255,7 +1260,8 @@ class AgentRuntime:
             phase = (fields.get("engine_phase"), fields.get("engine_phase_done"))
             if phase != last_phase or now - sent_at >= PROGRESS_REPORT_S:
                 last_phase, sent_at = phase, now
-                await self._status(STARTING, step=step, detail=fields)
+                now_step, now_detail = self._start_step_now(step, now)
+                await self._status(STARTING, step=now_step, detail={**fields, **now_detail})
             if not watch.would_give_up(now):
                 continue
             log_event(
@@ -1269,9 +1275,26 @@ class AgentRuntime:
                 return
             restarted = True
             await self.engine.restart(ENGINE_START_STALLED)
+            self._engine_sub_step = None
             watch.restarted(self._monotonic())
             step = "engine_restart"
             await self._status(STARTING, step=step, detail=fields)
+
+    async def _engine_step(self, step: str, detail: dict[str, Any]) -> None:
+        """A start-up step the engine reached (box protocol, Status steps): sent at once, and
+        kept so the start's regular status repeats it rather than the step the start began with."""
+        self._engine_sub_step = (step, detail, self._monotonic())
+        await self._status(STARTING, step=step, detail=detail)
+
+    def _start_step_now(self, began_with: str, now: float) -> tuple[str, dict[str, Any]]:
+        """The step a regular start status names: the engine's last start-up step, if any. A
+        warm-up try says how long it has run (`elapsed_ms`), so a long try reads as progress."""
+        if self._engine_sub_step is None:
+            return began_with, {}
+        step, detail, since = self._engine_sub_step
+        if step == "warm_up":
+            return step, {**detail, "elapsed_ms": int((now - since) * 1000)}
+        return step, dict(detail)
 
     async def _until_ready(self, watcher: asyncio.Task[None], timeout_s: float) -> None:
         """The engine's wait_ready, unless the start watch gives up first (U1): then the start

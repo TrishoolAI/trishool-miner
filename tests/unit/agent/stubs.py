@@ -34,6 +34,11 @@ class StubEngine:
         self.ready_gate: asyncio.Event | None = None  # when set, wait_ready waits for it
         # What a stuck check reads (slow vs stuck S1): healthy, token counters.
         self.look = EngineLook(healthy=True, tokens=0)
+        # Start-up steps wait_ready reports through on_step (engine_up, warm-up tries), in order;
+        # `step_gate`, when set, holds wait_ready after them.
+        self.on_step: Any = None
+        self.ready_steps: list[tuple[str, dict[str, Any]]] = []
+        self.step_gate: asyncio.Event | None = None
 
     async def adopt(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
@@ -73,6 +78,10 @@ class StubEngine:
         self.ready_waits.append(timeout_s)
         if self.ready_gate is not None:
             await self.ready_gate.wait()
+        for step, detail in self.ready_steps:
+            await self.on_step(step, dict(detail))
+        if self.step_gate is not None:
+            await self.step_gate.wait()
 
     async def liveness(self, timeout_s: float) -> EngineLook:
         return self.look

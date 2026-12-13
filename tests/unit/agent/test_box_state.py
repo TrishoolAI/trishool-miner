@@ -963,3 +963,79 @@ async def test_an_idle_engine_is_never_called_hung(
     await plat.wait_for(lambda: looks[0] >= 50)
 
     assert not hung(conn)
+
+
+# ---- engine start-up steps (Brewhall #108, VarKrishin 13 Dec) ------------------------------------
+
+START_STEPS = [
+    ("engine_up", {}),
+    ("warm_up", {"attempt": 1}),
+    ("warm_up_cut", {"attempt": 1, "after_ms": 120_000, "reason": "timeout"}),
+    ("warm_up", {"attempt": 2}),
+    ("warmed_up", {"attempt": 2, "took_ms": 900}),
+]
+
+
+def sent_steps(conn: PlatConn, after: int = 0) -> list[str]:
+    return [s["step"] for s in statuses(conn)[after:] if s["state"] == "starting"]
+
+
+@pytest.mark.parametrize("load", ["join", "model_switch", "settings_change"])
+async def test_a_start_sends_engine_up_and_each_warm_up_try_before_the_engine_serves(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path, load: str
+) -> None:
+    """The steps go out on a join and on every update that starts the engine (a model switch for
+    a rollout or rollback, a settings change), in order, between engine_starting and engine_ready,
+    each under the heartbeat word engine_starting."""
+    box, conn = await start_box(plat, make_box, release)
+    args = release.load_args(conn)
+    before = 0
+    if load != "join":
+        assert (await do_load(plat, conn, release))["ok"]
+        before = len(statuses(conn))
+        if load == "model_switch":
+            second = Release(tmp_path, plat, rid="rel-2")
+            release.server.root = second.server.root
+            args = second.load_args(conn)
+        else:
+            release.manifest["engine_settings"] = {"max_num_seqs": 8}
+            args = release.load_args(conn)
+    box.engine.ready_steps = START_STEPS
+
+    order = await plat.order(conn, "load_model", args)
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+
+    steps = sent_steps(conn, before)
+    news = [step for step, _ in START_STEPS]
+    at = steps.index("engine_up")
+    assert steps[at : at + len(news)] == news
+    assert {"engine_starting", "engine_settings", "engine_restart"} & set(steps[:at])
+    assert statuses(conn)[-1]["step"] == "engine_ready"
+    assert [s["detail"] for s in statuses(conn) if s["step"] == "warm_up_cut"] == [
+        START_STEPS[2][1]
+    ]
+
+
+async def test_a_slow_warm_up_keeps_saying_warm_up_with_its_time_so_far(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """While a try runs, the start's regular status repeats warm_up (not engine_starting) with how
+    long the try has run: a rising time is progress, never a stuck step."""
+    box, conn = await start_box(
+        plat, make_box, release, gpu_reader=FakeGpu(), engine_progress_s=0.01
+    )
+    box.engine.ready_steps = START_STEPS[:2]
+    box.engine.step_gate = asyncio.Event()
+    order = await plat.order(conn, "load_model", release.load_args(conn))
+    await plat.wait_for(
+        lambda: any("elapsed_ms" in s["detail"] for s in statuses(conn) if s["step"] == "warm_up")
+    )
+    heartbeat = box.runtime.step_report()
+
+    box.engine.step_gate.set()
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+
+    repeats = [s["detail"] for s in statuses(conn) if s["step"] == "warm_up"]
+    assert all(detail["attempt"] == 1 for detail in repeats)
+    assert heartbeat["step"] == "engine_starting"
+    assert plat.result_of(conn, order["order_id"])["ok"]  # type: ignore[index]

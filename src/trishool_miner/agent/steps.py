@@ -35,6 +35,16 @@ STATUS_STEPS: dict[str, tuple[str | None, str]] = {
     # Vectors rev 12 retire the heartbeat word `loading`; a take-back starts nothing but the
     # nearest live word is engine_starting (its row still says loading: asked of the platform).
     "returning": ("engine_starting", "going back to the kept release its engine still serves"),
+    "engine_up": ("engine_starting", "the engine is ready and its health probe passed"),
+    "warm_up": (
+        "engine_starting",
+        "a warm-up try runs (detail.attempt; detail.elapsed_ms in repeats); only after engine_up",
+    ),
+    "warm_up_cut": (
+        "engine_starting",
+        "a warm-up try was cut (detail.attempt, after_ms, reason timeout|unreachable)",
+    ),
+    "warmed_up": ("engine_starting", "the engine answered its warm-up (detail.attempt, took_ms)"),
     "engine_ready": (None, "the engine serves; state active"),
     "engine_restarted": (None, "the engine crashed while serving and came back by itself; active"),
     "serving": (None, "state active, nothing in progress"),
