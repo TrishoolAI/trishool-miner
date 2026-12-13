@@ -69,6 +69,10 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # older compose loads; the agent does not reboot an outage because of it. "" = omit.
     "RESTART_AFTER_S": "",
     "REBOOT_AFTER_S": "",
+    # Dev only (needs allow_tags): seconds. The first warm-up try of each engine start is cut
+    # after this long; later tries wait to the start deadline. A test aid to see a cut try in the
+    # box's steps and log, then the next try succeed (Phala CPU retest, 13 Dec). "" = no cut.
+    "WARM_UP_FIRST_TRY_S": "",
     # True only on a release with no engineer shell. False leaves the compose unchanged.
     "CONFIDENTIAL": False,
     # How the box proves its GPUs: "boot_record" (dstack's boot record, CC on) or "ppcie" (a
@@ -106,6 +110,7 @@ PPCIE_GPU_POLICY = {"attest_gpu": False}
 DEV_TIMER_ENV = {
     "RESTART_AFTER_S": "TRISHOOL_RESTART_AFTER_S",
     "REBOOT_AFTER_S": "TRISHOOL_REBOOT_AFTER_S",
+    "WARM_UP_FIRST_TRY_S": "TRISHOOL_WARM_UP_FIRST_TRY_S",
 }
 KEY_PROVIDERS = ("kms", "local", "tpm")
 STOP_GRACE_PERIOD = "30s"
@@ -953,6 +958,7 @@ def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         "preload_images": options["PRELOAD_IMAGES"],
         "restart_after_s": options["RESTART_AFTER_S"],
         "reboot_after_s": options["REBOOT_AFTER_S"],
+        "warm_up_first_try_s": options["WARM_UP_FIRST_TRY_S"],
         "manifest_version": MANIFEST_VERSION,
         "gpu_proof": options["GPU_PROOF"],
         "gpu_count": options["GPU_COUNT"],

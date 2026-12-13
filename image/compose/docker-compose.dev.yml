@@ -21,7 +21,7 @@ services:
     build:
       context: ../..
       dockerfile: image/engine.Dockerfile
-      args: {VLLM_IMAGE: "${VLLM_IMAGE:-vllm/vllm-openai:v0.34.0}"}
+      args: {VLLM_IMAGE: "${VLLM_IMAGE:-vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56}"}
     restart: "no"
     ulimits: {core: 0}
     volumes:

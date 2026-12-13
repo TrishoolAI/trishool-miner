@@ -1,4 +1,9 @@
-"""Request payload: the platform's `trishool` key, and which fields reach the engine."""
+"""Request payload: the platform's `trishool` key, and which fields reach the engine.
+
+Every request, plain or sealed, passes allow_list.py first: the engine gets only the fields and
+values the gateway allows. A payload that isn't a chat request at all is the platform's fault
+(`bad_payload`); a chat request outside the allow-list is the customer's (`invalid_input`).
+"""
 
 from __future__ import annotations
 
@@ -8,33 +13,23 @@ from typing import Any
 from pydantic import ValidationError
 
 from trishool_miner.agent.interfaces import ChatRequest, PrefixCut
+from trishool_miner.agent.serve import allow_list
 from trishool_miner.protocol.e2e import MAX_BODY_DEPTH, nests_within
 from trishool_miner.protocol.objects import Extension
 
-# Replaced by the box, so a customer value must not pass through.
-_REPLACED = frozenset({"model", "stream", "n", "cache_salt", "stream_options", "messages"})
-# Engine-internal fields. A neighbour such as chat_template_kwargs is forwarded.
-DROPPED_PARAMS = frozenset(
-    {
-        "trishool",
-        # Engy-style `provider.require_proof` is read by the box (TOPLOC), never sent on.
-        "provider",
-        "chat_template",
-        "kv_transfer_params",
-        "priority",
-        "request_id",
-        "mm_processor_kwargs",
-    }
-)
-
 
 def safe_params(params: dict[str, Any]) -> dict[str, Any]:
-    """Customer fields to copy onto the engine request.
+    """Customer fields to copy onto the engine request: the allow-list's engine fields only.
 
     The caller sets `model`, `stream`, `n`, `cache_salt` and `stream_options` itself.
     """
-    skip = DROPPED_PARAMS | _REPLACED
-    return {key: value for key, value in params.items() if key not in skip}
+    fields = {name: params[name] for name in allow_list.ENGINE_FIELDS if name in params}
+    kwargs = fields.pop("chat_template_kwargs", None)
+    if isinstance(kwargs, dict):
+        thinking = {key: kwargs[key] for key in allow_list.THINKING_KEYS if key in kwargs}
+        if thinking:
+            fields["chat_template_kwargs"] = thinking
+    return fields
 
 
 def engine_stream_options(params: dict[str, Any]) -> dict[str, Any]:
@@ -47,13 +42,24 @@ def engine_stream_options(params: dict[str, Any]) -> dict[str, Any]:
         return {"include_usage": True}
     if not isinstance(raw, dict):
         raise BadRequestError("bad_payload")
-    options = dict(raw)
+    options = {key: raw[key] for key in allow_list.STREAM_OPTION_KEYS if key in raw}
     options.setdefault("include_usage", True)
     return options
 
 
 class BadRequestError(ValueError):
     """The platform's payload is not a usable chat request."""
+
+    @property
+    def code(self) -> str:
+        return str(self.args[0])
+
+
+class CustomerInputError(BadRequestError):
+    """The chat request breaks the allow-list: the customer's to fix, never the box's fault."""
+
+    def __init__(self) -> None:
+        super().__init__("invalid_input")
 
 
 def parse_request(request_id: str, payload: str) -> ChatRequest:
@@ -73,13 +79,11 @@ def parse_request(request_id: str, payload: str) -> ChatRequest:
         ValidationError,
     ) as exc:
         raise BadRequestError("bad_payload") from exc
-    messages = body.get("messages")
-    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
-        raise BadRequestError("bad_payload")
-    params = {key: value for key, value in body.items() if key != "messages"}
-    # Checked here so a bad stream_options never reaches the engine. The customer's own
-    # cache_salt, if any, stays in params and is dropped by safe_params.
-    engine_stream_options(params)
+    try:
+        messages = allow_list.read_messages(body.get("messages"))
+        params = allow_list.read_params(body)
+    except allow_list.RefusedError:
+        raise CustomerInputError from None
     prefix = tuple(PrefixCut(entry.fp, entry.msg, entry.end) for entry in (extension.prefix or []))
     return ChatRequest(
         request_id=request_id,

@@ -29,6 +29,10 @@ def test_argv_has_only_allowed_flags_and_request_logging_forced_off() -> None:
         "m",
         "--max-num-seqs",
         "256",
+        "--limit-mm-per-prompt",
+        '{"video":0,"audio":0}',
+        "--allowed-media-domains",
+        "media.invalid",
         "--no-enable-log-requests",
         "--disable-uvicorn-access-log",
     ]
@@ -111,14 +115,14 @@ def test_image_limits_become_compact_json_flags() -> None:
         },
     )
     assert argv[argv.index("--max-model-len") + 1] == "4096"
-    assert argv[argv.index("--limit-mm-per-prompt") + 1] == '{"image":4}'
+    assert argv[argv.index("--limit-mm-per-prompt") + 1] == '{"image":4,"video":0,"audio":0}'
     assert argv[argv.index("--mm-processor-kwargs") + 1] == '{"max_pixels":100352}'
 
 
 def test_text_only_settings_omit_image_flags() -> None:
     argv = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m", "max_model_len": 128})
     assert "--max-model-len" in argv
-    assert "--limit-mm-per-prompt" not in argv
+    assert argv[argv.index("--limit-mm-per-prompt") + 1] == '{"video":0,"audio":0}'
     assert "--mm-processor-kwargs" not in argv
 
 
@@ -127,9 +131,9 @@ def test_one_image_limit_omits_the_other_flag() -> None:
         "/weights/rel", {"served_model_name": "m", "limit_mm_per_prompt": 1}
     )
     pixels = engine_cmd.build_argv("/weights/rel", {"served_model_name": "m", "max_pixels": 784})
-    assert "--limit-mm-per-prompt" in images and "--mm-processor-kwargs" not in images
-    assert images[images.index("--limit-mm-per-prompt") + 1] == '{"image":1}'
-    assert "--mm-processor-kwargs" in pixels and "--limit-mm-per-prompt" not in pixels
+    assert "--mm-processor-kwargs" not in images
+    assert images[images.index("--limit-mm-per-prompt") + 1] == '{"image":1,"video":0,"audio":0}'
+    assert pixels[pixels.index("--limit-mm-per-prompt") + 1] == '{"video":0,"audio":0}'
     assert pixels[pixels.index("--mm-processor-kwargs") + 1] == '{"max_pixels":784}'
 
 
@@ -164,9 +168,9 @@ def test_image_limit_edges_are_accepted() -> None:
         "/weights/rel",
         {"served_model_name": "m", "limit_mm_per_prompt": 64, "max_pixels": 67_108_864},
     )
-    assert low[low.index("--limit-mm-per-prompt") + 1] == '{"image":1}'
+    assert low[low.index("--limit-mm-per-prompt") + 1] == '{"image":1,"video":0,"audio":0}'
     assert low[low.index("--mm-processor-kwargs") + 1] == '{"max_pixels":784}'
-    assert high[high.index("--limit-mm-per-prompt") + 1] == '{"image":64}'
+    assert high[high.index("--limit-mm-per-prompt") + 1] == '{"image":64,"video":0,"audio":0}'
     assert high[high.index("--mm-processor-kwargs") + 1] == '{"max_pixels":67108864}'
 
 
@@ -188,6 +192,47 @@ def test_cache_events_are_off_unless_the_release_asks_and_stay_inside_the_box() 
     assert config["enable_kv_cache_events"] is True
     assert config["endpoint"] == "tcp://*:5557"
     assert config["topic"] == "kv-events"
+
+
+def test_a_loopback_box_listens_on_127_0_0_1_only() -> None:
+    """The one-container (non-TEE) box runs agent and engine in one container: nothing outside
+    it, not even another container on the host's bridge network, may reach vLLM's API or its
+    cache events."""
+    argv = engine_cmd.build_argv(
+        "/weights/rel", {"served_model_name": "m"}, cache_events=True, loopback=True
+    )
+
+    assert argv[argv.index("--host") + 1] == "127.0.0.1"
+    assert json.loads(argv[argv.index("--kv-events-config") + 1])["endpoint"] == (
+        "tcp://127.0.0.1:5557"
+    )
+    assert "0.0.0.0" not in " ".join(argv)  # noqa: S104
+
+
+def test_a_loopback_engine_file_keeps_loopback(tmp_path: Path) -> None:
+    engine_file = tmp_path / "engine.json"
+    engine_file.write_text(
+        json.dumps(
+            {"model_dir": "/weights/rel", "settings": {"served_model_name": "m"}, "loopback": True}
+        )
+    )
+
+    argv = engine_cmd.argv_from_file(engine_file)
+
+    assert argv[argv.index("--host") + 1] == "127.0.0.1"
+
+
+@pytest.mark.parametrize("value", ["true", 1, None])
+def test_an_engine_file_with_a_bad_loopback_gives_no_command(value: Any, tmp_path: Path) -> None:
+    engine_file = tmp_path / "engine.json"
+    engine_file.write_text(
+        json.dumps(
+            {"model_dir": "/weights/rel", "settings": {"served_model_name": "m"}, "loopback": value}
+        )
+    )
+
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.argv_from_file(engine_file)
 
 
 def test_engine_cmd_imports_stdlib_only() -> None:
@@ -398,7 +443,45 @@ def test_the_engine_image_build_checks_exactly_the_logging_flags_the_code_passes
     run = dockerfile[dockerfile.index("python3 /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
     listed = [word for word in run.split() if word.startswith("--") and "=" not in word]
 
-    assert listed == list(engine_cmd.REQUEST_LOG_FLAGS)
+    assert listed == ["--vllm-version", *engine_cmd.IMAGE_CHECKED_FLAGS]
+    assert set(engine_cmd.REQUEST_LOG_FLAGS) <= set(engine_cmd.IMAGE_CHECKED_FLAGS)
+
+
+def test_the_engine_image_is_vllm_0_35_0_pinned_by_digest() -> None:
+    """37 published vLLM advisories are fixed in 0.35.0. The default base is the v0.35.0
+    multi-arch index by digest (a tag can move), and the build fails unless the installed vLLM
+    says 0.35.0."""
+    dockerfile = (Path(__file__).parents[4] / "image" / "engine.Dockerfile").read_text()
+    default = next(line for line in dockerfile.splitlines() if line.startswith("ARG VLLM_IMAGE="))
+    run = dockerfile[dockerfile.index("python3 /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
+
+    assert default == (
+        "ARG VLLM_IMAGE=vllm/vllm-openai@sha256:"
+        "626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56"
+    )
+    assert run.split()[run.split().index("--vllm-version") + 1] == "0.35.0"
+
+
+def test_the_dev_compose_builds_the_same_pinned_vllm() -> None:
+    root = Path(__file__).parents[4] / "image"
+    dockerfile = (root / "engine.Dockerfile").read_text()
+    pinned = dockerfile.split("ARG VLLM_IMAGE=", 1)[1].split()[0]
+
+    assert f"${{VLLM_IMAGE:-{pinned}}}" in (root / "compose" / "docker-compose.dev.yml").read_text()
+
+
+@pytest.mark.parametrize(
+    ("installed", "missing"),
+    [("0.35.0", []), ("0.34.0", ["vLLM 0.34.0, want 0.35.0"]), (None, ["vLLM version unknown"])],
+)
+def test_the_image_check_refuses_any_other_vllm_version(
+    tmp_path: Path, installed: str | None, missing: list[str]
+) -> None:
+    root = fake_vllm(tmp_path, "")
+    if installed is not None:
+        (root / "_version.py").write_text(f"__version__ = version = '{installed}'\n")
+
+    assert _flag_check().version_problems(root, "0.35.0") == missing
 
 
 def test_the_flag_check_finds_flags_and_their_no_forms(tmp_path: Path) -> None:

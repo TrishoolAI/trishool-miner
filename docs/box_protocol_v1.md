@@ -409,11 +409,13 @@ request is the exception in [Sealed requests](#sealed-requests).
 
 ## Codes a box may send
 
-- `failed.code`: `engine_error`, `context_too_long`, `invalid_input`, `overloaded`, `cancelled`,
-  `interrupted`, `policy_refused`, `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`,
-  `e2e_open_failed`, `e2e_not_confidential`. Any other value is treated as `box_error`.
-  `policy_refused` stays a known name. The box does not send it. `invalid_input` is only a
-  broken customer image. The platform does not retry `invalid_input`, `context_too_long`,
+- `failed.code`: `engine_error`, `context_too_long`, `invalid_input`, `invalid_request`,
+  `overloaded`, `cancelled`, `interrupted`, `policy_refused`, `e2e_replay`, `e2e_model_mismatch`,
+  `e2e_header_mismatch`, `e2e_open_failed`, `e2e_not_confidential`. Any other value is treated
+  as `box_error`. `policy_refused` stays a known name. The box does not send it. `invalid_input`
+  is only a broken customer image. `invalid_request` is any other 4xx the engine gives the
+  request before answering (not 404, 408 or 429): the engine refuses it the same way every time.
+  The platform does not retry `invalid_input`, `invalid_request`, `context_too_long`,
   `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, `e2e_open_failed`, or
   `e2e_not_confidential`, and it does not count them against the box. The box only sends the code.
 - `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
@@ -1617,9 +1619,10 @@ which release it names. The platform must recompute it.
   or the 4-hour safety net. Draft: "not retried in a loop".
 - `failed` replaces any "box error" message for a request: `overloaded` when the box is not
   serving or is draining, `engine_error` for a payload that is not a chat request,
-  `context_too_long` as in the draft, and `invalid_input` only for a broken customer image.
-  The platform does not retry `invalid_input` or `context_too_long`, and neither is counted
-  against the box. The box only sends the code. `policy_refused` stays a known code and the box
+  `context_too_long` as in the draft, `invalid_input` only for a broken customer image, and
+  `invalid_request` for any other engine 4xx before the answer starts. The platform does not
+  retry `invalid_input`, `invalid_request` or `context_too_long`, and none is counted against
+  the box. The box only sends the code. `policy_refused` stays a known code and the box
   does not send it. An answer that is cut off by `drain` ends with `done` and a receipt whose
   outcome is `interrupted`, not with `failed`. `e2e_replay`, `e2e_model_mismatch`,
   `e2e_header_mismatch`, `e2e_open_failed`, and `e2e_not_confidential` are the same kind of code:

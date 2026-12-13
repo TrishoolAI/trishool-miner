@@ -29,10 +29,10 @@ PROMPT = "sealed-secret-prompt"
 MODEL = "served-m"
 
 
-def _sealed(keys: Any, content: str, request_id: str) -> tuple[dict[str, Any], str]:
+def _sealed(keys: Any, content: Any, request_id: str, **extra: Any) -> tuple[dict[str, Any], str]:
     opener = Opener(signing.from_text(keys.e2e_key))
     blob, nbytes = opener.seal_blob(
-        {"model": MODEL, "messages": [{"role": "user", "content": content}]}
+        {"model": MODEL, "messages": [{"role": "user", "content": content}], **extra}
     )
     body = {
         "request_id": request_id,
@@ -156,6 +156,24 @@ async def test_confidential_agent_serves_sealed_request_and_has_no_shell(
         await plat.wait_for(lambda: len(running.conn.of("done")) == 2)
         assert running.conn.of("ssh_close") == [{"session_id": "s-conf", "reason": "ssh_disabled"}]
         assert running.conn.of("ssh_data") == []
+    finally:
+        await _stop(running)
+
+
+async def test_a_sealed_request_outside_the_allow_list_is_the_customers_fault(
+    plat: FakePlatform, tmp_path: Path
+) -> None:
+    running = await _start(plat, tmp_path, confidential=True, ssh_ca_pubkeys=[])
+    try:
+        assert (await do_load(plat, running.conn, running.release))["ok"]
+        part = {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}}
+        body, _blob = _sealed(running.runtime.keys, [part], "e2e-video")
+
+        await plat.send(running.conn, "e2e_request", body)
+        await plat.wait_for(lambda: running.conn.of("failed") != [])
+
+        assert running.conn.of("failed")[-1] == {"request_id": "e2e-video", "code": "invalid_input"}
+        assert running.server.handled == []
     finally:
         await _stop(running)
 

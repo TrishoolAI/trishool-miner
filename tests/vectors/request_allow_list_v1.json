@@ -1,0 +1,1121 @@
+{
+ "about": "Which chat-completion fields reach the engine, and the bounds both the gateway and the box apply (IH2). Committed identically in both repos; each side's tests read it.",
+ "version": 1,
+ "base_body": {
+  "model": "m",
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ "engine_fields": [
+  "temperature",
+  "top_p",
+  "stop",
+  "presence_penalty",
+  "frequency_penalty",
+  "seed",
+  "logit_bias",
+  "logprobs",
+  "top_logprobs",
+  "response_format",
+  "tools",
+  "tool_choice",
+  "parallel_tool_calls",
+  "max_tokens",
+  "max_completion_tokens",
+  "reasoning_effort",
+  "chat_template_kwargs"
+ ],
+ "set_by_box": [
+  "model",
+  "messages",
+  "stream",
+  "stream_options",
+  "n",
+  "cache_salt"
+ ],
+ "box_reads": [
+  "trishool",
+  "provider"
+ ],
+ "chat_template_kwargs_keys": [
+  "enable_thinking",
+  "thinking_budget",
+  "max_thinking_tokens"
+ ],
+ "stream_options_keys": [
+  "include_usage",
+  "continuous_usage_stats"
+ ],
+ "response_format_types": [
+  "text",
+  "json_object",
+  "json_schema"
+ ],
+ "roles": [
+  "system",
+  "developer",
+  "user",
+  "assistant",
+  "tool"
+ ],
+ "content_part_types": {
+  "text": [
+   "text"
+  ],
+  "image_url": [
+   "image_url"
+  ],
+  "input_audio": [
+   "input_audio"
+  ],
+  "file": [
+   "file"
+  ],
+  "refusal": [
+   "refusal"
+  ]
+ },
+ "bounds": {
+  "temperature": [
+   0,
+   2
+  ],
+  "top_p": [
+   0,
+   1
+  ],
+  "presence_penalty": [
+   -2,
+   2
+  ],
+  "frequency_penalty": [
+   -2,
+   2
+  ],
+  "seed": [
+   -9007199254740992,
+   9007199254740992
+  ],
+  "top_logprobs": [
+   0,
+   20
+  ],
+  "n": [
+   1,
+   1
+  ],
+  "max_tokens": [
+   1,
+   131072
+  ],
+  "max_completion_tokens": [
+   1,
+   131072
+  ],
+  "thinking_budget": [
+   1,
+   131072
+  ],
+  "max_thinking_tokens": [
+   1,
+   131072
+  ],
+  "stop_count": [
+   0,
+   4
+  ],
+  "stop_bytes": [
+   0,
+   1024
+  ],
+  "user_chars": [
+   0,
+   256
+  ],
+  "messages": [
+   1,
+   4096
+  ]
+ },
+ "reasoning_efforts": [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high"
+ ],
+ "accepted": [
+  {
+   "name": "tool loop, auto, parallel calls",
+   "body": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are helpful."
+     },
+     {
+      "role": "user",
+      "content": "Weather in Pune and Delhi?"
+     },
+     {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+       {
+        "id": "call_1",
+        "type": "function",
+        "function": {
+         "name": "get_weather",
+         "arguments": "{\"city\":\"Pune\"}"
+        }
+       },
+       {
+        "id": "call_2",
+        "type": "function",
+        "function": {
+         "name": "get_weather",
+         "arguments": "{\"city\":\"Pune\"}"
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_1",
+      "content": "31C"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_2",
+      "content": [
+       {
+        "type": "text",
+        "text": "29C"
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Weather for a city",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": "auto",
+    "parallel_tool_calls": true
+   }
+  },
+  {
+   "name": "tool_choice none",
+   "body": {
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Weather for a city",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": "none"
+   }
+  },
+  {
+   "name": "tool_choice required",
+   "body": {
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Weather for a city",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": "required"
+   }
+  },
+  {
+   "name": "tool_choice named",
+   "body": {
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Weather for a city",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": {
+     "type": "function",
+     "function": {
+      "name": "get_weather"
+     }
+    }
+   }
+  },
+  {
+   "name": "streamed tool call",
+   "body": {
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Weather for a city",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    }
+   }
+  },
+  {
+   "name": "reasoning off",
+   "body": {
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   }
+  },
+  {
+   "name": "reasoning on with a budget",
+   "body": {
+    "chat_template_kwargs": {
+     "enable_thinking": true,
+     "thinking_budget": 2048
+    }
+   }
+  },
+  {
+   "name": "reasoning_effort",
+   "body": {
+    "reasoning_effort": "low"
+   }
+  },
+  {
+   "name": "sampling at the bounds",
+   "body": {
+    "temperature": 2,
+    "top_p": 1,
+    "presence_penalty": -2,
+    "frequency_penalty": 2,
+    "seed": 9007199254740992,
+    "logprobs": true,
+    "top_logprobs": 20,
+    "n": 1
+   }
+  },
+  {
+   "name": "lax number and bool forms",
+   "body": {
+    "temperature": "0.5",
+    "max_tokens": "64",
+    "logprobs": "yes"
+   }
+  },
+  {
+   "name": "four stops of 1 KiB",
+   "body": {
+    "stop": [
+     "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+    ]
+   }
+  },
+  {
+   "name": "one stop string",
+   "body": {
+    "stop": "END"
+   }
+  },
+  {
+   "name": "token limits",
+   "body": {
+    "max_tokens": 131072,
+    "max_completion_tokens": 1
+   }
+  },
+  {
+   "name": "json schema output",
+   "body": {
+    "response_format": {
+     "type": "json_schema",
+     "json_schema": {
+      "name": "x",
+      "schema": {
+       "type": "object"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "json object output",
+   "body": {
+    "response_format": {
+     "type": "json_object"
+    }
+   }
+  },
+  {
+   "name": "logit bias",
+   "body": {
+    "logit_bias": {
+     "50256": -100
+    }
+   }
+  },
+  {
+   "name": "user",
+   "body": {
+    "user": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+   }
+  },
+  {
+   "name": "text part",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "hi"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "image data URL",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo=",
+         "detail": "low"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "audio part",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_audio",
+        "input_audio": {
+         "data": "UklGRg==",
+         "format": "wav"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "file part",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "file",
+        "file": {
+         "file_data": "data:application/pdf;base64,JVBERg==",
+         "filename": "a.pdf"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "assistant refusal part",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "refusal",
+        "refusal": "no"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": "ok"
+     }
+    ]
+   }
+  }
+ ],
+ "refused": [
+  {
+   "name": "temperature above 2",
+   "body": {
+    "temperature": 2.5
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "temperature"
+  },
+  {
+   "name": "temperature below 0",
+   "body": {
+    "temperature": -0.1
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "temperature"
+  },
+  {
+   "name": "top_p above 1",
+   "body": {
+    "top_p": 1.5
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "top_p"
+  },
+  {
+   "name": "presence_penalty above 2",
+   "body": {
+    "presence_penalty": 3
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "presence_penalty"
+  },
+  {
+   "name": "frequency_penalty below -2",
+   "body": {
+    "frequency_penalty": -3
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "frequency_penalty"
+  },
+  {
+   "name": "seed past 2^53",
+   "body": {
+    "seed": 9007199254740994
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "seed"
+  },
+  {
+   "name": "top_logprobs above 20",
+   "body": {
+    "top_logprobs": 21
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "top_logprobs"
+  },
+  {
+   "name": "logprobs not a bool",
+   "body": {
+    "logprobs": {}
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "logprobs"
+  },
+  {
+   "name": "n above 1",
+   "body": {
+    "n": 2
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "n"
+  },
+  {
+   "name": "max_tokens 0",
+   "body": {
+    "max_tokens": 0
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "max_tokens"
+  },
+  {
+   "name": "max_tokens past 131072",
+   "body": {
+    "max_tokens": 131073
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "max_tokens"
+  },
+  {
+   "name": "max_completion_tokens 0",
+   "body": {
+    "max_completion_tokens": 0
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "max_completion_tokens"
+  },
+  {
+   "name": "five stops",
+   "body": {
+    "stop": [
+     "a",
+     "b",
+     "c",
+     "d",
+     "e"
+    ]
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "stop"
+  },
+  {
+   "name": "a stop past 1 KiB",
+   "body": {
+    "stop": [
+     "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+    ]
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "stop"
+  },
+  {
+   "name": "a stop string past 1 KiB",
+   "body": {
+    "stop": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "stop"
+  },
+  {
+   "name": "a stop that is not text",
+   "body": {
+    "stop": [
+     1
+    ]
+   },
+   "gateway_code": "invalid_request"
+  },
+  {
+   "name": "user past 256",
+   "body": {
+    "user": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "user"
+  },
+  {
+   "name": "unknown reasoning_effort",
+   "body": {
+    "reasoning_effort": "extreme"
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "reasoning_effort"
+  },
+  {
+   "name": "enable_thinking not a bool",
+   "body": {
+    "chat_template_kwargs": {
+     "enable_thinking": {}
+    }
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "enable_thinking"
+  },
+  {
+   "name": "thinking_budget 0",
+   "body": {
+    "chat_template_kwargs": {
+     "thinking_budget": 0
+    }
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "thinking_budget"
+  },
+  {
+   "name": "chat_template_kwargs not an object",
+   "body": {
+    "chat_template_kwargs": "x"
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "chat_template_kwargs"
+  },
+  {
+   "name": "response_format structural_tag",
+   "body": {
+    "response_format": {
+     "type": "structural_tag",
+     "format": {}
+    }
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "response_format"
+  },
+  {
+   "name": "response_format with no type",
+   "body": {
+    "response_format": {
+     "json_schema": {}
+    }
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "response_format"
+  },
+  {
+   "name": "response_format not an object",
+   "body": {
+    "response_format": "json"
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "response_format"
+  },
+  {
+   "name": "tools not a list",
+   "body": {
+    "tools": "x"
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "tools"
+  },
+  {
+   "name": "a tool that is not an object",
+   "body": {
+    "tools": [
+     1
+    ]
+   },
+   "gateway_code": "invalid_request"
+  },
+  {
+   "name": "tool_choice a number",
+   "body": {
+    "tool_choice": 5
+   },
+   "gateway_code": "invalid_request"
+  },
+  {
+   "name": "logit_bias value not a number",
+   "body": {
+    "logit_bias": {
+     "1": "high"
+    }
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "1"
+  },
+  {
+   "name": "stream_options not an object",
+   "body": {
+    "stream_options": "x"
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "stream_options"
+  },
+  {
+   "name": "no messages",
+   "body": {
+    "messages": []
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "unknown role",
+   "body": {
+    "messages": [
+     {
+      "role": "robot",
+      "content": "hi"
+     }
+    ]
+   },
+   "gateway_code": "invalid_request",
+   "gateway_param": "role"
+  },
+  {
+   "name": "part with no type",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "text": "hi"
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "part with an unknown type",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "x"
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "video_url part",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "video_url",
+        "video_url": {
+         "url": "data:video/mp4;base64,AAAA"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "audio_url part",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "audio_url",
+        "audio_url": {
+         "url": "data:audio/wav;base64,AAAA"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "input_image part",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_image",
+        "image_url": "data:image/png;base64,iVBORw0KGgo="
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "image_embeds part",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_embeds",
+        "image_embeds": "AAAA"
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "an *_embeds key on an image part",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "image_embeds": "AAAA"
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "part with a uuid",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "uuid": "shared-cache-id"
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "text part whose text is not text",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": 5
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "image_url as a bare string",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": "data:image/png;base64,iVBORw0KGgo="
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "image_url with no url",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "detail": "low"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "unsupported_content_part",
+   "gateway_param": "messages"
+  },
+  {
+   "name": "image_url web link",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "gateway_code": "image_url_not_data",
+   "gateway_param": "messages"
+  }
+ ],
+ "never_forwarded": {
+  "structured_outputs": {
+   "regex": "a+"
+  },
+  "guided_regex": "a+",
+  "guided_json": {
+   "type": "object"
+  },
+  "guided_choice": [
+   "a"
+  ],
+  "guided_grammar": "root ::= \"a\"",
+  "structural_tag": "{}",
+  "stop_token_ids": [
+   1
+  ],
+  "bad_words": [
+   "x"
+  ],
+  "ignore_eos": true,
+  "min_tokens": 4096,
+  "prompt_logprobs": 20,
+  "echo": true,
+  "add_generation_prompt": false,
+  "continue_final_message": true,
+  "add_special_tokens": true,
+  "documents": [
+   {
+    "text": "x"
+   }
+  ],
+  "chat_template": "{{ 1 }}",
+  "mm_processor_kwargs": {
+   "max_pixels": 1
+  },
+  "media_io_kwargs": {
+   "video": {}
+  },
+  "kv_transfer_params": {
+   "x": 1
+  },
+  "ec_transfer_params": {
+   "x": 1
+  },
+  "vllm_xargs": {
+   "x": 1
+  },
+  "priority": -100,
+  "request_id": "mine",
+  "session_id": "s",
+  "top_k": 1,
+  "min_p": 0.5,
+  "repetition_penalty": 2.0,
+  "length_penalty": 1.0,
+  "use_beam_search": true,
+  "best_of": 4,
+  "allowed_token_ids": [
+   1
+  ],
+  "logits_processors": [
+   "x"
+  ],
+  "truncate_prompt_tokens": 1,
+  "include_stop_str_in_output": true,
+  "skip_special_tokens": false,
+  "spaces_between_special_tokens": false,
+  "return_tokens_as_token_ids": true,
+  "return_token_ids": true,
+  "prompt_embeds": "AAAA",
+  "reasoning": {
+   "effort": "high"
+  },
+  "provider": {
+   "require_proof": false
+  },
+  "user": "u"
+ }
+}
