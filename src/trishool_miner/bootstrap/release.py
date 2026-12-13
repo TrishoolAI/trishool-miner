@@ -279,6 +279,11 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         # a fresh engine's first steps move no token counter for minutes, and 30 s with a request
         # in flight counted as stuck (13 Dec, #154). Same 1800 s as the step limit.
         agent["environment"]["TRISHOOL_ENGINE_NO_PROGRESS_S"] = "1800"
+        # The engine warm-up burst is max_in_flight wide (plus one long prompt). On a 4-vCPU box
+        # with the engine on 2 cores the default 64 held the engine ~7 min (~6.5 s a request)
+        # after Live: Serving but not routable (13 Dec). 4 keeps the burst near 30 s, and the
+        # same limit is the concurrency the box declares, which 2 cores cannot serve beyond.
+        agent["environment"]["TRISHOOL_MAX_IN_FLIGHT"] = "4"
     return {
         "services": {AGENT: agent, ENGINE: engine},
         "networks": {"egress": {"driver": "bridge"}, "box": {"driver": "bridge", "internal": True}},
