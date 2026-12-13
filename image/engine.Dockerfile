@@ -27,6 +27,13 @@ ENV VLLM_LOGGING_LEVEL=INFO \
 RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
     python3 /tmp/check_vllm_flags.py --vllm-version 0.35.0 --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt
 
+# TOPLOC on a CPU engine: vLLM 0.35's hidden-states connector copies with CUDA streams, events and
+# pinned memory only, so on a CPU engine the first finished request killed the engine
+# ("pin_memory=True requires a CUDA ... backend", Phala tdx.large, 13 Dec 2026). The patch adds a
+# CPU branch (copy inline); the GPU path is unchanged. It fails the build if vLLM's source differs.
+RUN --mount=type=bind,source=image/patch_hidden_states_cpu.py,target=/tmp/patch_hidden_states_cpu.py \
+    python3 /tmp/patch_hidden_states_cpu.py
+
 # supervisor.py + controlfile.py + engine_cmd.py + crash_reason.py + start_phase.py + engine_log.py
 # are stdlib-only and live flat next to each other.
 COPY src/trishool_miner/agent/engine/supervisor.py src/trishool_miner/agent/engine/controlfile.py \
