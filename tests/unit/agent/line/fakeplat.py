@@ -99,7 +99,7 @@ class FakePlatform:
         # Re-asks: with grant_proof, answer each with `grant_challenge` and grant only after a
         # passing proof for that nonce; with grant_refusal, answer `grant_refused` with that code.
         self.grant_proof = False
-        # Extra fields for the join challenge (e.g. want_switch_evidence).
+        # Extra fields for the join challenge (e.g. switch_evidence).
         self.challenge_extra: dict[str, Any] = {}
         self.grant_refusal: str | None = None
         self.grant_proofs: list[str] = []  # nonces of the grant proofs that passed

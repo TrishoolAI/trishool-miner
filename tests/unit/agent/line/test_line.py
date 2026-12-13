@@ -162,7 +162,7 @@ async def test_a_recheck_asks_for_a_full_gpu_proof_only_when_the_order_says_so(
     assert asked == [full_gpu]
 
 
-async def test_the_box_declares_it_understands_want_switch_evidence(
+async def test_the_box_declares_it_understands_switch_evidence(
     plat: FakePlatform, make_box: MakeBox
 ) -> None:
     make_box(plat)
@@ -172,14 +172,14 @@ async def test_the_box_declares_it_understands_want_switch_evidence(
     assert conn.declared["switch_evidence"] == 1
 
 
-@pytest.mark.parametrize("want", [True, False], ids=["yes", "no"])
-async def test_a_customer_attest_carrying_want_switch_evidence_is_answered(
-    plat: FakePlatform, make_box: MakeBox, want: bool
+@pytest.mark.parametrize("mode", ["required", "learn"])
+async def test_a_customer_attest_carrying_switch_evidence_is_answered(
+    plat: FakePlatform, make_box: MakeBox, mode: str
 ) -> None:
     _box, conn = await admitted(plat, make_box)
     nonce = "0123456789abcdef" * 4
 
-    await plat.send(conn, "attest", {"nonce": nonce, "want_switch_evidence": want})
+    await plat.send(conn, "attest", {"nonce": nonce, "switch_evidence": mode})
 
     await plat.wait_for(lambda: len(conn.of("attest_result")) == 1)
     assert conn.of("attest_result")[0]["nonce"] == nonce
@@ -187,24 +187,28 @@ async def test_a_customer_attest_carrying_want_switch_evidence_is_answered(
 
 @pytest.mark.parametrize(
     ("extra", "wanted"),
-    [({}, True), ({"want_switch_evidence": True}, True), ({"want_switch_evidence": False}, False)],
-    ids=["absent-means-yes", "yes", "no"],
+    [
+        ({}, "required"),
+        ({"switch_evidence": "required"}, "required"),
+        ({"switch_evidence": "learn"}, "learn"),
+    ],
+    ids=["absent-means-required", "required", "learn"],
 )
-async def test_a_join_skips_switch_evidence_only_when_the_challenge_says_so(
+async def test_a_join_passes_the_challenges_switch_evidence_mode_to_the_proof(
     plat: FakePlatform,
     make_box: MakeBox,
     monkeypatch: pytest.MonkeyPatch,
-    extra: dict[str, bool],
-    wanted: bool,
+    extra: dict[str, str],
+    wanted: str,
 ) -> None:
     plat.challenge_extra = extra
     box = make_box(plat)
-    asked: list[bool] = []
+    asked: list[str] = []
     collect = box.runtime.collector.collect
 
-    async def records(*a: Any, want_switch_evidence: bool = True, **kw: Any) -> dict[str, Any]:
-        asked.append(want_switch_evidence)
-        return await collect(*a, want_switch_evidence=want_switch_evidence, **kw)
+    async def records(*a: Any, switch_evidence: str = "required", **kw: Any) -> dict[str, Any]:
+        asked.append(switch_evidence)
+        return await collect(*a, switch_evidence=switch_evidence, **kw)
 
     monkeypatch.setattr(box.runtime.collector, "collect", records)
 
@@ -216,26 +220,26 @@ async def test_a_join_skips_switch_evidence_only_when_the_challenge_says_so(
 @pytest.mark.parametrize(
     ("args", "wanted"),
     [
-        ({"full_gpu": True}, True),
-        ({"full_gpu": True, "want_switch_evidence": True}, True),
-        ({"full_gpu": True, "want_switch_evidence": False}, False),
+        ({"full_gpu": True}, "required"),
+        ({"full_gpu": True, "switch_evidence": "required"}, "required"),
+        ({"full_gpu": True, "switch_evidence": "learn"}, "learn"),
     ],
-    ids=["absent-means-yes", "yes", "no"],
+    ids=["absent-means-required", "required", "learn"],
 )
-async def test_a_recheck_skips_switch_evidence_only_when_the_order_says_so(
+async def test_a_recheck_passes_the_orders_switch_evidence_mode_to_the_proof(
     plat: FakePlatform,
     make_box: MakeBox,
     monkeypatch: pytest.MonkeyPatch,
     args: dict[str, Any],
-    wanted: bool,
+    wanted: str,
 ) -> None:
     box, conn = await admitted(plat, make_box)
-    asked: list[bool] = []
+    asked: list[str] = []
     collect = box.runtime.collector.collect
 
-    async def records(*a: Any, want_switch_evidence: bool = True, **kw: Any) -> dict[str, Any]:
-        asked.append(want_switch_evidence)
-        return await collect(*a, want_switch_evidence=want_switch_evidence, **kw)
+    async def records(*a: Any, switch_evidence: str = "required", **kw: Any) -> dict[str, Any]:
+        asked.append(switch_evidence)
+        return await collect(*a, switch_evidence=switch_evidence, **kw)
 
     monkeypatch.setattr(box.runtime.collector, "collect", records)
     ch = plat.issue(conn)

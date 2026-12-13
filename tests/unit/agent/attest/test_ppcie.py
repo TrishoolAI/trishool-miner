@@ -156,6 +156,7 @@ def ppcie_collector(
     nvswitch_count: int = 4,
     quiet: Quiet | None = None,
     gpu_setup: Any = None,
+    switch_result: Any = None,
 ) -> tuple[EvidenceCollector, BoxKeys, PpcieDstack, list[list[str]], Quiet]:
     keys, switch_calls = BoxKeys.generate(), []
     dstack = dstack or PpcieDstack()
@@ -168,6 +169,8 @@ def ppcie_collector(
     async def switch_runner(argv: list[str]) -> tuple[int, str]:
         assert quiet.open, "nvattest ran outside a quiet moment"
         switch_calls.append(argv)
+        if switch_result is not None:
+            return await switch_result()
         return 0, switch_stdout
 
     collector = EvidenceCollector(
@@ -254,21 +257,128 @@ async def test_missing_switch_evidence_is_refused() -> None:
     assert await refusal(collector) == "ppcie_switch_evidence_bad"
 
 
-@pytest.mark.parametrize(
-    ("asked", "switch_runs", "bundles"),
-    [({}, 1, 2), ({"want_switch_evidence": True}, 1, 2), ({"want_switch_evidence": False}, 0, 1)],
-    ids=["absent-means-yes", "yes", "no"],
-)
-async def test_switch_evidence_is_skipped_only_when_the_platform_says_it_does_not_want_it(
-    asked: dict[str, bool], switch_runs: int, bundles: int
+@pytest.mark.parametrize("asked", [{}, {"switch_evidence": "required"}], ids=["absent", "required"])
+async def test_required_switch_evidence_is_collected_and_no_learning_is_reported(
+    asked: dict[str, str],
 ) -> None:
-    collector, _, dstack, switch_calls, _ = ppcie_collector()
+    collector, _, _, switch_calls, _ = ppcie_collector()
 
     evidence = await collector.collect("bm9uY2U", expires(), None, **asked)
 
-    assert len(switch_calls) == switch_runs
-    assert evidence["gpus"] == VECTOR["gpus"][:bundles]
-    assert len(dstack.gpu_nonces) == 1
+    assert len(switch_calls) == 1
+    assert evidence["gpus"] == VECTOR["gpus"]
+    assert "switch_learning" not in evidence
+
+
+async def test_required_switch_evidence_that_fails_is_refused_as_today() -> None:
+    async def missing() -> tuple[int, str]:
+        return 127, ""
+
+    collector, *_ = ppcie_collector(switch_result=missing)
+
+    with pytest.raises(AttestError) as refused:
+        await collector.collect("bm9uY2U", expires(), None, switch_evidence="required")
+
+    assert refused.value.code == "nvattest_unavailable"
+
+
+async def test_learn_sends_the_switch_reports_and_says_how_many_it_collected() -> None:
+    collector, _, _, switch_calls, _ = ppcie_collector()
+
+    evidence = await collector.collect("bm9uY2U", expires(), None, switch_evidence="learn")
+
+    assert len(switch_calls) == 1
+    assert evidence["gpus"] == VECTOR["gpus"]
+    learning = evidence["switch_learning"]
+    assert {k: learning[k] for k in ("tried", "collected", "stopped")} == {
+        "tried": True,
+        "collected": 4,
+        "stopped": False,
+    }
+    assert "error" not in learning
+    assert isinstance(learning["took_ms"], int)
+
+
+async def unavailable() -> tuple[int, str]:
+    return 127, ""
+
+
+async def killed_for_time() -> tuple[int, str]:
+    return 124, ""
+
+
+async def not_switch_evidence() -> tuple[int, str]:
+    return 0, "not json"
+
+
+async def three_switches() -> tuple[int, str]:
+    stdout = json.loads(VECTOR["nvswitch_stdout"])
+    stdout["evidences"] = stdout["evidences"][:3]
+    return 0, json.dumps(stdout)
+
+
+async def crashes() -> tuple[int, str]:
+    raise OSError("nvattest could not start")
+
+
+@pytest.mark.parametrize(
+    ("switch_result", "error", "collected"),
+    [
+        (unavailable, "nvattest_unavailable", 0),
+        (killed_for_time, "ppcie_collect_timeout", 0),
+        (not_switch_evidence, "ppcie_switch_evidence_bad", 0),
+        (three_switches, "ppcie_switch_count_mismatch", 3),
+        (crashes, "switch_learning_failed", 0),
+    ],
+    ids=["unavailable", "killed-for-time", "bad-output", "wrong-count", "crash"],
+)
+async def test_learn_reports_a_failure_passes_the_proof_and_stops_trying_this_boot(
+    switch_result: Any, error: str, collected: int
+) -> None:
+    collector, _, dstack, switch_calls, _ = ppcie_collector(switch_result=switch_result)
+
+    first = await collector.collect("bm9uY2U", expires(), None, switch_evidence="learn")
+    second = await collector.collect("bm9uY2Uy", expires(), None, switch_evidence="learn")
+
+    assert first["gpus"] == second["gpus"] == VECTOR["gpus"][:1]
+    assert first["switch_learning"]["error"] == error
+    assert first["switch_learning"]["collected"] == collected
+    assert (first["switch_learning"]["tried"], first["switch_learning"]["stopped"]) == (True, False)
+    assert second["switch_learning"] == {
+        "tried": False,
+        "collected": 0,
+        "stopped": True,
+        "took_ms": 0,
+    }
+    assert len(switch_calls) == 1
+    assert len(dstack.gpu_nonces) == 2
+
+
+async def test_learn_gives_up_on_a_hung_switch_collection_within_its_own_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ppcie, "LEARN_TIMEOUT_S", 0.01)
+
+    async def hangs() -> tuple[int, str]:
+        await asyncio.Event().wait()
+        return 0, ""
+
+    collector, *_ = ppcie_collector(switch_result=hangs)
+
+    evidence = await collector.collect("bm9uY2U", expires(), None, switch_evidence="learn")
+
+    assert evidence["gpus"] == VECTOR["gpus"][:1]
+    assert evidence["switch_learning"]["error"] == "ppcie_collect_timeout"
+
+
+async def test_learn_on_a_tdx_only_proof_reports_nothing() -> None:
+    collector, _, _, switch_calls, _ = ppcie_collector()
+
+    evidence = await collector.collect(
+        "bm9uY2U", expires(), "rel-1", full_gpu=False, switch_evidence="learn"
+    )
+
+    assert switch_calls == [] and "switch_learning" not in evidence
 
 
 async def test_a_box_without_nvswitches_sends_the_gpu_bundle_only_and_never_runs_nvattest() -> None:

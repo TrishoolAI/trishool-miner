@@ -606,7 +606,7 @@ class LineClient:
                 nonce,
                 expires_at,
                 self._handler.current_model_release_id(),
-                want_switch_evidence=challenge.get("want_switch_evidence", True),
+                switch_evidence=challenge.get("switch_evidence", "required"),
             )
         except AttestError as exc:
             raise _HandshakeFailedError(exc.code) from exc

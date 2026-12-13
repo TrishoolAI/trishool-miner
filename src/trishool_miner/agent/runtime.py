@@ -827,7 +827,7 @@ class AgentRuntime:
                 return await self._restart_engine(args.reason)
             if isinstance(args, RecheckArgs):
                 return await self._recheck(
-                    args.nonce, expires_at, args.full_gpu, args.want_switch_evidence
+                    args.nonce, expires_at, args.full_gpu, args.switch_evidence
                 )
             if isinstance(args, LoadModelArgs):
                 return await self._load_model(args, expires_at)
@@ -931,7 +931,7 @@ class AgentRuntime:
         nonce: str,
         expires_at: int,
         full_gpu: bool = False,
-        want_switch_evidence: bool = True,
+        switch_evidence: str = "required",
     ) -> str:
         try:
             ev = await asyncio.wait_for(
@@ -940,7 +940,7 @@ class AgentRuntime:
                     expires_at,
                     self.loaded_release,
                     full_gpu=full_gpu,
-                    want_switch_evidence=want_switch_evidence,
+                    switch_evidence=switch_evidence,
                 ),
                 self._recheck_budget_s,
             )

@@ -58,7 +58,7 @@ other key.
 | Type | From | Body |
 |---|---|---|
 | `hello` | box | `miner_key: str`, `release: str`, `session_key: str`, `declared: object` |
-| `challenge` | platform | `nonce: str`, `expires_at: int` (ms since the Unix epoch, UTC), `want_switch_evidence?: bool` (multi-GPU boxes, see "PPCIe proof") |
+| `challenge` | platform | `nonce: str`, `expires_at: int` (ms since the Unix epoch, UTC), `switch_evidence?: "required" | "learn"` (multi-GPU boxes, see "PPCIe proof") |
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
@@ -126,6 +126,7 @@ same-session reconnect, see Joining)
 | `served_model?` | str, what the engine says it serves |
 | `break_glass` | bool |
 | `gpu_setup?` | object, the box's [GPU setup](#gpu-setup) self-report; only with a full GPU proof (the join, a recheck with `full_gpu`), never with a TDX-only one. Absent when the box's `TRISHOOL_GPU_SETUP` is off, and from boxes built before it |
+| `switch_learning?` | object, only on a full GPU proof of a box with NVSwitches when `switch_evidence` is `learn`: `{tried, collected, error?, stopped, took_ms}` (see "PPCIe proof"). Learning data, never a reason to refuse |
 
 Numbers from tools that print decimals are rounded to integers by the box, so no float ever
 reaches the line.
@@ -490,15 +491,25 @@ recheck order with full_gpu: true  → full GPU + NVSwitch evidence, at a quiet 
   to the TD at launch and cannot change while the TD lives, so a fresh quote from the same TD
   speaks for the same GPUs; the platform decides when it wants fresh GPU evidence again.
 - **`load_model` and `grant_challenge`**: the TDX side only (the join proved this TD's GPUs).
-- **`want_switch_evidence`** (opt-in): a box that understands it declares
-  `hello.declared.switch_evidence: 1`. Only to such a box, and then always (`true` or `false`),
-  the platform sends `want_switch_evidence: bool` on `challenge`, in `recheck` args, in
-  `load_model` args and on the customer `attest`. `false`: a full proof sends the GPU bundle only
-  and never runs the NVSwitch collection; GPU evidence is always sent. `true` or absent: as
-  before (fail closed). The platform sends `false` when the box's NVSwitch layout is waived for
-  its host, or when it does not check NVSwitch reports. `load_model` and `attest` accept it with
-  no effect: neither collects GPU evidence. A box that did not declare it never gets the field
-  (it refuses unknown fields). Vectors: `box_state.switch_evidence_rule`.
+- **`switch_evidence`** (opt-in): a box that understands it declares
+  `hello.declared.switch_evidence: 1`. Only to such a box, and then always, the platform sends
+  `switch_evidence: "required" | "learn"` on `challenge`, in `recheck` args, in `load_model`
+  args and on the customer `attest`. Absent means `required`; any other value is `bad_field` (an
+  order: `refused`). A box that did not declare it never gets the field (it refuses unknown
+  fields).
+  - **`required`**: as before; a failed NVSwitch collection refuses the proof.
+  - **`learn`**: the box still tries to collect NVSwitch evidence, best effort, inside its own
+    20 s limit. Any failure (nvattest error, timeout, bad output, wrong count, crash) is reported
+    and never blocks the join or recheck; `gpus` then holds the GPU bundle only, and the box does
+    not try again for the rest of that boot. A full proof in learn mode carries
+    `switch_learning: {"tried": bool, "collected": int, "error"?: str, "stopped": bool,
+    "took_ms": int}`; `stopped: true` means not tried this time because a try failed earlier
+    this boot. It is learning data, never a reason to refuse.
+  - GPU evidence is collected as before in both modes. `load_model` and `attest` accept the
+    field with no effect: neither collects GPU evidence.
+  - The GPU setup self-report (`gpu_setup`, below) is learning data of the same kind: best
+    effort, never blocking; its `nvswitch_count` is information only.
+  Vectors: `box_state.switch_evidence_rule`, `box_state.switch_learning`.
 - **Quiet moment**: the box collects full evidence only when no answer is in flight, and turns
   new answers away (`failed`, `overloaded`) while it collects. It waits up to 20 s for one and
   never refuses work to make one. A `recheck` with `full_gpu: true` that finds none answers

@@ -2,12 +2,18 @@
 AttestGpu and NVSwitch evidence from NVIDIA's `nvattest`, both for the GPU nonce. How many GPUs
 and switches to expect comes from the release (never a constant here). The box only collects
 and counts; the platform checks every signature and fabric rule, so anything odd is refused,
-never repaired."""
+never repaired.
+
+Switch evidence has two modes, set by the platform per proof: `required` (default) refuses the
+proof when it fails; `learn` tries once per proof inside its own limit, reports what happened
+(`switch_learning`) and never blocks the proof, and after a failure is not tried again this boot."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -24,6 +30,12 @@ NVATTEST_TIMEOUT_S = 25.0
 # The whole GPU + NVSwitch collection, a little over either tool's own limit: a wedged tool or
 # dstack call ends the proof (refused), it never holds the box's quiet moment open.
 COLLECT_TIMEOUT_S = 30.0
+# A learning try's own limit, under COLLECT_TIMEOUT_S: a wedged nvattest ends only the try.
+LEARN_TIMEOUT_S = 20.0
+REQUIRED = "required"
+LEARN = "learn"
+
+log = logging.getLogger("trishool_miner.agent.attest")
 
 
 def gpu_items(body: str) -> list[dict[str, Any]]:
@@ -87,18 +99,26 @@ async def collect(
     switch_runner: Runner,
     gpu_count: int,
     nvswitch_count: int,
-    want_switch_evidence: bool = True,
-) -> list[dict[str, Any]]:
-    """The `gpus` list for one GPU nonce: AttestGpu and nvattest side by side, then exactly the
-    release's counts. A box with no NVSwitches (nvswitch_count 0), or asked for no switch
-    evidence, never runs nvattest and sends the GPU bundle only."""
-    if not want_switch_evidence:
-        nvswitch_count = 0
+    switch_mode: str = REQUIRED,
+    learning_stopped: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """The `gpus` list for one GPU nonce, and the switch learning report (learn mode only).
+    AttestGpu and nvattest run side by side; the GPUs must be exactly the release's count. In
+    required mode so must the switches; in learn mode a failed try sends the GPU bundle only.
+    A box with no NVSwitches (nvswitch_count 0) never runs nvattest."""
+    learning: dict[str, Any] | None = None
 
     async def switches() -> list[dict[str, Any]]:
+        nonlocal learning
         if nvswitch_count == 0:
             return []
-        return await collect_switches(nonce32, switch_runner)
+        if switch_mode != LEARN:
+            return await collect_switches(nonce32, switch_runner)
+        if learning_stopped:
+            learning = {"tried": False, "collected": 0, "stopped": True, "took_ms": 0}
+            return []
+        found, learning = await learn_switches(nonce32, switch_runner, nvswitch_count)
+        return found
 
     try:
         gpu_body, switch_list = await asyncio.wait_for(
@@ -109,9 +129,42 @@ async def collect(
     gpus = gpu_items(gpu_body)
     if len(gpus) != gpu_count:
         raise AttestError("ppcie_gpu_count_mismatch")
-    if len(switch_list) != nvswitch_count:
+    if switch_mode != LEARN and len(switch_list) != nvswitch_count:
         raise AttestError("ppcie_switch_count_mismatch")
-    return bundles(gpus, switch_list)
+    return bundles(gpus, switch_list), learning
+
+
+async def learn_switches(
+    nonce32: bytes,
+    runner: Runner,
+    nvswitch_count: int,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """One learning try: the switch evidence when it is whole, else none, and what happened."""
+    started = monotonic()
+    found: list[dict[str, Any]] = []
+    error: str | None = None
+    try:
+        found = await asyncio.wait_for(collect_switches(nonce32, runner), LEARN_TIMEOUT_S)
+        if len(found) != nvswitch_count:
+            error = "ppcie_switch_count_mismatch"
+    except TimeoutError:
+        error = "ppcie_collect_timeout"
+    except AttestError as exc:
+        error = exc.code
+    except Exception:
+        # Learn mode must never block a proof, so even an unexpected failure is only reported.
+        log.exception("switch_learning_failed")
+        error = "switch_learning_failed"
+    learning: dict[str, Any] = {
+        "tried": True,
+        "collected": len(found),
+        "stopped": False,
+        "took_ms": round((monotonic() - started) * 1000),
+    }
+    if error is None:
+        return found, learning
+    return [], {**learning, "error": error}
 
 
 def bundles(gpus: list[dict[str, Any]], switches: list[dict[str, Any]]) -> list[dict[str, Any]]:
