@@ -840,7 +840,9 @@ class AgentRuntime:
             if isinstance(args, RestartEngineArgs):
                 return await self._restart_engine(args.reason)
             if isinstance(args, RecheckArgs):
-                return await self._recheck(args.nonce, expires_at, args.full_gpu)
+                return await self._recheck(
+                    args.nonce, expires_at, args.full_gpu, args.switch_evidence
+                )
             if isinstance(args, LoadModelArgs):
                 return await self._load_model(args, expires_at)
             if isinstance(args, CleanArgs):
@@ -938,10 +940,22 @@ class AgentRuntime:
     def _quiet_moment(self) -> contextlib.AbstractAsyncContextManager[None]:
         return self.server.quiet_moment(QUIET_WAIT_S)
 
-    async def _recheck(self, nonce: str, expires_at: int, full_gpu: bool = False) -> str:
+    async def _recheck(
+        self,
+        nonce: str,
+        expires_at: int,
+        full_gpu: bool = False,
+        switch_evidence: str = "required",
+    ) -> str:
         try:
             ev = await asyncio.wait_for(
-                self.collector.collect(nonce, expires_at, self.loaded_release, full_gpu=full_gpu),
+                self.collector.collect(
+                    nonce,
+                    expires_at,
+                    self.loaded_release,
+                    full_gpu=full_gpu,
+                    switch_evidence=switch_evidence,
+                ),
                 self._recheck_budget_s,
             )
         except TimeoutError:

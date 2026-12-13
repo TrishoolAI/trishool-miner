@@ -233,6 +233,19 @@ async def test_tampered_weights_fail_and_engine_never_starts(
     assert box.runtime.loaded_release is None
 
 
+@pytest.mark.parametrize("mode", ["required", "learn"])
+async def test_a_load_carrying_switch_evidence_proves_the_tdx_side_and_loads(
+    plat: FakePlatform, make_box: MakeBox, release: Release, mode: str
+) -> None:
+    _box, conn = await start_box(plat, make_box, release)
+    args = {**release.load_args(conn), "switch_evidence": mode}
+
+    result = await order_and_wait(plat, conn, "load_model", args)
+
+    assert result["ok"] and result["code"] == "ok"
+    assert conn.of("evidence")[-1]["evidence"]["gpus"] == []
+
+
 async def test_bad_manifest_signature_rejected(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

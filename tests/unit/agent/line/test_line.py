@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from trishool_miner.agent.attest.gpu_setup import GpuSetupReader
 from trishool_miner.agent.interfaces import NotQuietError
 from trishool_miner.agent.runtime import RECHECK_SWITCH_MS
 from trishool_miner.protocol import signing
@@ -149,9 +150,9 @@ async def test_a_recheck_asks_for_a_full_gpu_proof_only_when_the_order_says_so(
     asked: list[bool] = []
     collect = box.runtime.collector.collect
 
-    async def records(*a: Any, full_gpu: bool = True) -> dict[str, Any]:
+    async def records(*a: Any, full_gpu: bool = True, **kw: Any) -> dict[str, Any]:
         asked.append(full_gpu)
-        return await collect(*a, full_gpu=full_gpu)
+        return await collect(*a, full_gpu=full_gpu, **kw)
 
     monkeypatch.setattr(box.runtime.collector, "collect", records)
     ch = plat.issue(conn)
@@ -160,6 +161,125 @@ async def test_a_recheck_asks_for_a_full_gpu_proof_only_when_the_order_says_so(
 
     await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
     assert asked == [full_gpu]
+
+
+async def test_a_crashing_nvml_never_blocks_the_join_a_recheck_or_an_attest(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    class CrashingNvml:
+        class NVMLError(Exception):
+            pass
+
+        def nvmlInit(self) -> None:  # noqa: N802 (NVML's own name)
+            raise RuntimeError("driver went away")
+
+    plat.challenge_extra = {"switch_evidence": "learn"}
+    box = make_box(plat)
+    box.runtime.collector._gpu_setup = GpuSetupReader(nvml=CrashingNvml())
+    conn = await plat.wait_admitted()
+    ch = plat.issue(conn)
+    nonce = "0123456789abcdef" * 4
+
+    order = await plat.order(
+        conn, "recheck", {"nonce": ch.nonce, "full_gpu": True, "switch_evidence": "learn"}
+    )
+    await plat.send(conn, "attest", {"nonce": nonce, "switch_evidence": "learn"})
+
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    await plat.wait_for(lambda: len(conn.of("attest_result")) == 1)
+    join, recheck = (e["evidence"] for e in conn.of("evidence")[:2])
+    assert join["gpu_setup"]["error"] == recheck["gpu_setup"]["error"] == "nvml_failed"
+    assert plat.result_of(conn, order["order_id"])["ok"]
+    assert "card" in conn.of("attest_result")[0]
+
+
+async def test_the_box_declares_it_understands_switch_evidence(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    make_box(plat)
+
+    conn = await plat.wait_admitted()
+
+    assert conn.declared["switch_evidence"] == 1
+
+
+@pytest.mark.parametrize("mode", ["required", "learn"])
+async def test_a_customer_attest_carrying_switch_evidence_is_answered(
+    plat: FakePlatform, make_box: MakeBox, mode: str
+) -> None:
+    _box, conn = await admitted(plat, make_box)
+    nonce = "0123456789abcdef" * 4
+
+    await plat.send(conn, "attest", {"nonce": nonce, "switch_evidence": mode})
+
+    await plat.wait_for(lambda: len(conn.of("attest_result")) == 1)
+    assert conn.of("attest_result")[0]["nonce"] == nonce
+
+
+@pytest.mark.parametrize(
+    ("extra", "wanted"),
+    [
+        ({}, "required"),
+        ({"switch_evidence": "required"}, "required"),
+        ({"switch_evidence": "learn"}, "learn"),
+    ],
+    ids=["absent-means-required", "required", "learn"],
+)
+async def test_a_join_passes_the_challenges_switch_evidence_mode_to_the_proof(
+    plat: FakePlatform,
+    make_box: MakeBox,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: dict[str, str],
+    wanted: str,
+) -> None:
+    plat.challenge_extra = extra
+    box = make_box(plat)
+    asked: list[str] = []
+    collect = box.runtime.collector.collect
+
+    async def records(*a: Any, switch_evidence: str = "required", **kw: Any) -> dict[str, Any]:
+        asked.append(switch_evidence)
+        return await collect(*a, switch_evidence=switch_evidence, **kw)
+
+    monkeypatch.setattr(box.runtime.collector, "collect", records)
+
+    await plat.wait_admitted()
+
+    assert asked == [wanted]
+
+
+@pytest.mark.parametrize(
+    ("args", "wanted"),
+    [
+        ({"full_gpu": True}, "required"),
+        ({"full_gpu": True, "switch_evidence": "required"}, "required"),
+        ({"full_gpu": True, "switch_evidence": "learn"}, "learn"),
+    ],
+    ids=["absent-means-required", "required", "learn"],
+)
+async def test_a_recheck_passes_the_orders_switch_evidence_mode_to_the_proof(
+    plat: FakePlatform,
+    make_box: MakeBox,
+    monkeypatch: pytest.MonkeyPatch,
+    args: dict[str, Any],
+    wanted: str,
+) -> None:
+    box, conn = await admitted(plat, make_box)
+    asked: list[str] = []
+    collect = box.runtime.collector.collect
+
+    async def records(*a: Any, switch_evidence: str = "required", **kw: Any) -> dict[str, Any]:
+        asked.append(switch_evidence)
+        return await collect(*a, switch_evidence=switch_evidence, **kw)
+
+    monkeypatch.setattr(box.runtime.collector, "collect", records)
+    ch = plat.issue(conn)
+
+    order = await plat.order(conn, "recheck", {"nonce": ch.nonce, **args})
+
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None)
+    assert plat.result_of(conn, order["order_id"])["ok"]
+    assert asked == [wanted]
 
 
 async def test_a_full_gpu_recheck_with_no_quiet_moment_is_busy_and_sends_no_evidence(

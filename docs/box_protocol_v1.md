@@ -58,7 +58,7 @@ other key.
 | Type | From | Body |
 |---|---|---|
 | `hello` | box | `miner_key: str`, `release: str`, `session_key: str`, `declared: object` |
-| `challenge` | platform | `nonce: str`, `expires_at: int` (ms since the Unix epoch, UTC) |
+| `challenge` | platform | `nonce: str`, `expires_at: int` (ms since the Unix epoch, UTC), `switch_evidence?: "required" | "learn"` (only to a box that declared `switch_evidence`; see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)) |
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
@@ -85,7 +85,7 @@ other key.
 | `ssh_recording`† | box | `session_id: str`, `part: int` (0, 1, 2…), `final: bool`, `data: str` (unpadded URL-safe base64) |
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
-| `attest`† | platform | `nonce: str`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
+| `attest`† | platform | `nonce: str`, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `operator_attested?: object` (an operator-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Operator-attested boxes](#operator-attested-boxes)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
@@ -110,6 +110,7 @@ all listed fields are always present unless a default is given.
 | `hardware` | list of `{index: int, name: str, uuid: str, memory_mib: int, cc_mode?: str, multi_gpu_mode?: str}`. `multi_gpu_mode` is `nvidia-smi conf-compute -q`'s "Multi-GPU Mode" as printed (e.g. `Protected PCIe`), at most 64 characters; sent only when known (a hub from before 12 Dec 2026 refuses it) |
 | `patch_id?` | str |
 | `agent_version` | str |
+| `switch_evidence?` | int; `1` = the box takes `switch_evidence` (`required` or `learn`) in challenge, attest, recheck and load_model (see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)). A hub from before 13 Dec 2026 refuses it |
 
 **`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
 same-session reconnect, see Joining)
@@ -126,6 +127,7 @@ same-session reconnect, see Joining)
 | `served_model?` | str, what the engine says it serves |
 | `break_glass` | bool |
 | `gpu_setup?` | object, the box's [GPU setup](#gpu-setup) self-report; only with a full GPU proof (the join, a recheck with `full_gpu`), never with a TDX-only one. Absent when the box's `TRISHOOL_GPU_SETUP` is off, and from boxes built before it |
+| `switch_learning?` | object, only on a full GPU proof of a box with NVSwitches when `switch_evidence` is `learn`: `{tried, collected, error?, stopped, took_ms}` (see "PPCIe proof"). Learning data, never a reason to refuse |
 
 Numbers from tools that print decimals are rounded to integers by the box, so no float ever
 reaches the line.
@@ -493,6 +495,25 @@ recheck order with full_gpu: true  → full GPU + NVSwitch evidence, at a quiet 
   to the TD at launch and cannot change while the TD lives, so a fresh quote from the same TD
   speaks for the same GPUs; the platform decides when it wants fresh GPU evidence again.
 - **`load_model` and `grant_challenge`**: the TDX side only (the join proved this TD's GPUs).
+- **`switch_evidence`** (opt-in, see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)): a box that understands it declares
+  `hello.declared.switch_evidence: 1`. Only to such a box, and then always, the platform sends
+  `switch_evidence: "required" | "learn"` on `challenge`, in `recheck` args, in `load_model`
+  args and on the customer `attest`. Absent means `required`; any other value is `bad_field` (an
+  order: `refused`). A box that did not declare it never gets the field (it refuses unknown
+  fields).
+  - **`required`**: as before; a failed NVSwitch collection refuses the proof.
+  - **`learn`**: the box still tries to collect NVSwitch evidence, best effort, inside its own
+    20 s limit. Any failure (nvattest error, timeout, bad output, wrong count, crash) is reported
+    and never blocks the join or recheck; `gpus` then holds the GPU bundle only, and the box does
+    not try again for the rest of that boot. A full proof in learn mode carries
+    `switch_learning: {"tried": bool, "collected": int, "error"?: str, "stopped": bool,
+    "took_ms": int}`; `stopped: true` means not tried this time because a try failed earlier
+    this boot. It is learning data, never a reason to refuse.
+  - GPU evidence is collected as before in both modes. `load_model` and `attest` accept the
+    field with no effect: neither collects GPU evidence.
+  - The GPU setup self-report (`gpu_setup`, below) is learning data of the same kind: best
+    effort, never blocking; its `nvswitch_count` is information only.
+  Vectors: `box_state.switch_evidence_rule`, `box_state.switch_learning`.
 - **Quiet moment**: the box collects full evidence only when no answer is in flight, and turns
   new answers away (`failed`, `overloaded`) while it collects. It waits up to 20 s for one and
   never refuses work to make one. A `recheck` with `full_gpu: true` that finds none answers
@@ -746,8 +767,8 @@ after the next `admitted` says where the box is (`starting` with the current `st
 |---|---|---|---|
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
-| `recheck` | `nonce: str`, `full_gpu?: bool`† (default false) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s (no `evidence` is sent for either) |
-| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`† | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `recheck` | `nonce: str`, `full_gpu?: bool`† (default false), `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s (no `evidence` is sent for either) |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
 `manifest_sig` is the control key's signature over the [manifest](#manifest) (else `refused`);
@@ -1770,3 +1791,32 @@ which release it names. The platform must recompute it.
 - `box_state`: the [Box state and reconcile](#box-state-and-reconcile) contract: its message overlay, frames, gen decisions, `clean` cases, in-sync cases, failure causes and absence rules.
   `box_state.gpu_setup` holds a [GPU setup](#gpu-setup) report as a 2-GPU PPCIe box sends it,
   the unreadable shape, its error codes and the enum words.
+
+## NVSwitch reports: required or learn
+
+Added 13 Dec 2026. The platform tells a multi-GPU box whether its NVSwitch reports
+(`nvattest collect-evidence --device nvswitch`) are `required` or `learn` (learn-only), for
+example on a cloud that hides its switches, or while the platform's "Check NVSwitch reports"
+setting is at `learn`. Learn never skips: the box still tries, and never blocks on it.
+
+- **Only to a box that says it understands it.** A box declares `switch_evidence: 1` in
+  `hello.declared`. Only then do `challenge`, `attest`, and the `recheck` and `load_model` orders
+  carry `switch_evidence`, always, as `"required"` or `"learn"`. A box that declared nothing never
+  gets the field (its checks are strict) and collects as before. Absent means `required`.
+- **`required`:** the box collects NVSwitch reports as before; a failure fails the proof.
+- **`learn`:** the box tries to collect them, best effort, and sends whatever it gets. If
+  collecting fails (an nvattest error, a timeout, a signing failure), it catches the failure,
+  reports it, and stops trying for the rest of that boot. A try is cut off after 20 s. It never
+  fails the join, a recheck, a load or an attest because of it. Every GPU is still proven in full.
+- **The learning report:** in learn mode the box adds `switch_learning` to its evidence:
+  `{"tried": bool, "collected": int, "error"?: str, "stopped": bool, "took_ms": int}`.
+  `stopped` true (with `tried` false) = not tried this time because a try failed earlier this
+  boot; `error` is a short code (`[a-z0-9_.:-]`, at most 64 characters),
+  never free text. The platform keeps it with the check, checks any switch reports in shadow and
+  never refuses on them; customers see the NVSwitch part as "not determined".
+- **What the platform decides:** `learn` when the setting is at `learn`, or, for a box that
+  already has a server, when its box type's GPU layout waives the NVLink check on the host of its
+  last passed proof. A box at its first join has no known layout yet, so only the setting decides
+  there. Any other value the hub reads from the platform is `required` (fail closed).
+- **Rollout:** the hub ships first (an older hub refuses the declared field); then boxes may
+  declare it.

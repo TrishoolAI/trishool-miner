@@ -67,6 +67,9 @@ class Declared(Shape):
     # The worst GPU fault XID (design §12a) this box latched since its boot; 0 = none. The
     # platform refuses a join that is not 0: the box must reboot clean and re-prove.
     gpu_fault_xid: Annotated[int, Field(ge=0, strict=True)] | None = None
+    # 1: this box understands switch_evidence on challenge, recheck, load_model and attest.
+    # The platform sends it only to a box that declares it. Optional: absent on older boxes.
+    switch_evidence: Annotated[int, Field(ge=0, strict=True)] | None = None
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
@@ -122,11 +125,13 @@ class EvidenceObject(Shape):
     # with a full GPU proof only. The platform checks it against the signed evidence; absent when
     # the box doesn't read it.
     gpu_setup: dict[str, Any] | None = None
+    # Learn mode only (switch_evidence "learn"): what the switch try did, as learning data.
+    switch_learning: dict[str, Any] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_absent_boot_gpu(self, handler: Any, _info: SerializationInfo) -> dict[str, Any]:
         dumped = handler(self)
-        for name in ("boot_gpu_evidence", "app_compose", "gpu_setup"):
+        for name in ("boot_gpu_evidence", "app_compose", "gpu_setup", "switch_learning"):
             if dumped.get(name) is None:
                 dumped.pop(name, None)
         return dumped
@@ -172,6 +177,8 @@ class DrainArgs(Shape):
 # a re-send of that job, a lower one is stale. Absent: a platform from before it, nothing tracked.
 TargetGen = Annotated[int, Field(ge=0, strict=True)]
 ModelFolder = Annotated[str, Field(pattern=MODEL_FOLDER)]
+# How a multi-GPU box treats its NVSwitch evidence (box_protocol_v1.md "PPCIe proof").
+SwitchEvidence = Literal["required", "learn"]
 
 
 class RestartEngineArgs(Shape):
@@ -184,6 +191,8 @@ class RecheckArgs(Shape):
     # Multi-GPU (ppcie) boxes only: send fresh GPU + NVSwitch evidence, at a quiet moment.
     # Absent or false: the TDX side only. A boot-record box sends the same evidence either way.
     full_gpu: bool = False
+    # With full_gpu: "learn" makes the NVSwitch side best effort (never refuses the proof).
+    switch_evidence: SwitchEvidence = "required"
 
 
 class WeightsFile(Shape):
@@ -228,6 +237,9 @@ class LoadModelArgs(Shape):
     # A replace load to a box that declared box_state names the folder it deletes; the box
     # refuses, deleting nothing, when its engine serves another one.
     gives_up: ModelFolder | None = None
+    # Accepted for every proof alike; a load proves the TDX side only, so it never collects
+    # NVSwitch evidence either way.
+    switch_evidence: SwitchEvidence = "required"
 
 
 class CleanArgs(Shape):

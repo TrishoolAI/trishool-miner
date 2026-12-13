@@ -507,6 +507,7 @@ class LineClient:
             receipt_versions=[1, 2],
             box_state=messages.BOX_STATE_LEVEL,
             gpu_fault_xid=self._gpu_fault_xid(),
+            switch_evidence=1,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:
@@ -602,7 +603,10 @@ class LineClient:
         nonce, expires_at = challenge["nonce"], challenge["expires_at"]
         try:
             evidence = await self._collector.collect(
-                nonce, expires_at, self._handler.current_model_release_id()
+                nonce,
+                expires_at,
+                self._handler.current_model_release_id(),
+                switch_evidence=challenge.get("switch_evidence", "required"),
             )
         except AttestError as exc:
             raise _HandshakeFailedError(exc.code) from exc
