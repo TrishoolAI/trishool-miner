@@ -39,6 +39,13 @@ WARM_UP_MAX_TOKENS = 8
 # A cold 4-vCPU CPU engine took 156 s for its first answer (Phala tdx.large, 13 Dec 2026): a
 # shorter cap abandoned that answer every time and the box never left "engine starting".
 WARM_UP_ATTEMPT_S = 900.0
+# A first 8-wide burst right after ready got no first token in 20 s (13 Dec 2026, H100 TDX): batch
+# shapes and kernels are compiled on first use. After the one-request warm-up the box also runs its
+# declared width of short streamed requests at once, plus one long prompt of the same fixed word,
+# before it counts the engine ready. Bounded; a failed burst is logged and the box reports anyway
+# (the platform's own ready check decides).
+WARM_UP_BURST_S = 60.0
+WARM_UP_LONG_WORDS = 2048  # about one token per word; at most half the context
 
 
 class EngineController:
@@ -50,6 +57,8 @@ class EngineController:
         http: httpx.AsyncClient | None = None,
         poll_interval_s: float = 0.5,
         ack_timeout_s: float = 20.0,
+        warm_up_width: int = 0,
+        warm_up_burst_s: float = WARM_UP_BURST_S,
     ) -> None:
         self.control_dir = Path(control_dir)
         self.base_url = base_url.rstrip("/")
@@ -62,6 +71,10 @@ class EngineController:
         self.parsed: EngineSettings | None = None
         self._generation: int | None = None
         self._warmed_generation: int | None = None
+        self.warm_up_width = warm_up_width  # the declared answers-at-once; 0: no burst
+        self.warm_up_burst_s = warm_up_burst_s
+        # The last burst warm-up: {"width", "ok", "took_ms", "error"}; None before any.
+        self.last_warm_up: dict[str, Any] | None = None
 
     @classmethod
     def from_config(cls, config: AgentConfig) -> EngineController:
@@ -69,6 +82,7 @@ class EngineController:
             control_dir=config.data_dir / "engine" / "control",
             base_url=config.engine_url,
             data_dir=config.data_dir,
+            warm_up_width=config.max_in_flight,
         )
 
     # ---- Engine protocol --------------------------------------------------------------------
@@ -394,9 +408,88 @@ class EngineController:
         if r.status_code != 200:
             log_event(log, "engine_warm_up_refused", status=r.status_code)
             return False
+        log_event(log, "engine_warmed_up", duration_ms=int((time.monotonic() - began) * 1000))
+        await self._warm_up_burst(deadline)
         self._warmed_generation = self._generation
-        log_event(log, "engine_warmed_up", ms=int((time.monotonic() - began) * 1000))
         return True
+
+    async def _warm_up_burst(self, deadline: float) -> None:
+        """Run the declared width of short streamed requests at once plus one long prompt, within
+        the burst bound and the start deadline. Never raises; the result is `last_warm_up`."""
+        parsed = self.parsed
+        if parsed is None or self.warm_up_width < 1:
+            return
+        settings = parsed.engine_settings
+        width = self.warm_up_width
+        seqs = settings.get("max_num_seqs")
+        if isinstance(seqs, int) and not isinstance(seqs, bool) and seqs >= 1:
+            width = min(width, seqs)
+        context = settings.get("max_model_len")
+        words = WARM_UP_LONG_WORDS
+        if isinstance(context, int) and not isinstance(context, bool):
+            words = max(1, min(words, context // 2))
+        prompts = [WARM_UP_PROMPT] * width + [" ".join([WARM_UP_PROMPT] * words)]
+        bound = min(self.warm_up_burst_s, deadline - time.monotonic())
+        began = time.monotonic()
+        error: str | None = None
+        first_ms: list[int] = []
+        if bound <= 0:
+            error = "timeout"
+        else:
+            try:
+                async with asyncio.timeout(bound):
+                    results = await asyncio.gather(
+                        *(self._stream_one(parsed.served_model_name, p, bound) for p in prompts)
+                    )
+                failed = [r for r in results if isinstance(r, str)]
+                first_ms = [r for r in results if isinstance(r, int)]
+                error = failed[0] if failed else None
+            except TimeoutError:
+                error = "timeout"
+        took_ms = int((time.monotonic() - began) * 1000)
+        self.last_warm_up = {
+            "width": width,
+            "ok": error is None,
+            "took_ms": took_ms,
+            "error": error,
+        }
+        log_event(
+            log,
+            "engine_burst_warm_up",
+            level=logging.INFO if error is None else logging.WARNING,
+            count=width,
+            outcome="ok" if error is None else "failed",
+            reason=error,
+            duration_ms=took_ms,
+            ttft_ms=max(first_ms) if first_ms else None,
+        )
+
+    async def _stream_one(self, model: str, prompt: str, bound: float) -> int | str:
+        """One streamed warm-up completion: its first-token time in ms, or a failure word."""
+        began = time.monotonic()
+        first: int | None = None
+        try:
+            async with self._http.stream(
+                "POST",
+                f"{self.base_url}/v1/completions",
+                json={
+                    "model": model,
+                    "prompt": prompt,
+                    "max_tokens": WARM_UP_MAX_TOKENS,
+                    "temperature": 0,
+                    "stream": True,
+                },
+                timeout=httpx.Timeout(bound),
+            ) as r:
+                if r.status_code != 200:
+                    return "refused"
+                async for line in r.aiter_lines():  # read to the end: decode shapes run too
+                    if first is None and line.startswith("data:") and "[DONE]" not in line:
+                        first = int((time.monotonic() - began) * 1000)
+        except httpx.HTTPError:
+            log.debug("engine_burst_request_failed", exc_info=True)
+            return "unreachable"
+        return first if first is not None else "no_tokens"
 
 
 def _same_start(
