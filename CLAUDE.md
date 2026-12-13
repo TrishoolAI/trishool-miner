@@ -26,3 +26,11 @@ no fluff, never bypass hooks, commit only when asked.
 
 @docs/CODING_STANDARDS.md
 @docs/MINER_STANDARDS.md
+
+## Settled decisions (VarKrishin): do not reverse or narrow
+
+- **A sealed box streams its whole engine log to the platform, always: start-up and serving.**
+  - vLLM runs with request logging off (`--no-enable-log-requests`, `--disable-uvicorn-access-log`, INFO level; locked by `tests/unit/agent/engine/test_engine_cmd.py`), so its log holds no prompts or answers.
+  - Guard it: line and rate caps, drop lines a vLLM source audit shows can carry request text, and a canary test (a unique prompt must never appear in shipped logs).
+  - Never discard engine output, and never cut it to a start-up tail or a "before the first request" window.
+  - Why: on 13 Dec a sealed Phala box hung and nobody could see why, because Phala hides container logs and the supervisor discarded vLLM's output. Decided 11 Dec, restated 13 Dec. Brewhall #97.

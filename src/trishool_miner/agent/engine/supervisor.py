@@ -103,7 +103,9 @@ ENGINE_ENV_PINNED = {
     ),
 }
 ENGINE_ENV_FIXED = {
-    "VLLM_LOGGING_LEVEL": "INFO",  # start-up phases; nothing the engine prints is written
+    # INFO: no request text (request logging is off). Today nothing the engine prints is kept;
+    # settled (CLAUDE.md, Brewhall #97): stream it all to the platform, guarded, never a tail.
+    "VLLM_LOGGING_LEVEL": "INFO",
     "VLLM_NO_USAGE_STATS": "1",
     "DO_NOT_TRACK": "1",
     "HF_HUB_OFFLINE": "1",
