@@ -248,6 +248,25 @@ def test_the_cpu_engine_allows_a_slow_first_step_and_the_gpu_engine_keeps_vllm_s
     assert "TRISHOOL_ENGINE_NO_PROGRESS_S" not in gpu["services"]["trishool-agent"]["environment"]
 
 
+def test_a_cpu_box_takes_a_small_in_flight_limit_and_a_gpu_box_keeps_the_default() -> None:
+    """The engine warm-up burst is `max_in_flight` wide. On a 4-vCPU Phala CPU box the default 64
+    held the engine ~7 min after Live: Serving but not routable (13 Dec, #171). CPU gets 4; GPU
+    keeps the code default (64)."""
+    cpu = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
+    gpu = rel.build_compose(values())
+
+    assert cpu["services"]["trishool-agent"]["environment"]["TRISHOOL_MAX_IN_FLIGHT"] == "4"
+    assert "TRISHOOL_MAX_IN_FLIGHT" not in gpu["services"]["trishool-agent"]["environment"]
+
+
+def test_the_cpu_template_carries_the_small_in_flight_limit() -> None:
+    cpu = rel.render_template(False)
+    gpu = rel.render_template(True)
+
+    assert '"TRISHOOL_MAX_IN_FLIGHT": "4"' in cpu
+    assert "TRISHOOL_MAX_IN_FLIGHT" not in gpu
+
+
 def test_the_cpu_engine_runs_eager_and_the_gpu_engine_keeps_compile() -> None:
     """vLLM's compile step stalled the CPU engine inside a sealed VM until its worker died
     (12 Dec); eager served in under two minutes. GPU keeps compile."""
