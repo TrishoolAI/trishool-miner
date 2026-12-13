@@ -1,7 +1,7 @@
 """GPU setup self-report: what NVML says about the box's GPUs, its confidential-computing settings
 (multi-GPU mode, CC feature, environment) and NVLink, sent beside a full GPU proof. Unsigned by
-any GPU: the platform compares it with the signed evidence and refuses on a mismatch; it never
-replaces that evidence. A missing library, a failing call or a stall gives a named `error`,
+any GPU and learning data only: the platform stores it and never refuses on it; only the signed
+GPU reports decide. A missing library, a failing call or a stall gives a named `error`,
 never a crash and never a refusal by the box itself."""
 
 from __future__ import annotations

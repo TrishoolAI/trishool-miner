@@ -5565,7 +5565,7 @@
       }
     },
     "gpu_setup": {
-      "about": "evidence.gpu_setup (docs/box_protocol_v1.md 'GPU setup'): the box's unsigned NVML self-report, sent with a full GPU proof only. `ppcie_box` is what a 2-GPU Protected PCIe box sends; `unreadable` is the shape when NVML can't be read. The platform compares it with the signed evidence and refuses on a mismatch.",
+      "about": "evidence.gpu_setup (docs/box_protocol_v1.md 'GPU setup'): the box's unsigned NVML self-report, sent with a full GPU proof only. `ppcie_box` is what a 2-GPU Protected PCIe box sends; `unreadable` is the shape when NVML can't be read. Learning data only: the platform stores it and never refuses or decides on it; only the NVIDIA-signed GPU reports decide.",
       "ppcie_box": {
         "v": 1,
         "source": "nvml",

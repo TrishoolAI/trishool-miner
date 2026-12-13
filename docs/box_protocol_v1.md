@@ -134,10 +134,10 @@ reaches the line.
 #### GPU setup
 
 What NVML itself says about the box's GPUs, read on a worker thread when the box sends a full
-GPU proof. It is **unsigned** (no GPU signs it): the platform compares it with the signed
-evidence and the box type, and refuses on any mismatch, with a plain reason ("multi-GPU mode is
-none, not protected_pcie", "7 of 8 GPUs"). It never replaces the signed evidence. On by default
-(`TRISHOOL_GPU_SETUP`, default `1`); switch it off once dstack reports these facts itself.
+GPU proof. It is **unsigned** (no GPU signs it) and **learning data only**: the platform stores
+it, and may compare it with the signed evidence to learn, but never refuses, admits or decides
+anything on it. Only the NVIDIA-signed GPU reports decide. On by default (`TRISHOOL_GPU_SETUP`,
+default `1`); switch it off once dstack reports these facts itself.
 
 ```
 {"v": 1, "source": "nvml", "read_ms": 412, "driver": "580.196.07", "gpu_count": 8,
@@ -168,7 +168,8 @@ none, not protected_pcie", "7 of 8 GPUs"). It never replaces the signed evidence
 
 **Matching it to the signed evidence.** The self-report is a cross-check, never the source of
 truth: the GPU count and model come from the signed reports. Each NVML GPU is tied to exactly one
-signed GPU report by its `pdi`; a GPU in one list and missing from the other is a mismatch. Seen
+signed GPU report by its `pdi`; a GPU in one list and missing from the other is recorded, never
+refused. Seen
 on a Google confidential H100 (driver 580.196.07, 13 Dec 2026):
 
 | NVML field | Signed field | How they match |
@@ -187,7 +188,7 @@ Unknown enum values come as `unknown_<n>`. Integers, text, booleans and `null` o
 can't be read the object is `{"v": 1, "source": "nvml", "read_ms", "error"}` with `error` one of
 `nvml_unavailable` (no libnvidia-ml), `nvml_failed` (a required call failed), `nvml_timeout`
 (over 10 s) or `nvml_busy` (an earlier read is still stuck), and the box logs
-`gpu_setup_unavailable`. The box never refuses to prove because of it; the platform decides.
+`gpu_setup_unavailable`. Neither the box nor the platform refuses a proof because of it.
 
 **`status.detail`**: an object, `{}` when there is nothing to add. Keys the box uses:
 `gpu_health` (list of `{index, xid_errors, ecc_errors, throttle_reasons: [str], temp_c?,
