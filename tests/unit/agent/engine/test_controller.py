@@ -522,3 +522,37 @@ async def test_a_restarted_engine_is_warmed_up_again(tmp_path: Path) -> None:
     cf.write_state(c.control_dir, 2, cf.READY, pid=6)
     await c.wait_ready(1)
     assert len(seen) == 2
+
+
+async def test_a_cold_cpu_engine_gets_long_enough_for_its_first_answer(tmp_path: Path) -> None:
+    """Phala CPU retest (13 Dec 2026): on a 4-vCPU tdx.large the engine's first answer took
+    156 s, later ones 0.9 s (engine-only debug VM, same image). The box gave each warm-up try at
+    most 120 s, so the first answer never finished and the box sat in "engine starting". One
+    try now waits up to 15 minutes (never past the start deadline)."""
+    timeouts: list[float] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v1/completions":
+            timeouts.append(req.extensions["timeout"]["read"])
+            return httpx.Response(200, json={"choices": [{"text": "x"}]})
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        return httpx.Response(200)
+
+    c = EngineController(
+        tmp_path / "data" / "engine" / "control",
+        "http://engine:8000",
+        tmp_path / "data",
+        http=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="http://engine:8000"
+        ),
+        poll_interval_s=0.01,
+    )
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+    await c.wait_ready(3600)
+    assert timeouts and timeouts[0] >= 600  # well past the 156 s measured
+    c2 = warm_up_controller(tmp_path / "b", [200], [])
+    await c2.start(tmp_path / "b" / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c2.control_dir, 1, cf.READY, pid=5)
+    await c2.wait_ready(1)  # a short deadline still bounds the try
