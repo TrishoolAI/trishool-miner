@@ -494,6 +494,88 @@ def test_the_engine_may_read_the_kernel_log_and_nothing_more() -> None:
     rel.lint_compose(good_compose())
 
 
+# PPCIe (G1 option A, 9 Dec 2026; operator: "yes Borrow from OS"): the agent borrows the dstack
+# OS's own nvattest and NSCQ, read-only, plus the NVSwitch devices, only when GPU_PROOF=ppcie.
+
+PPCIE_DEVICES = [
+    "/dev/nvidia-nvswitchctl:/dev/nvidia-nvswitchctl:rw",
+    *(f"/dev/nvidia-nvswitch{n}:/dev/nvidia-nvswitch{n}:rw" for n in range(4)),
+]
+
+
+def ppcie_release() -> dict[str, Any]:
+    return rel.build_release(values(GPU_PROOF="ppcie", HARDWARE_PROFILE="8xH200"))  # type: ignore[no-any-return]
+
+
+def test_a_boot_record_release_borrows_nothing_from_the_os() -> None:
+    release = rel.build_release(values())
+    agent = rel.build_compose(values())["services"][rel.AGENT]
+
+    assert "devices" not in agent
+    assert rel.HOST_OS_MOUNT not in agent["volumes"]
+    assert "TRISHOOL_GPU_PROOF" not in agent["environment"]
+    assert "requirements" not in json.loads(release["app_compose"])
+
+
+def test_a_ppcie_release_borrows_the_os_tools_read_only_and_the_nvswitches() -> None:
+    agent = rel.build_compose(values(GPU_PROOF="ppcie"))["services"][rel.AGENT]
+
+    assert rel.HOST_OS_MOUNT == "/usr:/run/dstack-os/usr:ro"
+    assert agent["volumes"][-1] == rel.HOST_OS_MOUNT
+    assert agent["devices"] == PPCIE_DEVICES
+    assert agent["environment"]["TRISHOOL_GPU_PROOF"] == "ppcie"
+
+
+def test_a_ppcie_release_pins_dstacks_gpu_policy_to_exactly_attest_gpu_false() -> None:
+    app = json.loads(ppcie_release()["app_compose"])
+
+    assert app["requirements"] == {"gpu_policy": {"attest_gpu": False}}
+    assert ppcie_release()["record"]["gpu_proof"] == "ppcie"
+
+
+def test_an_unknown_gpu_proof_is_refused() -> None:
+    with pytest.raises(rel.ReleaseError):
+        rel.build_compose(values(GPU_PROOF="none"))
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c["services"][rel.AGENT].update(devices=PPCIE_DEVICES),
+        lambda c: c["services"][rel.AGENT]["volumes"].append(rel.HOST_OS_MOUNT),
+    ],
+    ids=["devices", "os-mount"],
+)
+def test_the_os_borrow_is_refused_without_ppcie(mutate: Any) -> None:
+    compose = good_compose()
+    mutate(compose)
+
+    with pytest.raises(rel.ReleaseError):
+        rel.lint_compose(compose)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c["services"][rel.AGENT]["devices"].append("/dev/sda:/dev/sda:rw"),
+        lambda c: c["services"][rel.AGENT]["volumes"].__setitem__(-1, "/usr:/run/dstack-os/usr"),
+        lambda c: c["services"][rel.AGENT]["volumes"].append("/etc:/run/dstack-os/etc:ro"),
+        lambda c: c["services"][rel.ENGINE]["volumes"].append(rel.HOST_OS_MOUNT),
+    ],
+    ids=["other-device", "writable-os", "other-host-path", "engine-mount"],
+)
+def test_a_ppcie_release_borrows_exactly_that_and_nothing_more(mutate: Any) -> None:
+    compose = rel.build_compose(values(GPU_PROOF="ppcie"))
+    mutate(compose)
+
+    with pytest.raises(rel.ReleaseError):
+        rel.lint_compose(compose)
+
+
+def test_a_ppcie_release_lints() -> None:
+    rel.lint_compose(rel.build_compose(values(GPU_PROOF="ppcie")))
+
+
 @pytest.mark.parametrize("service", ["trishool-agent", "engine"])
 @pytest.mark.parametrize(
     "mutate",

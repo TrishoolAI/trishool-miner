@@ -21,8 +21,13 @@ _NOT_CAUSES = {"freed_less_than_expected", "chunk_corrupt", "emit_event_unavaila
 
 
 # Rows asked of the Platform chat and not landed yet (rollout order R8: the box must not ship
-# before them). Empty: every code has its row.
-ASKED_FOR: set[str] = set()
+# before them). The PPCIe proof's codes (G1 option A, 9 Dec) still need their rows and class.
+ASKED_FOR: set[str] = {
+    "attest_gpu_unavailable",
+    "nvattest_unavailable",
+    "ppcie_gpu_evidence_bad",
+    "ppcie_switch_evidence_bad",
+}
 
 
 def codes_in_code() -> set[str]:

@@ -71,7 +71,23 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "REBOOT_AFTER_S": "",
     # True only on a release with no engineer shell. False leaves the compose unchanged.
     "CONFIDENTIAL": False,
+    # How the box proves its GPUs: "boot_record" (dstack's boot record, CC on) or "ppcie" (an
+    # 8-GPU Protected PCIe box: dstack's GPU policy exactly {"attest_gpu": false}, GPU + NVSwitch
+    # evidence at each proof, with the OS's own nvattest; box_protocol_v1.md "PPCIe proof").
+    "GPU_PROOF": "boot_record",
 }
+GPU_PROOFS = ("boot_record", "ppcie")
+# PPCIe only (operator, 9 Dec 2026: "yes Borrow from OS"): the dstack OS's own nvattest
+# (/usr/bin/nvattest, /usr/lib/libnvat.so.1) and NSCQ (/usr/lib/x86_64-linux-gnu/
+# libnvidia-nscq.so.2), read-only. nvattest links against OS libraries (xmlsec1, OpenSSL), so
+# the whole OS /usr is mounted and nvattest runs under the OS's own loader; nothing of it enters
+# our image. Plus the NVSwitch device nodes. Exactly these, on the agent, and only for ppcie.
+HOST_OS_MOUNT = "/usr:/run/dstack-os/usr:ro"
+PPCIE_DEVICES = [
+    "/dev/nvidia-nvswitchctl:/dev/nvidia-nvswitchctl:rw",
+    *(f"/dev/nvidia-nvswitch{n}:/dev/nvidia-nvswitch{n}:rw" for n in range(4)),
+]
+PPCIE_GPU_POLICY = {"attest_gpu": False}
 DEV_TIMER_ENV = {
     "RESTART_AFTER_S": "TRISHOOL_RESTART_AFTER_S",
     "REBOOT_AFTER_S": "TRISHOOL_REBOOT_AFTER_S",
@@ -321,6 +337,8 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
     placeholders = {k: str(merged[k]) for k in (*REQUIRED_VALUES, *DEFAULT_VALUES)}
     if options["KEY_PROVIDER"] not in KEY_PROVIDERS:
         raise ReleaseError(f"KEY_PROVIDER must be one of {', '.join(KEY_PROVIDERS)}")
+    if options["GPU_PROOF"] not in GPU_PROOFS:
+        raise ReleaseError(f"GPU_PROOF must be one of {', '.join(GPU_PROOFS)}")
     options["DEV_MINER_KEY"] = str(options["DEV_MINER_KEY"] or "").strip()
     options["PRELOAD_IMAGES"] = _preload_images(options["PRELOAD_IMAGES"])
     for key in DEV_TIMER_ENV:
@@ -478,6 +496,11 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
             compose["services"][AGENT]["environment"][env_name] = options[key]
     if options["CONFIDENTIAL"]:
         _make_confidential(compose)
+    if options["GPU_PROOF"] == "ppcie":
+        agent = compose["services"][AGENT]
+        agent["environment"]["TRISHOOL_GPU_PROOF"] = "ppcie"
+        agent["volumes"].append(HOST_OS_MOUNT)
+        agent["devices"] = list(PPCIE_DEVICES)
     return compose  # type: ignore[no-any-return]
 
 
@@ -543,13 +566,17 @@ def _shared_violations(
     if sorted(services) != sorted([AGENT, ENGINE]):
         errors.append(f"services must be exactly [{AGENT}, {ENGINE}], got {sorted(services)}")
 
+    is_ppcie = (
+        str(((services.get(AGENT) or {}).get("environment") or {}).get("TRISHOOL_GPU_PROOF"))
+        == "ppcie"
+    )
     for name, svc in services.items():
         for key in FORBIDDEN_SERVICE_KEYS:
             granted = (
                 name == ENGINE
                 and key in ENGINE_KMSG_GRANT
                 and svc.get(key) == ENGINE_KMSG_GRANT[key]
-            )
+            ) or (name == AGENT and is_ppcie and key == "devices" and svc[key] == PPCIE_DEVICES)
             if key in svc and not granted:
                 errors.append(f"{name}: forbidden key '{key}'")
         for key in set(svc) - service_keys - set(FORBIDDEN_SERVICE_KEYS):
@@ -578,7 +605,12 @@ def _shared_violations(
         sockets = _socket_mounts(svc)
         data = [v for v in vols if str(v) == f"{DATA_VOLUME}:/data"]
         weights = [v for v in vols if name == ENGINE and v == WEIGHTS_MOUNT]
-        others = [v for v in vols if v not in sockets and v not in data and v not in weights]
+        host_os = [v for v in vols if name == AGENT and is_ppcie and v == HOST_OS_MOUNT]
+        others = [
+            v
+            for v in vols
+            if v not in sockets and v not in data and v not in weights and v not in host_os
+        ]
         if others:
             errors.append(f"{name}: volumes other than the data volume/dstack socket: {others}")
         if len(data) != 1:
@@ -821,7 +853,11 @@ def app_compose_dict(compose_yaml: str, options: Mapping[str, Any]) -> dict[str,
         "allowed_envs": allowed_envs(options),
         "no_instance_id": False,
         "secure_time": True,
-    }
+    } | (
+        {"requirements": {"gpu_policy": PPCIE_GPU_POLICY}}
+        if options["GPU_PROOF"] == "ppcie"
+        else {}
+    )
 
 
 def canonical_json(obj: Any) -> bytes:
@@ -852,6 +888,7 @@ def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         "restart_after_s": options["RESTART_AFTER_S"],
         "reboot_after_s": options["REBOOT_AFTER_S"],
         "manifest_version": MANIFEST_VERSION,
+        "gpu_proof": options["GPU_PROOF"],
     }
     return {
         "docker_compose": compose_yaml,

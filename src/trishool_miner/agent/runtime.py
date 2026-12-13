@@ -341,6 +341,7 @@ class AgentRuntime:
                 weight_report=self._report,
                 served_model=self.engine.served_model,
                 expect_gpus=config.expect_gpus,
+                gpu_proof=config.gpu_proof,
             )
         self.dstack = dstack
         self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)

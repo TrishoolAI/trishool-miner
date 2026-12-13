@@ -120,7 +120,7 @@ same-session reconnect, see Joining)
 | `model_release_id?` | str, the release the binding names; `null` when nothing is loaded |
 | `cpu` | `{quote: str (hex), event_log: str or list, vm_config?: object, tpm?: object, raw?: object}` |
 | `boot_gpu_evidence?` | str, the exact JSON text of `boottime_gpu_evidence` inside the dstack Attest body: a list of one bundle `{vendor: "nvidia", format: "nvidia-nvattest-boottime-json-v1", evidence: <hex>}`. The box copies that text and does not parse it and write it back. Absent when dstack sends no record (or an empty list). A box that expects GPUs and has no record does not prove (`no_boot_gpu_evidence`). This is the GPU proof; see [GPU proof](#gpu-proof) |
-| `gpus` | list; always empty from a box built after 7 Dec 2026 (no AttestGpu). An older box sent `{index: int, evidence: {vendor, format, evidence_json}}` per GPU |
+| `gpus` | list; empty from a box proving by its boot record (no AttestGpu). A [PPCIe](#ppcie-proof) box sends its GPU and NVSwitch bundles here. An older box sent `{index: int, evidence: {vendor, format, evidence_json}}` per GPU |
 | `gpu_inventory` | list, same shape as `declared.hardware` |
 | `weight_hashes` | `{manifest_hash?: str, files: {path: sha256 hex}}`; `files` is empty until weights are on disk |
 | `served_model?` | str, what the engine says it serves |
@@ -396,12 +396,50 @@ only, and the GPUs are proven by what dstack's measured boot recorded.
   `gpu-attestation` event's `evidence_sha256` equals SHA-256 of the record's bytes (hex-decoded
   `evidence`); the event's flags; and one passing claim per GPU in the record.
 - The box never calls `AttestGpu`: it serialises every caller in dstack, stalls under load, and
-  dstack documents that its evidence is not bound to the TD.
+  dstack documents that its evidence is not bound to the TD. The one exception is a box on
+  Protected PCIe, which has no boot record to send (see [PPCIe proof](#ppcie-proof)).
 
 What this proves, and what it does not: these GPUs passed NVIDIA's check, under a GPU policy
 that is measured too, when this VM booted, and the VM is the one quoting now. It is not a fresh
 GPU signature over the check's nonce. A GPU fault later is a health matter
 (`status.detail.gpus`), not a proof.
+
+## PPCIe proof
+
+An 8-GPU H200 box with 4 NVSwitches runs NVIDIA's Protected PCIe (PPCIe) mode: the GPUs report
+CC off, so no released dstack's boot GPU check accepts them. Such a box boots with exactly
+`{"attest_gpu": false}` as its `requirements.gpu_policy` (nothing else in it) and proves its GPUs
+and NVSwitches at every proof instead, with the agent setting `TRISHOOL_GPU_PROOF=ppcie`.
+
+- It sends no `boot_gpu_evidence`. `gpus` holds exactly two bundles, GPUs first:
+  - `{index: 0, evidence: {vendor: "nvidia", format: "nvidia-nvattest-collect-evidence-json-v1",
+    evidence_json: [...]}}`: the evidence list of dstack's `AttestGpu`, called with the GPU nonce
+    (see [Evidence binding](#evidence-binding)), one entry per GPU;
+  - `{index: 1, evidence: {vendor: "nvidia", format:
+    "nvidia-nvattest-collect-evidence-nvswitch-json-v1", evidence_json: [...]}}`: the `evidences`
+    of `nvattest collect-evidence --device nvswitch --nonce <GPU nonce hex> --format json`, one
+    entry per NVSwitch.
+- Each entry is nvattest's own `{arch, certificate, evidence, nonce}`, unchanged: `evidence` is
+  the device's signed SPDM GET_MEASUREMENTS exchange (base64).
+- The platform admits such a box only on a host profile made for it, whose GPU policy event
+  must be SHA-256 of `{"attest_gpu":false}` with no `gpu-attestation` event. It then checks, from
+  the devices' signed reports: 8 GPUs and 4 NVSwitches, every report over the GPU nonce, every
+  GPU's mode `ppcie`, every NVSwitch locked, four distinct NVSwitches that each see the same
+  eight GPUs, and every GPU seeing exactly those four NVSwitches (the rules of NVIDIA's PPCIe
+  verifier and dstack PR #1643). NVIDIA NRAS then checks every GPU and every NVSwitch.
+- The release (`bootstrap/release.py`, option `GPU_PROOF=ppcie`) writes that GPU policy into
+  `app-compose.json` and gives the agent, and only the agent, only in a PPCIe release: the
+  dstack OS's own `/usr` read-only at `/run/dstack-os/usr` (its `nvattest`, `libnvat` and
+  `libnvidia-nscq`, run under the OS's own loader; none of them is in the image) and the
+  NVSwitch devices `/dev/nvidia-nvswitchctl` and `/dev/nvidia-nvswitch0` to `3`. Any other
+  release refuses both.
+- A box that cannot collect either list does not prove (`attest_gpu_unavailable`,
+  `nvattest_unavailable`, `ppcie_gpu_evidence_bad`, `ppcie_switch_evidence_bad`).
+
+What this proves, and what it does not: these GPUs and NVSwitches are genuine, signed a fresh
+nonce bound to this TD's quote, and run as one locked PPCIe fabric now. GPU-to-GPU NVLink
+traffic in PPCIe is not encrypted (NVIDIA's design), and nothing binds a device to this TD in
+hardware. `tests/vectors/ppcie_evidence_v1.json` holds the two inputs and the `gpus` list.
 
 ## Customer attestation†
 
@@ -1626,6 +1664,8 @@ which release it names. The platform must recompute it.
 - `aci`: the customer card, the statement, `report_data` and the GPU nonce. The hub copies
   these bytes. `valid` also gains `hello_with_e2e`, `keys`, `attest` and `attest_result`
   after the earlier frames. The draft prefix stays byte-identical.
+- `ppcie_evidence_v1.json` (a file of its own): a [PPCIe](#ppcie-proof) box's AttestGpu answer
+  and nvattest NVSwitch output for one GPU nonce, and the `gpus` list built from them.
 - `messages`: the [Messages](#messages) table as data: for each type its sender (`box`,
   `platform` or `both`), every body field with its type (`int`, `str`, `bool`, `object`,
   `str_list`) and which fields may be absent. Each side's own message table must equal it.
