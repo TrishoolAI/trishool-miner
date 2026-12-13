@@ -10,17 +10,23 @@ from trishool_miner.protocol.aci_receipt import build_aci_receipt
 from trishool_miner.protocol.receipt import build_receipt
 from trishool_miner.protocol.receipt_v2 import build_receipt_v2
 
-# How a box serves: an Intel TDX confidential VM with its GPUs in confidential-computing mode.
-TEE = "tdx+h100-cc"
 # A Trishool-run box without a TEE: no hardware proof; the operator vouches for it.
 OPERATOR_ATTESTED = {"tee": "none", "trust": "operator_attested"}
-HARDWARE = {"tee": TEE, "trust": "hardware"}
 
 
 class ReceiptBuilder:
     def __init__(self, keys: BoxKeys, *, operator_attested: bool = False) -> None:
         self._keys = keys
-        self._served = OPERATOR_ATTESTED if operator_attested else HARDWARE
+        self._operator_attested = operator_attested
+
+    def _served(self, ctx: ReceiptContext) -> dict[str, str]:
+        """served.tee/trust. A TEE box signs only the label its last proof carried (never a
+        constant); with none it refuses to sign rather than guess."""
+        if self._operator_attested:
+            return OPERATOR_ATTESTED
+        if not ctx.served_tee or ctx.served_tee == "none":
+            raise ValueError("served_tee_unproven")
+        return {"tee": ctx.served_tee, "trust": "hardware"}
 
     def build(
         self,
@@ -78,6 +84,7 @@ class ReceiptBuilder:
         cache: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """A v2 receipt for a request that carried a receipt context (receipt_versions 2)."""
+        served = self._served(ctx)
         return build_receipt_v2(
             context=req.receipt_context or {},
             request_id=req.request_id,
@@ -94,8 +101,8 @@ class ReceiptBuilder:
             req_sha256=req.received_sha256,
             resp_sha256=answer_sha256,
             e2ee=req.e2ee_proof,
-            tee=self._served["tee"],
-            trust=self._served["trust"],
+            tee=served["tee"],
+            trust=served["trust"],
             keyset_digest=None,
             private_key=self._keys.session_private,
             toploc_commitment=toploc_commitment,

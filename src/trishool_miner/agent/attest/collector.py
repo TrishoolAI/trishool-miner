@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from trishool_miner.agent.attest import ppcie, versioned
 from trishool_miner.agent.attest.dstack import AttestError
+from trishool_miner.agent.attest.fake import fake_quote_report_data
 from trishool_miner.agent.attest.gpu import Runner, gpu_inventory
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.protocol import binding, orders
@@ -191,7 +192,7 @@ def _v1_cpu_evidence(resp: dict[str, Any], expected_report_data: bytes | None) -
         vm_config=vm_config,
         tpm=versioned.tpm_quote(att) if kind == "gcp-tdx" else None,
         raw={
-            "format": "dstack-attestation-v1",
+            "format": V1_FORMAT,
             "attestation": raw_bytes.hex(),
             "platform_kind": kind,
         },
@@ -216,6 +217,24 @@ def _cpu_evidence(resp: dict[str, Any], expected_report_data: bytes | None = Non
 
 WEIGHTS_EVENT = "trishool.model-weights"
 BOOT_GPU_FIELD = "boottime_gpu_evidence"
+V1_FORMAT = "dstack-attestation-v1"
+GPU_CC = "+nvidia-cc"
+
+
+def served_tee(cpu: CpuEvidence, boot_gpu: str | None) -> str | None:
+    """served.tee from what this evidence proves: `dstack-<platform.kind>`, plus `+nvidia-cc` only
+    when it carries dstack's measured boot GPU record. `fake` for a FakeDstack quote. None when
+    the evidence names no platform kind (a legacy dstack answer): never a guessed label."""
+    try:
+        fake_quote_report_data(cpu.quote)
+        return "fake"
+    except ValueError:
+        pass
+    raw = cpu.raw or {}
+    kind = raw.get("platform_kind") if raw.get("format") == V1_FORMAT else None
+    if kind not in ("tdx", "gcp-tdx"):
+        return None
+    return f"dstack-{kind}" + (GPU_CC if boot_gpu is not None else "")
 
 
 class EvidenceCollector:
@@ -258,6 +277,8 @@ class EvidenceCollector:
         self._expect_gpus = expect_gpus
         self._clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self._seen_nonces: set[str] = set()
+        # served.tee of the last evidence this box proved with; None until the first proof.
+        self.served_tee: str | None = None
 
     async def hardware(self) -> list[Hardware]:
         return [Hardware.model_validate(item) for item in await gpu_inventory(self._gpu_runner)]
@@ -321,6 +342,7 @@ class EvidenceCollector:
         dumped = without_floats(evidence.model_dump(mode="json"))
         if boot_gpu is None:
             dumped.pop("boot_gpu_evidence", None)
+        self.served_tee = served_tee(cpu, boot_gpu)
         return dumped
 
     def _boot_record(self, attest_text: str | None) -> str | None:

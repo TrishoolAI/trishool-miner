@@ -88,8 +88,10 @@ async def test_dstack_mode_makes_no_box_key(plat: FakePlatform, tmp_path: Path) 
     assert not (tmp_path / "data" / "operator-attest").exists()
 
 
-def build_v2(builder: ReceiptBuilder) -> dict[str, Any]:
-    ctx = ReceiptContext("s-1", "w-1", "7d" * 32, "box-1", None, "rel-1", "cd" * 32)
+def build_v2(builder: ReceiptBuilder, served_tee: str | None = "dstack-tdx") -> dict[str, Any]:
+    ctx = ReceiptContext(
+        "s-1", "w-1", "7d" * 32, "box-1", None, "rel-1", "cd" * 32, served_tee=served_tee
+    )
     req = ChatRequest("r-1", {"model": "m"}, [], "salt", receipt_context={"receipt_id": "x"})
     return builder.build_v2(
         ctx,
@@ -112,10 +114,54 @@ def test_an_operator_box_signs_receipts_with_no_tee_and_operator_attested_trust(
     assert signature_ok(receipt, keys.session_pubkey)
 
 
-def test_a_tee_box_keeps_its_receipt_values() -> None:
-    receipt = build_v2(ReceiptBuilder(BoxKeys.generate(0)))
+def test_an_operator_box_ignores_any_tee_label() -> None:
+    receipt = build_v2(ReceiptBuilder(BoxKeys.generate(0), operator_attested=True), "dstack-tdx")
 
-    assert (receipt["served"]["tee"], receipt["served"]["trust"]) == ("tdx+h100-cc", "hardware")
+    assert (receipt["served"]["tee"], receipt["served"]["trust"]) == ("none", "operator_attested")
+
+
+@pytest.mark.parametrize("label", ["dstack-tdx", "dstack-gcp-tdx+nvidia-cc"])
+def test_a_tee_box_signs_the_label_its_evidence_proved(label: str) -> None:
+    receipt = build_v2(ReceiptBuilder(BoxKeys.generate(0)), label)
+
+    assert (receipt["served"]["tee"], receipt["served"]["trust"]) == (label, "hardware")
+
+
+@pytest.mark.parametrize("label", [None, "", "none"])
+def test_a_tee_box_with_no_proven_label_signs_nothing(label: str | None) -> None:
+    with pytest.raises(ValueError, match="served_tee_unproven"):
+        build_v2(ReceiptBuilder(BoxKeys.generate(0)), label)
+
+
+async def test_a_tee_box_has_no_receipt_context_until_its_evidence_names_a_label(
+    plat: FakePlatform, tmp_path: Path
+) -> None:
+    runtime = AgentRuntime(
+        make_config(plat, tmp_path, tee_mode="fake"),
+        StubEngine(),
+        StubServer(),
+        ssh_gateway=StubGateway(),
+    )
+    runtime.client.server_id, runtime.client.attestation_id = "s-1", "7d" * 32
+    runtime.loaded_release, runtime._weight_report = "rel-1", {"manifest_hash": "cd" * 32}
+
+    assert runtime.collector.served_tee is None
+    assert runtime.receipt_context() is None
+
+    runtime.collector.served_tee = "dstack-tdx"  # type: ignore[misc]
+    ctx = runtime.receipt_context()
+
+    assert ctx is not None and ctx.served_tee == "dstack-tdx"
+
+
+async def test_an_operator_box_context_names_no_tee(plat: FakePlatform, tmp_path: Path) -> None:
+    runtime = operator_runtime(plat, tmp_path)
+    runtime.client.server_id, runtime.client.attestation_id = "s-1", "7d" * 32
+    runtime.loaded_release, runtime._weight_report = "rel-1", {"manifest_hash": "cd" * 32}
+
+    ctx = runtime.receipt_context()
+
+    assert ctx is not None and ctx.served_tee == "none"
 
 
 async def test_the_request_server_of_an_operator_box_writes_operator_attested_receipts(

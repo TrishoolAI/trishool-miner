@@ -64,6 +64,9 @@ class ReceiptContext:
     keyset_digest: str | None = None
     # Merkle root (hex) of the Hugging Face weights served; None for a wenc release.
     weights_root: str | None = None
+    # served.tee: the label the box's last proof carried (`dstack-tdx`, `dstack-gcp-tdx+nvidia-cc`,
+    # `none` on an operator-attested box). None: nothing proven, and a TEE box signs no v2 receipt.
+    served_tee: str | None = None
 
 
 class Engine(Protocol):
