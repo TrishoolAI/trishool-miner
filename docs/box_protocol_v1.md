@@ -84,6 +84,7 @@ other key.
 | `ssh_close`† | both ways | `session_id: str`, `reason: str` (`""` for none) |
 | `ssh_recording`† | box | `session_id: str`, `part: int` (0, 1, 2…), `final: bool`, `data: str` (unpadded URL-safe base64) |
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
+| `engine_log`† | box | `run: str` (8 lowercase hex), `seq: int` (1 or more), `lines: list of str` (1 to 200, each `<unix ms, 13 digits> <text>`, at most 2 100 characters). See [Engine log](#engine-log) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
 | `attest`† | platform | `nonce: str`, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `operator_attested?: object` (an operator-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Operator-attested boxes](#operator-attested-boxes)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
@@ -1219,6 +1220,25 @@ Both engines are read into those same fields:
 vLLM frees a chain's blocks from the end. SGLang's radix cache evicts leaves, so a chain loses
 its tail before the blocks it opens with. Watching block `n` means the same thing on both.
 
+### Engine log†
+
+A box sends its engine's whole log to the platform, always: start-up and serving, never only a
+start-up tail (settled 13 Dec 2026). The engine runs with request logging off, so its log holds
+no prompts or answers. Before a line leaves the engine container a guard withholds what a source
+audit of the pinned engine found can carry request text (whole records, an exception's message;
+frames and the exception's type stay), cuts a line past 2 000 characters, caps the rate (a
+256 KiB burst, then 32 KiB a minute) and keeps a redrawn progress bar at most every 5 seconds.
+Nothing goes silently: a line starting `[trishool] ` says how many lines were withheld or dropped.
+The box adds its own lines the same way (`[trishool] engine_state=…`, `phase=…`,
+`engine_exit code=… signal=…`).
+
+`run` names one run of the engine supervisor (a new one after the engine container restarts);
+`lines` are that run's lines `seq`, `seq`+1, … in order, each the time the engine printed it
+(unix milliseconds, 13 digits), a space and the text. A box sends at most one `engine_log` every
+2 seconds while lines are waiting, and sends again lines it already sent after it restarts: the
+platform keeps one copy per (`run`, `seq`) and treats a gap in `seq` as lines lost. The log is
+diagnostics only: it never changes routing or scoring, and an older platform ignores it.
+
 ### Receipts†
 
 `done.receipt` is a JSON object signed by the session key. All fields are present:
@@ -1777,6 +1797,9 @@ which release it names. The platform must recompute it.
   (before, the list was measured only after a delete or a load, so it showed a new model's folder
   at its first size until the model loaded). Optional for the platform; older platforms ignore it.
 - Box state and reconcile (10 Dec 2026): `hello.declared.box_state`, `target_gen` on model orders, `order_result` `stale`, `in_progress`, `gives_up_mismatch` and `gpu_fault`, `gpu_fault_xid` (heartbeat, declared), step `draining`, heartbeat words `verifying` / `engine_starting` replacing `loading`, `clean` `reset` (staff full reset; `box_state` level 2, rev 16), status `observed_gen`, `serving_release`, `inventory`, `proof_kind`, the `clean` action, the failure-cause table and (training stage) `key_rotated`; all optional during rollout. See [Box state and reconcile](#box-state-and-reconcile).
+- Engine log (13 Dec 2026): new box message `engine_log` (session key): the engine's whole
+  guarded log, start-up and serving. See [Engine log](#engine-log). Vectors: `engine_log`,
+  `contract_engine_log_*` and the `engine_log_*` refusals after the earlier frames.
 
 ## Test vectors
 

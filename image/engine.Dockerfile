@@ -27,11 +27,12 @@ ENV VLLM_LOGGING_LEVEL=INFO \
 RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
     python3 /tmp/check_vllm_flags.py --vllm-version 0.35.0 --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt
 
-# supervisor.py + controlfile.py + engine_cmd.py + crash_reason.py + start_phase.py are stdlib-only
-# and live flat next to each other.
+# supervisor.py + controlfile.py + engine_cmd.py + crash_reason.py + start_phase.py + engine_log.py
+# are stdlib-only and live flat next to each other.
 COPY src/trishool_miner/agent/engine/supervisor.py src/trishool_miner/agent/engine/controlfile.py \
      src/trishool_miner/agent/engine/engine_cmd.py src/trishool_miner/agent/engine/toploc_server.py \
      src/trishool_miner/agent/engine/crash_reason.py src/trishool_miner/agent/engine/start_phase.py \
+     src/trishool_miner/agent/engine/engine_log.py \
      /opt/trishool/
 
 # Every environment name the image sets must be reviewed: kept for the engine, fixed, or known to
