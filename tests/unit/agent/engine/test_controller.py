@@ -595,6 +595,105 @@ async def test_a_dev_first_try_cut_then_the_next_try_waits_to_the_deadline(tmp_p
     assert len(timeouts) == 2 and timeouts[1] >= 3500
 
 
+# Start-up steps (Brewhall #108, VarKrishin 13 Dec 2026): the box shows each step between
+# Weights verified and Live: engine up (ready and its health probe passed), each warm-up try, a
+# try that was cut, warmed up. The warm-up only ever starts once the engine is up.
+
+
+def steps_of(c: EngineController) -> list[tuple[str, dict[str, Any]]]:
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    async def on_step(step: str, detail: dict[str, Any]) -> None:
+        seen.append((step, detail))
+
+    c.on_step = on_step
+    return seen
+
+
+async def test_a_start_reports_engine_up_then_its_warm_up_tries_in_order(tmp_path: Path) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v1/completions":
+            if req.extensions["timeout"]["read"] == 120.0:
+                raise httpx.ReadTimeout("cut", request=req)
+            return httpx.Response(200, json={"choices": [{"text": "x"}]})
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        return httpx.Response(200)
+
+    c = EngineController(
+        tmp_path / "data" / "engine" / "control",
+        "http://engine:8000",
+        tmp_path / "data",
+        http=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="http://engine:8000"
+        ),
+        poll_interval_s=0.01,
+        warm_up_first_try_s=120.0,
+    )
+    seen = steps_of(c)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+
+    await c.wait_ready(3600)
+
+    assert [step for step, _ in seen] == [
+        "engine_up",
+        "warm_up",
+        "warm_up_cut",
+        "warm_up",
+        "warmed_up",
+    ]
+    assert seen[1][1] == {"attempt": 1}
+    assert seen[2][1]["attempt"] == 1 and seen[2][1]["reason"] == "timeout"
+    assert isinstance(seen[2][1]["after_ms"], int)
+    assert seen[3][1] == {"attempt": 2}
+    assert seen[4][1]["attempt"] == 2 and isinstance(seen[4][1]["took_ms"], int)
+
+
+async def test_engine_up_is_reported_once_per_engine_and_again_after_a_restart(
+    tmp_path: Path,
+) -> None:
+    c = warm_up_controller(tmp_path, [200], [])
+    seen = steps_of(c)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+    await c.wait_ready(1)
+    await c.wait_ready(1)
+    await c.restart("test")
+    cf.write_state(c.control_dir, 2, cf.READY, pid=6)
+
+    await c.wait_ready(1)
+
+    assert [step for step, _ in seen].count("engine_up") == 2
+
+
+async def test_an_engine_that_refuses_its_warm_up_is_retried_without_a_step_per_retry(
+    tmp_path: Path,
+) -> None:
+    """A refusal (still loading) is retried every poll; only a cut try is a step of its own."""
+    c = warm_up_controller(tmp_path, [503, 500, 200], [])
+    seen = steps_of(c)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+
+    await c.wait_ready(1)
+
+    assert [step for step, _ in seen] == ["engine_up", "warm_up", "warmed_up"]
+    assert seen[2][1]["attempt"] == 3
+
+
+async def test_no_warm_up_step_before_the_engine_is_up(tmp_path: Path) -> None:
+    c = warm_up_controller(tmp_path, [200], [])
+    seen = steps_of(c)
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.STARTING, pid=5)
+
+    with pytest.raises(EngineError):
+        await c.wait_ready(0.1)
+
+    assert seen == []
+
+
 # Burst warm-up (13 Dec 2026, H100 TDX run): the first 8-wide burst about 50 s after the engine
 # was ready got no first token within 20 s; a later burst was fine. Cold batch shapes are compiled
 # on first use, so after the one-request warm-up the box also runs its declared width of short

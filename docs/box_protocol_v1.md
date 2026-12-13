@@ -1026,7 +1026,23 @@ Updating ("–": none).
 | `engine_adopted` | `loading` | an engine still running from before is taken over |
 | `engine_settings` | `loading` | the engine restarts with new settings |
 | `engine_restart` | `loading` | the engine restarts (order or self-heal) |
+| `engine_up` | `engine_starting` | the engine is ready and its health probe passed |
+| `warm_up` | `engine_starting` | a warm-up try runs: `detail.attempt`; repeats add `detail.elapsed_ms` |
+| `warm_up_cut` | `engine_starting` | a warm-up try was cut: `detail.attempt`, `after_ms`, `reason` |
+| `warmed_up` | `engine_starting` | the engine answered its warm-up: `detail.attempt`, `took_ms` |
 | `engine_ready` | – | the engine serves; state `active` |
+
+**Engine start-up steps (13 Dec 2026).** Every engine start (a join, a model switch for a
+rollout or rollback, a settings change, an engine restart or self-heal) goes
+`engine_starting` (or `engine_adopted`, `engine_settings`, `engine_restart`) → `engine_up` →
+`warm_up` → `warmed_up` → `engine_ready`. The warm-up question is only ever sent after
+`engine_up`. A cut try is `warm_up_cut` (`reason` `timeout` or `unreachable`), then the next
+`warm_up` with the next `attempt`. An engine that refuses a try (still loading) is retried every
+poll without a new step. The warm-up limit: a running try is never cut before the start
+deadline, on CPU and GPU; a dev box may cut each start's first try at
+`TRISHOOL_WARM_UP_FIRST_TRY_S`. While a try runs, the box's regular start status (every 30 s, or
+at once on a new engine phase) repeats `warm_up` with `elapsed_ms`: a rising time is progress,
+not a stuck step. A box from before these steps sends `engine_starting` until `engine_ready`.
 
 **No silent failure.** A `failed` status always carries an `error_code`, also the one a box
 re-sends after `admitted`: the box repeats the code of its last failure. Codes added 9 Dec 2026:

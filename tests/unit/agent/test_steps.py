@@ -24,7 +24,11 @@ def test_every_heartbeat_step_the_box_sends_is_one_the_protocol_knows() -> None:
 
 ROOT = Path(__file__).resolve().parents[3]
 AGENT = ROOT / "src" / "trishool_miner" / "agent"
-SENDERS = [AGENT / "runtime.py", *sorted((AGENT / "weights").glob("*.py"))]
+SENDERS = [
+    AGENT / "runtime.py",
+    AGENT / "engine" / "controller.py",
+    *sorted((AGENT / "weights").glob("*.py")),
+]
 
 
 def steps_in_code() -> set[str]:
@@ -89,6 +93,10 @@ def test_the_protocol_doc_lists_exactly_the_tables_steps() -> None:
         ("weights_reused", "verifying"),
         ("draining", "finishing_requests"),
         ("proof", None),
+        ("engine_up", "engine_starting"),
+        ("warm_up", "engine_starting"),
+        ("warm_up_cut", "engine_starting"),
+        ("warmed_up", "engine_starting"),
     ],
 )
 def test_a_status_step_names_its_heartbeat_step(status_step: str, expected: str | None) -> None:

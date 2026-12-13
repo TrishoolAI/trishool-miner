@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +80,11 @@ class EngineController:
         # Dev test aid (TRISHOOL_WARM_UP_FIRST_TRY_S): cut each start's first try after this long.
         self.warm_up_first_try_s = warm_up_first_try_s
         self._warm_up_tries: tuple[int | None, int] = (None, 0)  # (generation, tries so far)
+        # Start-up steps for the box's status (engine_up, warm_up, warm_up_cut, warmed_up), set by
+        # the agent. A refused try (still loading) is retried quietly; only a cut try is a step.
+        self.on_step: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
+        self._up_generation: int | None = None
+        self._try_reported = 0
         # The last burst warm-up: {"width", "ok", "took_ms", "error"}; None before any.
         self.last_warm_up: dict[str, Any] | None = None
 
@@ -247,12 +253,12 @@ class EngineController:
                     if isinstance(refused, str) and CODE.fullmatch(refused):
                         raise EngineError(refused)
                     raise EngineError("engine_crash", crash=crash_reason.clean(st.get("crash")))
-                if (
-                    st.get("state") == cf.READY
-                    and await self._probe()
-                    and await self._warm_up(deadline)
-                ):
-                    return
+                if st.get("state") == cf.READY and await self._probe():
+                    if self._up_generation != self._generation:
+                        self._up_generation = self._generation
+                        await self._emit("engine_up")
+                    if await self._warm_up(deadline):
+                        return
             elif not rewritten and time.monotonic() - start > self.ack_timeout_s:
                 # supervisor never acknowledged (e.g. it ignored a start file written before it
                 # booted): re-issue the same request with a new generation, once.
@@ -423,6 +429,9 @@ class EngineController:
         self._warm_up_tries = (self._generation, tries)
         if tries == 1 and self.warm_up_first_try_s > 0:
             wait_s = max(1.0, min(wait_s, self.warm_up_first_try_s))
+        if tries == 1 or self._try_reported == 0:
+            self._try_reported = tries
+            await self._emit("warm_up", attempt=tries)
         began = time.monotonic()
         try:
             r = await self._http.post(
@@ -436,21 +445,31 @@ class EngineController:
                 timeout=httpx.Timeout(wait_s),
             )
         except httpx.HTTPError as e:
+            after_ms = int((time.monotonic() - began) * 1000)
             log_event(
                 log,
                 "engine_warm_up_failed",
                 attempt=tries,
-                after_ms=int((time.monotonic() - began) * 1000),
+                after_ms=after_ms,
                 error=type(e).__name__,
             )
+            self._try_reported = 0  # the next try is a step of its own
+            reason = "timeout" if isinstance(e, httpx.TimeoutException) else "unreachable"
+            await self._emit("warm_up_cut", attempt=tries, after_ms=after_ms, reason=reason)
             return False
         if r.status_code != 200:
             log_event(log, "engine_warm_up_refused", status=r.status_code)
             return False
-        log_event(log, "engine_warmed_up", duration_ms=int((time.monotonic() - began) * 1000))
+        took_ms = int((time.monotonic() - began) * 1000)
+        log_event(log, "engine_warmed_up", duration_ms=took_ms)
+        await self._emit("warmed_up", attempt=tries, took_ms=took_ms)
         await self._warm_up_burst(deadline)
         self._warmed_generation = self._generation
         return True
+
+    async def _emit(self, step: str, **detail: Any) -> None:
+        if self.on_step is not None:
+            await self.on_step(step, detail)
 
     async def _warm_up_burst(self, deadline: float) -> None:
         """Run the declared width of short streamed requests at once plus one long prompt, within
