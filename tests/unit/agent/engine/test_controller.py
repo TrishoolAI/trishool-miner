@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -556,3 +560,180 @@ async def test_a_cold_cpu_engine_gets_long_enough_for_its_first_answer(tmp_path:
     await c2.start(tmp_path / "b" / "data" / "models" / "rel", "rel", SETTINGS)
     cf.write_state(c2.control_dir, 1, cf.READY, pid=5)
     await c2.wait_ready(1)  # a short deadline still bounds the try
+
+
+# Burst warm-up (13 Dec 2026, H100 TDX run): the first 8-wide burst about 50 s after the engine
+# was ready got no first token within 20 s; a later burst was fine. Cold batch shapes are compiled
+# on first use, so after the one-request warm-up the box also runs its declared width of short
+# streamed requests at once, plus one long prompt, before it counts the engine ready. It is
+# bounded, and a failed burst never keeps the box from reporting: the platform's check decides.
+
+
+def burst_http(
+    seen: list[dict[str, Any]],
+    *,
+    stream_code: int = 200,
+    hold: asyncio.Event | None = None,
+    live: list[int] | None = None,
+    release_at: int = 0,
+) -> httpx.AsyncClient:
+    """Healthy engine. Plain completions answer 200; streamed ones answer `stream_code` with two
+    chunks. With `hold`, every streamed request waits for it (so the test sees them all at once);
+    `live` records how many streamed requests were in the engine at the same time; `hold` is set
+    once `release_at` of them are in at once."""
+    now = [0]
+
+    async def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/health":
+            return httpx.Response(200)
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        if req.url.path == "/v1/completions":
+            body = json.loads(req.content)
+            seen.append(body)
+            if not body.get("stream"):
+                return httpx.Response(200, json={"choices": [{"text": "x"}]})
+            now[0] += 1
+            if live is not None:
+                live.append(now[0])
+            if hold is not None and release_at and now[0] >= release_at:
+                hold.set()
+            try:
+                if hold is not None:
+                    await hold.wait()
+            finally:
+                now[0] -= 1
+            sse = b'data: {"choices":[{"text":"x"}]}\n\ndata: [DONE]\n\n'
+            return httpx.Response(stream_code, content=sse)
+        return httpx.Response(404)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://engine:8000")
+
+
+def burst_controller(
+    tmp_path: Path, http: httpx.AsyncClient, width: int, **kw: float
+) -> EngineController:
+    return EngineController(
+        tmp_path / "data" / "engine" / "control",
+        "http://engine:8000",
+        tmp_path / "data",
+        http=http,
+        poll_interval_s=0.01,
+        warm_up_width=width,
+        **kw,
+    )
+
+
+async def ready(c: EngineController, tmp_path: Path, settings: dict[str, Any] = SETTINGS) -> None:
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", settings)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+
+
+async def test_the_burst_runs_the_declared_width_at_once_plus_one_long_prompt(
+    tmp_path: Path,
+) -> None:
+    seen: list[dict[str, Any]] = []
+    live: list[int] = []
+    hold = asyncio.Event()
+    http = burst_http(seen, hold=hold, live=live, release_at=9)
+    c = burst_controller(tmp_path, http, width=8)
+    await ready(c, tmp_path)
+    await c.wait_ready(5)
+    streamed = [b for b in seen if b.get("stream")]
+    assert len(streamed) == 9 and max(live) == 9  # 8 short + 1 long, all in the engine at once
+    short = [b for b in streamed if b["prompt"] == "Hello"]
+    long = [b for b in streamed if b["prompt"] != "Hello"]
+    assert len(short) == 8 and len(long) == 1
+    assert set(long[0]["prompt"].split()) == {"Hello"}  # a fixed text, nothing a customer sent
+    assert 1000 <= len(long[0]["prompt"].split()) <= 4096 // 2
+    assert all(b["model"] == "m" and 1 <= b["max_tokens"] <= 16 for b in streamed)
+    report = c.last_warm_up
+    assert report is not None and report["ok"] is True and report["width"] == 8
+    assert report["error"] is None and isinstance(report["took_ms"], int)
+
+
+async def test_the_burst_is_no_wider_than_the_engine_runs_at_once(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+    c = burst_controller(tmp_path, burst_http(seen), width=64)
+    await ready(c, tmp_path, {**SETTINGS, "max_num_seqs": 4})
+    await c.wait_ready(5)
+    assert sum(1 for b in seen if b.get("stream") and b["prompt"] == "Hello") == 4
+    assert c.last_warm_up is not None and c.last_warm_up["width"] == 4
+
+
+async def test_the_long_prompt_fits_a_short_context(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+    c = burst_controller(tmp_path, burst_http(seen), width=2)
+    await ready(c, tmp_path, {"served_model_name": "m", "max_model_len": 512})
+    await c.wait_ready(5)
+    long = [b for b in seen if b.get("stream") and b["prompt"] != "Hello"]
+    assert len(long) == 1 and len(long[0]["prompt"].split()) <= 512 // 2
+
+
+async def test_a_burst_that_times_out_still_reports_ready(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+    never = asyncio.Event()
+    c = burst_controller(tmp_path, burst_http(seen, hold=never), width=8, warm_up_burst_s=0.2)
+    await ready(c, tmp_path)
+    began = time.monotonic()
+    await c.wait_ready(5)  # returns: the burst never blocks the box from reporting
+    assert time.monotonic() - began < 2
+    report = c.last_warm_up
+    assert report is not None and report["ok"] is False and report["error"] == "timeout"
+
+
+async def test_a_burst_the_engine_refuses_still_reports_ready(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+    c = burst_controller(tmp_path, burst_http(seen, stream_code=503), width=3)
+    await ready(c, tmp_path)
+    await c.wait_ready(5)
+    report = c.last_warm_up
+    assert report is not None and report["ok"] is False and report["error"] == "refused"
+
+
+async def test_the_burst_runs_once_per_engine_generation(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+    c = burst_controller(tmp_path, burst_http(seen), width=2)
+    await ready(c, tmp_path)
+    await c.wait_ready(5)
+    await c.wait_ready(5)
+    assert sum(1 for b in seen if b.get("stream")) == 3
+    await c.restart("test")
+    cf.write_state(c.control_dir, 2, cf.READY, pid=6)
+    await c.wait_ready(5)
+    assert sum(1 for b in seen if b.get("stream")) == 6
+
+
+async def test_the_burst_never_runs_past_the_start_deadline(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+    never = asyncio.Event()
+    c = burst_controller(tmp_path, burst_http(seen, hold=never), width=2)
+    await ready(c, tmp_path)
+    began = time.monotonic()
+    await c.wait_ready(0.5)  # the default burst bound is far longer than the start deadline
+    assert time.monotonic() - began < 1.5
+    assert c.last_warm_up is not None and c.last_warm_up["ok"] is False
+
+
+async def test_the_burst_logs_no_prompt_text(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    seen: list[dict[str, Any]] = []
+    c = burst_controller(tmp_path, burst_http(seen), width=2)
+    await ready(c, tmp_path)
+    with caplog.at_level(logging.DEBUG):
+        await c.wait_ready(5)
+    done = [r for r in caplog.records if getattr(r, "trishool_event", "") == "engine_burst_warm_up"]
+    assert len(done) == 1
+    fields = done[0].trishool_fields  # type: ignore[attr-defined]
+    assert fields["count"] == 2 and fields["outcome"] == "ok" and "duration_ms" in fields
+    assert "ttft_ms" in fields
+    assert "Hello" not in caplog.text
+
+
+def test_from_config_warms_at_the_declared_width(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    config = SimpleNamespace(data_dir=tmp_path, engine_url="http://127.0.0.1:8000", max_in_flight=7)
+    c = EngineController.from_config(config)  # type: ignore[arg-type]
+    assert c.warm_up_width == 7
