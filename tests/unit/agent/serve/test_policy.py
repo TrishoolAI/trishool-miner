@@ -49,7 +49,7 @@ def test_customer_cache_salt_stays_out_of_the_platform_salt() -> None:
     request = parse_request("r-1", payload(cache_salt="from-the-customer"))
 
     assert request.cache_salt == "salt-1"
-    assert request.params["cache_salt"] == "from-the-customer"
+    assert "cache_salt" not in request.params
 
 
 def test_stream_options_keep_continuous_usage_and_add_include_usage() -> None:
@@ -132,13 +132,12 @@ def test_customer_fields_are_forwarded_and_engine_internals_are_not() -> None:
             priority=3,
             request_id="nope",
             mm_processor_kwargs={"image": 1},
-            n=4,
             model="evil",
         ),
     )
 
     forwarded = safe_params(request.params)
-    assert forwarded["user"] == "bob"
+    assert "user" not in forwarded  # checked (at most 256 characters), as at the gateway
     assert forwarded["chat_template_kwargs"] == {"enable_thinking": False}
     assert forwarded["parallel_tool_calls"] is True
     assert forwarded["reasoning_effort"] == "low"
