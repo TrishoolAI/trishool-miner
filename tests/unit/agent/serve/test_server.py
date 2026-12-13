@@ -221,8 +221,10 @@ async def test_request_timeout(rig: RigFactory) -> None:
             '{"message": "This model\'s maximum context length is 10 tokens"}',
             "context_too_long",
         ),
-        (400, '{"message": "bad param"}', "engine_error"),
-        (422, '{"message": "bad param"}', "engine_error"),
+        # The engine refusing the request itself (#90: tool_choice "none" on some templates):
+        # the same on every box, so the customer's to fix, never a retryable engine_error.
+        (400, '{"message": "bad param"}', "invalid_request"),
+        (422, '{"message": "bad param"}', "invalid_request"),
         (400, '{"message": "cannot identify image file \'x.jpg\'"}', "invalid_input"),
         (400, "OSError: while loading image data", "invalid_input"),
         (
@@ -237,6 +239,14 @@ async def test_4xx_error_no_receipt(rig: RigFactory, status: int, body: str, cod
     sink = Sink()
     await r.server.handle(make_req(), sink)
     assert sink.msgs == [("failed", {"request_id": "r1", "code": code})]
+
+
+def test_every_failed_code_the_box_sends_is_one_the_spec_allows() -> None:
+    from trishool_miner.agent.serve.server import FAILED_CODES
+
+    from ..wire.spec import failed_codes
+
+    assert set(FAILED_CODES.values()) <= failed_codes()
 
 
 async def test_engine_unavailable_no_receipt(rig: RigFactory) -> None:
