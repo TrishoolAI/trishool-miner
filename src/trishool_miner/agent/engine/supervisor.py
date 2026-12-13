@@ -24,6 +24,7 @@ TRISHOOL_ENGINE_LOG_DIR (<data>/engine/logs), TRISHOOL_ENGINE_LOG (unset: the fi
 (1.0), TRISHOOL_ENGINE_KILL_AFTER_S (30), TRISHOOL_ENGINE_FILE (/run/trishool/engine.json),
 TRISHOOL_MEMORY_PEAK_FILE (/sys/fs/cgroup/memory.peak: the container's host-RAM peak, if any),
 TRISHOOL_ENGINE_EAGER (unset; `1`, set by the CPU compose: run vLLM with --enforce-eager),
+TRISHOOL_ENGINE_LOOPBACK (unset; `1`, set by the one-container box: vLLM listens on 127.0.0.1),
 TRISHOOL_WEIGHTS_DIR (/weights; read-only mount of <data>/models), TRISHOOL_AGENT_UID /
 TRISHOOL_AGENT_GID (10001; owner of the control dir, so the non-root agent can write `start.json`).
 
@@ -107,6 +108,8 @@ ENGINE_ENV_FIXED = {
     "DO_NOT_TRACK": "1",
     "HF_HUB_OFFLINE": "1",
     "PYTHONUNBUFFERED": "1",
+    # Media URLs are refused anyway (engine_cmd.MEDIA_FLAGS); no redirect may lead elsewhere.
+    "VLLM_MEDIA_URL_ALLOW_REDIRECTS": "0",
 }
 # Where compiled code goes, under <data>/engine/cache, whatever the image or compose says: the
 # engine's /tmp is a noexec tmpfs, so code compiled there cannot be loaded (the CPU engine crashed
@@ -306,11 +309,12 @@ class Supervisor:
         memory_peak_file: Path = Path("/sys/fs/cgroup/memory.peak"),
         progress_s: float = 5.0,
         eager: bool = False,
+        loopback: bool = False,
     ) -> None:
         self.data_dir, self.control_dir, self.log_dir = data_dir, control_dir, log_dir
         self.engine_file, self.weights_dir = engine_file, weights_dir
         self.health_url, self.poll_s, self.kill_after_s = health_url, poll_s, kill_after_s
-        self.log_memory, self.eager = log_memory, eager
+        self.log_memory, self.eager, self.loopback = log_memory, eager, loopback
         self.memory_peak_file = memory_peak_file
         self._watch = crash_reason.StartupWatch()
         self._phase = start_phase.StartPhase()
@@ -385,6 +389,8 @@ class Supervisor:
             body["cache_events"] = True
         if self.eager:
             body["eager"] = True
+        if self.loopback:
+            body["loopback"] = True
         cf.write_json_atomic(self.engine_file, body, 0o644)
         _, settings = engine_cmd.load_engine_file(self.engine_file)
         self._served_name = engine_cmd.served_model_name(settings)
@@ -615,6 +621,11 @@ def eager_from_env(environ: dict[str, str]) -> bool:
     return environ.get("TRISHOOL_ENGINE_EAGER", "").strip() == "1"
 
 
+def loopback_from_env(environ: dict[str, str]) -> bool:
+    """TRISHOOL_ENGINE_LOOPBACK=1 is set by the one-container box image, never by a release."""
+    return environ.get("TRISHOOL_ENGINE_LOOPBACK", "").strip() == "1"
+
+
 def main() -> int:
     no_core_dumps()
     data = Path(os.environ.get("TRISHOOL_DATA_DIR", "/data"))
@@ -634,6 +645,7 @@ def main() -> int:
         ),
         progress_s=float(os.environ.get("TRISHOOL_ENGINE_PROGRESS_S", "5.0")),
         eager=eager_from_env(dict(os.environ)),
+        loopback=loopback_from_env(dict(os.environ)),
     )
     signal.signal(signal.SIGTERM, lambda *_: sup.stop())
     signal.signal(signal.SIGINT, lambda *_: sup.stop())

@@ -70,3 +70,28 @@ def test_data_dir_follows_the_image_defaults(tmp_path: Path) -> None:
     supervisor, _ = one_box.plan({**ENV, "TRISHOOL_DEFAULTS_DIR": str(tmp_path)})
 
     assert one_box.data_dir(supervisor) == Path("/srv/box")
+
+
+IMAGE = Path(__file__).parents[3] / "image"
+
+
+def test_the_one_container_box_binds_its_engine_to_loopback() -> None:
+    """Agent and engine share one container: the engine listens on 127.0.0.1 only, so nothing
+    on the host's Docker bridge can reach vLLM. The agent already uses 127.0.0.1."""
+    supervisor, _ = one_box.plan({**ENV, "TRISHOOL_DEFAULTS_DIR": str(IMAGE / "defaults")})
+
+    assert supervisor.env["TRISHOOL_ENGINE_LOOPBACK"] == "1"
+    assert supervisor.env["TRISHOOL_ENGINE_URL"] == "http://127.0.0.1:8000"
+
+
+@pytest.mark.parametrize(
+    "compose",
+    [
+        "docker-compose.template.yml",
+        "docker-compose.operator.template.yml",
+        "docker-compose.cpu.template.yml",
+    ],
+)
+def test_a_two_container_box_keeps_its_engine_reachable_on_the_box_network(compose: str) -> None:
+    """There the agent reaches the engine as `engine:8000` on the internal network."""
+    assert "TRISHOOL_ENGINE_LOOPBACK" not in (IMAGE / "compose" / compose).read_text()

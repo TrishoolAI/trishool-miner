@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import Any
 
 VLLM_HOST = "0.0.0.0"  # inside the engine container; no published port, internal network only  # noqa: S104
+# The one-container (non-TEE) box: agent and engine share the container, so the engine listens on
+# loopback only and nothing on the host's Docker bridge can reach it.
+LOOPBACK_HOST = "127.0.0.1"
 VLLM_PORT = 8000
 # The engine runs at INFO (start-up phases), so every log that could carry a request is switched
 # off explicitly, read in the pinned vLLM 0.35's source: `enable_log_requests` (default off,
@@ -31,12 +34,25 @@ REQUEST_LOG_FLAGS: tuple[str, ...] = (
     "--no-enable-log-requests",
     "--disable-uvicorn-access-log",
 )
+# Media input (vLLM 0.35 read): vLLM fetches http(s) media URLs from any domain unless
+# `--allowed-media-domains` is set. `media.invalid` is reserved (RFC 6761) and never resolves, so
+# every URL is refused before a connection is made; inline `data:` images are not URLs and still
+# work. Redirects are off too (VLLM_MEDIA_URL_ALLOW_REDIRECTS=0, supervisor.ENGINE_ENV_FIXED).
+# `file:` URLs need `--allowed-local-media-path`, which is never set (not in VLLM_KEYS).
+MEDIA_FLAGS: tuple[str, ...] = ("--allowed-media-domains", "media.invalid")
+# Video and audio inputs are never accepted. A modality left unnamed keeps vLLM's default (999),
+# so image stays as the release (or vLLM) says. vLLM ignores the flag for text-only models.
+OFF_MODALITIES = {"video": 0, "audio": 0}
+# Every flag the box passes that a vLLM bump could drop: the engine image build checks each one
+# exists in the pinned vLLM's source (image/check_vllm_flags.py).
+IMAGE_CHECKED_FLAGS: tuple[str, ...] = (
+    *REQUEST_LOG_FLAGS,
+    "--allowed-media-domains",
+    "--limit-mm-per-prompt",
+)
 # Published only inside the engine container. Compose puts that container on the internal
 # `box` network and rejects a published port, so nothing outside the box can connect.
-KV_EVENTS_CONFIG = (
-    '{"enable_kv_cache_events":true,"endpoint":"tcp://*:5557",'
-    '"publisher":"zmq","topic":"kv-events"}'
-)
+KV_EVENTS_PORT = 5557
 
 # TOPLOC (off unless a release sets `toploc_layer`): vLLM 0.34's hidden-state extraction
 # (docs/features/speculative_decoding/extract_hidden_states.md) writes each request's hidden
@@ -199,12 +215,24 @@ def _compact(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
 
+def kv_events_config(host: str) -> str:
+    return _compact(
+        {
+            "enable_kv_cache_events": True,
+            "endpoint": f"tcp://{host}:{KV_EVENTS_PORT}",
+            "publisher": "zmq",
+            "topic": "kv-events",
+        }
+    )
+
+
 def build_argv(
     model_dir: str | Path,
     settings: dict[str, Any],
     *,
     cache_events: bool = False,
     eager: bool = False,
+    loopback: bool = False,
 ) -> list[str]:
     """`vllm serve <model_dir> --host .. --port .. <allowed flags>`; raises SettingsError."""
     if not isinstance(settings, dict) or any(key not in VLLM_KEYS for key in settings):
@@ -221,9 +249,9 @@ def build_argv(
         put("--max-model-len", _int(settings["max_model_len"], 128, 4_000_000))
     # The box builds both objects. A release names a count or a pixel cap, never a
     # processor dict or a second modality, so it cannot widen what was signed.
+    limits: dict[str, int] = {}
     if "limit_mm_per_prompt" in settings:
-        images = _int(settings["limit_mm_per_prompt"], 1, 64)
-        put("--limit-mm-per-prompt", json.dumps({"image": images}, separators=(",", ":")))
+        limits["image"] = _int(settings["limit_mm_per_prompt"], 1, 64)
     if "max_pixels" in settings:
         pixels = _int(settings["max_pixels"], 784, 67_108_864)
         put("--mm-processor-kwargs", json.dumps({"max_pixels": pixels}, separators=(",", ":")))
@@ -261,6 +289,8 @@ def build_argv(
         if "limit_mm_per_prompt" in settings or "max_pixels" in settings:
             raise SettingsError("bad_setting")
         args.append("--language-model-only")
+    else:
+        put("--limit-mm-per-prompt", json.dumps(limits | OFF_MODALITIES, separators=(",", ":")))
     if "ngram_cpu_offload" in settings and _bool(settings["ngram_cpu_offload"]):
         # Qwen4's n-gram (PLE) table in pinned host memory instead of the GPUs; needs the engine
         # image that knows --engram-config (the Qwen4 build).
@@ -288,12 +318,13 @@ def build_argv(
     ):
         put("--max-num-batched-tokens", settings["max_model_len"])
 
+    host = LOOPBACK_HOST if loopback else VLLM_HOST
     argv = [
         "vllm",
         "serve",
         str(directory),
         "--host",
-        VLLM_HOST,
+        host,
         "--port",
         str(VLLM_PORT),
         # Always on: usage then includes prompt_tokens_details.cached_tokens. Not a signed
@@ -302,10 +333,11 @@ def build_argv(
         # vLLM always accepts it (1-128 characters) and keys the prompt's first cache block on it.
         "--enable-prompt-tokens-details",
         *args,
+        *MEDIA_FLAGS,
         *REQUEST_LOG_FLAGS,
     ]
     if cache_events:
-        argv.extend(["--kv-events-config", KV_EVENTS_CONFIG])
+        argv.extend(["--kv-events-config", kv_events_config("*" if host == VLLM_HOST else host)])
     if eager:
         # Set by the box (CPU compose), never by a release: vLLM's compile step stalled the
         # CPU engine inside a sealed VM until its worker died.
@@ -315,16 +347,19 @@ def build_argv(
 
 def load_engine_file(path: Path) -> tuple[str, dict[str, Any]]:
     """Read `engine.json`; raises SettingsError if it is missing, malformed or not allowed."""
-    model_dir, settings, _cache_events, _eager = _read_engine_file(path)
+    model_dir, settings, _switches = _read_engine_file(path)
     return model_dir, settings
 
 
 def argv_from_file(path: Path) -> list[str]:
-    model_dir, settings, cache_events, eager = _read_engine_file(path)
-    return build_argv(model_dir, settings, cache_events=cache_events, eager=eager)
+    model_dir, settings, switches = _read_engine_file(path)
+    return build_argv(model_dir, settings, **switches)
 
 
-def _read_engine_file(path: Path) -> tuple[str, dict[str, Any], bool, bool]:
+BOX_SWITCHES = ("cache_events", "eager", "loopback")
+
+
+def _read_engine_file(path: Path) -> tuple[str, dict[str, Any], dict[str, bool]]:
     try:
         with open(path, encoding="utf-8") as handle:
             body = json.load(handle)
@@ -335,9 +370,8 @@ def _read_engine_file(path: Path) -> tuple[str, dict[str, Any], bool, bool]:
     settings = body.get("settings")
     if not isinstance(settings, dict):
         raise SettingsError("engine_file_malformed")
-    cache_events = body.get("cache_events", False)
-    eager = body.get("eager", False)
-    if not isinstance(cache_events, bool) or not isinstance(eager, bool):
+    switches = {name: body.get(name, False) for name in BOX_SWITCHES}
+    if not all(isinstance(value, bool) for value in switches.values()):
         raise SettingsError("bad_setting")
     build_argv(body["model_dir"], settings)
-    return body["model_dir"], settings, cache_events, eager
+    return body["model_dir"], settings, switches
