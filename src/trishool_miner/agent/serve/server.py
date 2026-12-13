@@ -63,7 +63,8 @@ FAILED_CODES = {
     "not_admitted": "overloaded",
     "overloaded": "overloaded",
     "engine_unavailable": "engine_error",
-    "bad_request": "engine_error",
+    # The engine refuses the request itself, the same on every box: the customer's to fix.
+    "bad_request": "invalid_request",
     "invalid_input": "invalid_input",
     "context_length_exceeded": "context_too_long",
     "policy_refused": "policy_refused",
