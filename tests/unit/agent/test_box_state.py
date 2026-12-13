@@ -574,6 +574,47 @@ async def test_an_engine_that_comes_up_after_its_one_restart_serves(
     assert statuses(conn)[-1]["state"] == "active"
 
 
+async def stall_an_update(
+    plat: FakePlatform, conn: PlatConn, box: Any, release: Release, args: dict[str, Any]
+) -> dict[str, Any]:
+    """Serving, then an update whose engine never shows life: the update's result."""
+    quiet_clock(box)
+    box.engine.ready_gate = asyncio.Event()
+    order = await plat.order(conn, "load_model", args)
+    await plat.wait_for(lambda: plat.result_of(conn, order["order_id"]) is not None, timeout=5)
+    return plat.result_of(conn, order["order_id"])  # type: ignore[return-value]
+
+
+@pytest.mark.parametrize("update", ["model_switch", "settings_change"])
+async def test_an_engine_stuck_during_an_update_fails_the_update_and_takes_no_customers(
+    plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path, update: str
+) -> None:
+    """Slow vs stuck, updates (VarKrishin 13 Dec): a model switch (rollout, rollback) and a
+    settings change start the engine like a join does, so U1 holds there too. The update's step
+    fails engine_start_stalled, cleanly, so the platform's own rules (auto-fix, a rollout's
+    pause or rollback) take over; the box never accepts a customer on the stuck engine."""
+    box, conn = await start_box(
+        plat, make_box, release, gpu_reader=FakeGpu(), engine_progress_s=0.01
+    )
+    assert (await do_load(plat, conn, release))["ok"]
+    if update == "model_switch":
+        second = Release(tmp_path, plat, rid="rel-2")
+        release.server.root = second.server.root  # the box's CDN now serves rel-2's files
+        args = second.load_args(conn)
+    else:
+        release.manifest["engine_settings"] = {"max_num_seqs": 8}
+        args = release.load_args(conn)
+
+    result = await stall_an_update(plat, conn, box, release, args)
+
+    assert not result["ok"]
+    assert box.engine.restarts == ["engine_start_stalled"]
+    assert statuses(conn)[-1]["state"] == "failed"
+    assert statuses(conn)[-1]["error_code"] == "engine_start_stalled"
+    assert box.engine.stops
+    assert not box.server.accepting
+
+
 async def test_a_slow_start_whose_cpu_time_rises_is_never_called_stalled(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

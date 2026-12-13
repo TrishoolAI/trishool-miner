@@ -1148,21 +1148,27 @@ class AgentRuntime:
             reset()
         await self._status(STARTING, step="engine_settings")
         started = self._now_s()
+        # A settings change is an engine start too: the same no-progress watch (U1) applies.
+        watcher = asyncio.create_task(self._watch_engine_start("engine_settings"))
         try:
             await self.engine.start(
                 self._model_dir or self.loader.model_dir(release), release, settings
             )
-            await self.engine.wait_ready(timeout)
+            await self._until_ready(watcher, timeout)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.warning("engine_start_failed", exc_info=True)
-            if getattr(exc, "code", "") == "engine_start_timeout":
+            if getattr(exc, "code", "") in ("engine_start_timeout", ENGINE_START_STALLED):
                 await self._stop_late_engine()
             self.state = FAILED
             code = getattr(exc, "code", "engine_failed")
             await self._status(FAILED, error_code=code, detail=self._crash_detail(exc))
             return "engine_error"
+        finally:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await watcher
         self.engine_started_at = started
         self.state = ACTIVE
         self.server.resume()

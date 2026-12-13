@@ -839,8 +839,11 @@ takes; a slow engine is never failed.
   30 s (an unreadable `/metrics` is no progress), or `/health` failing 3 times in a row, the box
   sends `status` `failed` with `error_code` `engine_hung` and heals as after `engine_crash`
   (the platform takes it out of routing at once; a ready check comes before it serves again).
-  With nothing in flight the 30 s clock does not run.
-- While the engine starts (also a restart's wait), no sign of life for 10 min (GPU memory, GPU
+  With nothing in flight the 30 s clock does not run. This holds from the moment the box is
+  `active` again, after an update as after joining.
+- Every engine start is watched the same way: joining, a model switch (also a rollout or a
+  rollback), a settings change, a `restart_engine` order and a self-heal. While the engine
+  starts, no sign of life for 10 min (GPU memory, GPU
   use ±5 points or power ±10 W, engine CPU time rising by at least 1 % of one core, phase or its
   counter) restarts the engine once (step `engine_restart`); 10 more minutes without one fails
   the start with `error_code` `engine_start_stalled` and stops the engine. A start that keeps
@@ -1604,6 +1607,8 @@ which release it names. The platform must recompute it.
 - Stuck engine (13 Dec 2026): new code `engine_hung` (a serving engine alive but stuck), and
   the start-up no-sign-of-life rule (N5) acts: one restart, then `engine_start_stalled`. Both are
   class `load` in the failure-cause table, which ships on the platform before a box sends them.
+  Both hold for updates too (model switch, rollout, rollback, settings change, restart): a stuck
+  start fails that `load_model` or restart with `engine_start_stalled`.
   See [Status](#status).
 - Unknown heartbeat fields (9 Dec 2026): the platform ignores a `heartbeat` field it does not
   know, whatever its value (before, only numbers, true/false and short text were ignored, and an
