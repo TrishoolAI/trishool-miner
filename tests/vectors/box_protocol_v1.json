@@ -3187,12 +3187,23 @@
         "optional": [
           "want_switch_evidence"
         ]
+      },
+      "attest": {
+        "from": "platform",
+        "fields": {
+          "nonce": "str",
+          "want_switch_evidence": "bool"
+        },
+        "optional": [
+          "want_switch_evidence"
+        ]
       }
     },
     "order_args": {
       "load_model": {
         "target_gen?": "int >= 0",
-        "gives_up?": "model folder name: the release a `replace` load deletes (R10). Sent with disk = replace to a box that declared box_state. When something serves and it is neither gives_up nor the new release's own folder, the box deletes nothing, keeps serving, and answers order_result gives_up_mismatch (ok false) plus a status with its serving_release (review U1: a load-class answer, never a trust failure). The platform then re-sends the same load (same target_gen, new order_id) with gives_up = the serving_release the box reported. After a failed replace nothing serves, so a retry is never refused. Order: the box sends the status with its serving_release BEFORE the gives_up_mismatch order_result, so the re-send names what it really serves. A gives_up_mismatch with no serving_release ever reported is not re-sent: it is the load's failure (load class)."
+        "gives_up?": "model folder name: the release a `replace` load deletes (R10). Sent with disk = replace to a box that declared box_state. When something serves and it is neither gives_up nor the new release's own folder, the box deletes nothing, keeps serving, and answers order_result gives_up_mismatch (ok false) plus a status with its serving_release (review U1: a load-class answer, never a trust failure). The platform then re-sends the same load (same target_gen, new order_id) with gives_up = the serving_release the box reported. After a failed replace nothing serves, so a retry is never refused. Order: the box sends the status with its serving_release BEFORE the gives_up_mismatch order_result, so the re-send names what it really serves. A gives_up_mismatch with no serving_release ever reported is not re-sent: it is the load's failure (load class).",
+        "want_switch_evidence?": "bool. Accepted; a load proves the TDX side only, so the box never collects NVSwitch evidence for it either way. Sent only to a box that declared switch_evidence >= 1, and to it always. false: a full GPU proof sends the GPU bundle only and never runs the NVSwitch collection; GPU evidence is always sent. true or absent: collected as before (fail closed). The platform sends false when the box's layout is waived on its host or it does not check NVSwitch reports."
       },
       "restart_engine": {
         "target_gen?": "int >= 0"
@@ -3205,7 +3216,7 @@
       },
       "recheck": {
         "full_gpu?": "bool, default false. Matters only to a box with TRISHOOL_GPU_PROOF=ppcie (box_protocol_v1.md 'PPCIe proof'): true asks for fresh GPU + NVSwitch evidence, collected at a quiet moment (no answer in flight); false or absent asks for the TDX side only (gpus: []). No quiet moment within 20 s: order_result busy, no evidence. A boot-record box sends the same evidence either way. Send it only to a box whose release has GPU_PROOF=ppcie: an older box refuses the unknown arg.",
-        "want_switch_evidence?": "bool, default true. Read only with full_gpu true by a box with TRISHOOL_GPU_PROOF=ppcie: false sends the GPU bundle only and never runs the NVSwitch collection; GPU evidence is always sent. Absent means true (fail closed). The same field on `challenge` does the same for a join. The platform sends false when the box's layout is waived or it does not check NVSwitch reports. Send it only to a box that knows it: an older box refuses the unknown field (challenge: bad_field; recheck: refused)."
+        "want_switch_evidence?": "bool. Read with full_gpu true. Sent only to a box that declared switch_evidence >= 1, and to it always. false: a full GPU proof sends the GPU bundle only and never runs the NVSwitch collection; GPU evidence is always sent. true or absent: collected as before (fail closed). The platform sends false when the box's layout is waived on its host or it does not check NVSwitch reports."
       }
     },
     "order_result_codes_added": [
@@ -4420,7 +4431,8 @@
     "model_folder_rule": "the same rule as heartbeat disk_models names (a release id or hf-<merkle root>)",
     "declared_added": {
       "box_state?": "int >= 1, a level: the box declares the HIGHEST level it supports. 1 = this box understands target_gen, clean and the new status fields. 2 = also clean with reset (staff 'Empty this box', rev 16). The platform sends target_gen and clean only to a box that declared box_state >= 1 (an order with target_gen refuses on an older box: its order args are strict), and clean with reset only to a box that declared box_state >= 2: a box below 2 is refused up front (never drained), and a clean reset the hub cannot send answers order_unsendable. A receiver treats an unknown higher level as at least what it knows, and a value below 1 (or no field) as no box state. Who keeps it: the hub keeps the level per line (its own send check) and passes it to the platform with the box's admission; the platform keeps it beside the box's report (the level of its latest admission), which the Empty this box gate reads.",
-      "gpu_fault_xid?": "int >= 0: at join, the box's latch (from its data disk, same boot) or, without one, the since-boot kernel-log count reduced to the first severe XID; 0 = none seen (review R17). ABSENT = the box cannot tell (e.g. no readable source): the platform admits it as today, because the GPU proof (TEE: NRAS; non-TEE: GPU report) is the real check. A value other than 0 is refused (gpu_fault_since_boot, trust class, \u00a712a)."
+      "gpu_fault_xid?": "int >= 0: at join, the box's latch (from its data disk, same boot) or, without one, the since-boot kernel-log count reduced to the first severe XID; 0 = none seen (review R17). ABSENT = the box cannot tell (e.g. no readable source): the platform admits it as today, because the GPU proof (TEE: NRAS; non-TEE: GPU report) is the real check. A value other than 0 is refused (gpu_fault_since_boot, trust class, \u00a712a).",
+      "switch_evidence?": "int >= 0; 1 = this box understands want_switch_evidence (challenge, recheck args, load_model args, attest). The platform sends want_switch_evidence only to a box that declared it >= 1, and to such a box always (true or false). A box that did not declare it never gets the field (it refuses unknown fields: challenge bad_field, order refused)."
     },
     "steps": {
       "about": "status.step words (free strings on the wire) and the heartbeat word each maps to. Heartbeat step stays the closed set it is today (finishing_requests, unloading, deleting, downloading, checking_files, loading, self_test): a new status step uses an existing heartbeat word until the hub accepts a new one. Receivers keep an unknown status.step as it is. `rename_of`: the platform accepts both words during rollout.",
@@ -4852,6 +4864,13 @@
         "canonical": "{\"body\":{\"detail\":{},\"error_code\":\"\",\"inventory\":{\"folders\":{\"hf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":15000000000,\"rel-1\":15000000000},\"free_bytes\":327000000000,\"partials\":[{\"active\":true,\"bytes\":1200000000,\"name\":\"rel-2/model.safetensors.partial\"}]},\"observed_gen\":10,\"serving_release\":\"rel-1\",\"state\":\"starting\",\"step\":\"downloading\"},\"seq\":20010,\"type\":\"status\",\"v\":1}"
       },
       {
+        "name": "bs_hello_declares_switch_evidence",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"max_in_flight\":8,\"profile\":\"profile-a\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"hardware\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"patch_id\":null,\"agent_version\":\"0.2.0\",\"box_state\":1,\"gpu_fault_xid\":0,\"switch_evidence\":1}},\"sig\":\"OFd79OsF21ypiNlbRPfJY9yhThR6hWUd4Wi9mPgEYdZOgl8RrD6yLFPfL0ThEYLPClcitcWC32e-AemgrpXfAw\"}",
+        "canonical": "{\"body\":{\"declared\":{\"agent_version\":\"0.2.0\",\"box_state\":1,\"gpu_fault_xid\":0,\"hardware\":[{\"cc_mode\":\"on\",\"index\":0,\"memory_mib\":143771,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\"}],\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"max_in_flight\":8,\"patch_id\":null,\"profile\":\"profile-a\",\"switch_evidence\":1},\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":1,\"type\":\"hello\",\"v\":1}"
+      },
+      {
         "name": "bs_challenge_no_switch_evidence",
         "sender": "platform",
         "signed_by": "control",
@@ -4859,11 +4878,25 @@
         "canonical": "{\"body\":{\"expires_at\":1800000060000,\"nonce\":\"bm9uY2Utb25l\",\"want_switch_evidence\":false},\"seq\":20141,\"type\":\"challenge\",\"v\":1}"
       },
       {
+        "name": "bs_challenge_wants_switch_evidence",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"challenge\",\"seq\":20145,\"body\":{\"nonce\":\"bm9uY2Utb25l\",\"expires_at\":1800000060000,\"want_switch_evidence\":true},\"sig\":\"cUytpoU7bD5p2652YWH_SWWteZlgJxOZO5pHTd_i0e5bidLUxqW-bWaNLWZfQLyaBR3rCN09hM8BvpiPqyVQAA\"}",
+        "canonical": "{\"body\":{\"expires_at\":1800000060000,\"nonce\":\"bm9uY2Utb25l\",\"want_switch_evidence\":true},\"seq\":20145,\"type\":\"challenge\",\"v\":1}"
+      },
+      {
         "name": "bs_order_recheck_full_gpu_no_switch_evidence",
         "sender": "platform",
         "signed_by": "control",
         "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20142,\"body\":{\"order_id\":\"o-bs-sw\",\"action\":\"recheck\",\"args\":{\"nonce\":\"cmVjaGVjay1ub25jZQ\",\"full_gpu\":true,\"want_switch_evidence\":false},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"-7a8o1Hjxv_giotuREVW9fr9QjkfAS12ppsXdGqvFlyjNkB9ivXXSvsa1C0Hg8ceLweknD4yqC6H-fXC55geDw\"}",
         "canonical": "{\"body\":{\"action\":\"recheck\",\"args\":{\"full_gpu\":true,\"nonce\":\"cmVjaGVjay1ub25jZQ\",\"want_switch_evidence\":false},\"expires_at\":1800000060000,\"order_id\":\"o-bs-sw\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20142,\"type\":\"order\",\"v\":1}"
+      },
+      {
+        "name": "bs_attest_no_switch_evidence",
+        "sender": "platform",
+        "signed_by": "line",
+        "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":20146,\"body\":{\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"want_switch_evidence\":false},\"sig\":\"7-EP2bFQ3WPYl4rjI1CIE050lrVe_uSSMpHS0P_jdxCPQbmnOee50S7Y2fW_dGAfcgNUsrhEW3hHdzSdp0D-CQ\"}",
+        "canonical": "{\"body\":{\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"want_switch_evidence\":false},\"seq\":20146,\"type\":\"attest\",\"v\":1}"
       }
     ],
     "invalid": [
@@ -5162,6 +5195,13 @@
         "code": "bad_field"
       },
       {
+        "name": "bs_hello_switch_evidence_string",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"hello\",\"seq\":1,\"body\":{\"miner_key\":\"example-miner-key\",\"release\":\"r42\",\"session_key\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"declared\":{\"max_in_flight\":8,\"profile\":\"profile-a\",\"kex_key\":\"oZXt8Mv4hdmXOyoRgyGGSZuQzm4YnJr_lT7jed8LMgg\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\",\"hardware\":[{\"index\":0,\"name\":\"NVIDIA H200\",\"uuid\":\"GPU-00000000-0000-0000-0000-000000000000\",\"memory_mib\":143771,\"cc_mode\":\"on\"}],\"patch_id\":null,\"agent_version\":\"0.2.0\",\"box_state\":1,\"gpu_fault_xid\":0,\"switch_evidence\":\"1\"}},\"sig\":\"KEQe2tqnhOAX8FHRJuiSMBHw47-nRILX3trPyE-qtuyzjZRLJNK2zB9-ZpgwoHg4YnZMnyy0BlcA8RGmdmRKBA\"}",
+        "code": "bad_field"
+      },
+      {
         "name": "bs_challenge_want_switch_evidence_wrong_type",
         "sender": "platform",
         "signed_by": "control",
@@ -5173,6 +5213,13 @@
         "sender": "platform",
         "signed_by": "control",
         "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20144,\"body\":{\"order_id\":\"o-bs-sw2\",\"action\":\"recheck\",\"args\":{\"nonce\":\"cmVjaGVjay1ub25jZQ\",\"full_gpu\":true,\"want_switch_evidence\":\"maybe\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"-1urunBpZmfU_g_-CWgWNrh2jlMoERqIuGMltVPdRMUWT0vOqpcyKL3BFVwN-6KWkA-c9jTrp66T8emh6knMAg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_attest_want_switch_evidence_wrong_type",
+        "sender": "platform",
+        "signed_by": "line",
+        "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":20147,\"body\":{\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"want_switch_evidence\":\"no\"},\"sig\":\"kD8cyWg0UjDLSkk-2YSO9QvUo2RSgXrIvkeu3gZA2pLyr3BFMeFkX5_eFapZTxcsr2Eozjbkzps6IYzimpimBg\"}",
         "code": "bad_field"
       }
     ],
@@ -5588,6 +5635,7 @@
         "in_progress",
         "completed"
       ]
-    }
+    },
+    "switch_evidence_rule": "challenge.want_switch_evidence?: bool and attest.want_switch_evidence?: bool (attest: accepted, no effect, a customer proof carries no GPU evidence). Sent only to a box that declared switch_evidence >= 1, and to it always. false: a full GPU proof sends the GPU bundle only and never runs the NVSwitch collection; GPU evidence is always sent. true or absent: collected as before (fail closed). The platform sends false when the box's layout is waived on its host or it does not check NVSwitch reports."
   }
 }

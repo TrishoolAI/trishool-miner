@@ -507,6 +507,7 @@ class LineClient:
             receipt_versions=[1, 2],
             box_state=messages.BOX_STATE_LEVEL,
             gpu_fault_xid=self._gpu_fault_xid(),
+            switch_evidence=1,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:

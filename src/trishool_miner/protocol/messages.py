@@ -286,7 +286,13 @@ MESSAGES: dict[str, MessageSpec] = {
     # Customer attestation. `keys` follows an end-to-end rotation. `attest` is a hub message
     # signed like `request` (on an encrypted line the sig is empty and is not checked).
     "keys": MessageSpec("box", {"e2e_key": "str", "not_after": "int"}),
-    "attest": MessageSpec("platform", {"nonce": "str"}),
+    # want_switch_evidence is accepted and has no effect: a customer proof carries no GPU
+    # evidence (the GPUs were proven at the join).
+    "attest": MessageSpec(
+        "platform",
+        {"nonce": "str", "want_switch_evidence": "bool"},
+        optional=frozenset({"want_switch_evidence"}),
+    ),
     "attest_result": MessageSpec(
         "box",
         {
@@ -445,7 +451,7 @@ def _check_declared_box_state(declared: dict[str, Any]) -> None:
     """The box-state keys of `hello.declared`, when present: whole numbers >= 0. `box_state` is a
     level (vectors rev 16): 0 means no box state, a newer box may declare more; this box sends
     BOX_STATE_LEVEL. The rest of `declared` is checked by its own shape on each side."""
-    for name in ("box_state", "gpu_fault_xid"):
+    for name in ("box_state", "gpu_fault_xid", "switch_evidence"):
         if name in declared and not _has_type(declared[name], "int"):
             raise ProtocolError("bad_field", f"declared.{name}")
 

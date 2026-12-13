@@ -162,6 +162,29 @@ async def test_a_recheck_asks_for_a_full_gpu_proof_only_when_the_order_says_so(
     assert asked == [full_gpu]
 
 
+async def test_the_box_declares_it_understands_want_switch_evidence(
+    plat: FakePlatform, make_box: MakeBox
+) -> None:
+    make_box(plat)
+
+    conn = await plat.wait_admitted()
+
+    assert conn.declared["switch_evidence"] == 1
+
+
+@pytest.mark.parametrize("want", [True, False], ids=["yes", "no"])
+async def test_a_customer_attest_carrying_want_switch_evidence_is_answered(
+    plat: FakePlatform, make_box: MakeBox, want: bool
+) -> None:
+    _box, conn = await admitted(plat, make_box)
+    nonce = "0123456789abcdef" * 4
+
+    await plat.send(conn, "attest", {"nonce": nonce, "want_switch_evidence": want})
+
+    await plat.wait_for(lambda: len(conn.of("attest_result")) == 1)
+    assert conn.of("attest_result")[0]["nonce"] == nonce
+
+
 @pytest.mark.parametrize(
     ("extra", "wanted"),
     [({}, True), ({"want_switch_evidence": True}, True), ({"want_switch_evidence": False}, False)],

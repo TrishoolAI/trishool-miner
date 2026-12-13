@@ -67,6 +67,9 @@ class Declared(Shape):
     # The worst GPU fault XID (design §12a) this box latched since its boot; 0 = none. The
     # platform refuses a join that is not 0: the box must reboot clean and re-prove.
     gpu_fault_xid: Annotated[int, Field(ge=0, strict=True)] | None = None
+    # 1: this box understands want_switch_evidence on challenge, recheck, load_model and attest.
+    # The platform sends it only to a box that declares it. Optional: absent on older boxes.
+    switch_evidence: Annotated[int, Field(ge=0, strict=True)] | None = None
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
@@ -230,6 +233,9 @@ class LoadModelArgs(Shape):
     # A replace load to a box that declared box_state names the folder it deletes; the box
     # refuses, deleting nothing, when its engine serves another one.
     gives_up: ModelFolder | None = None
+    # Accepted for every proof alike; a load proves the TDX side only, so it never collects
+    # NVSwitch evidence either way.
+    want_switch_evidence: bool = True
 
 
 class CleanArgs(Shape):

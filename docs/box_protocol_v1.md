@@ -490,13 +490,15 @@ recheck order with full_gpu: true  → full GPU + NVSwitch evidence, at a quiet 
   to the TD at launch and cannot change while the TD lives, so a fresh quote from the same TD
   speaks for the same GPUs; the platform decides when it wants fresh GPU evidence again.
 - **`load_model` and `grant_challenge`**: the TDX side only (the join proved this TD's GPUs).
-- **`want_switch_evidence`** (on `challenge`, and in `recheck` args next to `full_gpu: true`):
-  `false` means a full proof sends the GPU bundle only and never runs the NVSwitch collection;
-  GPU evidence is always sent. Absent means `true` (fail closed). The platform sends `false`
-  when the box's NVSwitch layout is waived for its host, or when it does not check NVSwitch
-  reports at all. An older box refuses the unknown field (`challenge`: `bad_field`, so the join
-  fails; `recheck`: `refused`), so the platform sends it only to a box that knows it, and
-  leaves it out when it is `true`.
+- **`want_switch_evidence`** (opt-in): a box that understands it declares
+  `hello.declared.switch_evidence: 1`. Only to such a box, and then always (`true` or `false`),
+  the platform sends `want_switch_evidence: bool` on `challenge`, in `recheck` args, in
+  `load_model` args and on the customer `attest`. `false`: a full proof sends the GPU bundle only
+  and never runs the NVSwitch collection; GPU evidence is always sent. `true` or absent: as
+  before (fail closed). The platform sends `false` when the box's NVSwitch layout is waived for
+  its host, or when it does not check NVSwitch reports. `load_model` and `attest` accept it with
+  no effect: neither collects GPU evidence. A box that did not declare it never gets the field
+  (it refuses unknown fields). Vectors: `box_state.switch_evidence_rule`.
 - **Quiet moment**: the box collects full evidence only when no answer is in flight, and turns
   new answers away (`failed`, `overloaded`) while it collects. It waits up to 20 s for one and
   never refuses work to make one. A `recheck` with `full_gpu: true` that finds none answers
