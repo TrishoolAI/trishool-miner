@@ -183,6 +183,9 @@ class AgentConfig:
     backup_after: int = 3
     restart_after_s: float = 300.0
     warm_up_first_try_s: float = 0.0  # dev only test aid; 0: no cut
+    # Slow vs stuck S1: a serving engine with requests in flight and no token counter moving
+    # this long is stuck. CPU boxes set it high: their first steps on a fresh engine take minutes.
+    engine_no_progress_s: float = 30.0
     reboot_after_s: float = 900.0
     watchdog_interval_s: float = 5.0
     handshake_timeout_s: float = 30.0
@@ -313,6 +316,7 @@ class AgentConfig:
             backup_after=int(num("TRISHOOL_BACKUP_AFTER", 3)),
             restart_after_s=num("TRISHOOL_RESTART_AFTER_S", 300.0),
             warm_up_first_try_s=num("TRISHOOL_WARM_UP_FIRST_TRY_S", 0.0),
+            engine_no_progress_s=max(num("TRISHOOL_ENGINE_NO_PROGRESS_S", 30.0), 10.0),
             reboot_after_s=num("TRISHOOL_REBOOT_AFTER_S", 900.0),
             redundant_env=tuple(redundant),
         )
