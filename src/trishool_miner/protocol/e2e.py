@@ -41,6 +41,11 @@ from trishool_miner.protocol.messages import MAX_FRAME_BYTES
 from trishool_miner.protocol.receipt_v2 import sealed_proof
 
 MLKEM768_CT_BYTES = 1088
+# Arrays and objects nested deeper than this in a whole request are refused, as the customer's
+# fault, before the engine sees it: the most the platform can allow in one value (1024) plus the
+# request's own levels around a value, so the box never refuses what the platform let through.
+# Python's json gives RecursionError (not ValueError) somewhere past ~10,000.
+MAX_BODY_DEPTH = 1024 + 8
 NONCE_BYTES = 12
 TAG_BYTES = 16
 INFO_REQ = b"e2e-req-v1"
@@ -147,6 +152,23 @@ def _try_key(private: MLKEM768PrivateKey, ct: bytes, nonce: bytes, sealed: bytes
     return gunzip_capped(compressed)
 
 
+def nests_within(value: object, limit: int) -> bool:
+    """Walk without recursion, so the check itself can't run out of stack."""
+    pending: list[tuple[object, int]] = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, dict):
+            children = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        if depth > limit:
+            return False
+        pending.extend((child, depth + 1) for child in children)
+    return True
+
+
 def open_request(keys: BoxKeys, blob_b64: str, now_ms: int) -> Opened:
     """Open a sealed request. The capsule hash is recorded only after this succeeds.
 
@@ -174,8 +196,10 @@ def open_request(keys: BoxKeys, blob_b64: str, now_ms: int) -> Opened:
         raise E2EError("e2e_open_failed")
     try:
         obj = json.loads(plain)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise E2EError("e2e_open_failed") from None
+    if not nests_within(obj, MAX_BODY_DEPTH):
+        raise E2EError("e2e_open_failed")
     plain_len = len(plain)
     plain_sha256 = hashlib.sha256(plain).hexdigest()
     del plain

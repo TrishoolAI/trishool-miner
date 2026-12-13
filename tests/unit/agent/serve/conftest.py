@@ -14,7 +14,9 @@ from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.serve import RequestServer
 from trishool_miner.protocol import messages
 
-CTX = ReceiptContext("srv-1", "wrk-1", "att-1", "box-1", None, "rel-1", "mh-1")
+CTX = ReceiptContext(
+    "srv-1", "wrk-1", "att-1", "box-1", None, "rel-1", "mh-1", served_tee="dstack-tdx"
+)
 
 
 def sse(*objs: Any, done: bool = True) -> list[bytes]:

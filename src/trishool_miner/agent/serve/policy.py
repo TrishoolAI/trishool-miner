@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from trishool_miner.agent.interfaces import ChatRequest, PrefixCut
+from trishool_miner.protocol.e2e import MAX_BODY_DEPTH, nests_within
 from trishool_miner.protocol.objects import Extension
 
 # Replaced by the box, so a customer value must not pass through.
@@ -60,8 +61,17 @@ def parse_request(request_id: str, payload: str) -> ChatRequest:
     which never reaches the engine."""
     try:
         body = json.loads(payload)
+        if not nests_within(body, MAX_BODY_DEPTH):
+            raise BadRequestError("bad_payload")
         extension = Extension.model_validate(body.pop("trishool"))
-    except (ValueError, KeyError, AttributeError, TypeError, ValidationError) as exc:
+    except (
+        ValueError,
+        RecursionError,
+        KeyError,
+        AttributeError,
+        TypeError,
+        ValidationError,
+    ) as exc:
         raise BadRequestError("bad_payload") from exc
     messages = body.get("messages")
     if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
