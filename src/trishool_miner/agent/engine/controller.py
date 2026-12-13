@@ -36,7 +36,9 @@ _RUN_ID = re.compile(r"[0-9a-f]{1,32}")
 WARM_UP_PROMPT = "Hello"
 WARM_UP_MAX_TOKENS = 8
 # The longest one warm-up attempt may take; a failed one is tried again until wait_ready's deadline.
-WARM_UP_ATTEMPT_S = 120.0
+# A cold 4-vCPU CPU engine took 156 s for its first answer (Phala tdx.large, 13 Dec 2026): a
+# shorter cap abandoned that answer every time and the box never left "engine starting".
+WARM_UP_ATTEMPT_S = 900.0
 
 
 class EngineController:
