@@ -18,6 +18,9 @@ from trishool_miner.protocol.messages import MAX_FRAME_BYTES
 
 # The platform counts a declared value above this as this.
 MAX_IN_FLIGHT_LIMIT = 256
+# A box type has 1 to 16 GPUs; NVSwitch counts per board stay well under that.
+MAX_GPU_COUNT = 16
+MAX_NVSWITCH_COUNT = 16
 DEFAULT_STATE_RELPATH = Path(".trishool") / "line-state.json"
 DEFAULTS_DIR = Path("/etc/trishool")
 _ENV_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -34,6 +37,12 @@ def _truthy(value: str | None, default: bool) -> bool:
     if value is None or value.strip() == "":
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _count(value: str | None) -> int:
+    """A whole number of devices; anything else (unset, "8.0", "-") is -1, which ppcie refuses."""
+    text = (value or "").strip()
+    return int(text) if text.isdecimal() else -1
 
 
 def split_keys(value: str | None) -> list[str]:
@@ -142,6 +151,16 @@ class AgentConfig:
     # Operator mode: sign an NVML GPU self-report into each proof. Off by default: a platform
     # that doesn't accept `gpu_report` refuses the whole statement.
     gpu_report: bool = False
+    # TEE boxes: send the NVML GPU setup self-report with each full GPU proof. On by default;
+    # off once dstack reports these facts itself.
+    gpu_setup: bool = True
+    # boot_record (dstack's boot record, CC on) or ppcie (a multi-GPU box booted with
+    # attest_gpu false: GPU + NVSwitch evidence over a fresh nonce; box_protocol_v1.md).
+    gpu_proof: str = "boot_record"
+    # ppcie only, rendered by the release per box type (never assumed here): how many GPU and
+    # NVSwitch reports a full GPU proof must carry. -1 = not set, refused for ppcie.
+    gpu_count: int = -1
+    nvswitch_count: int = -1
     state_file: Path = None  # type: ignore[assignment]  # resolved from data_dir
     reboot_command: str = ""
     boot_id_file: Path | None = None  # tests: stand-in for /proc/sys/kernel/random/boot_id
@@ -193,6 +212,15 @@ class AgentConfig:
             self.line_backup_url = None
         if self.tee_mode not in {"dstack", "fake", "operator"}:
             raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack', 'fake' or 'operator'")
+        if self.gpu_proof not in ("boot_record", "ppcie"):
+            raise ConfigError("TRISHOOL_GPU_PROOF must be 'boot_record' or 'ppcie'")
+        if self.gpu_proof == "ppcie" and not (
+            1 <= self.gpu_count <= MAX_GPU_COUNT and 0 <= self.nvswitch_count <= MAX_NVSWITCH_COUNT
+        ):
+            raise ConfigError(
+                f"TRISHOOL_GPU_PROOF=ppcie needs TRISHOOL_GPU_COUNT 1 to {MAX_GPU_COUNT} and "
+                f"TRISHOOL_NVSWITCH_COUNT 0 to {MAX_NVSWITCH_COUNT}"
+            )
         if not 1 <= self.max_in_flight <= MAX_IN_FLIGHT_LIMIT:
             raise ConfigError(f"TRISHOOL_MAX_IN_FLIGHT must be 1 to {MAX_IN_FLIGHT_LIMIT}")
         try:
@@ -256,6 +284,10 @@ class AgentConfig:
             kv_events_url=get("TRISHOOL_KV_EVENTS_URL", "tcp://engine:5557"),
             expect_gpus=_truthy(e.get("TRISHOOL_EXPECT_GPUS"), True),
             gpu_report=_truthy(e.get("TRISHOOL_GPU_REPORT"), False),
+            gpu_setup=_truthy(e.get("TRISHOOL_GPU_SETUP"), True),
+            gpu_proof=get("TRISHOOL_GPU_PROOF", "boot_record"),
+            gpu_count=_count(e.get("TRISHOOL_GPU_COUNT")),
+            nvswitch_count=_count(e.get("TRISHOOL_NVSWITCH_COUNT")),
             state_file=Path(get("TRISHOOL_STATE_FILE", str(data_dir / DEFAULT_STATE_RELPATH))),
             reboot_command=get("TRISHOOL_REBOOT_COMMAND"),
             boot_id_file=Path(get("TRISHOOL_BOOT_ID_FILE"))

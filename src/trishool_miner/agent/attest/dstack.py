@@ -1,4 +1,5 @@
-"""The dstack guest agent client (unix socket): Attest, Info, EmitEvent. Each call is logged once
+"""The dstack guest agent client (unix socket): Attest, AttestGpu (PPCIe boxes only), Info,
+EmitEvent. Each call is logged once
 with its name, result code and duration in ms (never the request or the answer), so a slow or hung
 call shows on the box's log (night9, 8 Dec)."""
 
@@ -24,6 +25,10 @@ ATTEST_FALLBACK_PATH = "/GetQuote"
 INFO_PATH = "/Info"
 EMIT_EVENT_PATH = "/EmitEvent"
 ATTEST_TIMEOUT_S = 30.0
+ATTEST_GPU_PATH = "/v1/AttestGpu"
+# nvattest collect-evidence over 8 GPUs; dstack serialises its callers, so only a PPCIe box,
+# which has no boot record to send instead, calls it.
+ATTEST_GPU_TIMEOUT_S = 25.0
 INFO_TIMEOUT_S = 15.0
 
 
@@ -117,6 +122,15 @@ class DstackClient:
 
     async def attest(self, report_data64: bytes) -> dict[str, Any]:
         return self._object(await self.attest_body(report_data64))
+
+    async def attest_gpu_body(self, nonce32: bytes) -> str:
+        """Exact UTF-8 body of AttestGpu: fresh GPU evidence for this 32-byte nonce."""
+        if len(nonce32) != 32:
+            raise ValueError("nonce must be 32 bytes")
+        resp = await self._request(
+            "POST", ATTEST_GPU_PATH, {"nonce": nonce32.hex()}, ATTEST_GPU_TIMEOUT_S
+        )
+        return self._text(resp)
 
     async def info_body(self) -> str:
         """Exact UTF-8 body of Info."""

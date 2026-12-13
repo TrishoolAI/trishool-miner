@@ -19,7 +19,7 @@ from trishool_miner import __version__
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.health import MachineReader, NvmlReader
-from trishool_miner.agent.interfaces import LineDownError
+from trishool_miner.agent.interfaces import LineDownError, NotQuietError
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.backoff import Backoff
 from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader
@@ -507,6 +507,7 @@ class LineClient:
             receipt_versions=[1, 2],
             box_state=messages.BOX_STATE_LEVEL,
             gpu_fault_xid=self._gpu_fault_xid(),
+            switch_evidence=1,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:
@@ -593,17 +594,25 @@ class LineClient:
         """The full evidence object for the challenge, on a first join and on every reconnect:
         the hub checks a returning box's evidence again once its newest proof is stale (a
         recheck that timed out, a long outage) and refuses one that sends none. A hub that
-        doesn't need it ignores it.
+        doesn't need it ignores it. A multi-GPU (ppcie) box sends its full GPU + NVSwitch
+        evidence here, at a quiet moment: on a fresh boot that is before any engine starts,
+        since orders (and so any engine) come only after `admitted`.
 
         Receipts keep naming the join's or the last recheck's proof after a reconnect: the hub
         keeps a reconnect's proof only when it checks it, so its id may name nothing kept."""
         nonce, expires_at = challenge["nonce"], challenge["expires_at"]
         try:
             evidence = await self._collector.collect(
-                nonce, expires_at, self._handler.current_model_release_id()
+                nonce,
+                expires_at,
+                self._handler.current_model_release_id(),
+                switch_evidence=challenge.get("switch_evidence", "required"),
             )
         except AttestError as exc:
             raise _HandshakeFailedError(exc.code) from exc
+        except NotQuietError as exc:
+            # A multi-GPU box proves its GPUs only when no answer is in flight; it redials.
+            raise _HandshakeFailedError("not_quiet") from exc
         return evidence
 
     async def _next(

@@ -58,7 +58,7 @@ other key.
 | Type | From | Body |
 |---|---|---|
 | `hello` | box | `miner_key: str`, `release: str`, `session_key: str`, `declared: object` |
-| `challenge` | platform | `nonce: str`, `expires_at: int` (ms since the Unix epoch, UTC) |
+| `challenge` | platform | `nonce: str`, `expires_at: int` (ms since the Unix epoch, UTC), `switch_evidence?: "required" | "learn"` (only to a box that declared `switch_evidence`; see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)) |
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
@@ -85,7 +85,7 @@ other key.
 | `ssh_recording`† | box | `session_id: str`, `part: int` (0, 1, 2…), `final: bool`, `data: str` (unpadded URL-safe base64) |
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
-| `attest`† | platform | `nonce: str`. On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
+| `attest`† | platform | `nonce: str`, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `operator_attested?: object` (an operator-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Operator-attested boxes](#operator-attested-boxes)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
@@ -110,6 +110,7 @@ all listed fields are always present unless a default is given.
 | `hardware` | list of `{index: int, name: str, uuid: str, memory_mib: int, cc_mode?: str, multi_gpu_mode?: str}`. `multi_gpu_mode` is `nvidia-smi conf-compute -q`'s "Multi-GPU Mode" as printed (e.g. `Protected PCIe`), at most 64 characters; sent only when known (a hub from before 12 Dec 2026 refuses it) |
 | `patch_id?` | str |
 | `agent_version` | str |
+| `switch_evidence?` | int; `1` = the box takes `switch_evidence` (`required` or `learn`) in challenge, attest, recheck and load_model (see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)). A hub from before 13 Dec 2026 refuses it |
 
 **`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
 same-session reconnect, see Joining)
@@ -120,14 +121,75 @@ same-session reconnect, see Joining)
 | `model_release_id?` | str, the release the binding names; `null` when nothing is loaded |
 | `cpu` | `{quote: str (hex), event_log: str or list, vm_config?: object, tpm?: object, raw?: object}` |
 | `boot_gpu_evidence?` | str, the exact JSON text of `boottime_gpu_evidence` inside the dstack Attest body: a list of one bundle `{vendor: "nvidia", format: "nvidia-nvattest-boottime-json-v1", evidence: <hex>}`. The box copies that text and does not parse it and write it back. Absent when dstack sends no record (or an empty list). A box that expects GPUs and has no record does not prove (`no_boot_gpu_evidence`). This is the GPU proof; see [GPU proof](#gpu-proof) |
-| `gpus` | list; always empty from a box built after 7 Dec 2026 (no AttestGpu). An older box sent `{index: int, evidence: {vendor, format, evidence_json}}` per GPU |
+| `gpus` | list; empty from a box proving by its boot record (no AttestGpu). A [PPCIe](#ppcie-proof) box sends its GPU and NVSwitch bundles here. An older box sent `{index: int, evidence: {vendor, format, evidence_json}}` per GPU |
 | `gpu_inventory` | list, same shape as `declared.hardware` |
 | `weight_hashes` | `{manifest_hash?: str, files: {path: sha256 hex}}`; `files` is empty until weights are on disk |
 | `served_model?` | str, what the engine says it serves |
 | `break_glass` | bool |
+| `gpu_setup?` | object, the box's [GPU setup](#gpu-setup) self-report; only with a full GPU proof (the join, a recheck with `full_gpu`), never with a TDX-only one. Absent when the box's `TRISHOOL_GPU_SETUP` is off, and from boxes built before it |
+| `switch_learning?` | object, only on a full GPU proof of a box with NVSwitches when `switch_evidence` is `learn`: `{tried, collected, error?, stopped, took_ms}` (see "PPCIe proof"). Learning data, never a reason to refuse |
 
 Numbers from tools that print decimals are rounded to integers by the box, so no float ever
 reaches the line.
+
+#### GPU setup
+
+What NVML itself says about the box's GPUs, read on a worker thread when the box sends a full
+GPU proof. It is **unsigned** (no GPU signs it) and **learning data only**: the platform stores
+it, and may compare it with the signed evidence to learn, but never refuses, admits or decides
+anything on it. Only the NVIDIA-signed GPU reports decide. On by default (`TRISHOOL_GPU_SETUP`,
+default `1`); switch it off once dstack reports these facts itself.
+
+```
+{"v": 1, "source": "nvml", "read_ms": 412, "driver": "580.196.07", "gpu_count": 8,
+ "cc": {"environment": "production", "feature": "off", "devtools": "off",
+        "multi_gpu": "protected_pcie", "ready": true},
+ "gpus": [{"index": 0, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-…",
+           "serial": "1653923037162", "pdi": "7B834255D9F59F77", "module_id": 8,
+           "board_part_number": "692-2G520-0200-000", "memory_mib": 81559,
+           "vbios": "96.00.DB.00.02", "pci_bus_id": "00000000:04:00.0", "nvlinks_up": 18,
+           "fabric": {"state": "completed", "status": 0, "clique_id": 0,
+                      "cluster_uuid": "<32 hex>"}}, …],
+ "nvswitch_count": 4}
+```
+
+| Field | Meaning |
+|---|---|
+| `cc.environment` | `production`, `simulation`, `unavailable` (NVML's CC environment) |
+| `cc.feature` | `on`/`off`: the CC feature. **`off` is correct on a PPCIe box** (each GPU runs with CC off; the protection is the multi-GPU mode) |
+| `cc.multi_gpu` | `none`, `protected_pcie`, `nvle`; `null` on a driver too old to say |
+| `cc.ready` | the CC GPUs-ready state; `null` when NVML can't say |
+| `cc` | `null` when the driver has no CC query at all |
+| `gpus[].pdi` | the chip's platform data identifier, 16 upper-case hex digits; `null` when NVML can't say (driver before 580) |
+| `gpus[].serial`, `gpus[].module_id` | board serial and baseboard slot; `null` when NVML can't say |
+| `gpus[].board_part_number` | `null` when NVML can't say. The suffix after the board code varies between GPUs of one box (`692-2G520-0200-000` and `965-2G520-6300-0R1` side by side on one Google 8×H100), so only the board code (`G520`) is compared |
+| `gpus[].nvlinks_up` | NVLink links up on that GPU (0 on a GPU without NVLink) |
+| `gpus[].fabric` | NVSwitch fabric registration; `null` on a GPU with none |
+| `nvswitch_count` | distinct NVSwitches the GPUs' links reach, by their PCI bus id. A cloud VM may hide switches behind the links; then the platform reads this as "not reported", never as proof |
+
+**Matching it to the signed evidence.** The self-report is a cross-check, never the source of
+truth: the GPU count and model come from the signed reports. Each NVML GPU is tied to exactly one
+signed GPU report by its `pdi`; a GPU in one list and missing from the other is recorded, never
+refused. Seen
+on a Google confidential H100 (driver 580.196.07, 13 Dec 2026):
+
+| NVML field | Signed field | How they match |
+|---|---|---|
+| `gpus[].pdi` | serial number of the GPU's device-identity certificate ("GH100 A01 GSP BROM") in its signed certificate chain | the certificate serial is `41` followed by the PDI (`417B834255D9F59F77` ↔ `7B834255D9F59F77`) |
+| `driver` | opaque field DRIVER_VERSION (3) | equal text |
+| `gpus[].vbios` | opaque field VBIOS_VERSION (6) | bytes 3, 2, 1, 0, 4 as two hex digits each, dot-separated (`00db009602…` ↔ `96.00.DB.00.02`) |
+| `gpus[].board_part_number` | opaque fields PROJECT (17), PROJECT_SKU (18) | the board code only (`G520`) |
+| `cc.feature`, `cc.environment` | the signed report's CC claims | `on` / `production` on a CC box |
+| `uuid`, `serial`, `module_id`, `pci_bus_id` | none | shown to people, never matched |
+
+`nvswitch_count` is information only: it reads 1 on Google's 1-, 2-, 4- and 8-GPU VMs, which hide
+their switches. Switches are proven only by signed switch evidence.
+
+Unknown enum values come as `unknown_<n>`. Integers, text, booleans and `null` only. When NVML
+can't be read the object is `{"v": 1, "source": "nvml", "read_ms", "error"}` with `error` one of
+`nvml_unavailable` (no libnvidia-ml), `nvml_failed` (a required call failed), `nvml_timeout`
+(over 10 s) or `nvml_busy` (an earlier read is still stuck), and the box logs
+`gpu_setup_unavailable`. Neither the box nor the platform refuses a proof because of it.
 
 **`status.detail`**: an object, `{}` when there is nothing to add. Keys the box uses:
 `gpu_health` (list of `{index, xid_errors, ecc_errors, throttle_reasons: [str], temp_c?,
@@ -398,12 +460,100 @@ only, and the GPUs are proven by what dstack's measured boot recorded.
   `gpu-attestation` event's `evidence_sha256` equals SHA-256 of the record's bytes (hex-decoded
   `evidence`); the event's flags; and one passing claim per GPU in the record.
 - The box never calls `AttestGpu`: it serialises every caller in dstack, stalls under load, and
-  dstack documents that its evidence is not bound to the TD.
+  dstack documents that its evidence is not bound to the TD. The one exception is a box on
+  Protected PCIe, which has no boot record to send (see [PPCIe proof](#ppcie-proof)).
 
 What this proves, and what it does not: these GPUs passed NVIDIA's check, under a GPU policy
 that is measured too, when this VM booted, and the VM is the one quoting now. It is not a fresh
 GPU signature over the check's nonce. A GPU fault later is a health matter
 (`status.detail.gpus`), not a proof.
+
+## PPCIe proof
+
+A multi-GPU box whose GPUs dstack's boot check cannot accept (an 8-GPU H200 box with 4
+NVSwitches runs NVIDIA's Protected PCIe (PPCIe) mode: its GPUs report CC off) boots with exactly
+`{"attest_gpu": false}` as its `requirements.gpu_policy` (nothing else in it) and proves its GPUs
+and NVSwitches with fresh evidence instead, with the agent setting `TRISHOOL_GPU_PROOF=ppcie`.
+How many GPUs (`TRISHOOL_GPU_COUNT`, N) and NVSwitches (`TRISHOOL_NVSWITCH_COUNT`, M, 0 when
+the box type has none) its proof carries comes from the release, rendered per box type; the
+agent does not start without both.
+
+When it collects (dstack's `AttestGpu` stalls when the GPUs are busy):
+
+```
+boot → agent starts, engine not started (GPUs idle)
+     → dial, hello, challenge → full GPU + NVSwitch evidence for the challenge   ← join
+     → admitted → load_model (TDX side only) → weights key → engine starts → active
+recheck order                      → TDX side only, fresh nonce
+recheck order with full_gpu: true  → full GPU + NVSwitch evidence, at a quiet moment
+```
+
+- **Join** (every `challenge`, first join and reconnect): full evidence. On a fresh boot this
+  comes before any engine start, because orders (and so `load_model`) are acted on only after
+  `admitted`.
+- **`recheck`**: the TDX side only, unless its args carry `full_gpu: true`. The GPUs are passed
+  to the TD at launch and cannot change while the TD lives, so a fresh quote from the same TD
+  speaks for the same GPUs; the platform decides when it wants fresh GPU evidence again.
+- **`load_model` and `grant_challenge`**: the TDX side only (the join proved this TD's GPUs).
+- **`switch_evidence`** (opt-in, see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)): a box that understands it declares
+  `hello.declared.switch_evidence: 1`. Only to such a box, and then always, the platform sends
+  `switch_evidence: "required" | "learn"` on `challenge`, in `recheck` args, in `load_model`
+  args and on the customer `attest`. Absent means `required`; any other value is `bad_field` (an
+  order: `refused`). A box that did not declare it never gets the field (it refuses unknown
+  fields).
+  - **`required`**: as before; a failed NVSwitch collection refuses the proof.
+  - **`learn`**: the box still tries to collect NVSwitch evidence, best effort, inside its own
+    20 s limit. Any failure (nvattest error, timeout, bad output, wrong count, crash) is reported
+    and never blocks the join or recheck; `gpus` then holds the GPU bundle only, and the box does
+    not try again for the rest of that boot. A full proof in learn mode carries
+    `switch_learning: {"tried": bool, "collected": int, "error"?: str, "stopped": bool,
+    "took_ms": int}`; `stopped: true` means not tried this time because a try failed earlier
+    this boot. It is learning data, never a reason to refuse.
+  - GPU evidence is collected as before in both modes. `load_model` and `attest` accept the
+    field with no effect: neither collects GPU evidence.
+  - The GPU setup self-report (`gpu_setup`, below) is learning data of the same kind: best
+    effort, never blocking; its `nvswitch_count` is information only.
+  Vectors: `box_state.switch_evidence_rule`, `box_state.switch_learning`.
+- **Quiet moment**: the box collects full evidence only when no answer is in flight, and turns
+  new answers away (`failed`, `overloaded`) while it collects. It waits up to 20 s for one and
+  never refuses work to make one. A `recheck` with `full_gpu: true` that finds none answers
+  `busy` and sends no `evidence` (the platform asks again later, or drains the box first); a
+  join that finds none ends the connection and redials.
+- A TDX-only proof sends `gpus: []` and no `boot_gpu_evidence`. A full proof sends no
+  `boot_gpu_evidence`; `gpus` holds the GPU bundle, then the NVSwitch bundle when M > 0:
+  - `{index: 0, evidence: {vendor: "nvidia", format: "nvidia-nvattest-collect-evidence-json-v1",
+    evidence_json: [...]}}`: the evidence list of dstack's `AttestGpu`, called with the GPU nonce
+    (see [Evidence binding](#evidence-binding)), exactly N entries, one per GPU;
+  - `{index: 1, evidence: {vendor: "nvidia", format:
+    "nvidia-nvattest-collect-evidence-nvswitch-json-v1", evidence_json: [...]}}`: the `evidences`
+    of `nvattest collect-evidence --device nvswitch --nonce <GPU nonce hex> --format json`,
+    exactly M entries, one per NVSwitch. Absent when M = 0 (nvattest never runs).
+- Each entry is nvattest's own `{arch, certificate, evidence, nonce}`, unchanged: `evidence` is
+  the device's signed SPDM GET_MEASUREMENTS exchange (base64).
+- The platform admits such a box only on a host profile made for it, whose GPU policy event
+  must be SHA-256 of `{"attest_gpu":false}` with no `gpu-attestation` event. It checks, from the
+  devices' signed reports and against the box type's GPU layout (its own data, never the box's
+  counts): N GPUs and M NVSwitches, every report over the GPU nonce, every GPU's signed mode,
+  every NVSwitch locked, M distinct NVSwitches that each see the same N GPUs, and every GPU
+  seeing exactly those M NVSwitches (the rules of NVIDIA's PPCIe verifier and dstack PR #1643).
+  NVIDIA NRAS then checks every GPU and every NVSwitch.
+- The release (`bootstrap/release.py`, options `GPU_PROOF=ppcie`, `GPU_COUNT`,
+  `NVSWITCH_COUNT`) writes that GPU policy into `app-compose.json`, both counts into the agent's
+  environment and, only when M > 0, gives the agent and only the agent: the dstack OS's own
+  `/usr` read-only at `/run/dstack-os/usr` (its `nvattest`, `libnvat` and `libnvidia-nscq`, run
+  under the OS's own loader; none of them is in the image) and the NVSwitch devices
+  `/dev/nvidia-nvswitchctl` and `/dev/nvidia-nvswitch0` to `M-1`. The compose check refuses
+  either one on any other release, and any device list other than what M renders.
+- A box that cannot collect does not prove, and sends no `evidence`: `attest_gpu_unavailable`,
+  `nvattest_unavailable`, `ppcie_gpu_evidence_bad`, `ppcie_switch_evidence_bad` (includes no
+  switch evidence at all), `ppcie_gpu_count_mismatch`, `ppcie_switch_count_mismatch` (not
+  exactly N or M reports), `ppcie_collect_timeout` (AttestGpu and nvattest together past 30 s).
+
+What this proves, and what it does not: these GPUs and NVSwitches are genuine, signed a fresh
+nonce bound to this TD's quote, and run as one locked PPCIe fabric at that moment. GPU-to-GPU
+NVLink traffic in PPCIe is not encrypted (NVIDIA's design), and nothing binds a device to this TD
+in hardware. `tests/vectors/ppcie_evidence_v1.json` holds the two inputs and the `gpus` list for
+N = 8, M = 4.
 
 ## Customer attestation†
 
@@ -617,8 +767,8 @@ after the next `admitted` says where the box is (`starting` with the current `st
 |---|---|---|---|
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
-| `recheck` | `nonce: str` | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result | `ok`, `refused` if the nonce is expired, malformed or already answered, or `timeout` if the evidence took over 140 s (no `evidence` is sent) |
-| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`† | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `recheck` | `nonce: str`, `full_gpu?: bool`† (default false), `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s (no `evidence` is sent for either) |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
 `manifest_sig` is the control key's signature over the [manifest](#manifest) (else `refused`);
@@ -1653,6 +1803,8 @@ which release it names. The platform must recompute it.
 - `aci`: the customer card, the statement, `report_data` and the GPU nonce. The hub copies
   these bytes. `valid` also gains `hello_with_e2e`, `keys`, `attest` and `attest_result`
   after the earlier frames. The draft prefix stays byte-identical.
+- `ppcie_evidence_v1.json` (a file of its own): a [PPCIe](#ppcie-proof) box's AttestGpu answer
+  and nvattest NVSwitch output for one GPU nonce, and the `gpus` list built from them.
 - `messages`: the [Messages](#messages) table as data: for each type its sender (`box`,
   `platform` or `both`), every body field with its type (`int`, `str`, `bool`, `object`,
   `str_list`) and which fields may be absent. Each side's own message table must equal it.
@@ -1661,3 +1813,34 @@ which release it names. The platform must recompute it.
   each field of the wrong type. Each side runs every frame through the code it runs on the line:
   what it sends must pass its outgoing check, what it receives its incoming one.
 - `box_state`: the [Box state and reconcile](#box-state-and-reconcile) contract: its message overlay, frames, gen decisions, `clean` cases, in-sync cases, failure causes and absence rules.
+  `box_state.gpu_setup` holds a [GPU setup](#gpu-setup) report as a 2-GPU PPCIe box sends it,
+  the unreadable shape, its error codes and the enum words.
+
+## NVSwitch reports: required or learn
+
+Added 13 Dec 2026. The platform tells a multi-GPU box whether its NVSwitch reports
+(`nvattest collect-evidence --device nvswitch`) are `required` or `learn` (learn-only), for
+example on a cloud that hides its switches, or while the platform's "Check NVSwitch reports"
+setting is at `learn`. Learn never skips: the box still tries, and never blocks on it.
+
+- **Only to a box that says it understands it.** A box declares `switch_evidence: 1` in
+  `hello.declared`. Only then do `challenge`, `attest`, and the `recheck` and `load_model` orders
+  carry `switch_evidence`, always, as `"required"` or `"learn"`. A box that declared nothing never
+  gets the field (its checks are strict) and collects as before. Absent means `required`.
+- **`required`:** the box collects NVSwitch reports as before; a failure fails the proof.
+- **`learn`:** the box tries to collect them, best effort, and sends whatever it gets. If
+  collecting fails (an nvattest error, a timeout, a signing failure), it catches the failure,
+  reports it, and stops trying for the rest of that boot. A try is cut off after 20 s. It never
+  fails the join, a recheck, a load or an attest because of it. Every GPU is still proven in full.
+- **The learning report:** in learn mode the box adds `switch_learning` to its evidence:
+  `{"tried": bool, "collected": int, "error"?: str, "stopped": bool, "took_ms": int}`.
+  `stopped` true (with `tried` false) = not tried this time because a try failed earlier this
+  boot; `error` is a short code (`[a-z0-9_.:-]`, at most 64 characters),
+  never free text. The platform keeps it with the check, checks any switch reports in shadow and
+  never refuses on them; customers see the NVSwitch part as "not determined".
+- **What the platform decides:** `learn` when the setting is at `learn`, or, for a box that
+  already has a server, when its box type's GPU layout waives the NVLink check on the host of its
+  last passed proof. A box at its first join has no known layout yet, so only the setting decides
+  there. Any other value the hub reads from the platform is `required` (fail closed).
+- **Rollout:** the hub ships first (an older hub refuses the declared field); then boxes may
+  declare it.

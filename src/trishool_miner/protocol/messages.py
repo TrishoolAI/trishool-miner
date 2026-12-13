@@ -179,7 +179,13 @@ MESSAGES: dict[str, MessageSpec] = {
     # On a plaintext line, request, e2e_request and cancel are signed by the line key
     # `admitted` introduces. On an encrypted line that signature is not required
     # (see protocol/linecrypt.py): the sig is "" and is not checked.
-    "challenge": MessageSpec("platform", {"nonce": "str", "expires_at": "int"}),
+    # switch_evidence: "required" (absent) or "learn" (a multi-GPU box's NVSwitch side is best
+    # effort, reported as evidence.switch_learning).
+    "challenge": MessageSpec(
+        "platform",
+        {"nonce": "str", "expires_at": "int", "switch_evidence": "str"},
+        optional=frozenset({"switch_evidence"}),
+    ),
     "admitted": MessageSpec(
         "platform",
         {
@@ -280,7 +286,13 @@ MESSAGES: dict[str, MessageSpec] = {
     # Customer attestation. `keys` follows an end-to-end rotation. `attest` is a hub message
     # signed like `request` (on an encrypted line the sig is empty and is not checked).
     "keys": MessageSpec("box", {"e2e_key": "str", "not_after": "int"}),
-    "attest": MessageSpec("platform", {"nonce": "str"}),
+    # switch_evidence is accepted and has no effect: a customer proof carries no GPU evidence
+    # (the GPUs were proven at the join).
+    "attest": MessageSpec(
+        "platform",
+        {"nonce": "str", "switch_evidence": "str"},
+        optional=frozenset({"switch_evidence"}),
+    ),
     "attest_result": MessageSpec(
         "box",
         {
@@ -311,6 +323,9 @@ MESSAGES: dict[str, MessageSpec] = {
 OPERATOR_ATTESTED_FORMAT = "trishool-operator-attested-v1"
 _KEYSET_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
+# switch_evidence on challenge, attest and the recheck / load_model args (absent: required).
+SWITCH_EVIDENCE_MODES = frozenset({"required", "learn"})
+
 # The only nonce an attest_result may echo: what a well-formed attest carries.
 _ATTEST_NONCE = re.compile(r"^[0-9a-f]{64}\Z")
 
@@ -439,7 +454,7 @@ def _check_declared_box_state(declared: dict[str, Any]) -> None:
     """The box-state keys of `hello.declared`, when present: whole numbers >= 0. `box_state` is a
     level (vectors rev 16): 0 means no box state, a newer box may declare more; this box sends
     BOX_STATE_LEVEL. The rest of `declared` is checked by its own shape on each side."""
-    for name in ("box_state", "gpu_fault_xid"):
+    for name in ("box_state", "gpu_fault_xid", "switch_evidence"):
         if name in declared and not _has_type(declared[name], "int"):
             raise ProtocolError("bad_field", f"declared.{name}")
 
@@ -479,6 +494,10 @@ def check_body(message_type: str, body: Any) -> None:
             _check_disk_models(body["disk_models"])
     if message_type == "hello":
         _check_declared_box_state(body["declared"])
+    if message_type in ("challenge", "attest") and body.get("switch_evidence", "required") not in (
+        SWITCH_EVIDENCE_MODES
+    ):
+        raise ProtocolError("bad_field", "switch_evidence")
     if message_type == "cache_report":
         _check_fingerprints(body)
     if message_type == "status":

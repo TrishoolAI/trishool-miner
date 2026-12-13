@@ -99,6 +99,8 @@ class FakePlatform:
         # Re-asks: with grant_proof, answer each with `grant_challenge` and grant only after a
         # passing proof for that nonce; with grant_refusal, answer `grant_refused` with that code.
         self.grant_proof = False
+        # Extra fields for the join challenge (e.g. switch_evidence).
+        self.challenge_extra: dict[str, Any] = {}
         self.grant_refusal: str | None = None
         self.grant_proofs: list[str] = []  # nonces of the grant proofs that passed
         self.ignore_reasks = 0  # an outage: this many re-asks get no answer at all
@@ -286,7 +288,7 @@ class FakePlatform:
             return
         if self.auto_admit:
             ch = self.challenges.issue("admission", pub)
-            await self.send(conn, "challenge", ch.body())
+            await self.send(conn, "challenge", {**ch.body(), **self.challenge_extra})
         try:
             async for raw in ws:
                 flags = 0

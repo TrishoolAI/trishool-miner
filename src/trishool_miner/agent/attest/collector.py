@@ -8,9 +8,10 @@ import binascii
 import json
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Any, Protocol
 
-from trishool_miner.agent.attest import versioned
+from trishool_miner.agent.attest import ppcie, versioned
 from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.attest.fake import fake_quote_report_data
 from trishool_miner.agent.attest.gpu import Runner, gpu_inventory
@@ -30,6 +31,18 @@ _TPM_KEYS = ("tpm", "vtpm")
 
 class DstackLike(Protocol):
     async def attest(self, report_data64: bytes) -> dict[str, Any]: ...
+
+
+class GpuSetupSource(Protocol):
+    async def read(self) -> dict[str, Any]: ...
+
+
+# How the box proves its GPUs: dstack's boot record (CC on, the default), or, on a multi-GPU
+# box booted with attest_gpu false, fresh GPU + NVSwitch evidence (ppcie.py).
+GPU_PROOFS = ("boot_record", "ppcie")
+# Opens a quiet moment: no answer in flight and none accepted until it closes (the request
+# server's `quiet_moment`); raises serve.server.NotQuietError when none comes in time.
+QuietMoment = Callable[[], AbstractAsyncContextManager[None]]
 
 
 def _skip_string(text: str, index: int) -> int:
@@ -237,7 +250,25 @@ class EvidenceCollector:
         served_model: Callable[[], Awaitable[str | None]] | None = None,
         expect_gpus: bool = True,
         clock_ms: Callable[[], int] | None = None,
+        gpu_proof: str = "boot_record",
+        switch_runner: Runner | None = None,
+        gpu_count: int = 0,
+        nvswitch_count: int = 0,
+        quiet: QuietMoment | None = None,
+        gpu_setup: GpuSetupSource | None = None,
     ) -> None:
+        if gpu_proof not in GPU_PROOFS:
+            raise ValueError(f"gpu_proof must be one of {GPU_PROOFS}")
+        if gpu_proof == "ppcie" and (gpu_count < 1 or nvswitch_count < 0 or quiet is None):
+            raise ValueError("ppcie needs the release's GPU and NVSwitch counts and a quiet gate")
+        self._gpu_proof = gpu_proof
+        self._switch_runner = switch_runner or ppcie.nvattest_runner
+        self._gpu_count = gpu_count
+        self._nvswitch_count = nvswitch_count
+        self._quiet = quiet
+        self._gpu_setup = gpu_setup
+        # Learn mode: a failed switch try is not repeated for the rest of this boot.
+        self._switch_learning_stopped = False
         self._keys = keys
         self._dstack = dstack
         self._gpu_runner = gpu_runner
@@ -263,22 +294,33 @@ class EvidenceCollector:
         self._seen_nonces.add(nonce)
 
     async def collect(
-        self, nonce: str, expires_at: int, model_release_id: str | None
+        self,
+        nonce: str,
+        expires_at: int,
+        model_release_id: str | None,
+        full_gpu: bool = True,
+        switch_evidence: str = ppcie.REQUIRED,
     ) -> dict[str, Any]:
-        """The evidence object for `nonce`, bound to `model_release_id` (None: nothing loaded)."""
+        """The evidence object for `nonce`, bound to `model_release_id` (None: nothing loaded).
+        A ppcie box sends fresh GPU + NVSwitch evidence only when `full_gpu` (its join and a
+        recheck that asks for it); otherwise the TDX side only, with `gpus` empty. With
+        `switch_evidence` "learn" the switch side is best effort and reported as
+        `switch_learning` (box_protocol_v1.md "PPCIe proof"). The GPU setup
+        self-report goes with a full proof only, on every box kind."""
         self.check_nonce(nonce, expires_at)
         digest = binding.report_data(nonce, self._keys.session_pubkey, model_release_id)
         tdx_digest = binding.tdx_report_data(digest)
         cpu_resp, attest_text = await self._attest(tdx_digest)
         cpu = _cpu_evidence(cpu_resp, tdx_digest)
-        # The GPUs are proven by the record dstack's measured boot wrote (its sha256 is the
-        # RTMR3 `gpu-attestation` event), not by AttestGpu: that stalls under load and its
-        # evidence is not bound to the TD (dstack's own docs). Fail closed without it.
-        boot_gpu = self._boot_gpu(attest_text)
-        if self._expect_gpus and boot_gpu is None:
-            raise AttestError("no_boot_gpu_evidence")
-        gpus: list[GpuEvidence] = []
-
+        if self._gpu_proof == "ppcie":
+            gpus, learning = (
+                await self._ppcie(binding.gpu_nonce(digest), switch_evidence)
+                if full_gpu
+                else ([], None)
+            )
+            boot_gpu = None
+        else:
+            boot_gpu, gpus, learning = self._boot_record(attest_text), [], None
         weights = (
             WeightHashes.model_validate(await self._weight_report())
             if self._weight_report
@@ -294,12 +336,47 @@ class EvidenceCollector:
             weight_hashes=weights,
             served_model=await self._served_model() if self._served_model else None,
             app_compose=await self._app_compose(),
+            gpu_setup=await self._gpu_setup.read() if full_gpu and self._gpu_setup else None,
+            switch_learning=learning,
         )
         dumped = without_floats(evidence.model_dump(mode="json"))
         if boot_gpu is None:
             dumped.pop("boot_gpu_evidence", None)
         self.served_tee = served_tee(cpu, boot_gpu)
         return dumped
+
+    def _boot_record(self, attest_text: str | None) -> str | None:
+        # The GPUs are proven by the record dstack's measured boot wrote (its sha256 is the
+        # RTMR3 `gpu-attestation` event), not by AttestGpu: that stalls under load and its
+        # evidence is not bound to the TD (dstack's own docs). Fail closed without it.
+        boot_gpu = self._boot_gpu(attest_text)
+        if self._expect_gpus and boot_gpu is None:
+            raise AttestError("no_boot_gpu_evidence")
+        return boot_gpu
+
+    async def _ppcie(
+        self, gpu_nonce: bytes, switch_mode: str
+    ) -> tuple[list[GpuEvidence], dict[str, Any] | None]:
+        """GPU evidence from AttestGpu and NVSwitch evidence from nvattest, for one nonce, only
+        inside a quiet moment: AttestGpu stalls when the GPUs are busy, so it never runs while an
+        answer is in flight. dstack sent no boot record (attest_gpu false), and AttestGpu is
+        called only here."""
+        attest_gpu = getattr(self._dstack, "attest_gpu_body", None)
+        if attest_gpu is None or self._quiet is None:
+            raise AttestError("attest_gpu_unavailable")
+        async with self._quiet():
+            found, learning = await ppcie.collect(
+                attest_gpu,
+                gpu_nonce,
+                self._switch_runner,
+                self._gpu_count,
+                self._nvswitch_count,
+                switch_mode,
+                self._switch_learning_stopped,
+            )
+        if learning is not None and "error" in learning:
+            self._switch_learning_stopped = True
+        return [GpuEvidence.model_validate(item) for item in found], learning
 
     async def _app_compose(self) -> str | None:
         """dstack Info's tcb_info.app_compose; None if dstack can't say (never fails a proof)."""

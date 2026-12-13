@@ -233,6 +233,19 @@ async def test_tampered_weights_fail_and_engine_never_starts(
     assert box.runtime.loaded_release is None
 
 
+@pytest.mark.parametrize("mode", ["required", "learn"])
+async def test_a_load_carrying_switch_evidence_proves_the_tdx_side_and_loads(
+    plat: FakePlatform, make_box: MakeBox, release: Release, mode: str
+) -> None:
+    _box, conn = await start_box(plat, make_box, release)
+    args = {**release.load_args(conn), "switch_evidence": mode}
+
+    result = await order_and_wait(plat, conn, "load_model", args)
+
+    assert result["ok"] and result["code"] == "ok"
+    assert conn.of("evidence")[-1]["evidence"]["gpus"] == []
+
+
 async def test_bad_manifest_signature_rejected(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
@@ -685,6 +698,26 @@ async def test_a_recheck_while_another_release_loads_never_names_the_old_one(
     await plat.wait_for(
         lambda: box.runtime.state == ACTIVE and box.runtime.loaded_release == "rel-2"
     )
+
+
+async def test_a_load_proves_the_tdx_side_only_the_gpus_were_proven_at_join(
+    plat: FakePlatform, make_box: MakeBox, release: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """box_protocol_v1.md "PPCIe proof": a multi-GPU box proves its GPUs at its join and on a
+    recheck that asks; a load's proof never runs AttestGpu again."""
+    box, conn = await start_box(plat, make_box, release)
+    asked: list[bool] = []
+    collect = box.runtime.collector.collect
+
+    async def records(*a: Any, full_gpu: bool = True) -> dict[str, Any]:
+        asked.append(full_gpu)
+        return await collect(*a, full_gpu=full_gpu)
+
+    monkeypatch.setattr(box.runtime.collector, "collect", records)
+
+    assert (await do_load(plat, conn, release))["ok"]
+
+    assert asked == [False]
 
 
 async def test_new_engine_settings_for_the_loaded_release_restart_only_the_engine(

@@ -23,7 +23,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -34,7 +34,13 @@ import httpx
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine import engine_cmd
 from trishool_miner.agent.engine.features import FeatureCounts
-from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext, SendFn
+from trishool_miner.agent.interfaces import (
+    ChatRequest,
+    LineDownError,
+    NotQuietError,
+    ReceiptContext,
+    SendFn,
+)
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import event_extra, log_event
 from trishool_miner.protocol.messages import check_body
@@ -60,6 +66,7 @@ _IMAGE_MARKERS = ("cannot identify image file", "while loading image data")
 FAILED_CODES = {
     "not_serving": "overloaded",
     "draining": "overloaded",
+    "proving": "overloaded",
     "not_admitted": "overloaded",
     "overloaded": "overloaded",
     "engine_unavailable": "engine_error",
@@ -176,6 +183,8 @@ class RequestServer:
         self._chunk_interval_s = chunk_interval_s
         self.in_flight = 0
         self.accepting = True
+        # Set while a full GPU proof runs in a quiet moment: new answers are turned away.
+        self._proving = False
         self._active: dict[int, _Req] = {}
         self._idle = asyncio.Event()
         self._idle.set()
@@ -219,6 +228,28 @@ class RequestServer:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._idle.wait(), 10.0)
 
+    @property
+    def is_quiet(self) -> bool:
+        """No answer in flight right now."""
+        return self.in_flight == 0
+
+    @contextlib.asynccontextmanager
+    async def quiet_moment(self, wait_s: float) -> AsyncIterator[None]:
+        """Waits up to wait_s for no answer in flight, then turns new answers away
+        (`proving`) until the block ends. It never waits by refusing work: a box that is never
+        quiet in time raises NotQuietError and keeps serving."""
+        try:
+            await asyncio.wait_for(self._idle.wait(), wait_s)
+        except TimeoutError as error:
+            raise NotQuietError from error
+        if self._proving or not self.is_quiet:
+            raise NotQuietError
+        self._proving = True
+        try:
+            yield
+        finally:
+            self._proving = False
+
     def cancel(self, request_id: str) -> None:
         for rs in self._active.values():
             if rs.request_id == request_id:
@@ -229,6 +260,9 @@ class RequestServer:
         rid = req.request_id
         if not self.accepting:
             await self._error(send, rid, "draining")
+            return
+        if self._proving:
+            await self._error(send, rid, "proving")
             return
         if self.in_flight >= self.max_in_flight:
             await self._error(send, rid, "overloaded")
