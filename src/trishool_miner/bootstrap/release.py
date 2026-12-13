@@ -275,6 +275,10 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         # (Phala Sierra Forest, 13 Dec). With the limit raised the first answer took 585 s on
         # 8 vCPUs, warm requests about 1 s; 1800 leaves room for a 4-vCPU box.
         engine["environment"]["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] = "1800"
+        # The agent's stuck check (slow vs stuck S1) restarted that same engine every few minutes:
+        # a fresh engine's first steps move no token counter for minutes, and 30 s with a request
+        # in flight counted as stuck (13 Dec, #154). Same 1800 s as the step limit.
+        agent["environment"]["TRISHOOL_ENGINE_NO_PROGRESS_S"] = "1800"
     return {
         "services": {AGENT: agent, ENGINE: engine},
         "networks": {"egress": {"driver": "bridge"}, "box": {"driver": "bridge", "internal": True}},

@@ -242,6 +242,10 @@ def test_the_cpu_engine_allows_a_slow_first_step_and_the_gpu_engine_keeps_vllm_s
 
     assert cpu["services"]["engine"]["environment"]["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] == "1800"
     assert "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS" not in gpu["services"]["engine"]["environment"]
+    assert (
+        cpu["services"]["trishool-agent"]["environment"]["TRISHOOL_ENGINE_NO_PROGRESS_S"] == "1800"
+    )
+    assert "TRISHOOL_ENGINE_NO_PROGRESS_S" not in gpu["services"]["trishool-agent"]["environment"]
 
 
 def test_the_cpu_engine_runs_eager_and_the_gpu_engine_keeps_compile() -> None:

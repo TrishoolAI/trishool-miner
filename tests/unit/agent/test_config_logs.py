@@ -51,6 +51,16 @@ def test_stood_down_recheck_waits_come_from_env() -> None:
     assert (cfg.standdown_recheck_s, cfg.standdown_recheck_cap_s) == (60, 60)  # no tight loop
 
 
+def test_engine_no_progress_window_comes_from_env_with_a_floor() -> None:
+    assert AgentConfig.from_env(ENV).engine_no_progress_s == 30.0
+    cfg = AgentConfig.from_env({**ENV, "TRISHOOL_ENGINE_NO_PROGRESS_S": "1800"})
+    assert cfg.engine_no_progress_s == 1800.0
+    assert (
+        AgentConfig.from_env({**ENV, "TRISHOOL_ENGINE_NO_PROGRESS_S": "1"}).engine_no_progress_s
+        == 10.0
+    )
+
+
 def test_state_file_defaults_under_data_dir_and_env_wins(tmp_path: Any) -> None:
     cfg = AgentConfig.from_env({**ENV, "TRISHOOL_DATA_DIR": str(tmp_path)})
     assert cfg.state_file == tmp_path / ".trishool" / "line-state.json"

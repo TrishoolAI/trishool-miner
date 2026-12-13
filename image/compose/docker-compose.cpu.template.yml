@@ -27,6 +27,7 @@
       "TRISHOOL_DSTACK_SOCKET": "/var/run/dstack.sock"
       "TRISHOOL_ENGINE_URL": "http://engine:8000"
       "TRISHOOL_MINER_KEY": "${TRISHOOL_MINER_KEY}"
+      "TRISHOOL_ENGINE_NO_PROGRESS_S": "1800"
     "volumes":
       - "trishool-data:/data"
       - "/var/run/dstack.sock:/var/run/dstack.sock"

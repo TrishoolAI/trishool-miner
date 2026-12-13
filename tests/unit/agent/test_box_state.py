@@ -917,6 +917,32 @@ async def test_work_in_flight_and_no_token_for_30_s_fails_engine_hung_and_heals(
     assert box.runtime.state == "failed"
 
 
+async def test_a_cpu_box_s_longer_no_progress_window_keeps_a_slow_first_step_serving(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """#154 B7 (13 Dec): a fresh CPU engine moves no token counter for minutes on its first
+    steps; with TRISHOOL_ENGINE_NO_PROGRESS_S=1800 ten minutes of that is not stuck."""
+    box = make_box(
+        plat, http=release.server.client(), serving_check_s=0.01, engine_no_progress_s=1800.0
+    )
+    quiet_clock(box, step_s=10.0)
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    box.server.in_flight = 1
+    looks = [0]
+    frozen = box.engine.liveness
+
+    async def counted(timeout_s: float) -> Any:
+        looks[0] += 1
+        return await frozen(timeout_s)
+
+    box.engine.liveness = counted  # type: ignore[method-assign]
+    await plat.wait_for(lambda: looks[0] >= 60)  # 600 s of checks, no token moved
+
+    assert not hung(conn)
+    assert box.runtime.state == "active"
+
+
 async def test_a_frozen_health_check_three_times_fails_engine_hung(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

@@ -1917,7 +1917,7 @@ class AgentRuntime:
             if look is None or self.state != ACTIVE:
                 continue
             now = self._monotonic()
-            watch = watch or ServingWatch(now=now)
+            watch = watch or ServingWatch(now=now, no_progress_s=self.config.engine_no_progress_s)
             reason = watch.observe(look, self.in_flight(), now)
             if reason is None:
                 continue
