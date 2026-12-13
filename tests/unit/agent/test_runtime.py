@@ -687,6 +687,26 @@ async def test_a_recheck_while_another_release_loads_never_names_the_old_one(
     )
 
 
+async def test_a_load_proves_the_tdx_side_only_the_gpus_were_proven_at_join(
+    plat: FakePlatform, make_box: MakeBox, release: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """box_protocol_v1.md "PPCIe proof": a multi-GPU box proves its GPUs at its join and on a
+    recheck that asks; a load's proof never runs AttestGpu again."""
+    box, conn = await start_box(plat, make_box, release)
+    asked: list[bool] = []
+    collect = box.runtime.collector.collect
+
+    async def records(*a: Any, full_gpu: bool = True) -> dict[str, Any]:
+        asked.append(full_gpu)
+        return await collect(*a, full_gpu=full_gpu)
+
+    monkeypatch.setattr(box.runtime.collector, "collect", records)
+
+    assert (await do_load(plat, conn, release))["ok"]
+
+    assert asked == [False]
+
+
 async def test_new_engine_settings_for_the_loaded_release_restart_only_the_engine(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

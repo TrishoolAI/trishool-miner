@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
-from trishool_miner.agent.interfaces import PrefixCut
+from trishool_miner.agent.interfaces import NotQuietError, PrefixCut
 from trishool_miner.protocol.receipt import verify_receipt
 
 from .conftest import CTX, ROLE, Engine, Rig, Sink, delta, finish, make_req, sse, usage
@@ -301,6 +301,59 @@ async def test_drain_lets_in_flight_finish(rig: RigFactory) -> None:
     assert s2.msgs == [("failed", {"request_id": "r2", "code": "overloaded"})]
     r.server.resume()
     assert r.server.accepting
+
+
+# The quiet gate (box_protocol_v1.md "PPCIe proof"): a multi-GPU box proves its GPUs only when no
+# answer is in flight, and takes none while it proves; it never waits by turning work away.
+
+
+async def test_a_quiet_moment_turns_new_answers_away_until_it_ends(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD))
+    held = Sink()
+
+    async with r.server.quiet_moment(1.0):
+        await r.server.handle(make_req("held"), held)
+    after = Sink()
+    await r.server.handle(make_req("after"), after)
+
+    assert held.msgs == [("failed", {"request_id": "held", "code": "overloaded"})]
+    assert after.of("done")
+
+
+async def test_a_quiet_moment_waits_for_the_answer_in_flight_to_finish(rig: RigFactory) -> None:
+    eng = Engine(
+        parts=[*sse(ROLE, delta("a"), done=False), 0.2, *sse(delta("b"), finish(), usage())]
+    )
+    r = rig(eng)
+    sink = Sink()
+    task = asyncio.create_task(r.server.handle(make_req(), sink))
+    await asyncio.sleep(0.05)
+
+    async with r.server.quiet_moment(5.0):
+        in_flight_inside = r.server.in_flight
+    await task
+
+    assert in_flight_inside == 0
+    assert sink.of("done")[0]["receipt"]["outcome"] == "completed"
+
+
+async def test_a_box_never_quiet_in_time_keeps_serving_and_says_so(rig: RigFactory) -> None:
+    eng = Engine(parts=[*sse(ROLE, delta("a"), done=False), 30.0])
+    r = rig(eng)
+    task = asyncio.create_task(r.server.handle(make_req(), Sink()))
+    await asyncio.sleep(0.05)
+
+    with pytest.raises(NotQuietError):
+        async with r.server.quiet_moment(0.05):
+            pass
+    second = Sink()
+    second_task = asyncio.create_task(r.server.handle(make_req("r2"), second))
+    await asyncio.sleep(0.05)
+
+    assert r.server.in_flight == 2
+    assert second.of("failed") == []
+    for t in (task, second_task):
+        t.cancel()
 
 
 async def test_drain_past_deadline_interrupts(rig: RigFactory) -> None:

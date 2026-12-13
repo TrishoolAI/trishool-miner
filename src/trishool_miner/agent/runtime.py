@@ -21,6 +21,7 @@ from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
 from trishool_miner.agent.attest.gpu_report import GpuReportReader
+from trishool_miner.agent.attest.gpu_setup import GpuSetupReader
 from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine import crash_reason
@@ -28,7 +29,13 @@ from trishool_miner.agent.engine.errors import EngineError
 from trishool_miner.agent.engine.features import FeatureCounts, settings_digest
 from trishool_miner.agent.engine_progress import EngineStartWatch
 from trishool_miner.agent.health import NvmlReader
-from trishool_miner.agent.interfaces import Engine, LineDownError, ReceiptContext, Server
+from trishool_miner.agent.interfaces import (
+    Engine,
+    LineDownError,
+    NotQuietError,
+    ReceiptContext,
+    Server,
+)
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.client import LineClient
 from trishool_miner.agent.line.watchdog import (
@@ -129,7 +136,12 @@ OBSERVE_S = 5.0
 SHUTDOWN_REASON = "shutdown"
 # The hub ends a line whose recheck brings no evidence in 150 s: answer before that.
 RECHECK_BUDGET_S = 140.0
+# A full GPU recheck waits this long for no answer in flight, then answers `busy` (no evidence).
+# Collection itself is ppcie.COLLECT_TIMEOUT_S, so both fit inside the recheck budget and inside
+# a join challenge's 60 s.
+QUIET_WAIT_S = 20.0
 TIMEOUT = "timeout"
+BUSY = "busy"
 GIVES_UP_MISMATCH = "gives_up_mismatch"
 GPU_FAULT = "gpu_fault"
 # The step a status says when nothing is in progress.
@@ -351,6 +363,11 @@ class AgentRuntime:
                 weight_report=self._report,
                 served_model=self.engine.served_model,
                 expect_gpus=config.expect_gpus,
+                gpu_proof=config.gpu_proof,
+                gpu_count=config.gpu_count,
+                nvswitch_count=config.nvswitch_count,
+                quiet=self._quiet_moment,
+                gpu_setup=GpuSetupReader() if config.gpu_setup and config.expect_gpus else None,
             )
         self.dstack = dstack
         self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)
@@ -823,7 +840,7 @@ class AgentRuntime:
             if isinstance(args, RestartEngineArgs):
                 return await self._restart_engine(args.reason)
             if isinstance(args, RecheckArgs):
-                return await self._recheck(args.nonce, expires_at)
+                return await self._recheck(args.nonce, expires_at, args.full_gpu)
             if isinstance(args, LoadModelArgs):
                 return await self._load_model(args, expires_at)
             if isinstance(args, CleanArgs):
@@ -918,15 +935,22 @@ class AgentRuntime:
         await self.server.drain(min(float(args.deadline_s), MAX_DRAIN_S))
         return OK
 
-    async def _recheck(self, nonce: str, expires_at: int) -> str:
+    def _quiet_moment(self) -> contextlib.AbstractAsyncContextManager[None]:
+        return self.server.quiet_moment(QUIET_WAIT_S)
+
+    async def _recheck(self, nonce: str, expires_at: int, full_gpu: bool = False) -> str:
         try:
             ev = await asyncio.wait_for(
-                self.collector.collect(nonce, expires_at, self.loaded_release),
+                self.collector.collect(nonce, expires_at, self.loaded_release, full_gpu=full_gpu),
                 self._recheck_budget_s,
             )
         except TimeoutError:
             log_event(log, "recheck_failed", level=logging.WARNING, code=TIMEOUT)
             return TIMEOUT
+        except NotQuietError:
+            # Never proven mid-answer: the platform asks again later, or drains the box first.
+            log_event(log, "recheck_not_quiet")
+            return BUSY
         except AttestError as exc:
             log_event(log, "recheck_failed", code=exc.code)
             return "refused"
@@ -1070,7 +1094,10 @@ class AgentRuntime:
                 self._ticket_waiters[release] = loop.create_future()
             try:
                 try:
-                    ev = await self.collector.collect(args.nonce, expires_at, release)
+                    # The GPUs were proven at this TD's join; a load proves the TDX side only.
+                    ev = await self.collector.collect(
+                        args.nonce, expires_at, release, full_gpu=False
+                    )
                     await self._send("evidence", {"nonce": args.nonce, "evidence": ev})
                 except AttestError as exc:
                     self.state = HARDWARE_VERIFIED if self.loaded_release is None else FAILED
@@ -1573,7 +1600,7 @@ class AgentRuntime:
     async def _prove_for_grant(self, release: str, challenge: dict[str, Any]) -> None:
         try:
             evidence = await self.collector.collect(
-                challenge["nonce"], challenge["expires_at"], release
+                challenge["nonce"], challenge["expires_at"], release, full_gpu=False
             )
             await self._send("evidence", {"nonce": challenge["nonce"], "evidence": evidence})
         except AttestError as exc:
