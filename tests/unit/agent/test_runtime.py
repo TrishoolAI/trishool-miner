@@ -308,6 +308,33 @@ async def test_engine_failure_without_a_reason_sends_no_crash(
     assert "crash" not in statuses(conn)[-1]["detail"]
 
 
+async def test_a_plain_request_outside_the_allow_list_is_the_customers_fault(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    box, conn = await start_box(plat, make_box, release)
+    await do_load(plat, conn, release)
+    body = request_body("r-hot")
+    body["payload"] = json.dumps(json.loads(body["payload"]) | {"temperature": 9})
+
+    await plat.send(conn, "request", body)
+    await plat.wait_for(lambda: conn.of("failed") != [])
+
+    assert conn.of("failed")[-1] == {"request_id": "r-hot", "code": "invalid_input"}
+    assert box.server.handled == []
+
+
+async def test_a_platform_payload_that_is_not_a_chat_request_stays_a_box_error(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    _box, conn = await start_box(plat, make_box, release)
+    await do_load(plat, conn, release)
+
+    await plat.send(conn, "request", {"request_id": "r-bad", "payload": "not json"})
+    await plat.wait_for(lambda: conn.of("failed") != [])
+
+    assert conn.of("failed")[-1] == {"request_id": "r-bad", "code": "engine_error"}
+
+
 async def test_drain_and_restart_engine_orders(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

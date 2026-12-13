@@ -46,7 +46,11 @@ from trishool_miner.agent.line.watchdog import (
     read_boot_id,
 )
 from trishool_miner.agent.logs import event_extra, log_event, register_secret
-from trishool_miner.agent.serve.policy import BadRequestError, parse_request
+from trishool_miner.agent.serve.policy import (
+    BadRequestError,
+    CustomerInputError,
+    parse_request,
+)
 from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.steps import heartbeat_step
 from trishool_miner.agent.weights import (
@@ -204,6 +208,12 @@ _STEP_FIELDS = {
     "checking_files": ("bytes_hashed", "bytes_to_hash"),
     "engine_starting": ("gpu_mem_loaded_bytes", "engine_phase"),
 }
+
+
+def _request_fault(exc: BadRequestError) -> str:
+    """A request outside the allow-list is the customer's (`invalid_input`, a 400 that never
+    counts against the box); any other unusable payload stays a box-side `engine_error`."""
+    return exc.code if isinstance(exc, CustomerInputError) else "engine_error"
 
 
 def _step_fields(step: str | None, detail: dict[str, Any]) -> dict[str, Any] | None:
@@ -857,8 +867,8 @@ class AgentRuntime:
         rid = body["request_id"]
         try:
             req = parse_request(rid, body["payload"])
-        except BadRequestError:
-            await self._failed(rid, "engine_error")
+        except BadRequestError as exc:
+            await self._failed(rid, _request_fault(exc))
             return
         req.receipt_context = body.get("receipt")
         req.received_sha256 = plain_sha256(body["payload"])
@@ -902,8 +912,8 @@ class AgentRuntime:
         except E2EError as exc:
             await self._failed(rid, exc.code)
             return
-        except BadRequestError:
-            await self._failed(rid, "engine_error")
+        except BadRequestError as exc:
+            await self._failed(rid, _request_fault(exc))
             return
         try:
             await self.server.handle(req, self._send)
