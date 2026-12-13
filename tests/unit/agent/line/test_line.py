@@ -640,8 +640,9 @@ async def test_a_still_permanent_refusal_stays_stood_down_and_keeps_rechecking(
     stamps: list[float] = []
 
     async def stamp() -> None:
-        while len(stamps) < 4:
-            if len(plat.conns) > len(stamps):
+        # a connection is counted when it opens, its refusal a moment later: wait for both
+        while len(stamps) < 4 or len(plat.refusals) < 4:
+            if len(plat.conns) > len(stamps) and len(stamps) < 4:
                 stamps.append(asyncio.get_running_loop().time() - t0)
             await asyncio.sleep(0.005)
 
