@@ -4281,7 +4281,7 @@
           "source": "out-of-step \u00a71b-3 N5, 10 Dec",
           "emitted_by": "box",
           "label": "Engine start stalled",
-          "meaning": "No sign of life from the starting engine for 10 minutes (memory, use, power, CPU time or phase), again after one restart"
+          "meaning": "No sign of life from the starting engine for 10 minutes (memory, use, power, CPU time or phase)"
         }
       ],
       "lookups": [
