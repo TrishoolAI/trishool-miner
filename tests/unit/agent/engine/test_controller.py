@@ -528,11 +528,11 @@ async def test_a_restarted_engine_is_warmed_up_again(tmp_path: Path) -> None:
     assert len(seen) == 2
 
 
-async def test_a_cold_cpu_engine_gets_long_enough_for_its_first_answer(tmp_path: Path) -> None:
+async def test_a_running_warm_up_is_never_cut_before_the_start_deadline(tmp_path: Path) -> None:
     """Phala CPU retest (13 Dec 2026): on a 4-vCPU tdx.large the engine's first answer took
     156 s, later ones 0.9 s (engine-only debug VM, same image). The box gave each warm-up try at
-    most 120 s, so the first answer never finished and the box sat in "engine starting". One
-    try now waits up to 15 minutes (never past the start deadline)."""
+    most 120 s, so the first answer never finished and the box sat in "engine starting". A try now
+    waits for as long as the start deadline allows, with no shorter cut."""
     timeouts: list[float] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -555,11 +555,44 @@ async def test_a_cold_cpu_engine_gets_long_enough_for_its_first_answer(tmp_path:
     await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
     cf.write_state(c.control_dir, 1, cf.READY, pid=5)
     await c.wait_ready(3600)
-    assert timeouts and timeouts[0] >= 600  # well past the 156 s measured
+    assert timeouts and timeouts[0] >= 3500  # the whole start deadline, not a per-try cut
     c2 = warm_up_controller(tmp_path / "b", [200], [])
     await c2.start(tmp_path / "b" / "data" / "models" / "rel", "rel", SETTINGS)
     cf.write_state(c2.control_dir, 1, cf.READY, pid=5)
     await c2.wait_ready(1)  # a short deadline still bounds the try
+
+
+async def test_a_dev_first_try_cut_then_the_next_try_waits_to_the_deadline(tmp_path: Path) -> None:
+    """Dev test aid (TRISHOOL_WARM_UP_FIRST_TRY_S, VarKrishin 13 Dec 2026): the first warm-up try
+    of a start is cut at the set time, so a retest sees a cut try in the box's steps and log; the
+    next try waits for the whole start deadline and the box comes up."""
+    timeouts: list[float] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v1/completions":
+            timeouts.append(req.extensions["timeout"]["read"])
+            if len(timeouts) == 1:
+                raise httpx.ReadTimeout("cut", request=req)
+            return httpx.Response(200, json={"choices": [{"text": "x"}]})
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        return httpx.Response(200)
+
+    c = EngineController(
+        tmp_path / "data" / "engine" / "control",
+        "http://engine:8000",
+        tmp_path / "data",
+        http=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="http://engine:8000"
+        ),
+        poll_interval_s=0.01,
+        warm_up_first_try_s=120.0,
+    )
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    cf.write_state(c.control_dir, 1, cf.READY, pid=5)
+    await c.wait_ready(3600)
+    assert timeouts[0] == 120.0
+    assert len(timeouts) == 2 and timeouts[1] >= 3500
 
 
 # Burst warm-up (13 Dec 2026, H100 TDX run): the first 8-wide burst about 50 s after the engine
@@ -734,6 +767,11 @@ async def test_the_burst_logs_no_prompt_text(
 def test_from_config_warms_at_the_declared_width(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
-    config = SimpleNamespace(data_dir=tmp_path, engine_url="http://127.0.0.1:8000", max_in_flight=7)
+    config = SimpleNamespace(
+        data_dir=tmp_path,
+        engine_url="http://127.0.0.1:8000",
+        max_in_flight=7,
+        warm_up_first_try_s=0.0,
+    )
     c = EngineController.from_config(config)  # type: ignore[arg-type]
     assert c.warm_up_width == 7
