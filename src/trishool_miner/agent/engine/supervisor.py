@@ -7,11 +7,15 @@ and keeps `state.json` current. Ready = /health is 200 and /v1/models lists the 
 
 Privacy: the VM console is host-readable, so this process prints ONLY state lines
 (`engine_state=...`, `engine_exit code=N`). vLLM runs at INFO with request logging forced off
-(engine_cmd), an allow-listed environment (`engine_env`), no core dumps, and NO engine
-line is ever written anywhere: only the start-up phase it maps to (`phase=loading_weights 9/20`,
-an allow-list in start_phase) goes to a size-capped rotating file `<data>/engine/logs/engine.log`
-on the encrypted disk. `TRISHOOL_ENGINE_LOG=memory` (set by a confidential release) keeps those
-in a size-capped memory buffer and opens no log file.
+(engine_cmd), an allow-listed environment (`engine_env`) and no core dumps.
+The engine log (settled, Brewhall #97: all of it, start-up and serving, never a tail): every
+line vLLM prints goes through engine_log's guard (lines that can carry request text withheld,
+line and rate caps with markers, never blocking the engine) into a ~1 MiB spool in the control
+dir, with our state lines, phases and exit codes; the agent sends it to the platform.
+The start-up phase each line maps to (`phase=loading_weights 9/20`, an allow-list in
+start_phase) also goes to a size-capped rotating file `<data>/engine/logs/engine.log` on the
+encrypted disk; `TRISHOOL_ENGINE_LOG=memory` (a confidential release) keeps those in a
+size-capped memory buffer and opens no file there.
 Start-up lines (never one after ready) also go through crash_reason, so a start-up crash leaves
 a safe reason (codes and numbers only) in `state.json`, and through start_phase, so a start in
 progress shows its phase, counter and the engine's CPU time there (`progress`, every
@@ -56,6 +60,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import controlfile as cf  # type: ignore[import-not-found,unused-ignore]
 import crash_reason  # type: ignore[import-not-found,unused-ignore]
 import engine_cmd  # type: ignore[import-not-found,unused-ignore]
+import engine_log  # type: ignore[import-not-found,unused-ignore]
 import start_phase  # type: ignore[import-not-found,unused-ignore]
 
 LOG_BACKUPS = 1  # engine.log + engine.log.1 -> 2 x cap
@@ -103,8 +108,8 @@ ENGINE_ENV_PINNED = {
     ),
 }
 ENGINE_ENV_FIXED = {
-    # INFO: no request text (request logging is off). Today nothing the engine prints is kept;
-    # settled (CLAUDE.md, Brewhall #97): stream it all to the platform, guarded, never a tail.
+    # INFO: no request text (request logging is off). All of it is streamed, guarded
+    # (engine_log; settled, CLAUDE.md, Brewhall #97): never discarded, never a tail.
     "VLLM_LOGGING_LEVEL": "INFO",
     "VLLM_NO_USAGE_STATS": "1",
     "DO_NOT_TRACK": "1",
@@ -129,6 +134,14 @@ ENGINE_COMPILE_CACHES = {
 DEFAULT_CACHE_ROOT = "/data/engine/cache"
 # Engine output with no line break is cut into pieces of at most this size (memory stays bounded).
 MAX_PENDING = 1024 * 1024
+SIGNALS = {
+    signal.SIGKILL: "SIGKILL",
+    signal.SIGTERM: "SIGTERM",
+    signal.SIGSEGV: "SIGSEGV",
+    signal.SIGABRT: "SIGABRT",
+    signal.SIGBUS: "SIGBUS",
+    signal.SIGINT: "SIGINT",
+}
 KMSG_PATH = "/dev/kmsg"
 # Never printed: the root logger has no handler here and Python's last-resort one starts at WARNING.
 log = logging.getLogger("trishool_supervisor.xid")
@@ -241,6 +254,13 @@ def no_core_dumps() -> None:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
+def exit_line(code: int | None) -> str:
+    """`engine_exit code=N`, with the signal's name when a signal ended the engine."""
+    if code is not None and code < 0:
+        return f"engine_exit code={code} signal={SIGNALS.get(-code, -code)}"
+    return f"engine_exit code={code}"
+
+
 def phase_line(report: dict[str, Any]) -> str:
     """What engine.log keeps of a start: a list word and its counter, never engine text."""
     counter = f" {report['done']}/{report['total']}" if "done" in report else ""
@@ -338,6 +358,7 @@ class Supervisor:
         self._toploc: subprocess.Popen[bytes] | None = None
         self._reader: threading.Thread | None = None
         self._logger = self._make_logger(log_max_bytes)
+        self.engine_log = engine_log.EngineLog(engine_log.SpoolWriter(control_dir, self._run))
 
     # ---- helpers ----------------------------------------------------------------------------
 
@@ -355,6 +376,14 @@ class Supervisor:
         lg.addHandler(handler)
         lg.setLevel(logging.INFO)
         return lg
+
+    def _say(self, line: str) -> None:
+        say(line)
+        self.engine_log.note(line)
+
+    def _phase_changed(self, report: dict[str, Any]) -> None:
+        self._logger.info(phase_line(report))
+        self.engine_log.note(phase_line(report))
 
     def _state(self, gen: int, state: str, **kw: Any) -> None:
         if self._last_crash is not None and self._last_crash_gen == gen:
@@ -407,7 +436,7 @@ class Supervisor:
             return
         script = Path(__file__).with_name("toploc_server.py")
         if not script.exists():
-            say("toploc=unavailable")
+            self._say("toploc=unavailable")
             return
         self._toploc = subprocess.Popen(  # noqa: S603
             [sys.executable, str(script)],
@@ -416,7 +445,7 @@ class Supervisor:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
-        say("toploc=started")
+        self._say("toploc=started")
 
     def _spawn(self, argv: list[str]) -> subprocess.Popen[bytes]:
         env = engine_env(dict(os.environ), cache_root=str(self.data_dir / "engine" / "cache"))
@@ -433,27 +462,27 @@ class Supervisor:
         watch = self._watch = crash_reason.StartupWatch()
         phase = self._phase = start_phase.StartPhase()
 
-        self._logger.info(phase_line(phase.report()))
+        self._phase_changed(phase.report())
 
-        def take(raw: bytes) -> None:
-            # Raw lines stay in memory: the crash reason and the phase read them; only the
-            # phase they map to is written.
+        def take(raw: bytes, ending: str = "\n") -> None:
+            # Every line goes to the guarded engine log (it never blocks); the crash reason and
+            # the phase read it in memory.
             line = raw.decode("utf-8", "replace")
             if line:
+                self.engine_log.take(line, ending)
                 watch.feed(line)
                 before = phase.report()
                 phase.feed(line)
                 if phase.report() != before:
-                    self._logger.info(phase_line(phase.report()))
+                    self._phase_changed(phase.report())
 
         def pump() -> None:
             # Split on carriage returns too: a progress bar redraws its line without a newline.
             pending = b""
             while chunk := stream.read1(65536):  # type: ignore[attr-defined]
-                pending += chunk
-                *lines, pending = pending.replace(b"\r", b"\n").split(b"\n")
-                for raw in lines:
-                    take(raw)
+                lines, pending = engine_log.split_output(pending + chunk)
+                for raw, ending in lines:
+                    take(raw, ending)
                 if len(pending) > MAX_PENDING:  # one endless line: read it in pieces
                     take(pending)
                     pending = b""
@@ -517,7 +546,7 @@ class Supervisor:
             if (self.control_dir / cf.START_FILE).exists():
                 os.chown(self.control_dir / cf.START_FILE, uid, gid)
         except OSError:
-            say("engine_state=control_dir_not_writable")
+            self._say("engine_state=control_dir_not_writable")
 
     def run(self) -> int:
         self.control_dir.mkdir(parents=True, exist_ok=True)
@@ -526,7 +555,8 @@ class Supervisor:
         stale = cf.read_start(self.control_dir)
         handled = int(stale["generation"]) if stale else -1
         cf.write_state(self.control_dir, max(handled, 0), cf.IDLE)
-        say("engine_state=idle")
+        self.engine_log.start()
+        self._say("engine_state=idle")
         threading.Thread(
             target=XidFollower(self.control_dir).guarded, name="xid", daemon=True
         ).start()
@@ -538,18 +568,19 @@ class Supervisor:
             handled = start["generation"] if isinstance(start.get("generation"), int) else handled
             self._serve_generation(start)
         self._terminate()
+        self.engine_log.drain()
         return 0
 
     def _serve_generation(self, start: dict[str, Any]) -> None:
         gen = int(start["generation"])
         if start.get("stop") is True:
             self._state(gen, cf.IDLE)
-            say(f"engine_state=idle generation={gen}")
+            self._say(f"engine_state=idle generation={gen}")
             return
         err = cf.validate_start(start, self.data_dir)
         if err is not None:
             self._state(gen, cf.EXITED, error=err)
-            say(f"engine_state=exited generation={gen} error={err}")
+            self._say(f"engine_state=exited generation={gen} error={err}")
             return
         try:
             argv = self._write_engine_file(start)
@@ -557,17 +588,17 @@ class Supervisor:
             argv = None
         if argv is None:
             self._state(gen, cf.EXITED, error="engine_file_failed")
-            say(f"engine_state=exited generation={gen} error=engine_file_failed")
+            self._say(f"engine_state=exited generation={gen} error=engine_file_failed")
             return
         retried = False
         while not self._stop:
             self._state(gen, cf.STARTING)
-            say(f"engine_state=starting generation={gen}")
+            self._say(f"engine_state=starting generation={gen}")
             try:
                 self._proc = self._spawn(argv)
             except OSError:
                 self._state(gen, cf.EXITED, error="spawn_failed")
-                say(f"engine_state=exited generation={gen} error=spawn_failed")
+                self._say(f"engine_state=exited generation={gen} error=spawn_failed")
                 return
             ready = False
             progress_at = 0.0
@@ -577,7 +608,7 @@ class Supervisor:
                     # restart requested (or new start); the main loop picks up the new file
                     self._terminate()
                     self._state(gen, cf.IDLE)
-                    say("engine_state=stopped")
+                    self._say("engine_state=stopped")
                     return
                 code = self._proc.poll()
                 if code is not None:
@@ -589,7 +620,7 @@ class Supervisor:
                     ready = True
                     self._watch.ready()  # from here on no engine line is read for a reason
                     self._phase.ready()
-                    self._logger.info(phase_line(self._phase.report()))
+                    self._phase_changed(self._phase.report())
                     retried = False  # recovered: a later crash gets a fresh automatic restart
                     if self._last_crash is not None and self._last_crash_gen == gen:
                         count = self._restarts["count"] if self._restarts_gen == gen else 0
@@ -601,18 +632,18 @@ class Supervisor:
                         self._restarts_gen = gen
                     self._last_crash = None  # it belonged to that restart, never to a later one
                     self._state(gen, cf.READY, pid=self._proc.pid)
-                    say(f"engine_state=ready generation={gen}")
+                    self._say(f"engine_state=ready generation={gen}")
                 time.sleep(self.poll_s)
             else:
                 return
             code = self._terminate()
-            say(f"engine_exit code={code}")
+            self._say(exit_line(code))
             # Codes and numbers only, also for a crash while serving (crash markers only are read
             # after ready); the phase reached says which.
             crash = self._watch.result(code, self._memory_peak_mib(), self._phase.report())
             if retried:
                 self._state(gen, cf.EXITED, exit_code=code, crash=crash)
-                say(f"engine_state=exited generation={gen}")
+                self._say(f"engine_state=exited generation={gen}")
                 return
             self._last_crash, self._last_crash_gen = crash, gen  # shown while the restart runs
             retried = True  # one automatic restart

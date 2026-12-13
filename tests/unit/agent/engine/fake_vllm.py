@@ -15,6 +15,8 @@ oom_after_ready_once (first run: ready, then the line and exit 1; later runs: an
 exit 3) | oom_after_ready (every run: ready, then a CUDA error with a prompt-like marker in it and
 exit 1) | slow_start (a weight-shard bar redrawn with carriage returns, then a wait in
 `<model_dir>/hold` seconds before serving).
+It prints a start-up line (`STARTUP_LINE`) and, after each answer, a serving line
+(`SERVING_LINE`), as vLLM does at INFO; the engine-log canary looks for both.
 It never prints prompts or answers, except with FAKE_VLLM_LOG_REQUESTS (a leak test).
 """
 
@@ -43,6 +45,11 @@ runs = os.path.join(os.path.dirname(model_dir), "runs.txt")
 n = len(pathlib.Path(runs).read_text().split()) if os.path.exists(runs) else 0
 with pathlib.Path(runs).open("a") as f:
     f.write(str(os.getpid()) + "\n")
+STARTUP_LINE = "INFO 12-13 10:00:00 [api_server.py:1] vLLM API server version 0.35.0 (fake)"
+SERVING_LINE = (
+    "INFO 12-13 10:00:09 [loggers.py:1] Engine 000: Avg generation throughput: 4.0 tokens/s"
+)
+print(STARTUP_LINE, flush=True)
 mode_file = pathlib.Path(model_dir, "mode")
 mode = mode_file.read_text().strip() if mode_file.exists() else "ok"
 if knob("FAKE_VLLM_PRINT_SECRET"):
@@ -141,6 +148,7 @@ class H(BaseHTTPRequestHandler):
             )
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
+            print(SERVING_LINE, flush=True)
         except (BrokenPipeError, ConnectionResetError):
             pass
 

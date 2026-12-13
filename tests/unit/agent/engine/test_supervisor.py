@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
@@ -22,6 +23,7 @@ import pytest
 from trishool_miner.agent.engine import controlfile as cf
 from trishool_miner.agent.engine import engine_cmd
 from trishool_miner.agent.engine import supervisor as sup
+from trishool_miner.agent.engine.engine_log import MARK, SPOOL_DIR, SpoolReader
 from trishool_miner.agent.engine.supervisor import MemoryLogHandler, Supervisor
 
 pytestmark = pytest.mark.skipif(
@@ -196,6 +198,17 @@ def files_holding(root: Path, text: str) -> list[str]:
     ]
 
 
+def files_outside_the_engine_log_holding(root: Path, text: str) -> list[str]:
+    """The engine log streams what vLLM prints by design (Brewhall #97; the fake's bare
+    SECRET-PROMPT lines stand for console text): keeping request text out of it is the guard's
+    job, tested by the canaries. Every other file must hold no engine text at all."""
+    return [path for path in files_holding(root, text) if f"/{SPOOL_DIR}/" not in path]
+
+
+def engine_log_lines(r: Rig) -> list[str]:
+    return [record["line"] for record in SpoolReader(r.control).read(limit=100_000)]
+
+
 def test_a_prompt_the_engine_logs_reaches_no_file_and_no_console(
     rig: Callable[..., Rig], tmp_path: Path
 ) -> None:
@@ -217,6 +230,70 @@ def test_a_prompt_the_engine_logs_reaches_no_file_and_no_console(
 
     assert MARKER not in out
     assert files_holding(tmp_path, MARKER) == []
+    # The lines went through the guard (streaming on), not nowhere (streaming off).
+    assert f"{MARK} 2 lines withheld by the privacy guard" in engine_log_lines(r)
+
+
+def chat(r: Rig, content: str) -> None:
+    body = json.dumps({"model": "m", "messages": [{"role": "user", "content": content}]}).encode()
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{r.port}/v1/chat/completions", data=body, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=10) as answer:  # noqa: S310 (local fake)
+        answer.read()
+
+
+def wait_for_log_line(r: Rig, line: str, timeout: float = 10.0) -> list[str]:
+    end = time.time() + timeout
+    while time.time() < end:
+        lines = engine_log_lines(r)
+        if line in lines:
+            return lines
+        time.sleep(0.05)
+    raise AssertionError(f"{line!r} never reached the engine log; have {engine_log_lines(r)}")
+
+
+def test_the_whole_engine_log_streams_start_up_and_serving_always(rig: Callable[..., Rig]) -> None:
+    """Canary (settled, Brewhall #97): every engine line reaches the engine log, start-up AND
+    serving, long after the first request; with our states, phases and the exit code. Fails if
+    streaming is turned off, or cut to a start-up tail or a before-the-first-request window."""
+    r = rig()
+    gen = r.request()
+    r.wait_state(gen, "ready")
+    for n in range(3):
+        chat(r, f"hello {n}")
+    wait_for_log_line(r, fake_vllm_line("SERVING_LINE"))
+
+    r.stop()
+    lines = engine_log_lines(r)
+
+    assert fake_vllm_line("STARTUP_LINE") in lines
+    assert lines.count(fake_vllm_line("SERVING_LINE")) == 3
+    assert f"{MARK} engine_state=starting generation={gen}" in lines
+    assert f"{MARK} phase=api_up" in lines
+    assert f"{MARK} engine_state=ready generation={gen}" in lines
+    assert lines.index(f"{MARK} engine_state=ready generation={gen}") < len(lines) - 3
+
+
+def test_a_killed_engine_s_exit_code_and_signal_reach_the_engine_log(
+    rig: Callable[..., Rig],
+) -> None:
+    r = rig()
+    gen = r.request("oom_sigkill")
+
+    r.wait_state(gen, "exited")
+    r.stop()
+
+    assert f"{MARK} engine_exit code=-9 signal=SIGKILL" in engine_log_lines(r)
+
+
+def fake_vllm_line(name: str) -> str:
+    """A text constant of the fake engine, read from its source (it runs as a script)."""
+    tree = ast.parse(FAKE_VLLM_SRC.read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == name:
+            return ast.literal_eval(node.value)
+    raise AssertionError(name)
 
 
 def test_a_crash_after_lines_with_a_prompt_leaves_it_out_of_the_report(
@@ -230,7 +307,7 @@ def test_a_crash_after_lines_with_a_prompt_leaves_it_out_of_the_report(
     out = r.stop()
 
     assert "SECRET-PROMPT" not in out
-    assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
+    assert files_outside_the_engine_log_holding(tmp_path / "data", "SECRET-PROMPT") == []
 
 
 # The GPU bases' library path: vLLM v0.34.0 and v0.35.0 (CUDA image layers) and the TEE engine
@@ -604,7 +681,8 @@ def test_a_crash_while_serving_is_reported_as_a_code_with_phase_api_up(
     # The supervisor restarts it once by itself; the crash it restarted from is kept as codes.
     assert st["last_crash"] == {"reason": "cuda_error", "exit_code": 1, "phase": "api_up"}
     assert "SECRET-PROMPT" not in out
-    assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
+    assert files_outside_the_engine_log_holding(tmp_path / "data", "SECRET-PROMPT") == []
+    assert "illegal memory access" not in "\n".join(engine_log_lines(r))
 
 
 def test_the_crash_a_restart_came_from_is_cleared_once_ready_again(rig: Callable[..., Rig]) -> None:
@@ -643,7 +721,8 @@ def test_a_restart_that_recovered_stays_on_record_once_ready_again(
         "phase": "api_up",
     }
     assert "SECRET-PROMPT" not in out
-    assert files_holding(tmp_path / "data", "SECRET-PROMPT") == []
+    assert files_outside_the_engine_log_holding(tmp_path / "data", "SECRET-PROMPT") == []
+    assert "illegal memory access" not in "\n".join(engine_log_lines(r))
 
 
 def wait_for_state(r: Rig, done: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:

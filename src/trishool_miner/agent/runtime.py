@@ -33,6 +33,7 @@ from trishool_miner.agent.engine_liveness import (
     EngineLook,
     ServingWatch,
 )
+from trishool_miner.agent.engine_log_ship import EngineLogShipper
 from trishool_miner.agent.engine_progress import EngineStartWatch
 from trishool_miner.agent.health import NvmlReader
 from trishool_miner.agent.interfaces import (
@@ -331,6 +332,9 @@ class AgentRuntime:
         self._reask_min_s = REASK_MIN_S
         self._ask_retry_s = ASK_RETRY_S
         self._step = ""  # the step of the last `starting` status, repeated after a reconnect
+        self.engine_log = EngineLogShipper(
+            config.data_dir / "engine" / "control", self._send, lambda: self.client.connected
+        )
         # The code of the last `failed` status, repeated after a reconnect (never a bare failed).
         self._failure = ""
         # The heartbeat's step and download bytes, from the latest status.
@@ -1811,6 +1815,8 @@ class AgentRuntime:
             asyncio.create_task(self._contained("engine_watch", self._watch_engine)),
             asyncio.create_task(self._contained("engine_live", self._watch_engine_live)),
             asyncio.create_task(self._contained("e2e_lifetime", self._e2e_lifetime)),
+            # The engine log goes to the platform always, start-up and serving (Brewhall #97).
+            asyncio.create_task(self._contained("engine_log", self.engine_log.run)),
         ]
         stop = asyncio.create_task(self._stop.wait())
         try:

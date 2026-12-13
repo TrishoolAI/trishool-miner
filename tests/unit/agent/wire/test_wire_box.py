@@ -1,5 +1,5 @@
 """The rest of the line, end to end: customer attestation, SSH over the line (the real
-gateway), cache reports, and a box that is stopping."""
+gateway), cache reports, the engine log, and a box that is stopping."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import json
 import asyncssh
 import pytest
 
+from trishool_miner.agent.engine.engine_log import SpoolWriter
 from trishool_miner.protocol import signing
 
 from .conftest import LLM, MakeBox, Release, active_box
@@ -121,3 +122,21 @@ async def test_a_stopping_box_drains_then_closes_with_shutdown(
     assert mtype == "done" and done["receipt"]["outcome"] == "completed"
     assert (conn.ws.close_code, conn.ws.close_reason) == (1001, "shutdown")
     assert len(hub.conns) == 1  # it does not redial
+
+
+@pytest.mark.frames("engine_log")
+async def test_engine_log(hub: StrictHub, make_real_box: MakeBox, release: Release) -> None:
+    """The guarded engine log the supervisor spooled reaches the hub as `engine_log`, with each
+    line's time (Brewhall #97); what is guarded is test_engine_log's job."""
+    box, conn = await active_box(hub, make_real_box, release)
+    writer = SpoolWriter(box.runtime.config.data_dir / "engine" / "control", "0a1b2c3d")
+    writer.write(1734000000123, "INFO 12-13 10:00:00 [loggers.py:1] Engine 000: Avg prompt")
+
+    await box.runtime.engine_log.ship_once()
+    await hub.wait_for(lambda: bool(conn.of("engine_log")))
+
+    assert conn.of("engine_log")[-1] == {
+        "run": "0a1b2c3d",
+        "seq": 1,
+        "lines": ["1734000000123 INFO 12-13 10:00:00 [loggers.py:1] Engine 000: Avg prompt"],
+    }

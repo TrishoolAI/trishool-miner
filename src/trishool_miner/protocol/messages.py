@@ -23,6 +23,11 @@ KeyRole = Literal["session", "control", "line"]
 FieldType = Literal["int", "str", "bool", "object", "str_list"]
 FINGERPRINT = r"^[0-9a-f]{32}$"
 MAX_FINGERPRINTS = 2000
+# engine_log: the supervisor run's id, and each line `<unix ms, 13 digits> <text>`.
+MAX_ENGINE_LOG_LINES = 200
+MAX_ENGINE_LOG_LINE = 2100
+_ENGINE_LOG_RUN = re.compile(r"^[0-9a-f]{8}\Z")
+_ENGINE_LOG_LINE = re.compile(r"^\d{13} ", re.ASCII)
 ENGINE_NAMES = frozenset({"vllm", "sglang"})
 
 
@@ -283,6 +288,9 @@ MESSAGES: dict[str, MessageSpec] = {
         "box", {"session_id": "str", "part": "int", "final": "bool", "data": "str"}
     ),
     "cache_report": MessageSpec("box", {"held": "str_list", "dropped": "str_list"}),
+    # The engine's guarded log, all of it, start-up and serving (Brewhall #97): lines `seq`,
+    # `seq`+1, ... of supervisor run `run`.
+    "engine_log": MessageSpec("box", {"run": "str", "seq": "int", "lines": "str_list"}),
     # Customer attestation. `keys` follows an end-to-end rotation. `attest` is a hub message
     # signed like `request` (on an encrypted line the sig is empty and is not checked).
     "keys": MessageSpec("box", {"e2e_key": "str", "not_after": "int"}),
@@ -500,6 +508,8 @@ def check_body(message_type: str, body: Any) -> None:
         raise ProtocolError("bad_field", "switch_evidence")
     if message_type == "cache_report":
         _check_fingerprints(body)
+    if message_type == "engine_log":
+        _check_engine_log(body)
     if message_type == "status":
         engine = body["detail"].get("engine")
         if "engine" in body["detail"]:
@@ -559,6 +569,23 @@ def _check_fingerprints(body: dict[str, Any]) -> None:
         items = body[name]
         if len(items) > MAX_FINGERPRINTS or any(pattern.fullmatch(item) is None for item in items):
             raise ProtocolError("bad_field", name)
+
+
+def engine_log_line(ts_ms: int, text: str) -> str:
+    """One `engine_log` line: the unix time in milliseconds, a space, the guarded text."""
+    return f"{ts_ms:013d} {text}"[:MAX_ENGINE_LOG_LINE]
+
+
+def _check_engine_log(body: dict[str, Any]) -> None:
+    if not _ENGINE_LOG_RUN.fullmatch(body["run"]):
+        raise ProtocolError("bad_field", "run")
+    if body["seq"] < 1:
+        raise ProtocolError("bad_field", "seq")
+    lines = body["lines"]
+    if not 1 <= len(lines) <= MAX_ENGINE_LOG_LINES or any(
+        len(line) > MAX_ENGINE_LOG_LINE or not _ENGINE_LOG_LINE.match(line) for line in lines
+    ):
+        raise ProtocolError("bad_field", "lines")
 
 
 def _check_admitted(body: dict[str, Any]) -> None:
