@@ -151,6 +151,9 @@ class AgentConfig:
     # Operator mode: sign an NVML GPU self-report into each proof. Off by default: a platform
     # that doesn't accept `gpu_report` refuses the whole statement.
     gpu_report: bool = False
+    # Operator mode: sign the NVML GPU setup (NVLinks, fabric; no serials) into each proof. Off
+    # by default: a platform that doesn't accept the statement's `gpu_setup` refuses it whole.
+    operator_gpu_setup: bool = False
     # TEE boxes: send the NVML GPU setup self-report with each full GPU proof. On by default;
     # off once dstack reports these facts itself.
     gpu_setup: bool = True
@@ -284,6 +287,7 @@ class AgentConfig:
             kv_events_url=get("TRISHOOL_KV_EVENTS_URL", "tcp://engine:5557"),
             expect_gpus=_truthy(e.get("TRISHOOL_EXPECT_GPUS"), True),
             gpu_report=_truthy(e.get("TRISHOOL_GPU_REPORT"), False),
+            operator_gpu_setup=_truthy(e.get("TRISHOOL_OPERATOR_GPU_SETUP"), False),
             gpu_setup=_truthy(e.get("TRISHOOL_GPU_SETUP"), True),
             gpu_proof=get("TRISHOOL_GPU_PROOF", "boot_record"),
             gpu_count=_count(e.get("TRISHOOL_GPU_COUNT")),

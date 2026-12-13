@@ -348,6 +348,9 @@ class AgentRuntime:
                 served_model=self.engine.served_model,
                 expect_gpus=config.expect_gpus,
                 gpu_report=GpuReportReader() if config.gpu_report else None,
+                gpu_setup=(
+                    GpuSetupReader() if config.operator_gpu_setup and config.expect_gpus else None
+                ),
             )
         else:
             if dstack is None:

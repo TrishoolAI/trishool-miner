@@ -40,6 +40,25 @@ class GpuReportSource(Protocol):
     async def read(self, nonce: str) -> dict[str, Any] | None: ...
 
 
+class GpuSetupSource(Protocol):
+    async def read(self) -> dict[str, Any]: ...
+
+
+# What identifies one physical GPU: the signed statement is published whole, so these stay home.
+GPU_IDENTIFIERS = ("serial", "pdi")
+
+
+def topology_only(setup: dict[str, Any]) -> dict[str, Any]:
+    """The NVML setup report without each GPU's serial number and PDI."""
+    if "gpus" not in setup:
+        return setup
+    gpus = [
+        {key: value for key, value in gpu.items() if key not in GPU_IDENTIFIERS}
+        for gpu in setup["gpus"]
+    ]
+    return {**setup, "gpus": gpus}
+
+
 def read_host_facts(proc: Path, data_dir: Path) -> dict[str, Any]:
     """CPU model and physical cores, total RAM, and the data disk's size and free space."""
     try:
@@ -136,11 +155,14 @@ class OperatorEvidenceCollector:
         expect_gpus: bool = True,
         clock_ms: Callable[[], int] | None = None,
         gpu_report: GpuReportSource | None = None,
+        gpu_setup: GpuSetupSource | None = None,
     ) -> None:
         self._keys = keys
         self._box_key = box_key
         # None: a box built before the self-report, whose statement has no `gpu_report` key.
         self._gpu_report = gpu_report
+        # None: no `gpu_setup` key, for a platform that doesn't accept it yet.
+        self._gpu_setup = gpu_setup
         self._images = dict(images)
         self._gpu_runner = gpu_runner
         self._host_facts = host_facts
@@ -196,6 +218,9 @@ class OperatorEvidenceCollector:
         if self._gpu_report is not None:
             # NVML's own answers, echoing the nonce; signed below with the rest (not by the GPU).
             statement["gpu_report"] = await self._gpu_report.read(nonce) if gpus else None
+        if self._gpu_setup is not None:
+            # NVLinks and fabric as NVML sees them, for the platform to compare with the layout.
+            statement["gpu_setup"] = topology_only(await self._gpu_setup.read()) if gpus else None
         weights = (
             WeightHashes.model_validate(await self._weight_report())
             if self._weight_report
