@@ -221,6 +221,28 @@ V1_FORMAT = "dstack-attestation-v1"
 GPU_CC = "+nvidia-cc"
 
 
+class Collector(Protocol):
+    """What the line client and the runtime call on a box's evidence collector, TEE or operator.
+    Both collectors are typed against this, so a call one of them can't take fails in mypy, not
+    live (13 Dec 2026: `full_gpu` / `switch_evidence` reached the operator collector as a
+    TypeError on every non-TEE box)."""
+
+    served_tee: str | None
+
+    async def hardware(self) -> list[Hardware]: ...
+
+    async def collect(
+        self,
+        nonce: str,
+        expires_at: int,
+        model_release_id: str | None,
+        full_gpu: bool = True,
+        switch_evidence: str = ppcie.REQUIRED,
+    ) -> dict[str, Any]: ...
+
+    async def measure_weights(self, model_release_id: str, manifest_hash: str) -> None: ...
+
+
 def served_tee(cpu: CpuEvidence, boot_gpu: str | None) -> str | None:
     """served.tee from what this evidence proves: `dstack-<platform.kind>`, plus `+nvidia-cc` only
     when it carries dstack's measured boot GPU record. `fake` for a FakeDstack quote. None when

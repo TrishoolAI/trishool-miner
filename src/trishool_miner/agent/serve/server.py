@@ -630,6 +630,12 @@ class RequestServer:
                     if not isinstance(obj, dict):
                         rs.stream_broken = True
                         return
+                    if "error" in obj and not rs.cache_armed:
+                        # vLLM refuses some requests only after the stream has begun: HTTP 200,
+                        # one `{"error": {..., "code": 400}}` frame, then [DONE]. Nothing has gone
+                        # to the customer yet, so class it like the same error over HTTP.
+                        rs.error_code = self._classify_frame(obj["error"])
+                        return
                     self._note(obj, rs)
                     if not rs.cache_armed:
                         rs.cache_armed = True
@@ -685,6 +691,16 @@ class RequestServer:
             fr = choice.get("finish_reason")
             if isinstance(fr, str):
                 rs.finish_reason = fr
+
+    @staticmethod
+    def _classify_frame(error: Any) -> str:
+        """An error frame that opens the stream, classed as `_classify` would its HTTP status;
+        no usable status (5xx, missing, not a number) stays the engine's fault."""
+        if not isinstance(error, dict):
+            return "engine_unavailable"
+        code = error.get("code")
+        status = int(code) if isinstance(code, int | str) and str(code).isdigit() else 0
+        return RequestServer._classify(status, str(error.get("message") or "").lower())
 
     @staticmethod
     def _classify(status: int, body: str) -> str:

@@ -14,7 +14,7 @@ from typing import Any, TypeVar
 import httpx
 
 from trishool_miner.agent import ssh
-from trishool_miner.agent.attest import AttestError, EvidenceCollector
+from trishool_miner.agent.attest import AttestError, Collector, EvidenceCollector
 from trishool_miner.agent.attest.box_key import BoxKey
 from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
@@ -345,7 +345,7 @@ class AgentRuntime:
         self.gpu_tools = GpuTools(gpu_runner)
         # Operator mode (a Trishool-run box with no TEE) never opens the dstack socket.
         self.box_key: BoxKey | None = None
-        self.collector: EvidenceCollector | OperatorEvidenceCollector
+        self.collector: Collector
         if config.tee_mode == "operator":
             self.box_key = box_key or BoxKey.load_or_create(config.data_dir)
             dstack = None

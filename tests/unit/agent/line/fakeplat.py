@@ -25,9 +25,10 @@ from devplatform.admission import (
     verify_evidence,
 )
 from trishool_miner.agent.weights import wrap_key, wrap_ticket, wrap_urls
-from trishool_miner.protocol import linecrypt, messages, orders, signing
+from trishool_miner.protocol import binding, linecrypt, messages, orders, signing
 from trishool_miner.protocol.errors import ProtocolError
 from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
+from trishool_miner.protocol.messages import OPERATOR_ATTESTED_FORMAT
 from trishool_miner.protocol.objects import EvidenceObject
 
 
@@ -335,17 +336,17 @@ class FakePlatform:
             return
         if ch is None or not raw:
             return
-        ev = EvidenceObject.model_validate(raw)
-        verdict = verify_evidence(ev, ch, session_pubkey=conn.session_pubkey, require_gpus=False)
+        verdict = self._verify(conn, raw, ch)
+        model_release_id = raw.get("model_release_id")
         self.verdicts.append(verdict)
         ch.used = True
-        if verdict.ok and ch.purpose == "grant" and ev.model_release_id is not None:
+        if verdict.ok and ch.purpose == "grant" and model_release_id is not None:
             self.grant_proofs.append(nonce)
-            await self._grant(conn, ev.model_release_id)
-        elif verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.hf_tickets:
-            await self._send_ticket(conn, ev.model_release_id)
-        elif verdict.ok and ch.purpose == "load_model" and ev.model_release_id in self.weights_keys:
-            rid = ev.model_release_id
+            await self._grant(conn, model_release_id)
+        elif verdict.ok and ch.purpose == "load_model" and model_release_id in self.hf_tickets:
+            await self._send_ticket(conn, model_release_id)
+        elif verdict.ok and ch.purpose == "load_model" and model_release_id in self.weights_keys:
+            rid = model_release_id
             assert rid is not None
             kex = signing.from_text(conn.declared["kex_key"])
             body = {"model_release_id": rid, **wrap_key(self.weights_keys[rid], kex, rid)}
@@ -356,6 +357,32 @@ class FakePlatform:
             await self.send(conn, "weights_key", body)
         elif not verdict.ok:
             self.refusals.append(verdict.failed_check or "")
+
+    @staticmethod
+    def _verify(conn: PlatConn, raw: dict[str, Any], ch: IssuedChallenge | None) -> Verdict:
+        """TDX evidence through the dev platform's checks; an operator-attested box's statement
+        by what the real platform checks first: the challenge, the box key's signature, and
+        report_data binding the nonce, this session and the release."""
+        if raw.get("format") != OPERATOR_ATTESTED_FORMAT:
+            return verify_evidence(
+                EvidenceObject.model_validate(raw),
+                ch,
+                session_pubkey=conn.session_pubkey,
+                require_gpus=False,
+            )
+        refusal = check_challenge(ch, conn.session_pubkey)
+        if refusal is not None:
+            return refusal
+        assert ch is not None
+        statement = raw.get("operator_attestation") or {}
+        try:
+            signing.verify(statement["box_key"], statement)
+        except (KeyError, ValueError, ProtocolError):
+            return Verdict("operator_statement")
+        want = binding.report_data(ch.nonce, conn.session_pubkey, raw.get("model_release_id"))
+        if statement.get("report_data") != want.hex() or raw.get("report_data") != want.hex():
+            return Verdict("report_data")
+        return Verdict(None)
 
     async def _on_reask(self, conn: PlatConn, rid: str) -> None:
         self.reask_times.append(time.monotonic())
@@ -413,12 +440,7 @@ class FakePlatform:
             await self._refuse(conn, self.refuse_with)
             return
         if raw:
-            verdict = verify_evidence(
-                EvidenceObject.model_validate(raw),
-                ch,
-                session_pubkey=conn.session_pubkey,
-                require_gpus=False,
-            )
+            verdict = self._verify(conn, raw, ch)
         elif conn.session_pubkey in self.sessions:  # same session: nonce and signature only
             verdict = check_challenge(ch, conn.session_pubkey) or Verdict(None)
         else:

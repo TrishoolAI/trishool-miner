@@ -241,6 +241,49 @@ async def test_4xx_error_no_receipt(rig: RigFactory, status: int, body: str, cod
     assert sink.msgs == [("failed", {"request_id": "r1", "code": code})]
 
 
+# vLLM 0.35 refuses some requests only once streaming has begun: HTTP 200, then this one frame and
+# [DONE]. Captured live 13 Dec 2026 (response_format json_schema with a bad type) on an H100 box.
+VLLM_STREAM_400 = (
+    b'data: {"error":{"message":"Grammar error: Invalid type: not-a-type",'
+    b'"type":"BadRequestError","param":null,"code":400}}\n\n'
+    b"data: [DONE]\n\n"
+)
+
+
+def _error_frame(code: Any, message: str = "bad param") -> dict[str, Any]:
+    return {"error": {"message": message, "type": "BadRequestError", "param": None, "code": code}}
+
+
+@pytest.mark.parametrize(
+    ("parts", "code"),
+    [
+        ([VLLM_STREAM_400], "invalid_request"),
+        (sse(_error_frame(422)), "invalid_request"),
+        (sse(_error_frame("400")), "invalid_request"),
+        (
+            sse(_error_frame(400, "This model's maximum context length is 10 tokens")),
+            "context_too_long",
+        ),
+        (sse(_error_frame(400, "cannot identify image file 'x.jpg'")), "invalid_input"),
+        # Not the customer's: the box's engine failed, or said nothing usable.
+        (sse(_error_frame(500)), "engine_error"),
+        (sse(_error_frame(429)), "engine_error"),
+        (sse(_error_frame(404)), "engine_error"),
+        (sse(_error_frame(None)), "engine_error"),
+        (sse({"error": "oops"}), "engine_error"),
+    ],
+)
+async def test_an_error_frame_before_any_token_is_classed_like_an_http_error(
+    rig: RigFactory, parts: list[Any], code: str
+) -> None:
+    # 13 Dec 2026: the frame above came back to the customer as a retryable 503 that counted
+    # against the box (outcome interrupted, reason engine_finish).
+    r = rig(Engine(parts=parts))
+    sink = Sink()
+    await r.server.handle(make_req(), sink)
+    assert sink.msgs == [("failed", {"request_id": "r1", "code": code})]
+
+
 def test_every_failed_code_the_box_sends_is_one_the_spec_allows() -> None:
     from trishool_miner.agent.serve.server import FAILED_CODES
 
