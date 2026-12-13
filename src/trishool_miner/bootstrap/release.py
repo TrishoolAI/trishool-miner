@@ -272,8 +272,9 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         engine["environment"]["TRISHOOL_ENGINE_EAGER"] = "1"
         # The first request on a CPU box carries ~150-170 s of one-time warm-up; with TOPLOC on
         # one step passed vLLM's 300 s limit and the engine was killed and restarted for ever
-        # (Phala Sierra Forest, 13 Dec). Warm requests then answered in about 1 s.
-        engine["environment"]["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] = "900"
+        # (Phala Sierra Forest, 13 Dec). With the limit raised the first answer took 585 s on
+        # 8 vCPUs, warm requests about 1 s; 1800 leaves room for a 4-vCPU box.
+        engine["environment"]["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] = "1800"
     return {
         "services": {AGENT: agent, ENGINE: engine},
         "networks": {"egress": {"driver": "bridge"}, "box": {"driver": "bridge", "internal": True}},

@@ -240,7 +240,7 @@ def test_the_cpu_engine_allows_a_slow_first_step_and_the_gpu_engine_keeps_vllm_s
     cpu = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
     gpu = rel.build_compose(values())
 
-    assert cpu["services"]["engine"]["environment"]["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] == "900"
+    assert cpu["services"]["engine"]["environment"]["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] == "1800"
     assert "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS" not in gpu["services"]["engine"]["environment"]
 
 
