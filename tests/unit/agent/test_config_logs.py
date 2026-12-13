@@ -306,6 +306,11 @@ def test_the_gpu_setup_report_is_on_by_default_and_switched_off_by_its_setting()
     assert not AgentConfig.from_env({**ENV, "TRISHOOL_GPU_SETUP": "0"}).gpu_setup
 
 
+def test_the_operator_gpu_setup_is_switched_on_only_by_its_setting() -> None:
+    assert not AgentConfig.from_env(ENV).operator_gpu_setup
+    assert AgentConfig.from_env({**ENV, "TRISHOOL_OPERATOR_GPU_SETUP": "1"}).operator_gpu_setup
+
+
 def test_the_gpu_self_report_is_switched_on_only_by_its_setting() -> None:
     cfg = AgentConfig.from_env({**ENV, "TRISHOOL_GPU_REPORT": "1"})
 

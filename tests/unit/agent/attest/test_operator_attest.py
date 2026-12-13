@@ -343,3 +343,100 @@ async def test_takes_the_same_call_as_the_tee_collector(make_collector: Make, kw
     # no operator box could join, load or pass a recheck.
     evidence = await make_collector().collect("n-k", EXPIRES, None, **kwargs)
     assert evidence["format"]
+
+
+# ---- GPU setup (NVML topology, signed with the statement) --------------------------------------
+
+
+class FakeSetup:
+    """A GpuSetupReader that answers `setup`, counting reads."""
+
+    def __init__(self, setup: dict[str, Any]) -> None:
+        self.reads = 0
+        self.setup = setup
+
+    async def read(self) -> dict[str, Any]:
+        self.reads += 1
+        return self.setup
+
+
+def nvml_setup() -> dict[str, Any]:
+    gpu = {
+        "index": 0,
+        "name": "NVIDIA H100 80GB HBM3",
+        "uuid": "GPU-e68d7fde-1717-f908-87a7-474bff1c71e8",
+        "serial": "1652823054127",
+        "pdi": "0x5a1f00c3d2e1b4a7",
+        "module_id": 5,
+        "memory_mib": 81559,
+        "nvlinks_up": 18,
+        "fabric": {"state": "completed", "status": 0, "clique_id": 0, "cluster_uuid": "00" * 16},
+    }
+    return {
+        "v": 1,
+        "source": "nvml",
+        "read_ms": 40,
+        "driver": "580.196.07",
+        "gpu_count": 1,
+        "cc": None,
+        "gpus": [gpu],
+        "nvswitch_count": 1,
+    }
+
+
+async def test_the_gpu_setup_is_signed_inside_the_statement(make_collector: Make) -> None:
+    evidence = await make_collector(gpu_setup=FakeSetup(nvml_setup())).collect("s-1", EXPIRES, None)
+
+    statement = evidence["operator_attestation"]
+    signing.verify(statement["box_key"], statement)
+    assert statement["gpu_setup"]["gpus"][0]["nvlinks_up"] == 18
+    assert statement["gpu_setup"]["gpus"][0]["fabric"]["state"] == "completed"
+
+
+async def test_the_signed_gpu_setup_leaves_out_serial_numbers_and_pdi(make_collector: Make) -> None:
+    """A signed statement is published whole, so what identifies one physical GPU stays home."""
+    evidence = await make_collector(gpu_setup=FakeSetup(nvml_setup())).collect("s-2", EXPIRES, None)
+
+    gpu = evidence["operator_attestation"]["gpu_setup"]["gpus"][0]
+    assert "serial" not in gpu
+    assert "pdi" not in gpu
+    assert gpu["uuid"] == "GPU-e68d7fde-1717-f908-87a7-474bff1c71e8"
+
+
+async def test_a_changed_gpu_setup_no_longer_verifies(make_collector: Make) -> None:
+    evidence = await make_collector(gpu_setup=FakeSetup(nvml_setup())).collect("s-3", EXPIRES, None)
+    statement = evidence["operator_attestation"]
+    statement["gpu_setup"]["gpus"][0]["nvlinks_up"] = 0
+
+    with pytest.raises(Exception, match="bad_signature"):
+        signing.verify(statement["box_key"], statement)
+
+
+async def test_an_unreadable_gpu_setup_is_sent_as_its_reason(make_collector: Make) -> None:
+    failed = {"v": 1, "source": "nvml", "read_ms": 20000, "error": "nvml_timeout"}
+
+    evidence = await make_collector(gpu_setup=FakeSetup(failed)).collect("s-4", EXPIRES, None)
+
+    assert evidence["operator_attestation"]["gpu_setup"] == failed
+
+
+async def test_a_dev_box_without_gpus_reads_no_gpu_setup(
+    make_collector: Make, gpu_tools: FakeGpuTools
+) -> None:
+    gpu_tools.facts = (9, "")
+    reader = FakeSetup(nvml_setup())
+
+    evidence = await make_collector(gpu_setup=reader, expect_gpus=False).collect(
+        "s-5", EXPIRES, None
+    )
+
+    assert evidence["operator_attestation"]["gpu_setup"] is None
+    assert reader.reads == 0
+
+
+async def test_a_box_built_without_the_setup_reader_sends_no_gpu_setup_key(
+    make_collector: Make,
+) -> None:
+    evidence = await make_collector().collect("s-6", EXPIRES, None)
+
+    assert "gpu_setup" not in evidence["operator_attestation"]

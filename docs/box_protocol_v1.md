@@ -688,6 +688,7 @@ canonical bytes (the statement without `sig`, keys sorted, no spaces, no floats)
 | `disk` | `{"total_bytes", "free_bytes"}` of the data disk |
 | `tpm` | `null` (reserved for a TPM quote over `report_data`) |
 | `gpu_report`? | the GPU self-report (below), `null` when NVML can't be read or the box has no GPUs. Absent from boxes built before it |
+| `gpu_setup`? | the [GPU setup](#gpu-setup) report without each GPU's `serial` and `pdi` (the statement is published whole), `null` when the box has no GPUs. A failed read is sent as its reason (`{"v", "source", "read_ms", "error"}`). Sent only when `TRISHOOL_OPERATOR_GPU_SETUP=1` (default off): a platform that doesn't accept it refuses the whole statement |
 
 **GPU self-report (`gpu_report`, v1).** What NVML itself answers, read on every proof (join and
 recheck), never parsed from `nvidia-smi` text:
