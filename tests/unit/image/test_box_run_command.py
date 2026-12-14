@@ -13,7 +13,8 @@ from trishool_miner.bootstrap import hardening
 
 ROOT = Path(__file__).resolve().parents[3]
 DOCS = [ROOT / "README.md", ROOT / "image" / "README.md"]
-SUPERVISOR_CAPS = "CHOWN,DAC_OVERRIDE,FOWNER,SETUID,SETGID,KILL"
+# Docker takes one capability per --cap-add: a comma list is refused ("unknown capability").
+SUPERVISOR_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"]
 
 
 def run_command(doc: Path) -> str:
@@ -31,7 +32,6 @@ def run_command(doc: Path) -> str:
         "--tmpfs /tmp",
         "--tmpfs /root",
         "--cap-drop ALL",
-        f"--cap-add {SUPERVISOR_CAPS}",
         "--security-opt no-new-privileges",
         f"--security-opt seccomp={hardening.SECCOMP_HOST_PATH}",
     ],
@@ -46,3 +46,10 @@ def test_the_docs_say_how_to_install_the_profile_from_the_image(doc: Path) -> No
 
     assert "--entrypoint cat" in text
     assert hardening.SECCOMP_HOST_PATH in text.split("docker run -d --name trishool-box")[0]
+
+
+@pytest.mark.parametrize("doc", DOCS, ids=lambda d: d.parent.name)
+def test_the_box_keeps_exactly_the_supervisor_capabilities(doc: Path) -> None:
+    command = run_command(doc)
+
+    assert re.findall(r"--cap-add (\S+)", command) == SUPERVISOR_CAPS

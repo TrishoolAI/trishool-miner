@@ -47,7 +47,8 @@ public and fixed per image, or a security setting that must be measured (TEE) or
     docker run -d --name trishool-box --restart always --init --stop-timeout 45 \
       --gpus all --shm-size 16g \
       --read-only --tmpfs /tmp --tmpfs /root \
-      --cap-drop ALL --cap-add CHOWN,DAC_OVERRIDE,FOWNER,SETUID,SETGID,KILL \
+      --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+  --cap-add SETUID --cap-add SETGID --cap-add KILL \
       --security-opt no-new-privileges \
       --security-opt seccomp=/etc/trishool/trishool-strict.json \
       -e TRISHOOL_MINER_KEY="trmk_..." \
