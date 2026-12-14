@@ -1,0 +1,139 @@
+"""The few Docker Engine API calls the launcher makes, over the Docker socket with httpx (no
+Docker SDK). Every call has a timeout; a failed call raises DockerError with a short reason."""
+
+import json
+import struct
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+
+API = "http://docker/v1.43"
+CALL_TIMEOUT_S = 60.0
+# A pull of a ~10 GB engine image; Docker's own pull may take this long (dstack fix, 14 Dec).
+PULL_TIMEOUT_S = 1800.0
+
+
+class DockerError(RuntimeError):
+    pass
+
+
+def demux(raw: bytes) -> str:
+    """The text of Docker's multiplexed stdout/stderr stream (8-byte frame headers)."""
+    out, at = bytearray(), 0
+    while at + 8 <= len(raw):
+        (size,) = struct.unpack(">I", raw[at + 4 : at + 8])
+        out += raw[at + 8 : at + 8 + size]
+        at += 8 + size
+    return out.decode(errors="replace")
+
+
+class DockerApi:
+    def __init__(self, socket_path: str = "/var/run/docker.sock") -> None:
+        self._http = httpx.Client(
+            transport=httpx.HTTPTransport(uds=socket_path), timeout=CALL_TIMEOUT_S
+        )
+
+    def _call(
+        self, method: str, path: str, *, ok: tuple[int, ...] = (200, 201, 204), **kw: Any
+    ) -> httpx.Response:
+        try:
+            response = self._http.request(method, API + path, **kw)
+        except httpx.HTTPError as error:
+            raise DockerError(f"{method} {path.split('?')[0]}: {type(error).__name__}") from error
+        if response.status_code not in ok:
+            message = response.text[:200]
+            raise DockerError(f"{method} {path.split('?')[0]}: {response.status_code} {message}")
+        return response
+
+    def inspect(self, name: str) -> dict[str, Any] | None:
+        response = self._call("GET", f"/containers/{quote(name)}/json", ok=(200, 404))
+        return None if response.status_code == 404 else response.json()
+
+    def image(self, ref: str) -> dict[str, Any] | None:
+        response = self._call("GET", f"/images/{quote(ref, safe='')}/json", ok=(200, 404))
+        return None if response.status_code == 404 else response.json()
+
+    def pull(self, ref: str) -> None:
+        repo, _, digest = ref.partition("@")
+        params = {"fromImage": repo, "tag": digest}
+        with self._http.stream(
+            "POST", API + "/images/create", params=params, timeout=PULL_TIMEOUT_S
+        ) as response:
+            if response.status_code != 200:
+                raise DockerError(f"pull: {response.status_code}")
+            for line in response.iter_lines():
+                if line and "error" in json.loads(line):
+                    raise DockerError("pull: " + str(json.loads(line)["error"])[:200])
+
+    def create(self, name: str, body: dict[str, Any]) -> str:
+        response = self._call("POST", "/containers/create", params={"name": name}, json=body)
+        return str(response.json()["Id"])
+
+    def connect(self, network: str, container: str, aliases: list[str]) -> None:
+        body = {"Container": container, "EndpointConfig": {"Aliases": aliases}}
+        self._call("POST", f"/networks/{quote(network)}/connect", json=body)
+
+    def start(self, container: str) -> None:
+        self._call("POST", f"/containers/{container}/start", ok=(204, 304))
+
+    def stop(self, container: str, timeout_s: int) -> None:
+        self._call(
+            "POST",
+            f"/containers/{container}/stop?t={timeout_s}",
+            ok=(204, 304),
+            timeout=CALL_TIMEOUT_S + timeout_s,
+        )
+
+    def restart(self, container: str, timeout_s: int) -> None:
+        self._call(
+            "POST",
+            f"/containers/{container}/restart?t={timeout_s}",
+            timeout=CALL_TIMEOUT_S + timeout_s,
+        )
+
+    def remove(self, container: str) -> None:
+        self._call("DELETE", f"/containers/{container}?force=1", ok=(204, 404))
+
+    def rename(self, container: str, name: str) -> None:
+        self._call("POST", f"/containers/{container}/rename", params={"name": name})
+
+    def set_restart(self, container: str, policy: str) -> None:
+        self._call(
+            "POST", f"/containers/{container}/update", json={"RestartPolicy": {"Name": policy}}
+        )
+
+    def exec(self, container: str, cmd: list[str], timeout_s: float) -> tuple[int, str]:
+        body = {"Cmd": cmd, "AttachStdout": True, "AttachStderr": True}
+        exec_id = self._call("POST", f"/containers/{container}/exec", json=body).json()["Id"]
+        raw = self._call(
+            "POST",
+            f"/exec/{exec_id}/start",
+            json={"Detach": False, "Tty": False},
+            timeout=timeout_s,
+        ).content
+        code = self._call("GET", f"/exec/{exec_id}/json").json()["ExitCode"]
+        return int(code if code is not None else -1), demux(raw)
+
+    def containers(self, label: str) -> list[dict[str, Any]]:
+        filters = json.dumps({"label": [label]})
+        return list(
+            self._call("GET", "/containers/json", params={"all": 1, "filters": filters}).json()
+        )
+
+    def remove_volume(self, name: str) -> None:
+        self._call("DELETE", f"/volumes/{quote(name)}?force=1", ok=(204, 404))
+
+    def create_volume(self, name: str, labels: dict[str, str]) -> None:
+        self._call("POST", "/volumes/create", json={"Name": name, "Labels": labels})
+
+    def run_once(self, name: str, body: dict[str, Any], timeout_s: float) -> tuple[int, str]:
+        """Create, run to its end, read its output and remove a short-lived container."""
+        container = self.create(name, body)
+        try:
+            self.start(container)
+            waited = self._call("POST", f"/containers/{container}/wait", timeout=timeout_s)
+            logs = self._call("GET", f"/containers/{container}/logs?stdout=1&stderr=1").content
+            return int(waited.json()["StatusCode"]), demux(logs)
+        finally:
+            self.remove(container)

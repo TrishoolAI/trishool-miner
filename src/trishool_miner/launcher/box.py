@@ -1,0 +1,430 @@
+"""The launcher's container work (rebuilt from the 14 Dec v1-box research launcher). It owns:
+- engine swap by digest, keeping the previous engine container stopped for a fast rollback, and
+  rolling back when the new one fails its first real request (no `restart: always` until then);
+- engine-only restart (auto-fix);
+- training open (engine stopped) and close (training container recreated, scratch deleted and
+  checked empty, engine started again).
+D27: no engine swap or restart while training is open. The launcher never re-sends the engine's
+start file: after each engine container start the agent does (F4); the launcher only waits for
+a real answer, read by exec inside the engine (it has no network path to the engine)."""
+
+import json
+import time
+from collections.abc import Callable
+from typing import Any, Protocol
+
+from trishool_miner.launcher.counter import Counter
+from trishool_miner.launcher.docker_api import DockerError
+from trishool_miner.launcher.orders import (
+    ENGINE_RELEASE,
+    ENGINE_RESTART,
+    TRAINING_CLOSE,
+    TRAINING_OPEN,
+)
+
+RELEASE_LABEL = "trishool.release"
+STOP_TIMEOUT_S = 30
+PROBE_TIMEOUT_S = 150.0
+PROBE_EVERY_S = 3.0
+SCRATCH_CHECK_TIMEOUT_S = 60.0
+HISTORY = 50
+# Image-level settings a recreate leaves to the new image when the compose did not set them.
+IMAGE_KEYS = ("Cmd", "Entrypoint", "WorkingDir", "User", "Healthcheck", "ExposedPorts", "Volumes")
+
+# One short real request, from inside the engine to itself: the release counts as good only
+# when it answers (dstack fix B, 14 Dec).
+PROBE = r"""
+import json,time,urllib.request as u
+t=time.time()
+m=json.load(u.urlopen("http://127.0.0.1:8000/v1/models",timeout=5))["data"][0]["id"]
+p="The capital of France is"
+b=json.dumps({"model":m,"prompt":p,"max_tokens":8,"temperature":0}).encode()
+h={"Content-Type":"application/json"}
+r=json.load(u.urlopen(u.Request("http://127.0.0.1:8000/v1/completions",b,h),timeout=120))
+print(json.dumps({"model":m,"ms":round((time.time()-t)*1000)}))
+"""
+SCRATCH_COUNT = "import os;print(len(os.listdir('/scratch')))"
+
+
+class Docker(Protocol):
+    def inspect(self, name: str) -> dict[str, Any] | None: ...
+    def image(self, ref: str) -> dict[str, Any] | None: ...
+    def pull(self, ref: str) -> None: ...
+    def create(self, name: str, body: dict[str, Any]) -> str: ...
+    def connect(self, network: str, container: str, aliases: list[str]) -> None: ...
+    def start(self, container: str) -> None: ...
+    def stop(self, container: str, timeout_s: int) -> None: ...
+    def restart(self, container: str, timeout_s: int) -> None: ...
+    def remove(self, container: str) -> None: ...
+    def rename(self, container: str, name: str) -> None: ...
+    def set_restart(self, container: str, policy: str) -> None: ...
+    def exec(self, container: str, cmd: list[str], timeout_s: float) -> tuple[int, str]: ...
+    def remove_volume(self, name: str) -> None: ...
+    def create_volume(self, name: str, labels: dict[str, str]) -> None: ...
+    def run_once(self, name: str, body: dict[str, Any], timeout_s: float) -> tuple[int, str]: ...
+
+
+class RefusedError(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def digest_of(image_ref: str) -> str:
+    return image_ref.partition("@")[2]
+
+
+def recreate_body(
+    attrs: dict[str, Any], old_image: dict[str, Any], new_image: dict[str, Any], image_ref: str
+) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """A create body that keeps everything the compose set on `attrs` (env, mounts, user, limits,
+    security options, networks) and lets the new image bring its own defaults. Returns the body
+    and the extra networks to connect after create (the API takes only one at create)."""
+    config = dict(attrs["Config"])
+    old_config = old_image.get("Config") or {}
+    new_config = new_image.get("Config") or {}
+    old_env = set(old_config.get("Env") or [])
+    env = [e for e in (config.get("Env") or []) if e not in old_env] + list(
+        new_config.get("Env") or []
+    )
+    merged: dict[str, str] = {}
+    for entry in env:  # the compose's own env wins over the new image's
+        merged.setdefault(entry.split("=", 1)[0], entry)
+    config["Env"] = list(merged.values())
+    for key in IMAGE_KEYS:
+        if config.get(key) == old_config.get(key):
+            config.pop(key, None)
+    image_labels = old_config.get("Labels") or {}
+    config["Labels"] = {
+        key: value for key, value in (config.get("Labels") or {}).items() if key not in image_labels
+    }
+    for key in ("Hostname", "Domainname"):
+        config.pop(key, None)
+    config["Image"] = image_ref
+    config["HostConfig"] = dict(attrs["HostConfig"])
+    networks = attrs["NetworkSettings"]["Networks"] or {}
+    names = list(networks)
+    if names:
+        first = names[0]
+        config["NetworkingConfig"] = {
+            "EndpointsConfig": {first: {"Aliases": networks[first].get("Aliases") or []}}
+        }
+    return config, {name: networks[name].get("Aliases") or [] for name in names[1:]}
+
+
+class Launcher:
+    def __init__(
+        self,
+        docker: Docker,
+        counter: Counter,
+        project: str,
+        self_image: str,
+        *,
+        engine_service: str = "engine",
+        training_service: str = "training",
+        scratch_volume: str = "training-scratch",
+        ready_timeout_s: float = 1800.0,
+        sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+        now_ms: Callable[[], int] = lambda: int(time.time() * 1000),
+    ) -> None:
+        self.docker = docker
+        self.counter = counter
+        self.project = project
+        self.self_image = self_image
+        self.engine_name = f"{project}-{engine_service}-1"
+        self.training_name = f"{project}-{training_service}-1"
+        self.scratch_volume = f"{project}_{scratch_volume}"
+        self.scratch_volume_short = scratch_volume
+        self.ready_timeout_s = ready_timeout_s
+        self._sleep = sleep
+        self._monotonic = monotonic
+        self._now_ms = now_ms
+        self.phase = "idle"
+        self.events: list[dict[str, Any]] = []
+        self._event_n = 0
+
+    # ---- state ----------------------------------------------------------------------------
+
+    def log(self, event: str, **detail: Any) -> None:
+        self._event_n += 1
+        line = {"n": self._event_n, "at_ms": self._now_ms(), "event": event, **detail}
+        print("LAUNCHER " + json.dumps(line), flush=True)
+        self.events.append(line)
+        del self.events[:-HISTORY]
+
+    @property
+    def training_open(self) -> bool:
+        return self.counter.memory.training_open
+
+    def state(self) -> dict[str, Any]:
+        engine = self.docker.inspect(self.engine_name)
+        kept = self.docker.inspect(self.engine_name + "-prev")
+        return {
+            "launcher_id": self.counter.memory.launcher_id,
+            "seq": self.counter.memory.seq,
+            "phase": self.phase,
+            "training": "open" if self.training_open else "closed",
+            "engine": _container_view(engine),
+            "kept_release": _release(kept) if kept else None,
+            "events": self.events[-12:],
+        }
+
+    def check_allowed(self, kind: str) -> None:
+        """D27 and step order, checked before an order is accepted."""
+        if kind in (ENGINE_RELEASE, ENGINE_RESTART) and self.training_open:
+            raise RefusedError("training_open")
+        if kind == TRAINING_OPEN and self.training_open:
+            raise RefusedError("training_open")
+        if kind == TRAINING_CLOSE and not self.training_open:
+            raise RefusedError("training_not_open")
+
+    def run(self, order: dict[str, Any]) -> None:
+        kind = order["kind"]
+        self.phase = kind
+        try:
+            {
+                ENGINE_RELEASE: self.engine_release,
+                ENGINE_RESTART: self.engine_restart,
+                TRAINING_OPEN: self.training_open_now,
+                TRAINING_CLOSE: self.training_close_now,
+            }[kind](order)
+        finally:
+            self.phase = "idle"
+
+    # ---- engine -----------------------------------------------------------------------------
+
+    def _engine(self) -> dict[str, Any]:
+        engine = self.docker.inspect(self.engine_name)
+        if engine is None:
+            raise DockerError(f"no engine container {self.engine_name}")
+        return engine
+
+    def _probe(self, container: str) -> dict[str, Any] | None:
+        try:
+            code, out = self.docker.exec(container, ["python3", "-c", PROBE], PROBE_TIMEOUT_S)
+        except DockerError:
+            return None
+        if code != 0:
+            return None
+        try:
+            return dict(json.loads(out.strip().splitlines()[-1]))
+        except (ValueError, IndexError):
+            return None
+
+    def wait_ready(self, container: str, timeout_s: float) -> tuple[bool, str]:
+        """Until the engine answers a real request (the agent re-sends its start file), it
+        exits, or the time is up."""
+        deadline = self._monotonic() + timeout_s
+        while True:
+            attrs = self.docker.inspect(container)
+            status = (attrs or {}).get("State", {}).get("Status")
+            if status in (None, "exited", "dead"):
+                return False, "engine_exited"
+            if self._probe(container) is not None:
+                return True, ""
+            if self._monotonic() >= deadline:
+                return False, "ready_timeout"
+            self._sleep(PROBE_EVERY_S)
+
+    def _prefetch(self, image_ref: str) -> None:
+        if self.docker.image(image_ref) is not None:
+            return
+        started = self._monotonic()
+        self.docker.pull(image_ref)
+        self.log("image_pulled", digest=digest_of(image_ref), seconds=self._took(started))
+
+    def _took(self, started: float) -> float:
+        return round(self._monotonic() - started, 1)
+
+    def engine_release(self, order: dict[str, Any]) -> None:
+        release_id, image_ref = order["release_id"], order["image"]
+        timeout = float(order.get("ready_timeout_s", self.ready_timeout_s))
+        self._prefetch(image_ref)  # before the old engine stops: no download in the downtime
+        current = self._engine()
+        old_release = _release(current)
+        kept_name, swap_name = self.engine_name + "-prev", self.engine_name + "-swap"
+        kept = self.docker.inspect(kept_name)
+        reuse = (
+            kept is not None
+            and _release(kept) == release_id
+            and kept["Config"]["Image"] == image_ref
+        )
+        started = self._monotonic()
+        self.log("swap_started", release_id=release_id, digest=digest_of(image_ref))
+        self.docker.set_restart(current["Id"], "no")
+        self.docker.stop(current["Id"], STOP_TIMEOUT_S)
+        self.docker.remove(swap_name)
+        self.docker.rename(current["Id"], swap_name)
+        if reuse and kept is not None:
+            new_id = kept["Id"]
+            self.docker.rename(new_id, self.engine_name)
+        else:
+            new_id = self._create_like(current, image_ref, self.engine_name, release_id)
+        self.docker.start(new_id)
+        self.log("engine_container_started", release_id=release_id, reused=reuse)
+        ok, why = self.wait_ready(new_id, timeout)
+        if ok:
+            self.docker.set_restart(new_id, "always")
+            if not reuse:
+                self.docker.remove(kept_name)
+            self.docker.rename(current["Id"], kept_name)
+            self.log(
+                "swap_serving",
+                release_id=release_id,
+                digest=digest_of(image_ref),
+                kept_release=old_release,
+                seconds=self._took(started),
+            )
+            return
+        self.log("swap_failed", release_id=release_id, why=why, seconds=self._took(started))
+        self.docker.stop(new_id, 10)
+        self.docker.remove(new_id)
+        self.docker.rename(current["Id"], self.engine_name)
+        self.docker.start(current["Id"])
+        back, why_back = self.wait_ready(current["Id"], self.ready_timeout_s)
+        if back:
+            self.docker.set_restart(current["Id"], "always")
+            self.log(
+                "rolled_back",
+                release_id=release_id,
+                running_release=old_release,
+                digest=digest_of(current["Config"]["Image"]),
+                seconds=self._took(started),
+            )
+        else:
+            self.log("rollback_failed", release_id=release_id, why=why_back)
+
+    def _create_like(
+        self, current: dict[str, Any], image_ref: str, name: str, release_id: str
+    ) -> str:
+        old_image = self.docker.image(current["Image"]) or {}
+        new_image = self.docker.image(image_ref) or {}
+        body, extra = recreate_body(current, old_image, new_image, image_ref)
+        body["Labels"][RELEASE_LABEL] = release_id
+        body["HostConfig"]["RestartPolicy"] = {"Name": "no"}  # fix B: none until it answered
+        new_id = self.docker.create(name, body)
+        for network, aliases in extra.items():
+            self.docker.connect(network, new_id, aliases)
+        return new_id
+
+    def engine_restart(self, order: dict[str, Any]) -> None:
+        engine = self._engine()
+        started = self._monotonic()
+        self.docker.restart(engine["Id"], STOP_TIMEOUT_S)
+        self.log("engine_container_started", release_id=_release(engine), reused=True)
+        ok, why = self.wait_ready(engine["Id"], self.ready_timeout_s)
+        self.log(
+            "engine_restarted" if ok else "engine_restart_failed",
+            seconds=self._took(started),
+            why=why,
+            by=order.get("by", "order"),
+        )
+
+    # ---- training ---------------------------------------------------------------------------
+
+    def training_open_now(self, order: dict[str, Any]) -> None:
+        self.counter.set_training(True)  # D27 holds from here, also across a launcher restart
+        engine = self._engine()
+        self.docker.set_restart(engine["Id"], "no")  # stays stopped across a host reboot
+        self.docker.stop(engine["Id"], STOP_TIMEOUT_S)
+        training = self.docker.inspect(self.training_name)
+        if training is None:
+            raise DockerError(f"no training container {self.training_name}")
+        if training["State"]["Status"] != "running":
+            self.docker.start(training["Id"])
+        self.log("training_opened")
+
+    def training_close_now(self, order: dict[str, Any]) -> None:
+        training = self.docker.inspect(self.training_name)
+        if training is None:
+            raise DockerError(f"no training container {self.training_name}")
+        self.docker.stop(training["Id"], 10)
+        self.docker.remove(training["Id"])  # ends every process the users left behind (D26)
+        self.docker.remove_volume(self.scratch_volume)
+        self.docker.create_volume(
+            self.scratch_volume,
+            {
+                "com.docker.compose.project": self.project,
+                "com.docker.compose.volume": self.scratch_volume_short,
+            },
+        )
+        files = self._scratch_files()
+        image = self.docker.image(training["Image"]) or {}
+        body, extra = recreate_body(training, image, image, training["Config"]["Image"])
+        body["HostConfig"]["RestartPolicy"] = {"Name": "always"}
+        fresh = self.docker.create(self.training_name, body)
+        for network, aliases in extra.items():
+            self.docker.connect(network, fresh, aliases)
+        self.docker.start(fresh)
+        self.log("training_closed" if files == 0 else "training_wipe_failed", scratch_files=files)
+        self.counter.set_training(False)
+        engine = self._engine()
+        started = self._monotonic()
+        self.docker.start(engine["Id"])
+        self.log("engine_container_started", release_id=_release(engine), reused=True)
+        ok, why = self.wait_ready(engine["Id"], self.ready_timeout_s)
+        if ok:
+            self.docker.set_restart(engine["Id"], "always")
+        self.log(
+            "engine_back" if ok else "engine_back_failed", seconds=self._took(started), why=why
+        )
+
+    def _scratch_files(self) -> int:
+        """How many entries the fresh scratch volume holds, read by a throw-away container from
+        the launcher's own image: no network, read-only, no capabilities."""
+        code, out = self.docker.run_once(
+            f"{self.project}-scratch-check",
+            {
+                "Image": self.self_image,
+                "Entrypoint": ["python3", "-c", SCRATCH_COUNT],
+                "User": "10001",
+                "HostConfig": {
+                    "Binds": [f"{self.scratch_volume}:/scratch:ro"],
+                    "NetworkMode": "none",
+                    "ReadonlyRootfs": True,
+                    "CapDrop": ["ALL"],
+                    "SecurityOpt": ["no-new-privileges:true"],
+                },
+            },
+            SCRATCH_CHECK_TIMEOUT_S,
+        )
+        try:
+            return int(out.strip()) if code == 0 else -1
+        except ValueError:
+            return -1
+
+    # ---- start-up ---------------------------------------------------------------------------
+
+    def recover(self) -> None:
+        """After the launcher (or the host) restarted: a closed box's engine runs again, an open
+        training keeps it stopped (fix C: the agent then re-sends start and the platform's ready
+        check sees a real answer)."""
+        engine = self.docker.inspect(self.engine_name)
+        status = (engine or {}).get("State", {}).get("Status")
+        self.log(
+            "launcher_up",
+            training="open" if self.training_open else "closed",
+            engine=status,
+            release_id=_release(engine) if engine else None,
+        )
+        if engine and not self.training_open and status in ("exited", "created"):
+            self.docker.start(engine["Id"])
+            self.docker.set_restart(engine["Id"], "always")
+            self.log("engine_container_started", release_id=_release(engine), reused=True)
+
+
+def _release(attrs: dict[str, Any] | None) -> str:
+    return str(((attrs or {}).get("Config") or {}).get("Labels", {}).get(RELEASE_LABEL, "compose"))
+
+
+def _container_view(attrs: dict[str, Any] | None) -> dict[str, Any] | None:
+    if attrs is None:
+        return None
+    return {
+        "container_id": attrs["Id"],
+        "status": attrs["State"]["Status"],
+        "started_at": attrs["State"].get("StartedAt", ""),
+        "release_id": _release(attrs),
+        "digest": digest_of(attrs["Config"]["Image"]),
+    }

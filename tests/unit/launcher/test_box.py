@@ -1,0 +1,314 @@
+"""The launcher's container work against an in-memory Docker: swap, rollback, engine-only
+restart, training open/close, D27, the durable counter (F3) and recovery after a restart."""
+
+from typing import Any
+
+import pytest
+
+from tests.unit.launcher.fake_docker import FakeDocker
+from trishool_miner.launcher.box import Launcher, RefusedError, recreate_body
+from trishool_miner.launcher.counter import Counter
+
+P = "box"
+OLD = "reg/engine@sha256:" + "1" * 64
+NEW = "reg/engine@sha256:" + "2" * 64
+SELF = "reg/agent@sha256:" + "3" * 64
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def sleep(self, s: float) -> None:
+        self.t += s
+
+    def monotonic(self) -> float:
+        return self.t
+
+
+@pytest.fixture
+def docker() -> FakeDocker:
+    d = FakeDocker()
+    for ref in (OLD, SELF):
+        d.add_image(ref)
+    d.add_container(f"{P}-engine-1", OLD, {"com.docker.compose.project": P})
+    d.add_container(f"{P}-training-1", OLD, {"com.docker.compose.project": P})
+    return d
+
+
+def launcher(docker: FakeDocker) -> Launcher:
+    clock = Clock()
+    return Launcher(
+        docker,
+        Counter(docker, P, SELF),
+        P,
+        SELF,
+        ready_timeout_s=60,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        now_ms=lambda: 0,
+    )
+
+
+def release(seq: int = 1, image: str = NEW, release_id: str = "c14s") -> dict[str, Any]:
+    return {"kind": "engine_release", "seq": seq, "release_id": release_id, "image": image}
+
+
+def events(box: Launcher) -> list[str]:
+    return [e["event"] for e in box.events]
+
+
+def engine(docker: FakeDocker) -> dict[str, Any]:
+    found = docker.by_name(f"{P}-engine-1")
+    assert found is not None
+    return found
+
+
+# ---- refusals first -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["engine_release", "engine_restart", "training_open"])
+def test_d27_refuses_engine_work_and_a_second_open_while_training_is_open(
+    docker: FakeDocker, kind: str
+) -> None:
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+
+    with pytest.raises(RefusedError) as caught:
+        box.check_allowed(kind)
+
+    assert caught.value.code == "training_open"
+
+
+def test_refuses_to_close_training_that_is_not_open(docker: FakeDocker) -> None:
+    with pytest.raises(RefusedError) as caught:
+        launcher(docker).check_allowed("training_close")
+
+    assert caught.value.code == "training_not_open"
+
+
+def test_training_open_survives_a_launcher_restart(docker: FakeDocker) -> None:
+    launcher(docker).run({"kind": "training_open", "seq": 1})
+
+    again = launcher(docker)
+
+    with pytest.raises(RefusedError):
+        again.check_allowed("engine_release")
+
+
+def test_the_seq_and_launcher_id_survive_a_launcher_restart(docker: FakeDocker) -> None:
+    first = launcher(docker)
+    first.counter.take_seq(7)
+
+    again = launcher(docker)
+
+    assert (again.counter.memory.seq, again.counter.memory.launcher_id) == (
+        7,
+        first.counter.memory.launcher_id,
+    )
+    assert len(docker.containers("trishool.launcher.state=box")) == 1
+
+
+def test_the_counter_marker_is_outside_the_compose_project(docker: FakeDocker) -> None:
+    launcher(docker)
+
+    (marker,) = docker.containers("trishool.launcher.state=box")
+
+    assert "com.docker.compose.project" not in marker["Labels"]
+
+
+def test_a_crash_between_marker_writes_keeps_the_highest_seq(docker: FakeDocker) -> None:
+    box = launcher(docker)
+    box.counter.take_seq(3)
+    docker.create(
+        "box-launcher-state-old",
+        {
+            "Image": SELF,
+            "Labels": {
+                "trishool.launcher.state": P,
+                "trishool.launcher.id": box.counter.memory.launcher_id,
+                "trishool.launcher.seq": "2",
+                "trishool.launcher.training": "closed",
+            },
+        },
+    )
+
+    assert launcher(docker).counter.memory.seq == 3
+
+
+# ---- swap and rollback --------------------------------------------------------------------
+
+
+def test_a_swap_serves_the_new_digest_and_keeps_the_old_engine_stopped(
+    docker: FakeDocker,
+) -> None:
+    box = launcher(docker)
+
+    box.run(release())
+
+    assert engine(docker)["Config"]["Image"] == NEW
+    assert engine(docker)["HostConfig"]["RestartPolicy"] == {"Name": "always"}
+    kept = docker.by_name(f"{P}-engine-1-prev")
+    assert kept is not None
+    assert (kept["Config"]["Image"], kept["State"]["Status"]) == (OLD, "exited")
+    assert docker.pulled == [NEW]
+    assert box.state()["engine"]["digest"] == "sha256:" + "2" * 64
+    assert box.state()["kept_release"] == "compose"
+    assert events(box)[-1] == "swap_serving"
+
+
+def test_the_image_is_pulled_before_the_old_engine_stops(docker: FakeDocker) -> None:
+    docker.fail_pull = True
+    box = launcher(docker)
+
+    with pytest.raises(Exception, match="pull"):
+        box.run(release())
+
+    assert engine(docker)["State"]["Status"] == "running"
+    assert ("stop", f"{P}-engine-1") not in docker.calls
+
+
+def test_a_new_release_that_never_answers_rolls_back_to_the_kept_engine(
+    docker: FakeDocker,
+) -> None:
+    docker.engine_health[NEW] = False
+    box = launcher(docker)
+
+    box.run(release())
+
+    assert engine(docker)["Config"]["Image"] == OLD
+    assert engine(docker)["State"]["Status"] == "running"
+    assert engine(docker)["HostConfig"]["RestartPolicy"] == {"Name": "always"}
+    assert docker.names() == sorted([f"{P}-engine-1", f"{P}-training-1", *marker_names(docker)])
+    assert events(box)[-2:] == ["swap_failed", "rolled_back"]
+
+
+def test_a_new_release_that_exits_rolls_back_at_once(docker: FakeDocker) -> None:
+    docker.engine_health[NEW] = "exit"
+    box = launcher(docker)
+
+    box.run(release())
+
+    assert next(e for e in box.events if e["event"] == "swap_failed")["why"] == "engine_exited"
+    assert events(box)[-1] == "rolled_back"
+
+
+def test_the_new_engine_has_no_restart_policy_until_it_answered(docker: FakeDocker) -> None:
+    docker.engine_health[NEW] = "exit"
+    box = launcher(docker)
+
+    box.run(release())
+
+    (body,) = [b for b in docker.created if b["Image"] == NEW]
+    assert body["HostConfig"]["RestartPolicy"] == {"Name": "no"}
+
+
+def test_swapping_back_reuses_the_kept_engine_without_a_download(docker: FakeDocker) -> None:
+    box = launcher(docker)
+    box.run(release(1))
+    engine(docker)["Config"]["Labels"]["trishool.release"] = "c14s"
+    kept = docker.by_name(f"{P}-engine-1-prev")
+    assert kept is not None
+    kept["Config"]["Labels"]["trishool.release"] = "c13b"
+    kept_id = kept["Id"]
+
+    box.run(release(2, image=OLD, release_id="c13b"))
+
+    assert engine(docker)["Id"] == kept_id
+    assert docker.pulled == [NEW]
+    assert box.events[-1]["event"] == "swap_serving"
+
+
+def test_recreate_keeps_compose_settings_and_takes_the_new_images_env() -> None:
+    attrs = {
+        "Config": {
+            "Image": OLD,
+            "Env": ["FROM_COMPOSE=1", "FROM_OLD_IMAGE=1", "SHARED=compose"],
+            "Labels": {"com.docker.compose.project": P, "image.label": "x"},
+            "Cmd": ["old"],
+            "User": "10001",
+            "Hostname": "abc",
+        },
+        "HostConfig": {"ReadonlyRootfs": True, "CapDrop": ["ALL"]},
+        "NetworkSettings": {"Networks": {"box": {"Aliases": ["engine"]}, "x": {"Aliases": ["e"]}}},
+    }
+    old_image = {
+        "Config": {"Env": ["FROM_OLD_IMAGE=1"], "Cmd": ["old"], "Labels": {"image.label": "x"}}
+    }
+    new_image = {"Config": {"Env": ["FROM_NEW_IMAGE=1", "SHARED=image"]}}
+
+    body, extra = recreate_body(attrs, old_image, new_image, NEW)
+
+    assert body["Env"] == ["FROM_COMPOSE=1", "SHARED=compose", "FROM_NEW_IMAGE=1"]
+    assert "Cmd" not in body and body["User"] == "10001" and "Hostname" not in body
+    assert body["Labels"] == {"com.docker.compose.project": P}
+    assert body["HostConfig"] == {"ReadonlyRootfs": True, "CapDrop": ["ALL"]}
+    assert body["NetworkingConfig"] == {"EndpointsConfig": {"box": {"Aliases": ["engine"]}}}
+    assert extra == {"x": ["e"]}
+    assert body["Image"] == NEW
+
+
+# ---- restart and training -----------------------------------------------------------------
+
+
+def test_engine_restart_restarts_only_the_engine_container(docker: FakeDocker) -> None:
+    box = launcher(docker)
+
+    box.run({"kind": "engine_restart", "seq": 1})
+
+    assert [c for c in docker.calls if c[0] in ("restart", "stop", "start")] == [
+        ("restart", f"{P}-engine-1")
+    ]
+    assert events(box)[-1] == "engine_restarted"
+
+
+def test_training_open_stops_the_engine_so_it_stays_stopped(docker: FakeDocker) -> None:
+    box = launcher(docker)
+
+    box.run({"kind": "training_open", "seq": 1})
+
+    assert engine(docker)["State"]["Status"] == "exited"
+    assert engine(docker)["HostConfig"]["RestartPolicy"] == {"Name": "no"}
+    assert box.state()["training"] == "open"
+
+
+def test_training_close_recreates_training_wipes_scratch_and_brings_the_engine_back(
+    docker: FakeDocker,
+) -> None:
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+    old_training = docker.by_name(f"{P}-training-1")
+    assert old_training is not None
+    old_id = old_training["Id"]
+    docker.scratch_files = 2
+
+    box.run({"kind": "training_close", "seq": 2})
+
+    fresh = docker.by_name(f"{P}-training-1")
+    assert fresh is not None and fresh["Id"] != old_id
+    assert docker.volumes[f"{P}_training-scratch"]["Labels"]["com.docker.compose.project"] == P
+    assert next(e for e in box.events if e["event"] == "training_closed")["scratch_files"] == 0
+    assert engine(docker)["State"]["Status"] == "running"
+    assert engine(docker)["HostConfig"]["RestartPolicy"] == {"Name": "always"}
+    assert box.state()["training"] == "closed"
+    assert events(box)[-1] == "engine_back"
+
+
+def test_recover_starts_a_stopped_engine_when_training_is_closed(docker: FakeDocker) -> None:
+    engine(docker)["State"]["Status"] = "exited"
+
+    launcher(docker).recover()
+
+    assert engine(docker)["State"]["Status"] == "running"
+
+
+def test_recover_leaves_the_engine_stopped_while_training_is_open(docker: FakeDocker) -> None:
+    launcher(docker).run({"kind": "training_open", "seq": 1})
+
+    launcher(docker).recover()
+
+    assert engine(docker)["State"]["Status"] == "exited"
+
+
+def marker_names(docker: FakeDocker) -> list[str]:
+    return [m["Names"][0][1:] for m in docker.containers("trishool.launcher.state=box")]
