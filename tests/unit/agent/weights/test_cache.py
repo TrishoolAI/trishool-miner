@@ -10,6 +10,7 @@ import pytest
 
 from trishool_miner.agent.weights.cache import ModelCache, room_needed
 from trishool_miner.agent.weights.errors import WeightsError
+from trishool_miner.protocol.messages import MAX_DISK_MODELS, MAX_PARTIALS, check_body
 
 CAPACITY = 1000
 
@@ -230,3 +231,58 @@ def test_the_sweep_also_deletes_an_old_sidecar_whose_partial_is_gone(cache: Mode
     cache.sweep_partials(now=NOW)
 
     assert not old.exists() and young.exists()
+
+
+def test_report_leaves_out_folders_the_wire_cannot_carry(
+    cache: ModelCache, caplog: pytest.LogCaptureFixture
+) -> None:
+    """M1: a folder name the protocol refuses (a space, '+', a leading dot) is left out of the
+    report and counted in one log line, instead of failing every heartbeat and status."""
+    put(cache, "rel-1", 100, used_at=1)
+    put(cache, "my model (copy)", 50, used_at=2)
+    put(cache, "a+b", 50, used_at=3)
+    caplog.set_level("INFO")
+
+    first = cache.report()
+    second = cache.report()
+
+    assert first == second == {"rel-1": 100}
+    left_out = [r for r in caplog.records if r.getMessage() == "disk_models_left_out"]
+    assert [r.trishool_fields["count"] for r in left_out] == [2]
+
+
+def test_report_keeps_only_the_most_recently_used_folders_the_wire_allows(
+    cache: ModelCache,
+) -> None:
+    """M1: more folders than the wire carries: the most recently used ones go, so the message
+    always passes the protocol's own check."""
+    for n in range(MAX_DISK_MODELS + 2):
+        put(cache, f"rel-{n:03d}", 1, used_at=n + 1)
+
+    report = cache.report()
+
+    assert len(report) == MAX_DISK_MODELS
+    assert "rel-000" not in report and "rel-001" not in report
+    check_body("heartbeat", {"in_flight": 0, "kv_cache_pct": 0, "disk_models": report})
+
+
+def test_reportable_partials_leave_out_names_the_wire_cannot_carry(cache: ModelCache) -> None:
+    """M1: an unfinished download inside an odd folder is left out of the status inventory,
+    which would otherwise fail every status that carries it (and so every model load)."""
+    put(cache, "rel-1", 1, used_at=1)
+    put(cache, "my model (copy)", 1, used_at=2)
+    (cache.models_dir / "rel-1" / "a.bin.partial").write_bytes(b"x")
+    (cache.models_dir / "my model (copy)" / "b.bin.partial").write_bytes(b"x")
+
+    names = [p.name for p in cache.reportable_partials()]
+
+    assert names == ["rel-1/a.bin.partial"]
+    assert len(cache.partials()) == 2
+
+
+def test_reportable_partials_stop_at_the_wire_limit(cache: ModelCache) -> None:
+    put(cache, "rel-1", 1, used_at=1)
+    for n in range(MAX_PARTIALS + 1):
+        (cache.models_dir / "rel-1" / f"f{n:04d}.bin.partial").write_bytes(b"x")
+
+    assert len(cache.reportable_partials()) == MAX_PARTIALS

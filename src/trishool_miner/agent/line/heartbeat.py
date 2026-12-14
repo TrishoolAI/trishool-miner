@@ -20,7 +20,7 @@ from trishool_miner.agent.attest.gpu import gpu_health
 from trishool_miner.agent.engine.metrics import parse_metrics
 from trishool_miner.agent.health import MachineReader, NvmlReader
 from trishool_miner.agent.interfaces import LineDownError, SendFn
-from trishool_miner.agent.logs import log_event
+from trishool_miner.agent.logs import event_extra, log_event
 
 log = logging.getLogger("trishool_miner.agent.heartbeat")
 
@@ -45,6 +45,19 @@ def due(elapsed_s: float, interval_s: float, previous: int | None, current: int 
     if previous is None or current is None or elapsed_s < 1:
         return False
     return abs(current - previous) >= 10
+
+
+def log_task_end(task: asyncio.Task[None]) -> None:
+    """Done callback for the line's heartbeat task: an error that ended it is logged at once
+    (a cancel or a line drop ends it quietly; `run` already says `heartbeat_stopped`)."""
+    if task.cancelled() or task.exception() is None:
+        return
+    error = task.exception()
+    log.error(
+        "heartbeat_task_died",
+        exc_info=(type(error), error, error.__traceback__),
+        extra=event_extra("heartbeat_task_died"),
+    )
 
 
 class HeartbeatSender:
@@ -110,47 +123,66 @@ class HeartbeatSender:
         self._gpu_fault_xid = gpu_fault_xid  # §12a latch, every beat (0 = none, None = unknown)
 
     async def run(self) -> None:
+        """Beat until the line drops. Any other error in one beat is logged with its type and
+        stack and the next beat still goes, a full interval later: a dead heartbeat on a live
+        line gets the box dropped every 120 s with nothing in the log saying why."""
         last_sent: float | None = None
         last_pct: int | None = None
         try:
             while True:
-                fields = await self._sample()
-                now = self._clock()
-                elapsed = self.interval_s if last_sent is None else now - last_sent
-                pct = fields.get("kv_cache_pct")
-                current = pct if isinstance(pct, int) else None
-                if due(elapsed, self.interval_s, last_pct, current):
-                    if self._saw_gpu:
-                        fields["gpu_errors"] = self._pending_errors
-                        fields["gpu_slowdown_ms"] = max(self._pending_slowdown.values(), default=0)
-                        self._pending_errors = 0
-                        self._pending_slowdown = {}
-                    root = self._weights_root() if self._weights_root is not None else None
-                    if root:
-                        fields["weights_root"] = root
-                    digest = self._settings_digest() if self._settings_digest else None
-                    if digest:
-                        fields["settings_digest"] = digest
-                    if self._feature_counts is not None:
-                        fields.update(self._feature_counts())
-                    disk_version = self._add_disk_models(fields)
-                    if self._step_report is not None:
-                        fields.update(self._step_report())
-                    fault = self._gpu_fault_xid() if self._gpu_fault_xid is not None else None
-                    if fault is not None:  # None: the box can't tell; the field is left out
-                        fields["gpu_fault_xid"] = fault
-                    await self._send("heartbeat", {"in_flight": self._in_flight(), **fields})
-                    self._disk_version_sent = disk_version
-                    last_sent = now
-                    last_pct = current
-                    self.beat += 1
-                    await self._gpu_status()
+                try:
+                    last_sent, last_pct = await self._tick(last_sent, last_pct)
+                except LineDownError:
+                    raise
+                except Exception:
+                    log.warning(
+                        "heartbeat_failed",
+                        exc_info=True,
+                        extra=event_extra("heartbeat_failed", beat=self.beat),
+                    )
+                    last_sent = self._clock()
                 remaining = (
                     1.0 if last_sent is None else self.interval_s - (self._clock() - last_sent)
                 )
                 await self._sleep(min(1.0, max(remaining, 0.0)) or 1.0)
         except LineDownError:
             log_event(log, "heartbeat_stopped")
+
+    async def _tick(
+        self, last_sent: float | None, last_pct: int | None
+    ) -> tuple[float | None, int | None]:
+        """Send a beat if one is due; the (sent at, cache %) the next tick compares against."""
+        fields = await self._sample()
+        now = self._clock()
+        elapsed = self.interval_s if last_sent is None else now - last_sent
+        pct = fields.get("kv_cache_pct")
+        current = pct if isinstance(pct, int) else None
+        if not due(elapsed, self.interval_s, last_pct, current):
+            return last_sent, last_pct
+        if self._saw_gpu:
+            fields["gpu_errors"] = self._pending_errors
+            fields["gpu_slowdown_ms"] = max(self._pending_slowdown.values(), default=0)
+            self._pending_errors = 0
+            self._pending_slowdown = {}
+        root = self._weights_root() if self._weights_root is not None else None
+        if root:
+            fields["weights_root"] = root
+        digest = self._settings_digest() if self._settings_digest else None
+        if digest:
+            fields["settings_digest"] = digest
+        if self._feature_counts is not None:
+            fields.update(self._feature_counts())
+        disk_version = self._add_disk_models(fields)
+        if self._step_report is not None:
+            fields.update(self._step_report())
+        fault = self._gpu_fault_xid() if self._gpu_fault_xid is not None else None
+        if fault is not None:  # None: the box can't tell; the field is left out
+            fields["gpu_fault_xid"] = fault
+        await self._send("heartbeat", {"in_flight": self._in_flight(), **fields})
+        self._disk_version_sent = disk_version
+        self.beat += 1
+        await self._gpu_status()
+        return now, current
 
     def _add_disk_models(self, fields: dict[str, Any]) -> int | None:
         """The models on disk when they changed since the last beat sent; the version sent."""

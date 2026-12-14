@@ -1,8 +1,11 @@
 import asyncio
+import contextlib
+import logging
 
 from trishool_miner.agent.interfaces import LineDownError
 from trishool_miner.agent.line import heartbeat
 from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader, due
+from trishool_miner.protocol.errors import ProtocolError
 
 
 def test_a_heartbeat_is_early_only_after_a_10_point_move_and_one_second() -> None:
@@ -354,3 +357,84 @@ async def test_the_heartbeat_carries_the_box_s_update_step() -> None:
 
     assert (sent[0]["step"], sent[0]["bytes_done"], sent[0]["bytes_total"]) == ("downloading", 5, 9)
     assert "step" not in sent[1]
+
+
+async def test_a_beat_that_fails_is_logged_and_the_next_beat_still_goes(caplog) -> None:
+    """M1: any error in one beat (not a line drop) is logged with its type and the sender
+    keeps beating; it waits a full interval before the next try, so it never spins."""
+    sent: list[tuple[float, dict]] = []
+    clock = {"now": 0.0}
+    calls = {"n": 0}
+
+    async def sleep(seconds: float) -> None:
+        clock["now"] += seconds
+        await asyncio.sleep(0)
+
+    async def send(_kind: str, body: dict) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ProtocolError("bad_field", "disk_models")
+        sent.append((clock["now"], body))
+        if calls["n"] == 3:
+            raise LineDownError()
+
+    sender = HeartbeatSender(
+        send,
+        lambda: 0,
+        15,
+        gpu_every=0,
+        gpu_health_fn=_no_gpu,
+        metrics_fn=_none,
+        clock=lambda: clock["now"],
+        sleep=sleep,
+    )
+    caplog.set_level("WARNING")
+
+    await sender.run()
+
+    assert [at for at, _body in sent] == [15.0, 30.0]
+    failed = [r for r in caplog.records if r.getMessage() == "heartbeat_failed"]
+    assert len(failed) == 1
+    assert failed[0].exc_info[0] is ProtocolError
+
+
+async def test_a_heartbeat_task_that_dies_says_why() -> None:
+    """M1: an error that ends the line's heartbeat task is logged, instead of dying unseen;
+    a normal end or a cancel stays quiet."""
+    records: list[logging.LogRecord] = []
+    handler = _Collect(records)
+    heartbeat.log.addHandler(handler)
+
+    async def boom() -> None:
+        raise RuntimeError("x")
+
+    async def ends() -> None:
+        return None
+
+    try:
+        for job in (boom, ends):
+            task = asyncio.create_task(job())
+            task.add_done_callback(heartbeat.log_task_end)
+            with contextlib.suppress(RuntimeError):
+                await task
+            await asyncio.sleep(0)
+        cancelled = asyncio.create_task(asyncio.sleep(10))
+        cancelled.add_done_callback(heartbeat.log_task_end)
+        cancelled.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await cancelled
+        await asyncio.sleep(0)
+    finally:
+        heartbeat.log.removeHandler(handler)
+
+    assert [r.getMessage() for r in records] == ["heartbeat_task_died"]
+    assert records[0].exc_info[0] is RuntimeError
+
+
+class _Collect(logging.Handler):
+    def __init__(self, records: list[logging.LogRecord]) -> None:
+        super().__init__(logging.DEBUG)
+        self._records = records
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self._records.append(record)

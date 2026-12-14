@@ -419,6 +419,16 @@ MAX_DISK_MODELS = 64
 _MODEL_FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
+def is_model_folder(name: str) -> bool:
+    """Whether a model folder name can go on the wire (`disk_models`, `inventory`)."""
+    return _MODEL_FOLDER.fullmatch(name) is not None
+
+
+def is_partial_name(name: str) -> bool:
+    """Whether an unfinished download's name can go in a status `inventory`."""
+    return _partial_name_ok(name)
+
+
 def _check_disk_models(models: dict[str, Any]) -> None:
     """{model folder: bytes}: plain folder names, whole bytes >= 0, a bounded count."""
     if len(models) > MAX_DISK_MODELS:

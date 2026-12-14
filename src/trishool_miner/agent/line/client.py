@@ -22,7 +22,7 @@ from trishool_miner.agent.health import MachineReader, NvmlReader
 from trishool_miner.agent.interfaces import LineDownError, NotQuietError
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.line.backoff import Backoff
-from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader
+from trishool_miner.agent.line.heartbeat import HeartbeatSender, MetricReader, log_task_end
 from trishool_miner.agent.line.watchdog import Watchdog
 from trishool_miner.agent.logs import event_extra, log_event
 from trishool_miner.agent.xid import XidWatcher
@@ -475,6 +475,7 @@ class LineClient:
             gpu_fault_xid=getattr(self._handler, "gpu_fault_xid", None),
         )
         hb_task = asyncio.create_task(hb.run())
+        hb_task.add_done_callback(log_task_end)
         try:
             await self._handler.on_admitted()
             await self._receive_loop(conn)
