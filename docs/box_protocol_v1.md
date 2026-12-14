@@ -471,13 +471,27 @@ GPU signature over the check's nonce. A GPU fault later is a health matter
 
 ## PPCIe proof
 
-A multi-GPU box whose GPUs dstack's boot check cannot accept (an 8-GPU H200 box with 4
-NVSwitches runs NVIDIA's Protected PCIe (PPCIe) mode: its GPUs report CC off) boots with exactly
-`{"attest_gpu": false}` as its `requirements.gpu_policy` (nothing else in it) and proves its GPUs
-and NVSwitches with fresh evidence instead, with the agent setting `TRISHOOL_GPU_PROOF=ppcie`.
-How many GPUs (`TRISHOOL_GPU_COUNT`, N) and NVSwitches (`TRISHOOL_NVSWITCH_COUNT`, M, 0 when
-the box type has none) its proof carries comes from the release, rendered per box type; the
-agent does not start without both.
+A box picks its GPU proof itself, from what it measures; a compose never says which (decided
+14 Dec 2026: one compose per release, identical on every machine). `TRISHOOL_DECLARED_PROFILE`,
+`TRISHOOL_EXPECT_GPUS`, `TRISHOOL_GPU_PROOF`, `TRISHOOL_GPU_COUNT` and `TRISHOOL_NVSWITCH_COUNT`
+are never read: an old compose that still sets them starts, logs `hardware_env_ignored` with
+the values, and the measured hardware wins.
+
+| Measured | Proof |
+|---|---|
+| No GPU device nodes (`/dev/nvidiactl`, `/dev/nvidiaN`) and nvidia-smi lists none | none (`gpus: []`, no boot record, empty inventory) |
+| GPU device nodes but nvidia-smi lists none | refused (`no_gpus`), asked again at the next challenge |
+| 1 GPU, dstack sent a boot record, no NVSwitch nodes | the boot record (above) |
+| anything else with GPUs (several GPUs, or no boot record because the GPU check was off) | fresh evidence: this section, N = the GPUs nvidia-smi lists, M = the `/dev/nvidia-nvswitchN` nodes the box was given |
+
+The plan is measured on the first proof of a boot and kept (GPUs are fixed for a VM's life); the
+box logs it as `hardware_detected` (GPU count and model, NVSwitches, proof, boot record yes/no).
+A fresh-evidence box whose dstack also wrote a boot record (dstack's default GPU policy) sends
+that record too, so a platform that checks it on the single-GPU path can still use it on a
+plain recheck. The box never refuses itself on a count: the platform holds the evidence to the
+layout of the shape NVIDIA proves. An 8-GPU H200 box with 4 NVSwitches in Protected PCIe mode
+(its GPUs report CC off) boots with exactly `{"attest_gpu": false}` as its
+`requirements.gpu_policy` (nothing else in it).
 
 When it collects (dstack's `AttestGpu` stalls when the GPUs are busy):
 
@@ -520,8 +534,8 @@ recheck order with full_gpu: true  → full GPU + NVSwitch evidence, at a quiet 
   never refuses work to make one. A `recheck` with `full_gpu: true` that finds none answers
   `busy` and sends no `evidence` (the platform asks again later, or drains the box first); a
   join that finds none ends the connection and redials.
-- A TDX-only proof sends `gpus: []` and no `boot_gpu_evidence`. A full proof sends no
-  `boot_gpu_evidence`; `gpus` holds the GPU bundle, then the NVSwitch bundle when M > 0:
+- A TDX-only proof sends `gpus: []`. A full proof's `gpus` holds the GPU bundle, then the
+  NVSwitch bundle when M > 0 (`boot_gpu_evidence` only when dstack wrote one, see above):
   - `{index: 0, evidence: {vendor: "nvidia", format: "nvidia-nvattest-collect-evidence-json-v1",
     evidence_json: [...]}}`: the evidence list of dstack's `AttestGpu`, called with the GPU nonce
     (see [Evidence binding](#evidence-binding)), exactly N entries, one per GPU;
@@ -538,13 +552,11 @@ recheck order with full_gpu: true  → full GPU + NVSwitch evidence, at a quiet 
   every NVSwitch locked, M distinct NVSwitches that each see the same N GPUs, and every GPU
   seeing exactly those M NVSwitches (the rules of NVIDIA's PPCIe verifier and dstack PR #1643).
   NVIDIA NRAS then checks every GPU and every NVSwitch.
-- The release (`bootstrap/release.py`, options `GPU_PROOF=ppcie`, `GPU_COUNT`,
-  `NVSWITCH_COUNT`) writes that GPU policy into `app-compose.json`, both counts into the agent's
-  environment and, only when M > 0, gives the agent and only the agent: the dstack OS's own
-  `/usr` read-only at `/run/dstack-os/usr` (its `nvattest`, `libnvat` and `libnvidia-nscq`, run
-  under the OS's own loader; none of them is in the image) and the NVSwitch devices
-  `/dev/nvidia-nvswitchctl` and `/dev/nvidia-nvswitch0` to `M-1`. The compose check refuses
-  either one on any other release, and any device list other than what M renders.
+- NVSwitch evidence needs the dstack OS's own `/usr` read-only at `/run/dstack-os/usr` (its
+  `nvattest`, `libnvat` and `libnvidia-nscq`, run under the OS's own loader; none of them is in
+  the image) and the NVSwitch device nodes. The one release compose grants neither (a device
+  list depends on the machine), so today a box sends GPU evidence only (M = 0); a box type whose
+  layout needs NVSwitch reports and has no waiver is refused by the platform.
 - A box that cannot collect does not prove, and sends no `evidence`: `attest_gpu_unavailable`,
   `nvattest_unavailable`, `ppcie_gpu_evidence_bad`, `ppcie_switch_evidence_bad` (includes no
   switch evidence at all), `ppcie_gpu_count_mismatch`, `ppcie_switch_count_mismatch` (not

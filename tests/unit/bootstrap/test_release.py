@@ -39,7 +39,6 @@ def values(**over: Any) -> dict[str, Any]:
         "CONTROL_PUBKEY": "ctrlkey",
         "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAA ca1", "ssh-ed25519 BBBB ca2"],
         "BOX_RELEASE_ID": "box-1",
-        "HARDWARE_PROFILE": "dev-h100x1",
     }
     v.update(over)
     return v
@@ -77,7 +76,7 @@ def test_tag_refused_without_allow_tags() -> None:
     with pytest.raises(rel.ReleaseError, match="digest"):
         rel.render(values(AGENT_IMAGE="trishool-agent:dev"))
     rel.render(
-        values(AGENT_IMAGE="trishool-agent:dev", ENGINE_IMAGE="e:dev", EXPECT_GPUS="true"),
+        values(AGENT_IMAGE="trishool-agent:dev", ENGINE_IMAGE="e:dev"),
         allow_tags=True,
     )
     with pytest.raises(rel.ReleaseError):
@@ -204,13 +203,13 @@ def test_dstack_socket_not_on_engine_and_required_on_agent() -> None:
 
 
 def test_cpu_variant_has_no_gpu_reservation_and_is_dev_only() -> None:
-    v = values(GPU=False, EXPECT_GPUS="false")
+    v = values(GPU=False)
     c = rel.build_compose(v)
     assert not rel._devices(c["services"]["trishool-agent"])
     with pytest.raises(rel.ReleaseError, match="GPUs"):
         rel.render(v)
     rel.render(
-        values(AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev", GPU=False, EXPECT_GPUS="false"),
+        values(AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev", GPU=False),
         allow_tags=True,
     )
 
@@ -218,7 +217,7 @@ def test_cpu_variant_has_no_gpu_reservation_and_is_dev_only() -> None:
 def test_the_cpu_engine_may_load_the_kernels_it_compiles_in_tmp() -> None:
     """On CPU, vLLM compiles its kernels into /tmp and loads them; a noexec /tmp (Docker's
     default for tmpfs) makes the engine exit 1 right after the weights load."""
-    compose = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
+    compose = rel.build_compose(values(GPU=False))
 
     assert compose["services"]["engine"]["tmpfs"] == ["/tmp:exec"]  # noqa: S108
 
@@ -227,7 +226,7 @@ def test_the_cpu_engine_sizes_its_kv_cache_instead_of_taking_most_of_the_ram() -
     """vLLM on CPU otherwise asks for 92% of the RAM, more than an 8 GB box has free once the
     weights and the compile are in: the engine exits 1 at its memory check. A sealed 8 GB box had
     1.87 GiB left for it, so the size stays under that."""
-    cpu = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
+    cpu = rel.build_compose(values(GPU=False))
     gpu = rel.build_compose(values())
 
     assert cpu["services"]["engine"]["environment"]["VLLM_CPU_KVCACHE_SPACE"] == "1"
@@ -237,7 +236,7 @@ def test_the_cpu_engine_sizes_its_kv_cache_instead_of_taking_most_of_the_ram() -
 def test_the_cpu_engine_allows_a_slow_first_step_and_the_gpu_engine_keeps_vllm_s_limit() -> None:
     """On a CPU box the first request carries ~150-170 s of warm-up; with TOPLOC on one step passed
     vLLM's 300 s limit and the engine restarted for ever (13 Dec). GPU keeps vLLM's default."""
-    cpu = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
+    cpu = rel.build_compose(values(GPU=False))
     gpu = rel.build_compose(values())
 
     assert cpu["services"]["engine"]["environment"]["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] == "1800"
@@ -252,7 +251,7 @@ def test_a_cpu_box_takes_a_small_in_flight_limit_and_a_gpu_box_keeps_the_default
     """The engine warm-up burst is `max_in_flight` wide. On a 4-vCPU Phala CPU box the default 64
     held the engine ~7 min after Live: Serving but not routable (13 Dec, #171). CPU gets 4; GPU
     keeps the code default (64)."""
-    cpu = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
+    cpu = rel.build_compose(values(GPU=False))
     gpu = rel.build_compose(values())
 
     assert cpu["services"]["trishool-agent"]["environment"]["TRISHOOL_MAX_IN_FLIGHT"] == "4"
@@ -270,7 +269,7 @@ def test_the_cpu_template_carries_the_small_in_flight_limit() -> None:
 def test_the_cpu_engine_runs_eager_and_the_gpu_engine_keeps_compile() -> None:
     """vLLM's compile step stalled the CPU engine inside a sealed VM until its worker died
     (12 Dec); eager served in under two minutes. GPU keeps compile."""
-    cpu = rel.build_compose(values(GPU=False, EXPECT_GPUS="false"))
+    cpu = rel.build_compose(values(GPU=False))
     gpu = rel.build_compose(values())
 
     assert cpu["services"]["engine"]["environment"]["TRISHOOL_ENGINE_EAGER"] == "1"
@@ -443,12 +442,13 @@ def test_committed_templates_in_sync() -> None:
     assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
 
 
-# SHA-256 of render(values()) and of its app-compose.json (since core dumps off on both services,
+# SHA-256 of render(values()) and of its app-compose.json (since the hardware lines left the
+# compose, 14 Dec; before it: 1bf6e4be… / 1548bc4b…, since core dumps off on both services,
 # 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU XIDs,
 # 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
 # r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
-CURRENT_COMPOSE_SHA256 = "1bf6e4beb49f2a9aa71fbb72cf17069449dc4d996f8d4f0e8a3d9d950e44ac99"
-CURRENT_APP_COMPOSE_HASH = "1548bc4bbcf8fde7c39d3336547df0c75568aaa733c2b6fe2455f223b245f508"
+CURRENT_COMPOSE_SHA256 = "8b3da78fbccff2582c3e1edc23e87e7dcc34810624c068f04cbc324c4df4761e"
+CURRENT_APP_COMPOSE_HASH = "bbb4031bb8458b3291fde1b3e8ec890f85c92cda9ad458086c00685c1103d0d8"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
@@ -545,153 +545,68 @@ def test_a_service_that_may_write_a_core_dump_is_refused(service: str, mutate: A
         rel.lint_compose(c)
 
 
-# PPCIe (operator, 9 Dec 2026: "yes Borrow from OS"): the agent borrows the dstack OS's own
-# nvattest and NSCQ, read-only, plus the NVSwitch devices, only when GPU_PROOF=ppcie and the box
-# type has NVSwitches. How many GPUs and NVSwitches comes from the release, never from code.
-
-
-def switch_devices(count: int) -> list[str]:
-    return [
-        "/dev/nvidia-nvswitchctl:/dev/nvidia-nvswitchctl:rw",
-        *(f"/dev/nvidia-nvswitch{n}:/dev/nvidia-nvswitch{n}:rw" for n in range(count)),
-    ]
-
-
-def ppcie_values(gpus: Any = 8, switches: Any = 4, **over: Any) -> dict[str, Any]:
-    return values(GPU_PROOF="ppcie", GPU_COUNT=gpus, NVSWITCH_COUNT=switches, **over)
-
-
-def ppcie_agent(gpus: int = 8, switches: int = 4) -> dict[str, Any]:
-    return rel.build_compose(ppcie_values(gpus, switches))["services"][rel.AGENT]  # type: ignore[no-any-return]
-
-
-def test_a_boot_record_release_borrows_nothing_from_the_os() -> None:
-    release = rel.build_release(values())
-    agent = rel.build_compose(values())["services"][rel.AGENT]
-
-    assert "devices" not in agent
-    assert rel.HOST_OS_MOUNT not in agent["volumes"]
-    assert "TRISHOOL_GPU_PROOF" not in agent["environment"]
-    assert "requirements" not in json.loads(release["app_compose"])
-
-
-@pytest.mark.parametrize(("gpus", "switches"), [(8, 4), (4, 2), (8, 6), (16, 12)])
-def test_a_ppcie_release_renders_its_counts_and_exactly_that_many_nvswitches(
-    gpus: int, switches: int
-) -> None:
-    agent = ppcie_agent(gpus, switches)
-
-    assert agent["devices"] == switch_devices(switches)
-    assert agent["volumes"][-1] == rel.HOST_OS_MOUNT == "/usr:/run/dstack-os/usr:ro"
-    assert agent["environment"]["TRISHOOL_GPU_PROOF"] == "ppcie"
-    assert agent["environment"]["TRISHOOL_GPU_COUNT"] == str(gpus)
-    assert agent["environment"]["TRISHOOL_NVSWITCH_COUNT"] == str(switches)
-    rel.lint_compose(rel.build_compose(ppcie_values(gpus, switches)))
-
-
-def test_a_ppcie_release_without_nvswitches_borrows_nothing_from_the_os() -> None:
-    agent = ppcie_agent(4, 0)
-
-    assert "devices" not in agent
-    assert rel.HOST_OS_MOUNT not in agent["volumes"]
-    assert agent["environment"]["TRISHOOL_NVSWITCH_COUNT"] == "0"
-    rel.lint_compose(rel.build_compose(ppcie_values(4, 0)))
-
-
-def test_a_ppcie_release_pins_dstacks_gpu_policy_and_records_its_counts() -> None:
-    release = rel.build_release(ppcie_values(HARDWARE_PROFILE="8xH200"))
-
-    assert json.loads(release["app_compose"])["requirements"] == {
-        "gpu_policy": {"attest_gpu": False}
-    }
-    assert {k: release["record"][k] for k in ("gpu_proof", "gpu_count", "nvswitch_count")} == {
-        "gpu_proof": "ppcie",
-        "gpu_count": 8,
-        "nvswitch_count": 4,
-    }
+# No hardware in a compose (DECIDED.md, 14 Dec 2026): the agent detects its GPUs, NVSwitches and
+# GPU proof, so one compose serves every machine and nothing in it names the hardware.
+HARDWARE_ENV = (
+    "TRISHOOL_DECLARED_PROFILE",
+    "TRISHOOL_EXPECT_GPUS",
+    "TRISHOOL_GPU_PROOF",
+    "TRISHOOL_GPU_COUNT",
+    "TRISHOOL_NVSWITCH_COUNT",
+)
 
 
 @pytest.mark.parametrize(
-    "bad",
+    "value",
     [
-        values(GPU_PROOF="none"),
-        values(GPU_PROOF="ppcie"),
-        ppcie_values(gpus=None),
-        ppcie_values(switches=None),
-        ppcie_values(gpus=0),
-        ppcie_values(gpus=17),
-        ppcie_values(switches=-1),
-        ppcie_values(switches=17),
-        ppcie_values(gpus="8"),
-        ppcie_values(gpus=True),
-        values(GPU_COUNT=8),
-        values(NVSWITCH_COUNT=4),
+        {"HARDWARE_PROFILE": "4xB300"},
+        {"EXPECT_GPUS": "true"},
+        {"GPU_PROOF": "ppcie"},
+        {"GPU_COUNT": 4},
+        {"NVSWITCH_COUNT": 0},
     ],
-    ids=[
-        "unknown-proof",
-        "no-counts",
-        "no-gpu-count",
-        "no-switch-count",
-        "zero-gpus",
-        "too-many-gpus",
-        "negative-switches",
-        "too-many-switches",
-        "text-count",
-        "bool-count",
-        "gpu-count-without-ppcie",
-        "switch-count-without-ppcie",
-    ],
+    ids=["profile", "expect-gpus", "gpu-proof", "gpu-count", "nvswitch-count"],
 )
-def test_a_gpu_proof_without_sane_counts_is_refused(bad: dict[str, Any]) -> None:
-    with pytest.raises(rel.ReleaseError):
-        rel.build_compose(bad)
+def test_a_values_file_naming_hardware_is_refused(value: dict[str, Any]) -> None:
+    with pytest.raises(rel.ReleaseError, match="the agent detects it"):
+        rel.build_compose(values(**value))
 
 
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        lambda c: c["services"][rel.AGENT].update(devices=switch_devices(4)),
-        lambda c: c["services"][rel.AGENT]["volumes"].append(rel.HOST_OS_MOUNT),
-    ],
-    ids=["devices", "os-mount"],
-)
-def test_the_os_borrow_is_refused_without_ppcie(mutate: Any) -> None:
+@pytest.mark.parametrize("gpu", [True, False], ids=["gpu", "cpu"])
+def test_the_rendered_compose_has_no_hardware_line(gpu: bool) -> None:
+    rendered = rel.to_yaml(rel.build_compose(values(GPU=gpu)))
+
+    assert not [name for name in HARDWARE_ENV if name in rendered]
+
+
+def test_every_gpu_machine_gets_the_same_compose_hash() -> None:
+    assert (
+        rel.build_release(values())["compose_hash"] == rel.build_release(values())["compose_hash"]
+    )
+    assert "requirements" not in json.loads(rel.build_release(values())["app_compose"])
+
+
+@pytest.mark.parametrize("name", HARDWARE_ENV)
+def test_the_lint_refuses_a_hardware_line(name: str) -> None:
     compose = good_compose()
-    mutate(compose)
+    compose["services"][rel.AGENT]["environment"][name] = "4"
 
-    with pytest.raises(rel.ReleaseError):
+    with pytest.raises(rel.ReleaseError, match="hardware is detected"):
         rel.lint_compose(compose)
 
 
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda c: c["services"][rel.AGENT]["devices"].append("/dev/sda:/dev/sda:rw"),
-        lambda c: c["services"][rel.AGENT]["devices"].append(switch_devices(5)[-1]),
-        lambda c: c["services"][rel.AGENT]["devices"].pop(),
-        lambda c: c["services"][rel.AGENT]["environment"].update(TRISHOOL_NVSWITCH_COUNT="5"),
-        lambda c: c["services"][rel.AGENT]["environment"].update(TRISHOOL_NVSWITCH_COUNT="0"),
-        lambda c: c["services"][rel.AGENT]["environment"].update(TRISHOOL_GPU_COUNT="0"),
-        lambda c: c["services"][rel.AGENT]["environment"].pop("TRISHOOL_GPU_COUNT"),
-        lambda c: c["services"][rel.AGENT]["volumes"].__setitem__(-1, "/usr:/run/dstack-os/usr"),
-        lambda c: c["services"][rel.AGENT]["volumes"].append("/etc:/run/dstack-os/etc:ro"),
-        lambda c: c["services"][rel.ENGINE]["volumes"].append(rel.HOST_OS_MOUNT),
+        lambda c: c["services"][rel.AGENT].update(
+            devices=["/dev/nvidia-nvswitchctl:/dev/nvidia-nvswitchctl:rw"]
+        ),
+        lambda c: c["services"][rel.AGENT]["volumes"].append("/usr:/run/dstack-os/usr:ro"),
     ],
-    ids=[
-        "other-device",
-        "an-extra-switch",
-        "a-missing-switch",
-        "count-says-more",
-        "count-says-none",
-        "no-gpus",
-        "gpu-count-gone",
-        "writable-os",
-        "other-host-path",
-        "engine-mount",
-    ],
+    ids=["devices", "os-mount"],
 )
-def test_a_ppcie_release_borrows_exactly_what_its_counts_render(mutate: Any) -> None:
-    compose = rel.build_compose(ppcie_values())
+def test_no_device_or_host_os_borrow_is_allowed(mutate: Any) -> None:
+    compose = good_compose()
     mutate(compose)
 
     with pytest.raises(rel.ReleaseError):

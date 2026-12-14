@@ -30,11 +30,11 @@ logged once as `env_redundant` and still honoured (old composes keep working).
 | `TRISHOOL_MINER_KEY` (or `_FILE`: mode 0400, owned by uid 10001) | **keep** | the miner: `-e` (non-TEE) or the encrypted `.env` (TEE) |
 | `LINE_URL`, `CONTROL_PUBKEY` | default | box image build args `PLATFORM_*` (`DEV_*` → `env/dev.env`, else that file is removed); TEE: measured compose |
 | `BOX_RELEASE_ID`, `AGENT_IMAGE_DIGEST`, `ENGINE_IMAGE_DIGEST` | default | stamped by the box image build; TEE/compose: the compose |
-| `TEE_MODE`, `CONFIDENTIAL`, `EXPECT_GPUS`, `GPU_REPORT`, `ALLOW_INSECURE_LINE`, `DATA_DIR`, `ENGINE_URL`, `KV_EVENTS_URL`, `ENGINE_HEALTH_URL`, `ENGINE_LOG`, `WEIGHTS_DIR` | default | `defaults/box.env`; TEE: measured compose |
+| `TEE_MODE`, `CONFIDENTIAL`, `GPU_REPORT`, `ALLOW_INSECURE_LINE`, `DATA_DIR`, `ENGINE_URL`, `KV_EVENTS_URL`, `ENGINE_HEALTH_URL`, `ENGINE_LOG`, `WEIGHTS_DIR` | default | `defaults/box.env`; TEE: measured compose |
 | `DSTACK_SOCKET`, `STATE_FILE`, `SSH_PRINCIPAL`, `CONTROL_DIR`, `ENGINE_LOG_DIR`, `ENGINE_FILE`, timing/tuning (`*_S`, `GPU_EVERY`, `MAX_IN_FLIGHT`, `BACKUP_AFTER`, `ENGINE_LOG_MAX_BYTES`, `SUPERVISOR_POLL_S`) | default | code defaults |
 | `LINE_BACKUP_URL`, `SSH_CA_PUBKEYS`, `PATCH_ID` | default (empty) | none at launch; set by the platform's release when used |
 | `ENV`, `DEFAULTS_DIR`, `REBOOT_COMMAND`, `BOOT_ID_FILE`, `MEMORY_PEAK_FILE`, `AGENT_UID/GID` | dev-only | tests and staff |
-| `DECLARED_PROFILE` | unused | ignored (logged); the platform reads the box type from the hardware |
+| `DECLARED_PROFILE`, `EXPECT_GPUS`, `GPU_PROOF`, `GPU_COUNT`, `NVSWITCH_COUNT` | unused | ignored (logged as `hardware_env_ignored`); the agent detects its GPUs, NVSwitches and GPU proof, and the platform reads the box type from that proof |
 
 Nothing is fetched from the platform after the key authenticates: every value above is either
 public and fixed per image, or a security setting that must be measured (TEE) or stamped (non-TEE).
@@ -85,7 +85,7 @@ named data volume at `/data` (+ `/var/run/dstack.sock` on **trishool-agent only*
 GPU only via `deploy.resources.reservations.devices` (nvidia; `gpu`/`utility`); networks exactly
 `egress` (agent only, outbound) and `box` (`internal: true`, agent + engine; engine only on `box`);
 `TRISHOOL_MINER_KEY` must be the literal `${TRISHOOL_MINER_KEY}`; release mode also requires
-`TEE_MODE=dstack`, `ALLOW_INSECURE_LINE=false`, `EXPECT_GPUS=true` + GPU reservation.
+`TEE_MODE=dstack`, `ALLOW_INSECURE_LINE=false` + GPU reservation (no hardware values: the agent detects them).
 Agent: `read_only` rootfs + tmpfs `/tmp`, `cap_drop: ALL`, `no-new-privileges`, non-root user.
 Engine: `shm_size: 16gb` (no `ipc: host`), no `ports`, network `box` only, and the weights read-only at
 `/weights` (the data volume's `models` subpath; the agent downloads to `/data/models/<release>`, the
@@ -213,7 +213,7 @@ and tests only; never part of an image). Generic commands, run with `PYTHONPATH=
 1. On a reachable host run the dev platform (`keygen`, `ca-keygen`, `serve`); note the control public
    key, the SSH CA public key and the public URL (`ws://<host>:<port>/v1/box/connect`; use TLS if possible).
 2. Build + push both images; take digests (or push to a registry and use tags with `--allow-tags`).
-3. Copy `values.dev-cpu.json` (GPU=false, EXPECT_GPUS=false, ALLOW_INSECURE_LINE only for ws://),
+3. Copy `values.dev-cpu.json` (GPU=false, ALLOW_INSECURE_LINE only for ws://),
    fill keys/URL, `make compose-hash VALUES=... ALLOW_TAGS=--allow-tags`.
 4. Deploy with dstack-cloud (the `dstack/scripts/bin/dstack-cloud` script at dstack tag `v0.6.6`):
    - Run it from Linux with the cloud CLI (authenticated), `mtools` and `gdisk` installed.
@@ -238,7 +238,7 @@ and tests only; never part of an image). Generic commands, run with `PYTHONPATH=
 6. Drain / restart_engine from the platform; confirm no prompt text in `docker logs` / console.
 
 ### (b) Full single-GPU run
-Same, with `values.dev.json` (GPU=true, EXPECT_GPUS=true), NVIDIA-variant dstack guest, TLS line URL,
+Same, with `values.dev.json` (GPU=true), NVIDIA-variant dstack guest, TLS line URL,
 digest-pinned images (drop `--allow-tags` to dry-run the release lint), then `load_model` from the
 platform. Verify GPU attestation passes in the guest before the app starts.
 

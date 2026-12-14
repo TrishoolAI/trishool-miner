@@ -386,8 +386,6 @@ class AgentRuntime:
                 served_model=self.engine.served_model,
                 expect_gpus=config.expect_gpus,
                 gpu_proof=config.gpu_proof,
-                gpu_count=config.gpu_count,
-                nvswitch_count=config.nvswitch_count,
                 quiet=self._quiet_moment,
                 gpu_setup=GpuSetupReader() if config.gpu_setup and config.expect_gpus else None,
             )

@@ -46,11 +46,20 @@ REQUIRED_VALUES = (
     "CONTROL_PUBKEY",
     "SSH_CA_PUBKEYS",
     "BOX_RELEASE_ID",
-    "HARDWARE_PROFILE",
+)
+# Hardware is never in a compose (VarKrishin, 14 Dec 2026, DECIDED.md): the agent detects its GPUs,
+# NVSwitches and GPU proof itself and the platform decides the box type from that evidence, so
+# one compose serves every machine. A values file still naming one of these is refused.
+HARDWARE_VALUES = ("HARDWARE_PROFILE", "EXPECT_GPUS", "GPU_PROOF", "GPU_COUNT", "NVSWITCH_COUNT")
+HARDWARE_ENV = (
+    "TRISHOOL_DECLARED_PROFILE",
+    "TRISHOOL_EXPECT_GPUS",
+    "TRISHOOL_GPU_PROOF",
+    "TRISHOOL_GPU_COUNT",
+    "TRISHOOL_NVSWITCH_COUNT",
 )
 DEFAULT_VALUES: dict[str, str] = {
     "LINE_BACKUP_URL": "",
-    "EXPECT_GPUS": "true",
     "ALLOW_INSECURE_LINE": "false",
     "TEE_MODE": "dstack",
 }
@@ -77,38 +86,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "WARM_UP_FIRST_TRY_S": "",
     # True only on a release with no engineer shell. False leaves the compose unchanged.
     "CONFIDENTIAL": False,
-    # How the box proves its GPUs: "boot_record" (dstack's boot record, CC on) or "ppcie" (a
-    # multi-GPU box: dstack's GPU policy exactly {"attest_gpu": false}, fresh GPU + NVSwitch
-    # evidence at its join and when a recheck asks, with the OS's own nvattest;
-    # box_protocol_v1.md "PPCIe proof").
-    "GPU_PROOF": "boot_record",
-    # ppcie only, required there, per box type: how many GPUs and NVSwitches its proof carries.
-    # The NVSwitch devices the agent gets are rendered from NVSWITCH_COUNT.
-    "GPU_COUNT": None,
-    "NVSWITCH_COUNT": None,
 }
-GPU_PROOFS = ("boot_record", "ppcie")
-# PPCIe boxes with NVSwitches only (operator, 9 Dec 2026: "yes Borrow from OS"): the dstack OS's
-# own nvattest (/usr/bin/nvattest, /usr/lib/libnvat.so.1) and NSCQ (/usr/lib/x86_64-linux-gnu/
-# libnvidia-nscq.so.2), read-only. nvattest links against OS libraries (xmlsec1, OpenSSL), so
-# the whole OS /usr is mounted and nvattest runs under the OS's own loader; nothing of it enters
-# our image. Plus the NVSwitch device nodes. Exactly these, on the agent, and only then.
-HOST_OS_MOUNT = "/usr:/run/dstack-os/usr:ro"
-MAX_GPU_COUNT = 16
-MAX_NVSWITCH_COUNT = 16
-
-
-def nvswitch_devices(count: int) -> list[str]:
-    """The agent's devices for `count` NVSwitches: the control node and nvswitch0..count-1."""
-    if count == 0:
-        return []
-    return [
-        "/dev/nvidia-nvswitchctl:/dev/nvidia-nvswitchctl:rw",
-        *(f"/dev/nvidia-nvswitch{n}:/dev/nvidia-nvswitch{n}:rw" for n in range(count)),
-    ]
-
-
-PPCIE_GPU_POLICY = {"attest_gpu": False}
 DEV_TIMER_ENV = {
     "RESTART_AFTER_S": "TRISHOOL_RESTART_AFTER_S",
     "REBOOT_AFTER_S": "TRISHOOL_REBOOT_AFTER_S",
@@ -214,8 +192,6 @@ def compose_dict(gpu: bool = True) -> dict[str, Any]:
         "TRISHOOL_CONTROL_PUBKEY": ph("CONTROL_PUBKEY"),
         "TRISHOOL_SSH_CA_PUBKEYS": ph("SSH_CA_PUBKEYS"),
         "TRISHOOL_BOX_RELEASE_ID": ph("BOX_RELEASE_ID"),
-        "TRISHOOL_DECLARED_PROFILE": ph("HARDWARE_PROFILE"),
-        "TRISHOOL_EXPECT_GPUS": ph("EXPECT_GPUS"),
         "TRISHOOL_ALLOW_INSECURE_LINE": ph("ALLOW_INSECURE_LINE"),
         "TRISHOOL_TEE_MODE": ph("TEE_MODE"),
         "TRISHOOL_DATA_DIR": "/data",
@@ -351,32 +327,19 @@ def _option_bool(value: Any) -> bool:
     return False
 
 
-def _device_counts(options: Mapping[str, Any]) -> tuple[int | None, int | None]:
-    """GPU_COUNT and NVSWITCH_COUNT: both required, whole and in range for ppcie, absent
-    otherwise (a count on a boot-record release would claim a check that never runs)."""
-    gpus, switches = options["GPU_COUNT"], options["NVSWITCH_COUNT"]
-    if options["GPU_PROOF"] != "ppcie":
-        if gpus is not None or switches is not None:
-            raise ReleaseError("GPU_COUNT and NVSWITCH_COUNT are for GPU_PROOF=ppcie only")
-        return None, None
-    for name, value, low, high in (
-        ("GPU_COUNT", gpus, 1, MAX_GPU_COUNT),
-        ("NVSWITCH_COUNT", switches, 0, MAX_NVSWITCH_COUNT),
-    ):
-        if type(value) is not int or not low <= value <= high:
-            raise ReleaseError(f"GPU_PROOF=ppcie needs {name}, a whole number {low} to {high}")
-    return gpus, switches
-
-
 def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
     """Split user values into placeholder strings and structural options; validate presence."""
+    hardware = [key for key in HARDWARE_VALUES if key in values]
+    if hardware:
+        raise ReleaseError(
+            f"{', '.join(hardware)}: hardware is not in a compose; the agent detects it"
+        )
     merged: dict[str, Any] = {**DEFAULT_VALUES, **DEFAULT_OPTIONS, **values}
     ssh = merged.get("SSH_CA_PUBKEYS")
     if isinstance(ssh, list):
         merged["SSH_CA_PUBKEYS"] = "\n".join(str(x).strip() for x in ssh if str(x).strip())
-    for key in ("EXPECT_GPUS", "ALLOW_INSECURE_LINE"):
-        if isinstance(merged.get(key), bool):
-            merged[key] = "true" if merged[key] else "false"
+    if isinstance(merged.get("ALLOW_INSECURE_LINE"), bool):
+        merged["ALLOW_INSECURE_LINE"] = "true" if merged["ALLOW_INSECURE_LINE"] else "false"
     merged["CONFIDENTIAL"] = _option_bool(merged.get("CONFIDENTIAL", False))
     if merged["CONFIDENTIAL"] and not str(merged.get("SSH_CA_PUBKEYS") or "").strip():
         merged["SSH_CA_PUBKEYS"] = ""
@@ -390,9 +353,6 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
     placeholders = {k: str(merged[k]) for k in (*REQUIRED_VALUES, *DEFAULT_VALUES)}
     if options["KEY_PROVIDER"] not in KEY_PROVIDERS:
         raise ReleaseError(f"KEY_PROVIDER must be one of {', '.join(KEY_PROVIDERS)}")
-    if options["GPU_PROOF"] not in GPU_PROOFS:
-        raise ReleaseError(f"GPU_PROOF must be one of {', '.join(GPU_PROOFS)}")
-    options["GPU_COUNT"], options["NVSWITCH_COUNT"] = _device_counts(options)
     options["DEV_MINER_KEY"] = str(options["DEV_MINER_KEY"] or "").strip()
     options["PRELOAD_IMAGES"] = _preload_images(options["PRELOAD_IMAGES"])
     for key in DEV_TIMER_ENV:
@@ -550,14 +510,6 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
             compose["services"][AGENT]["environment"][env_name] = options[key]
     if options["CONFIDENTIAL"]:
         _make_confidential(compose)
-    if options["GPU_PROOF"] == "ppcie":
-        agent = compose["services"][AGENT]
-        agent["environment"]["TRISHOOL_GPU_PROOF"] = "ppcie"
-        agent["environment"]["TRISHOOL_GPU_COUNT"] = str(options["GPU_COUNT"])
-        agent["environment"]["TRISHOOL_NVSWITCH_COUNT"] = str(options["NVSWITCH_COUNT"])
-        if options["NVSWITCH_COUNT"]:
-            agent["volumes"].append(HOST_OS_MOUNT)
-            agent["devices"] = nvswitch_devices(options["NVSWITCH_COUNT"])
     return compose  # type: ignore[no-any-return]
 
 
@@ -608,31 +560,11 @@ def lint_compose(
 SEALED_TOP_KEYS = frozenset({"services", "networks", "volumes"})
 
 
-def _rendered_nvswitches(agent: Mapping[str, Any]) -> int:
-    """How many NVSwitches a compose grants the agent: its TRISHOOL_NVSWITCH_COUNT on a ppcie
-    agent, else 0. The devices and OS mount must then be exactly what that count renders."""
+def _hardware_env_violations(agent: Mapping[str, Any]) -> list[str]:
+    """A hardware value in the agent's environment: the agent detects its hardware itself."""
     env = agent.get("environment") or {}
-    count = str(env.get("TRISHOOL_NVSWITCH_COUNT", ""))
-    if str(env.get("TRISHOOL_GPU_PROOF")) != "ppcie" or not count.isdecimal():
-        return 0
-    return min(int(count), MAX_NVSWITCH_COUNT)
-
-
-def _ppcie_count_violations(agent: Mapping[str, Any]) -> list[str]:
-    env = agent.get("environment") or {}
-    if str(env.get("TRISHOOL_GPU_PROOF")) != "ppcie":
-        return []
-    try:
-        _device_counts(
-            {
-                "GPU_PROOF": "ppcie",
-                "GPU_COUNT": int(str(env.get("TRISHOOL_GPU_COUNT", ""))),
-                "NVSWITCH_COUNT": int(str(env.get("TRISHOOL_NVSWITCH_COUNT", ""))),
-            }
-        )
-    except (ValueError, ReleaseError):
-        return [f"{AGENT}: ppcie needs whole TRISHOOL_GPU_COUNT and TRISHOOL_NVSWITCH_COUNT"]
-    return []
+    found = [name for name in HARDWARE_ENV if name in env]
+    return [f"{AGENT}: hardware is detected, not set: {', '.join(found)}"] if found else []
 
 
 def _shared_violations(
@@ -650,19 +582,13 @@ def _shared_violations(
     if sorted(services) != sorted([AGENT, ENGINE]):
         errors.append(f"services must be exactly [{AGENT}, {ENGINE}], got {sorted(services)}")
 
-    switches = _rendered_nvswitches(services.get(AGENT) or {})
-    errors.extend(_ppcie_count_violations(services.get(AGENT) or {}))
+    errors.extend(_hardware_env_violations(services.get(AGENT) or {}))
     for name, svc in services.items():
         for key in FORBIDDEN_SERVICE_KEYS:
             granted = (
                 name == ENGINE
                 and key in ENGINE_KMSG_GRANT
                 and svc.get(key) == ENGINE_KMSG_GRANT[key]
-            ) or (
-                name == AGENT
-                and bool(switches)
-                and key == "devices"
-                and svc.get(key) == nvswitch_devices(switches)
             )
             if key in svc and not granted:
                 errors.append(f"{name}: forbidden key '{key}'")
@@ -692,12 +618,7 @@ def _shared_violations(
         sockets = _socket_mounts(svc)
         data = [v for v in vols if str(v) == f"{DATA_VOLUME}:/data"]
         weights = [v for v in vols if name == ENGINE and v == WEIGHTS_MOUNT]
-        host_os = [v for v in vols if name == AGENT and switches and v == HOST_OS_MOUNT]
-        others = [
-            v
-            for v in vols
-            if v not in sockets and v not in data and v not in weights and v not in host_os
-        ]
+        others = [v for v in vols if v not in sockets and v not in data and v not in weights]
         if others:
             errors.append(f"{name}: volumes other than the data volume/dstack socket: {others}")
         if len(data) != 1:
@@ -774,8 +695,8 @@ def _release_violations(compose: Mapping[str, Any]) -> list[str]:
     if str(agent_env.get("TRISHOOL_ALLOW_INSECURE_LINE")).lower() == "true":
         errors.append("TRISHOOL_ALLOW_INSECURE_LINE must be false in a release")
     agent = (compose.get("services") or {}).get(AGENT, {})
-    if str(agent_env.get("TRISHOOL_EXPECT_GPUS")).lower() != "true" or not _devices(agent):
-        errors.append("a release must expect GPUs and reserve them")
+    if not _devices(agent):
+        errors.append("a release must reserve GPUs")
     return errors
 
 
@@ -984,11 +905,7 @@ def app_compose_dict(compose_yaml: str, options: Mapping[str, Any]) -> dict[str,
         "allowed_envs": allowed_envs(options),
         "no_instance_id": False,
         "secure_time": True,
-    } | (
-        {"requirements": {"gpu_policy": PPCIE_GPU_POLICY}}
-        if options["GPU_PROOF"] == "ppcie"
-        else {}
-    )
+    }
 
 
 def canonical_json(obj: Any) -> bytes:
@@ -1008,7 +925,6 @@ def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
     chash = compose_hash(app_bytes)
     record = {
         "box_release_id": placeholders["BOX_RELEASE_ID"],
-        "hardware_profile": placeholders["HARDWARE_PROFILE"],
         "compose_hash": chash,
         "images": {"agent": placeholders["AGENT_IMAGE"], "engine": placeholders["ENGINE_IMAGE"]},
         "dstack_os_image": options["DSTACK_OS_IMAGE"],
@@ -1020,9 +936,6 @@ def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         "reboot_after_s": options["REBOOT_AFTER_S"],
         "warm_up_first_try_s": options["WARM_UP_FIRST_TRY_S"],
         "manifest_version": MANIFEST_VERSION,
-        "gpu_proof": options["GPU_PROOF"],
-        "gpu_count": options["GPU_COUNT"],
-        "nvswitch_count": options["NVSWITCH_COUNT"],
     }
     return {
         "docker_compose": compose_yaml,

@@ -18,15 +18,31 @@ from trishool_miner.protocol.messages import MAX_FRAME_BYTES
 
 # The platform counts a declared value above this as this.
 MAX_IN_FLIGHT_LIMIT = 256
-# A box type has 1 to 16 GPUs; NVSwitch counts per board stay well under that.
-MAX_GPU_COUNT = 16
-MAX_NVSWITCH_COUNT = 16
 DEFAULT_STATE_RELPATH = Path(".trishool") / "line-state.json"
 DEFAULTS_DIR = Path("/etc/trishool")
 _ENV_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _SETTING = re.compile(r"TRISHOOL_[A-Z0-9_]+")
-# Settings the agent no longer reads; still accepted so old composes start.
-UNUSED_ENV = frozenset({"TRISHOOL_DECLARED_PROFILE"})
+# Hardware the agent detects itself (VarKrishin, 14 Dec 2026, DECIDED.md): never read from the
+# environment. An old compose that still sets one starts; the value is logged and the measured
+# hardware wins (`hardware_env`).
+HARDWARE_ENV = (
+    "TRISHOOL_DECLARED_PROFILE",
+    "TRISHOOL_EXPECT_GPUS",
+    "TRISHOOL_GPU_PROOF",
+    "TRISHOOL_GPU_COUNT",
+    "TRISHOOL_NVSWITCH_COUNT",
+)
+UNUSED_ENV = frozenset(HARDWARE_ENV)
+# The device nodes NVIDIA's container runtime puts in a container it gave GPUs to.
+GPU_DEVICE_GLOBS = ("nvidiactl", "nvidia[0-9]*")
+DEV_DIR = Path("/dev")
+GPU_PROOFS = ("auto", "boot_record", "ppcie")
+
+
+def gpu_devices_present(dev_dir: Path = DEV_DIR) -> bool:
+    """Whether the container was given GPUs: the compose's GPU reservation makes the runtime add
+    /dev/nvidiactl and /dev/nvidiaN. A CPU box has neither. Measured, never declared."""
+    return any(any(Path(dev_dir).glob(pattern)) for pattern in GPU_DEVICE_GLOBS)
 
 
 class ConfigError(ValueError):
@@ -37,12 +53,6 @@ def _truthy(value: str | None, default: bool) -> bool:
     if value is None or value.strip() == "":
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _count(value: str | None) -> int:
-    """A whole number of devices; anything else (unset, "8.0", "-") is -1, which ppcie refuses."""
-    text = (value or "").strip()
-    return int(text) if text.isdecimal() else -1
 
 
 def split_keys(value: str | None) -> list[str]:
@@ -147,6 +157,7 @@ class AgentConfig:
     dstack_socket: str = "/var/run/dstack.sock"
     engine_url: str = "http://engine:8000"
     kv_events_url: str = "tcp://engine:5557"
+    # Measured at start (gpu_devices_present), never read from the environment.
     expect_gpus: bool = True
     # Operator mode: sign an NVML GPU self-report into each proof. Off by default: a platform
     # that doesn't accept `gpu_report` refuses the whole statement.
@@ -157,13 +168,10 @@ class AgentConfig:
     # TEE boxes: send the NVML GPU setup self-report with each full GPU proof. On by default;
     # off once dstack reports these facts itself.
     gpu_setup: bool = True
-    # boot_record (dstack's boot record, CC on) or ppcie (a multi-GPU box booted with
-    # attest_gpu false: GPU + NVSwitch evidence over a fresh nonce; box_protocol_v1.md).
+    # How the box proves its GPUs. from_env always sets `auto`: the collector picks the proof
+    # from what it measures (attest/collector.py `detect_gpu_plan`). A forced boot_record (this
+    # default) or ppcie is for tests that build a config by hand.
     gpu_proof: str = "boot_record"
-    # ppcie only, rendered by the release per box type (never assumed here): how many GPU and
-    # NVSwitch reports a full GPU proof must carry. -1 = not set, refused for ppcie.
-    gpu_count: int = -1
-    nvswitch_count: int = -1
     state_file: Path = None  # type: ignore[assignment]  # resolved from data_dir
     reboot_command: str = ""
     boot_id_file: Path | None = None  # tests: stand-in for /proc/sys/kernel/random/boot_id
@@ -198,6 +206,8 @@ class AgentConfig:
     max_in_flight: int = 64  # answers run at once; declared in `hello`, enforced by the server
     # Set in the environment though the image already carries them (or never read): logged once.
     redundant_env: tuple[str, ...] = ()
+    # Hardware values an old compose still sets ({name: value}): logged, never used.
+    hardware_env: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.data_dir = Path(self.data_dir)
@@ -218,15 +228,8 @@ class AgentConfig:
             self.line_backup_url = None
         if self.tee_mode not in {"dstack", "fake", "operator"}:
             raise ConfigError("TRISHOOL_TEE_MODE must be 'dstack', 'fake' or 'operator'")
-        if self.gpu_proof not in ("boot_record", "ppcie"):
-            raise ConfigError("TRISHOOL_GPU_PROOF must be 'boot_record' or 'ppcie'")
-        if self.gpu_proof == "ppcie" and not (
-            1 <= self.gpu_count <= MAX_GPU_COUNT and 0 <= self.nvswitch_count <= MAX_NVSWITCH_COUNT
-        ):
-            raise ConfigError(
-                f"TRISHOOL_GPU_PROOF=ppcie needs TRISHOOL_GPU_COUNT 1 to {MAX_GPU_COUNT} and "
-                f"TRISHOOL_NVSWITCH_COUNT 0 to {MAX_NVSWITCH_COUNT}"
-            )
+        if self.gpu_proof not in GPU_PROOFS:
+            raise ConfigError(f"gpu_proof must be one of {', '.join(GPU_PROOFS)}")
         if not 1 <= self.max_in_flight <= MAX_IN_FLIGHT_LIMIT:
             raise ConfigError(f"TRISHOOL_MAX_IN_FLIGHT must be 1 to {MAX_IN_FLIGHT_LIMIT}")
         try:
@@ -249,7 +252,7 @@ class AgentConfig:
         )
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> AgentConfig:
+    def from_env(cls, env: Mapping[str, str] | None = None, dev_dir: Path = DEV_DIR) -> AgentConfig:
         given = os.environ if env is None else env
         defaults_dir = Path(given.get("TRISHOOL_DEFAULTS_DIR") or DEFAULTS_DIR)
         defaults = image_defaults(given, defaults_dir)
@@ -288,13 +291,11 @@ class AgentConfig:
             dstack_socket=get("TRISHOOL_DSTACK_SOCKET", "/var/run/dstack.sock"),
             engine_url=get("TRISHOOL_ENGINE_URL", "http://engine:8000"),
             kv_events_url=get("TRISHOOL_KV_EVENTS_URL", "tcp://engine:5557"),
-            expect_gpus=_truthy(e.get("TRISHOOL_EXPECT_GPUS"), True),
+            expect_gpus=gpu_devices_present(dev_dir),
             gpu_report=_truthy(e.get("TRISHOOL_GPU_REPORT"), False),
             operator_gpu_setup=_truthy(e.get("TRISHOOL_OPERATOR_GPU_SETUP"), False),
             gpu_setup=_truthy(e.get("TRISHOOL_GPU_SETUP"), True),
-            gpu_proof=get("TRISHOOL_GPU_PROOF", "boot_record"),
-            gpu_count=_count(e.get("TRISHOOL_GPU_COUNT")),
-            nvswitch_count=_count(e.get("TRISHOOL_NVSWITCH_COUNT")),
+            gpu_proof="auto",
             state_file=Path(get("TRISHOOL_STATE_FILE", str(data_dir / DEFAULT_STATE_RELPATH))),
             reboot_command=get("TRISHOOL_REBOOT_COMMAND"),
             boot_id_file=Path(get("TRISHOOL_BOOT_ID_FILE"))
@@ -319,4 +320,5 @@ class AgentConfig:
             engine_no_progress_s=max(num("TRISHOOL_ENGINE_NO_PROGRESS_S", 30.0), 10.0),
             reboot_after_s=num("TRISHOOL_REBOOT_AFTER_S", 900.0),
             redundant_env=tuple(redundant),
+            hardware_env={name: e[name] for name in HARDWARE_ENV if e.get(name)},
         )

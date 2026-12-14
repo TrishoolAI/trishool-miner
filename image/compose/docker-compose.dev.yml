@@ -13,7 +13,6 @@ services:
       TRISHOOL_CONTROL_PUBKEY: ${TRISHOOL_CONTROL_PUBKEY:?set me}
       TRISHOOL_MINER_KEY: ${TRISHOOL_MINER_KEY:?set me}
       TRISHOOL_TEE_MODE: fake
-      TRISHOOL_EXPECT_GPUS: "false"
       TRISHOOL_ENGINE_URL: http://engine:8000
     volumes: ["data:/data"]
     networks: [egress, box]
