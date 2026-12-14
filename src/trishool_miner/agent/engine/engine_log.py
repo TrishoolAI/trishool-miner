@@ -6,8 +6,8 @@ Settled (CLAUDE.md, Brewhall #97): never discard engine output, never cut it to 
 vLLM runs with request logging off, so its log holds no prompts or answers; this file is the
 guard for the paths that setting does not cover:
 - DROP: records a vLLM v0.35.0 source audit found can carry request text (DROP_PATTERNS), whole;
-  an exception's message (only its type and stack locations stay, unless the message is a
-  known-safe one such as CUDA out of memory).
+  an exception's message (only its type and stack locations stay, unless the message is wholly
+  one of vLLM's or torch's fixed texts: CUDA out of memory, EngineDeadError, the step timeout).
 - Caps: a line longer than MAX_LINE is cut; a byte bucket (BURST_BYTES, refilled RATE_BYTES a
   minute) bounds the rate. Nothing is dropped silently: a `[trishool] ...` marker says how many.
 - Progress-bar redraws (carriage returns) are kept at most every REDRAW_EVERY_S.
@@ -111,8 +111,10 @@ DROP_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"^Exception in callback ",
     )
 )
-# Exception messages are withheld unless they are wholly one of these: torch and the CUDA runtime
-# build them from numbers and a fixed vocabulary, never from a request.
+# Exception messages are withheld unless they are wholly one of these: torch, the CUDA runtime
+# and vLLM build them from numbers and a fixed vocabulary, never from a request. The vLLM and
+# torch texts are quoted from their source (vLLM v0.35.0, Brewhall #173): the crash reasons a
+# sealed box must be able to show. The type always stays, whatever the message.
 SAFE_EXCEPTION_MESSAGES: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p)
     for p in (
@@ -120,6 +122,16 @@ SAFE_EXCEPTION_MESSAGES: tuple[re.Pattern[str], ...] = tuple(
         r"CUDA error: [a-z ,'-]+",
         r"NCCL error[\w .,:()/-]*",
         r"(?:CPU|cpu) out of memory[\w .,;:()%/=-]*",
+        # torch aten/src/ATen/EmptyTensor.cpp: pinned memory asked for on a box with no GPU.
+        r"pin_memory=True requires a CUDA or other accelerator backend; no pinned memory "
+        r"allocator is available on this system\.",
+        # vllm/v1/engine/exceptions.py EngineDeadError.ENGINE_DEAD_MESSAGE.
+        r"EngineCore encountered an issue\. See stack trace \(above\) for the root cause\.",
+        # vllm/v1/executor/multiproc_executor.py: the step limit; the method is vLLM's own name.
+        r"RPC call to [a-z_]{1,64} timed out\.",
+        r"Executor failed\.",
+        r"One or more workers failed",
+        r"Worker failed with KV connector output",
     )
 )
 
