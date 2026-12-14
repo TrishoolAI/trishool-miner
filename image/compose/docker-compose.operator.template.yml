@@ -12,6 +12,7 @@
       - "ALL"
     "security_opt":
       - "no-new-privileges:true"
+      - "seccomp=/etc/trishool/trishool-strict.json"
     "ulimits":
       "core": 0
     "environment":
@@ -58,13 +59,16 @@
     "restart": "always"
     "tmpfs":
       - "/tmp"
+      - "/home/engine"
     "security_opt":
       - "no-new-privileges:true"
+      - "seccomp=/etc/trishool/trishool-strict.json"
     "ulimits":
       "core": 0
     "environment":
       "TRISHOOL_DATA_DIR": "/data"
       "TRISHOOL_ENGINE_HEALTH_URL": "http://127.0.0.1:8000/health"
+      "HOME": "/home/engine"
     "volumes":
       - "trishool-data:/data"
       - "type": "volume"
@@ -91,10 +95,10 @@
                 - "gpu"
                 - "compute"
                 - "utility"
-    "cap_add":
-      - "SYSLOG"
-    "devices":
-      - "/dev/kmsg:/dev/kmsg:r"
+    "user": "10001:10001"
+    "read_only": true
+    "cap_drop":
+      - "ALL"
 "networks":
   "egress":
     "driver": "bridge"

@@ -41,6 +41,8 @@ ARG DEV_CONTROL_PUBKEY=
 
 COPY --from=agent /opt/trishool-agent /opt/trishool-agent
 COPY image/defaults/ /etc/trishool/
+# The strict seccomp profile, for the miner to copy to the host once (README "Run a box").
+COPY image/seccomp/trishool-strict.json /etc/trishool/trishool-strict.json
 RUN set -eu; \
     hex64() { printf '%s' "$2" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "$1 must be sha256:<64 hex>"; exit 1; }; }; \
     both() { if [ -n "$2" ] && [ -n "$3" ]; then return 0; fi; if [ -z "$2$3" ]; then return 1; fi; echo "$1: set both or neither"; exit 1; }; \

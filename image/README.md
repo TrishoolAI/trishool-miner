@@ -41,12 +41,26 @@ public and fixed per image, or a security setting that must be measured (TEE) or
 
 ## Non-TEE box (one container)
 
-    mkdir -p /data/trishool/runtime /data/trishool/models
+    mkdir -p /data/trishool/runtime /data/trishool/models /etc/trishool
+    docker run --rm --entrypoint cat REGISTRY/trishool-box@sha256:<digest> /etc/trishool/trishool-strict.json \
+      > /etc/trishool/trishool-strict.json
     docker run -d --name trishool-box --restart always --init --stop-timeout 45 \
       --gpus all --shm-size 16g \
+      --read-only --tmpfs /tmp --tmpfs /root \
+      --cap-drop ALL --cap-add CHOWN,DAC_OVERRIDE,FOWNER,SETUID,SETGID,KILL \
+      --security-opt no-new-privileges \
+      --security-opt seccomp=/etc/trishool/trishool-strict.json \
       -e TRISHOOL_MINER_KEY="trmk_..." \
       -v /data/trishool/runtime:/data -v /data/trishool/models:/data/models \
       REGISTRY/trishool-box@sha256:<digest>
+
+Hardening (TS6): read-only root (`/tmp` and root's home are memory-only; compiled kernels go to
+`/data/engine/cache`), no privilege gain, the strict seccomp profile (`seccomp/`, Docker's default
+minus capability-gated and cross-process memory calls), and every capability dropped except
+CHOWN, DAC_OVERRIDE, FOWNER (hand `/data` and the control folder to the agent), SETUID, SETGID
+(start the agent as uid 10001) and KILL (stop it). Where the host allows, run Docker with
+`userns-remap` so root in the box is not root on the host; the box reports it before a training
+claim and refuses a claim on a host kernel older than 5.15 (`agent/host_check.py`).
 
 The supervisor runs as root and the agent as uid 10001; the Miner Key is only in the agent's
 environment (root in the container can still read the starter's; the miner owns this host). On a non-TEE box the miner controls the host, so the TEE compose's split

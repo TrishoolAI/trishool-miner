@@ -24,6 +24,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from trishool_miner.bootstrap import hardening
+
 AGENT = "trishool-agent"
 ENGINE = "engine"
 DATA_VOLUME = "trishool-data"
@@ -792,6 +794,12 @@ OPERATOR_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 OPERATOR_TOP_KEYS = frozenset({"name", "services", "networks", "volumes", "secrets"})
 OPERATOR_SERVICE_KEYS = ALLOWED_SERVICE_KEYS | {"secrets"}
 OPERATOR_DEV_ONLY = ("DEV_MINER_KEY", "PRELOAD_IMAGES", *DEV_TIMER_ENV)
+# The engine's user: the agent's uid, which owns the data volume. Separate containers, so the engine
+# still cannot see the agent's processes or its Miner Key secret.
+ENGINE_USER = "10001:10001"
+# vLLM and its libraries write small files under the home folder; with a read-only root it is a
+# tmpfs. Compiled kernels go to the data volume instead (supervisor.ENGINE_COMPILE_CACHES).
+ENGINE_HOME = "/home/engine"
 
 
 def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
@@ -806,9 +814,24 @@ def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
     env[MINER_KEY_FILE_ENV] = f"/run/secrets/{MINER_KEY_SECRET}"
     agent["volumes"] = [f"{DATA_VOLUME}:/data"]  # the box key lives here (operator-attest/box_key)
     agent["secrets"] = [MINER_KEY_SECRET]
+    _harden_operator_services(compose)
     compose["secrets"] = {MINER_KEY_SECRET: {"file": ph("MINER_KEY_FILE")}}
     # A fixed project name, so the data volume is always `<name>_trishool-data`.
     return {"name": ph("NAME"), **compose}
+
+
+def _harden_operator_services(compose: dict[str, Any]) -> None:
+    """Both services read-only, capability-free, under the strict seccomp profile. The engine runs
+    as the box user (as root with no capabilities it could not write the agent-owned data volume),
+    so the kernel-log grant goes: XIDs come from NVML (agent/xid.py)."""
+    agent = compose["services"][AGENT]
+    engine = compose["services"][ENGINE]
+    for key in ENGINE_KMSG_GRANT:
+        engine.pop(key, None)
+    engine["user"] = ENGINE_USER
+    engine["environment"]["HOME"] = ENGINE_HOME
+    hardening.harden(agent, writable=[])
+    hardening.harden(engine, writable=[ENGINE_HOME])
 
 
 def _image_digest(ref: str) -> str:
@@ -875,9 +898,24 @@ def lint_operator_compose(compose: Mapping[str, Any]) -> None:
         or not str(secret["file"]).strip()
     ):
         errors.append(f"the Miner Key must be the file secret '{MINER_KEY_SECRET}', agent only")
+    for name, service in services.items():
+        errors += hardening.violations(name, service)
+    for key in ENGINE_KMSG_GRANT:
+        if key in (services.get(ENGINE) or {}):
+            errors.append(f"{ENGINE}: forbidden key '{key}' (the operator engine holds no grant)")
     errors += _release_violations(compose)
     if errors:
         raise ReleaseError("operator-attested box violations:\n  - " + "\n  - ".join(errors))
+
+
+# Release tooling runs from the repository: the profile is generated next to Docker's default.
+SECCOMP_DIR = Path(__file__).resolve().parents[3] / "image" / "seccomp"
+STRICT_SECCOMP = SECCOMP_DIR / hardening.SECCOMP_FILE_NAME
+
+
+def strict_seccomp_text() -> str:
+    docker_default = json.loads((SECCOMP_DIR / "docker-default.json").read_text())
+    return json.dumps(hardening.strict_profile(docker_default), indent=2) + "\n"
 
 
 OPERATOR_RENDER_HELP = (
@@ -906,7 +944,12 @@ def render_operator(values: Mapping[str, Any]) -> str:
         "# Before the first `docker compose up`, as root on the host:\n"
         "#   - the Miner Key file holds only the key, owned by uid 10001, mode 0400, in a\n"
         "#     folder only root can open (0700);\n"
+        f"#   - {hardening.SECCOMP_FILE_NAME} (written next to this file) installed at\n"
+        f"#     {hardening.SECCOMP_HOST_PATH}, mode 0644: Docker reads it there;\n"
         f"#   - docker volume create {name}_{DATA_VOLUME}\n"
+        "#     (a volume from an older release: hand its engine folder to the box user once,\n"
+        f"#     docker run --rm --user 0 --entrypoint chown -v {name}_{DATA_VOLUME}:/data \\\n"
+        f"#       {compose['services'][AGENT]['image']} -R 10001:10001 /data/engine)\n"
         f"#   - docker run --rm --entrypoint mkdir -v {name}_{DATA_VOLUME}:/data \\\n"
         f"#       {compose['services'][AGENT]['image']} -p /data/models\n" + to_yaml(compose)
     )
@@ -1030,6 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
             text = render_operator(_read_values(args.values))
             args.out.mkdir(parents=True, exist_ok=True)
             (args.out / "docker-compose.yml").write_text(text)
+            (args.out / hardening.SECCOMP_FILE_NAME).write_text(STRICT_SECCOMP.read_text())
         else:
             args.dir.mkdir(parents=True, exist_ok=True)
             (args.dir / "docker-compose.template.yml").write_text(render_template(True))
@@ -1037,6 +1081,7 @@ def main(argv: list[str] | None = None) -> int:
             (args.dir / "docker-compose.operator.template.yml").write_text(
                 render_operator_template()
             )
+            STRICT_SECCOMP.write_text(strict_seccomp_text())
     except (ReleaseError, OSError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
