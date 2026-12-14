@@ -183,6 +183,10 @@ class AgentConfig:
     launcher_url: str = ""
     # v1 box: the training container's sshd as host:port; "" = no training on this box.
     training_sshd: str = ""
+    # The folder the agent writes sshd's authorized_keys and host key/cert into (the training
+    # container mounts it read-only), and sshd's log, which shows each login's key.
+    training_access_dir: Path = Path("/run/trishool-training")
+    training_sshd_log: Path = Path("/run/trishool-training-log/sshd.log")
     allow_insecure: bool = False
     # timing knobs
     gpu_every: int = 4
@@ -310,6 +314,10 @@ class AgentConfig:
             engine_image_digest=get("TRISHOOL_ENGINE_IMAGE_DIGEST"),
             launcher_url=get("TRISHOOL_LAUNCHER_URL"),
             training_sshd=get("TRISHOOL_TRAINING_SSHD"),
+            training_access_dir=Path(get("TRISHOOL_TRAINING_ACCESS_DIR", "/run/trishool-training")),
+            training_sshd_log=Path(
+                get("TRISHOOL_TRAINING_SSHD_LOG", "/run/trishool-training-log/sshd.log")
+            ),
             allow_insecure=_truthy(e.get("TRISHOOL_ALLOW_INSECURE_LINE"), False),
             gpu_every=int(num("TRISHOOL_GPU_EVERY", 4)),
             backoff_base_s=num("TRISHOOL_BACKOFF_BASE_S", 1.0),

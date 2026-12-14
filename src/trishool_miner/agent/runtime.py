@@ -63,6 +63,8 @@ from trishool_miner.agent.serve.policy import (
 )
 from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.ssh.training_access import TrainingAccess
+from trishool_miner.agent.ssh.training_files import TrainingFiles
+from trishool_miner.agent.ssh.training_logins import SshdLogins, sessions_to_cut
 from trishool_miner.agent.ssh.training_pipe import TrainingPipe, tcp_connect
 from trishool_miner.agent.steps import heartbeat_step
 from trishool_miner.agent.weights import (
@@ -438,6 +440,8 @@ class AgentRuntime:
             if config.training_sshd and self.gateway is not None
             else None
         )
+        self.training_files = TrainingFiles(config.training_access_dir)
+        self.training_logins = SshdLogins(config.training_sshd_log)
         self.watchdog.set_report(self._on_watchdog_fault)
         self.attestor = CustomerAttestor(
             dstack, self.keys, self._clock_ms, self._attest_subject, box_key=self.box_key
@@ -769,7 +773,10 @@ class AgentRuntime:
             else:
                 await self.gateway.on_open(body["session_id"])
         elif type == "training_keys":
+            before = set(self.training.allowed_keys)
             why = self.training.take_keys(body)
+            if why is None:
+                await self._training_list_changed(before)
             log_event(
                 log,
                 "training_keys_ignored" if why else "training_keys",
@@ -780,6 +787,8 @@ class AgentRuntime:
             )
         elif type == "training_host_cert":
             why = self.training.take_cert(body)
+            if why is None and self.training_pipe is not None:
+                self.training_files.write_cert(body["cert"])
             log_event(
                 log,
                 "training_host_cert_ignored" if why else "training_host_cert",
@@ -818,6 +827,36 @@ class AgentRuntime:
             return
         log_event(log, "training_ssh_refused", session=session_id, reason=reason)
         await self._send("ssh_close", {"session_id": session_id, "reason": reason})
+
+    async def set_training_job(self, target_gen: int, step: str) -> None:
+        """A training job's step (from the training order). A new job starts clean: no sessions,
+        no allow-list, and a fresh host key, whose public half goes to the platform."""
+        new_job = self.training.job_gen != target_gen
+        self.training.set_job(target_gen, step)
+        pipe = self.training_pipe
+        if pipe is None:
+            return
+        if new_job:
+            await pipe.close_all("training_closed")
+            self.training_files.clear()
+            await self.send_training_host_key(target_gen, self.training_files.new_host_key())
+        if self.training.open_refusal() == "training_closed":
+            for session_id in pipe.session_ids():
+                await pipe.close(session_id, "training_closed")
+
+    async def _training_list_changed(self, before: set[str]) -> None:
+        """Cut access at the box (training design §7.1): sshd gets the new list for new logins,
+        and when a key left it, every open session not shown to be on a key still allowed ends."""
+        pipe = self.training_pipe
+        if pipe is None:
+            return
+        allowed = set(self.training.allowed_keys)
+        self.training_files.write_keys(self.training.allowed_keys)
+        if not before - allowed:
+            return
+        ports = {session_id: pipe.local_port(session_id) for session_id in pipe.session_ids()}
+        for session_id in sessions_to_cut(ports, self.training_logins.by_port(), allowed):
+            await pipe.close(session_id, "access_cut")
 
     async def send_training_host_key(self, target_gen: int, host_key: str) -> None:
         """Tell the platform this job's training sshd host key; its certificate comes back as
