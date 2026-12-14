@@ -184,6 +184,9 @@ class _LineClosedError(Exception):
         self.reason = reason
 
 
+JOIN_TYPES = ("hello", "evidence")
+
+
 class _Connection:
     """State of one connection: sequence numbers, and the line keys while it is encrypted."""
 
@@ -193,6 +196,9 @@ class _Connection:
         self.in_seq = 0
         self.line_key: str | None = None
         self.encrypted = False
+        # Until `admitted` only the join goes out: the hub turns the line's crypto on as it
+        # admits, so a plain frame sent in that gap would close the line 4400 bad_header.
+        self.admitted = False
         self.compress_answers = True
         self.line_keys: linecrypt.LineKeys | None = None
         self.in_msg = 0
@@ -267,6 +273,8 @@ class LineClient:
         conn = self._conn
         if conn is None:
             raise LineDownError("not connected")
+        if not conn.admitted and type not in JOIN_TYPES:
+            raise LineDownError("not admitted")
         async with self._send_lock:
             conn.out_seq += 1
             message = signing.sign(
@@ -570,6 +578,7 @@ class LineClient:
                 raise _HandshakeFailedError("bad_line_key") from exc
             conn.line_key = reply["line_key"]
             conn.encrypted = False
+            conn.admitted = True
             return
         if enc != "aes-256-gcm":
             raise _HandshakeFailedError("bad_enc")
@@ -596,6 +605,7 @@ class LineClient:
         conn.encrypted = True
         conn.compress_answers = bool(reply.get("compress_answers", True))
         conn.line_key = None
+        conn.admitted = True
 
     async def _answer_challenge(self, challenge: dict[str, Any]) -> dict[str, Any]:
         """The full evidence object for the challenge, on a first join and on every reconnect:

@@ -192,6 +192,7 @@ def _connection(client: LineClient, out_seq: int = 0) -> _Connection:
     conn = _Connection(_Socket())  # type: ignore[arg-type]
     conn.out_seq = out_seq
     conn.line_key = VECTORS["public_keys"]["line"]
+    conn.admitted = True  # a joined line: the vectors are frames sent after `admitted`
     client._conn = conn
     return conn
 

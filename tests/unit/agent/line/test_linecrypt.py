@@ -293,3 +293,29 @@ def test_low_order_peer_does_not_become_a_line_key() -> None:
     private = X25519PrivateKey.generate()
     with pytest.raises(ValueError):
         private.exchange(X25519PublicKey.from_public_bytes(bytes(32)))
+
+
+async def test_nothing_but_the_join_is_sent_before_admitted(tmp_path: Path) -> None:
+    """A frame sent between `evidence` and `admitted` (a status report, say) went out as plain
+    JSON; the hub reads it after it has turned the line's crypto on and closes the line 4400
+    bad_header. Before `admitted` the box sends only `hello` and `evidence`."""
+    plat = FakePlatform(encrypted=True)
+    plat.admit_hold = asyncio.Event()
+    await plat.start()
+    runtime, task = _start(plat, tmp_path)
+    try:
+        await asyncio.wait_for(plat.admit_waiting.wait(), 10)
+
+        sent = await runtime._status(observe=False)
+        plat.admit_hold.set()
+        conn = await plat.wait_admitted()
+        await plat.wait_for(lambda: conn.of("status") != [] or conn.ws.close_code is not None)
+
+        assert conn.rejected == []
+        assert sent is False
+        assert conn.ws.close_code is None
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await plat.stop()
