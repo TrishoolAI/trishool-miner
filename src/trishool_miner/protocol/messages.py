@@ -289,6 +289,8 @@ MESSAGES: dict[str, MessageSpec] = {
     ),
     "ssh_data": MessageSpec("both", {"session_id": "str", "data": "str"}),
     "ssh_close": MessageSpec("both", {"session_id": "str", "reason": "str"}),
+    # training_rev 3: credit for a training session's box-to-laptop bytes (protocol/training.py).
+    "ssh_window": MessageSpec("platform", {"session_id": "str", "bytes": "int"}),
     "ssh_recording": MessageSpec(
         "box", {"session_id": "str", "part": "int", "final": "bool", "data": "str"}
     ),
@@ -369,7 +371,7 @@ CONTROL_SIGNED = frozenset(
 )
 
 _TRAINING_TYPES = frozenset(
-    {"ssh_open", "training_keys", "training_host_key", "training_host_cert"}
+    {"ssh_open", "ssh_window", "training_keys", "training_host_key", "training_host_cert"}
 )
 
 ENVELOPE_KEYS = frozenset({"v", "type", "seq", "body", "sig"})

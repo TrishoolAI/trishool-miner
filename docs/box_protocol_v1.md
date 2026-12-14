@@ -82,6 +82,7 @@ other key.
 | `ssh_open`† | platform | `session_id: str`, `to?: str` (`ops` or `training`; absent = `ops`). See [Training access](#training-access-box_statetrainingrev2-training_rev-2) |
 | `ssh_data`† | both ways | `session_id: str`, `data: str` (unpadded URL-safe base64 of the bytes) |
 | `ssh_close`† | both ways | `session_id: str`, `reason: str` (`""` for none) |
+| `ssh_window`† | platform | `session_id: str`, `bytes: int` (1 to 67 108 864). Line key, like `ssh_data`. Only for training sessions, to a box that declared training 3. See [Training flow control](#training-flow-control-box_statetrainingrev3-training_rev-3) |
 | `training_keys`† | platform | `target_gen: int` (1 or more), `list_seq: int` (1 or more), `keys: object` (at most 64 entries: SSH key fingerprint → `{key, person}`), `to: str` (the box's session public key). Control key. See [Training access](#training-access-box_statetrainingrev2-training_rev-2) |
 | `training_host_key`† | box | `target_gen: int` (1 or more), `host_key: str` (an `ssh-ed25519` public key) |
 | `training_host_cert`† | platform | `target_gen: int` (1 or more), `cert: str` (an OpenSSH host certificate), `to: str` (the box's session public key). Control key |
@@ -93,7 +94,7 @@ other key.
 | `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `operator_attested?: object` (an operator-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Operator-attested boxes](#operator-attested-boxes)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
-by the line key. Everything else follows the key table above.
+by the line key, as is `ssh_window`. Everything else follows the key table above.
 
 ## Objects inside bodies†
 
@@ -1728,6 +1729,29 @@ keys, a host certificate, and the box's rules as `cases`).
     (`no_host_key`), when it is not a host certificate (`not_a_host_cert`), or when the key it
     certifies is not the host key the box sent (`cert_key_mismatch`).
 
+### Training flow control (`box_state.training.rev3`, training_rev 3)
+
+Added 15 Dec 2026 (Brewhall #157, after the SSH door). A training session's bytes from the box to
+the laptop now move only as fast as the laptop takes them. Before this, a laptop reading slower
+than the box sent (a big `scp` over a slow link) filled the hub's buffer for the session, and the
+hub closed it with reason `limit`. Everything in training_rev 2 is unchanged. Vectors: the `tr3_*`
+and `contract_ssh_window_*` frames in `valid` / `invalid`, and `box_state.training.rev3` (the
+numbers and the box's sending rule as `cases`).
+
+- **Declared:** `hello.declared.training: 3`. The hub sends `ssh_window` only to a box that
+  declared 3 or more, and only for `to: "training"` sessions. A box that declared 2 still gets
+  training sessions, with no window: the hub's cap alone protects the line.
+- **The credit:** each training session starts with 4 194 304 bytes (4 MiB) of credit, counted in
+  data bytes (decoded), box to platform only. Each `ssh_window {session_id, bytes}` adds `bytes`
+  (1 to 67 108 864). The box sends `ssh_data` for the session only while the bytes it has sent
+  stay within the credit, and holds the rest (reading less from the training sshd) until more
+  credit comes. `ssh_window` for an unknown session or an `ops` session is ignored.
+- **The hub:** it grants credit as the person's laptop takes the bytes, so a box that keeps the
+  rule never has more than 4 MiB waiting at the hub. It still closes a session with reason
+  `limit` if more than 8 MiB ever wait (the hard stop, unchanged).
+- **The other way** (laptop to box) needs no window: the hub sends a session's bytes only as fast
+  as the line carries them, and SSH's own window slows the laptop.
+
 ## Changes from the tested draft
 
 The vectors of the tested draft are unchanged and every one of them still passes. What the
@@ -1906,6 +1930,9 @@ which release it names. The platform must recompute it.
 - Training access (14 Dec 2026, training_rev 2): `ssh_open.to`, and new messages
   `training_keys` and `training_host_cert` (platform, control key) and `training_host_key`
   (box, session key). See [Training access](#training-access-box_statetrainingrev2-training_rev-2).
+- Training flow control (15 Dec 2026, training_rev 3): new platform message `ssh_window` (line
+  key): credit for a training session's box-to-laptop bytes. See
+  [Training flow control](#training-flow-control-box_statetrainingrev3-training_rev-3).
 - Engine log (13 Dec 2026): new box message `engine_log` (session key): the engine's whole
   guarded log, start-up and serving. See [Engine log](#engine-log). Vectors: `engine_log`,
   `contract_engine_log_*` and the `engine_log_*` refusals after the earlier frames.
