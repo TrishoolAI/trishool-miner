@@ -34,6 +34,9 @@ def ruleset_problems(root: Path, rules_path: Path) -> list[str]:
     if spec is None or spec.loader is None:
         return [f"cannot read {rules_path.name}"]
     rules = importlib.util.module_from_spec(spec)
+    # dataclasses look a class's module up in sys.modules while building it (Python 3.14, the
+    # CPU engine's base, does so for every annotation): register it before it runs.
+    sys.modules[spec.name] = rules
     spec.loader.exec_module(rules)
     version = installed_version(root)
     if version is None:

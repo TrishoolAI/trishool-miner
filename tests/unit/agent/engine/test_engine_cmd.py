@@ -483,6 +483,22 @@ def test_the_image_build_accepts_the_audited_vllm(tmp_path: Path) -> None:
     assert _flag_check().ruleset_problems(vllm_at(tmp_path, "0.35.0"), RULES_FILE) == []
 
 
+def test_the_image_build_loads_a_ruleset_that_defines_dataclasses(tmp_path: Path) -> None:
+    """A dataclass in the ruleset file needs its module registered while it loads: Python 3.14
+    (the CPU engine's base) looks the module up for every annotation, and the build failed."""
+    rules = tmp_path / "rules.py"
+    rules.write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "@dataclass(frozen=True)\n"
+        "class Rule:\n"
+        "    pattern: str\n"
+        "RULESETS = {'0.35.0': (Rule('x'),)}\n"
+    )
+
+    assert _flag_check().ruleset_problems(vllm_at(tmp_path, "0.35.0"), rules) == []
+
+
 def test_the_engine_image_build_checks_the_log_ruleset_and_ships_it() -> None:
     dockerfile = (Path(__file__).parents[4] / "image" / "engine.Dockerfile").read_text()
     run = dockerfile[dockerfile.index("python3 /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
