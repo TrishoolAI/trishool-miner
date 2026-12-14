@@ -59,6 +59,7 @@ from trishool_miner.agent.serve.policy import (
     parse_request,
 )
 from trishool_miner.agent.serve.sealed import accept_e2e
+from trishool_miner.agent.ssh.training_access import TrainingAccess
 from trishool_miner.agent.steps import heartbeat_step
 from trishool_miner.agent.weights import (
     TICKET_SOURCES,
@@ -419,6 +420,7 @@ class AgentRuntime:
                 ),
                 self._send,
             )
+        self.training = TrainingAccess(signing.to_text(self.keys.session_pubkey))
         self.watchdog.set_report(self._on_watchdog_fault)
         self.attestor = CustomerAttestor(
             dstack, self.keys, self._clock_ms, self._attest_subject, box_key=self.box_key
@@ -734,8 +736,28 @@ class AgentRuntime:
                 await self._send(
                     "ssh_close", {"session_id": body["session_id"], "reason": "ssh_disabled"}
                 )
+            elif TrainingAccess.wants_training(body):
+                await self._open_training(body["session_id"])
             else:
                 await self.gateway.on_open(body["session_id"])
+        elif type == "training_keys":
+            why = self.training.take_keys(body)
+            log_event(
+                log,
+                "training_keys_ignored" if why else "training_keys",
+                reason=why or "",
+                target_gen=body["target_gen"],
+                list_seq=body["list_seq"],
+                keys=len(body["keys"]),
+            )
+        elif type == "training_host_cert":
+            why = self.training.take_cert(body)
+            log_event(
+                log,
+                "training_host_cert_ignored" if why else "training_host_cert",
+                reason=why or "",
+                target_gen=body["target_gen"],
+            )
         elif type == "ssh_data":
             if self.gateway is None:
                 return
@@ -744,6 +766,19 @@ class AgentRuntime:
             if self.gateway is None:
                 return
             await self.gateway.on_close(body["session_id"], body["reason"])
+
+    async def _open_training(self, session_id: str) -> None:
+        # The pass-through to the training container's sshd is not built yet (training design
+        # TS4): a session the rules would allow is still closed, as training_unavailable.
+        reason = self.training.open_refusal() or "training_unavailable"
+        log_event(log, "training_ssh_refused", session=session_id, reason=reason)
+        await self._send("ssh_close", {"session_id": session_id, "reason": reason})
+
+    async def send_training_host_key(self, target_gen: int, host_key: str) -> None:
+        """Tell the platform this job's training sshd host key; its certificate comes back as
+        training_host_cert and is kept only if it certifies this key."""
+        self.training.host_key_sent(target_gen, host_key)
+        await self._send("training_host_key", {"target_gen": target_gen, "host_key": host_key})
 
     # ---- orders -----------------------------------------------------------------------------
 

@@ -47,7 +47,7 @@ draft, unchanged.
 | Session key | the box, made at boot, in memory only | every box message, starting with `hello`, which carries its public key |
 | End-to-end key† | the box, in memory only | nothing on this line. Customers seal to the public key. It is replaced every 24 hours and on every successful model load. The previous private key still opens for one hour |
 | Receipt key† | the box, made at boot, in memory only | nothing in this version. It stays for the life of the boot |
-| Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`†, `hf_ticket`†, `weights_urls`†, `grant_challenge`†, `grant_refused`† |
+| Control key | the platform | `challenge`, `admitted`, `refused`, `order`, `weights_key`†, `hf_ticket`†, `weights_urls`†, `grant_challenge`†, `grant_refused`†, `training_keys`†, `training_host_cert`† |
 | Line key | the platform, one per line | `request`, `e2e_request`†, `cancel`, `attest`†, `ssh_open`†, `ssh_data`†, `ssh_close`† on a plaintext line (`enc: none`); its public key arrives in `admitted` (signed by the control key). An encrypted line does not use it. On that line `request.sig`, `e2e_request.sig` and `attest.sig` are `""` and are not checked † |
 
 The box knows the control key's public key from its release. It obeys nothing signed by any
@@ -79,9 +79,12 @@ other key.
 | `grant_refused`† | platform | `model_release_id: str`, `code: str` (`window_over`, `not_proven`, `release_retired`) |
 | `hf_ticket`† | platform | `model_release_id: str`, `ticket: object` (`epk`, `nonce`, `ct`), `expires_at: int` (unix milliseconds) |
 | `hf_ticket_request`† | box | `model_release_id: str` |
-| `ssh_open`† | platform | `session_id: str` |
+| `ssh_open`† | platform | `session_id: str`, `to?: str` (`ops` or `training`; absent = `ops`). See [Training access](#training-access-box_statetrainingrev2-training_rev-2) |
 | `ssh_data`† | both ways | `session_id: str`, `data: str` (unpadded URL-safe base64 of the bytes) |
 | `ssh_close`† | both ways | `session_id: str`, `reason: str` (`""` for none) |
+| `training_keys`† | platform | `target_gen: int` (1 or more), `list_seq: int` (1 or more), `keys: object` (at most 64 entries: SSH key fingerprint → `{key, person}`), `to: str` (the box's session public key). Control key. See [Training access](#training-access-box_statetrainingrev2-training_rev-2) |
+| `training_host_key`† | box | `target_gen: int` (1 or more), `host_key: str` (an `ssh-ed25519` public key) |
+| `training_host_cert`† | platform | `target_gen: int` (1 or more), `cert: str` (an OpenSSH host certificate), `to: str` (the box's session public key). Control key |
 | `ssh_recording`† | box | `session_id: str`, `part: int` (0, 1, 2…), `final: bool`, `data: str` (unpadded URL-safe base64) |
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `engine_log`† | box | `run: str` (8 lowercase hex), `seq: int` (1 or more), `lines: list of str` (1 to 200, each `<unix ms, 13 digits> <text>`, at most 2 100 characters). See [Engine log](#engine-log) |
@@ -1374,8 +1377,10 @@ changes, or one hour before its `not_after`; a new card lasts 24 hours.
 
 Engineers reach a box through the line; the box has no listening port.
 
-- `ssh_open {session_id}`: the box starts an SSH session on its own SSH server (private
+- `ssh_open {session_id}` (or `to: "ops"`): the box starts an SSH session on its own SSH server (private
   socket; the host key was sent as `declared.host_key`). The principal is `trishool-ops`.
+  `to: "training"` is a training session instead; see
+  [Training access](#training-access-box_statetrainingrev2-training_rev-2).
   At most 2 sessions run at once; beyond that the box answers `ssh_close` with reason
   `too_many_sessions`. A repeated `session_id` is ignored. There is no separate engineer user.
 - `ssh_data` flows both ways. The box handles the messages of one session in order.
@@ -1614,6 +1619,13 @@ Design §4a/§4b. Its own revision counter (`training_rev`), so it never clashes
 revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` frames in
 `box_state.training.valid` / `.invalid`. Built by the training chat (separate PRs, after the demo).
 
+> **Read with training_rev 2.** The `training` order, its steps (`claim`, `open`, `close`, `end`),
+> its codes and the declared flag below still hold. What rev 2
+> ([Training access](#training-access-box_statetrainingrev2-training_rev-2)) replaces: training
+> users reach OpenSSH in the training container through the door, checked against
+> `training_keys`, not `trishool-train` certificates; and there is no box-key swap and no reboot
+> after a job, so `key_rotated`, the `reboot` step and automatic re-approval are not built.
+
 - **Declared:** `hello.declared.training: 1` (optional int). Only an operator-attested box with the
   training container declares it. The platform claims only such boxes; the hub sends the
   `training` order only to them.
@@ -1659,6 +1671,57 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
   `training_wipe_failed`, `key_rotation_failed`, `training_network_open` (box),
   `key_rotation_refused` (platform). They join
   the platform's `failure_causes` table with the training build's own migration.
+
+### Training access (`box_state.training.rev2`, training_rev 2)
+
+Added 14 Dec 2026 (training design of 12–13 Dec, decisions D1–D27 approved 14 Dec; §8 there).
+Our own team reaches a non-TEE box's training container with plain `ssh`, through an SSH door in
+the hub, over this line. The box passes the sealed SSH bytes to an OpenSSH server inside the
+training container; it never opens them. Two locks: the door checks the person's key against live
+grants, and the training sshd checks it against the allow-list the platform sends here. Vectors:
+the `tr2_*` and `contract_*` frames in `valid` / `invalid`, and `box_state.training.rev2` (test SSH
+keys, a host certificate, and the box's rules as `cases`).
+
+- **Declared:** `hello.declared.training: 2`. The door sends `ssh_open {to: "training"}`,
+  `training_keys` and `training_host_cert` only to a box that declared 2 or more. A box that
+  declared less gets no training sessions.
+- **`ssh_open.to`** (optional): `"ops"` (the default when absent: the engineer session, unchanged)
+  or `"training"`. Any other value is `bad_field`.
+- **`training_keys`** (platform, control key): the whole allow-list for the box's training job, as
+  it is now. Sent on every change and on every (re)join while a job is live, before any session.
+  - `keys` maps each key's fingerprint to `{key, person}`, nothing else, at most 64 entries; `{}`
+    means nobody. The fingerprint is OpenSSH's: `SHA256:` and the unpadded standard base64 of
+    the SHA-256 of the key's binary form (43 characters), and it must be the fingerprint of
+    `key`. `key` is exactly `<type> <standard base64>` (no options, no comment, at most 2 048
+    characters); the type is `ssh-ed25519`, `ecdsa-sha2-nistp256` or `ssh-rsa` and equals the
+    type named inside the binary form. `person` is the staff member's id
+    (`[A-Za-z0-9_-]`, 1 to 64 characters). Anything else in a key entry is `bad_field` (field
+    `keys`).
+  - `to` binds the list to one box, like an order's `to`: a list sent to one box is no use to
+    another, nor to the same box after its agent restarts (a new session key).
+- **`training_host_key`** (box, session key): the public half of the host key the box made for
+  this job's training sshd (`ssh-ed25519 <standard base64>`, no comment), for `target_gen`. A
+  fresh one for every job.
+- **`training_host_cert`** (platform, control key): the host certificate the platform made for
+  that key: `ssh-ed25519-cert-v01@openssh.com <standard base64>`, at most 8 192 characters,
+  principal `trishool-<box name>`, valid until the job's end + 1 h. The laptop checks it against
+  one `@cert-authority` line. The hub checks only its shape; the box checks the rest (below).
+- **The box's rules** (`box_state.training.rev2.cases`). Each applies only to a well-formed frame
+  with a good signature; a frame that fails either is dropped as usual. "Ignored" means logged
+  and dropped without an answer.
+  - `training_keys` is ignored when `to` is not the box's session key (`not_this_box`), when no
+    training job is open (`no_training_job`), when its `target_gen` is not the job's
+    (`other_target_gen`), or when its `list_seq` is not higher than the last one the box accepted
+    for that `target_gen` (`old_list_seq`; a re-send of the same list is ignored too). Otherwise
+    it replaces the list as a whole. A new job starts with no list.
+  - `ssh_open {to: "training"}` is answered `ssh_close` with reason `training_closed` unless the
+    job is `access_open` or `in_use`, and with `no_access_list` unless a `training_keys` for the
+    job's `target_gen` has been accepted. A confidential release still answers `ssh_disabled`
+    first. `ops` sessions are unchanged.
+  - `training_host_cert` is ignored when `to` is not the box's session key, when no job is open,
+    when its `target_gen` is not the job's, when the box sent no host key for that `target_gen`
+    (`no_host_key`), when it is not a host certificate (`not_a_host_cert`), or when the key it
+    certifies is not the host key the box sent (`cert_key_mismatch`).
 
 ## Changes from the tested draft
 
@@ -1835,6 +1898,9 @@ which release it names. The platform must recompute it.
   (before, the list was measured only after a delete or a load, so it showed a new model's folder
   at its first size until the model loaded). Optional for the platform; older platforms ignore it.
 - Box state and reconcile (10 Dec 2026): `hello.declared.box_state`, `target_gen` on model orders, `order_result` `stale`, `in_progress`, `gives_up_mismatch` and `gpu_fault`, `gpu_fault_xid` (heartbeat, declared), step `draining`, heartbeat words `verifying` / `engine_starting` replacing `loading`, `clean` `reset` (staff full reset; `box_state` level 2, rev 16), status `observed_gen`, `serving_release`, `inventory`, `proof_kind`, the `clean` action, the failure-cause table and (training stage) `key_rotated`; all optional during rollout. See [Box state and reconcile](#box-state-and-reconcile).
+- Training access (14 Dec 2026, training_rev 2): `ssh_open.to`, and new messages
+  `training_keys` and `training_host_cert` (platform, control key) and `training_host_key`
+  (box, session key). See [Training access](#training-access-box_statetrainingrev2-training_rev-2).
 - Engine log (13 Dec 2026): new box message `engine_log` (session key): the engine's whole
   guarded log, start-up and serving. See [Engine log](#engine-log). Vectors: `engine_log`,
   `contract_engine_log_*` and the `engine_log_*` refusals after the earlier frames.
@@ -1877,6 +1943,8 @@ which release it names. The platform must recompute it.
 - `box_state`: the [Box state and reconcile](#box-state-and-reconcile) contract: its message overlay, frames, gen decisions, `clean` cases, in-sync cases, failure causes and absence rules.
   `box_state.gpu_setup` holds a [GPU setup](#gpu-setup) report as a 2-GPU PPCIe box sends it,
   the unreadable shape, its error codes and the enum words.
+  `box_state.training.rev2` holds the [Training access](#training-access-box_statetrainingrev2-training_rev-2)
+  test SSH keys, host certificates and the box's rules as `cases`.
 
 ## NVSwitch reports: required or learn
 
