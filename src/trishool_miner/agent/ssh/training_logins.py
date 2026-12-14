@@ -1,9 +1,7 @@
-"""Which key each training session logged in with (training design §7.1, Cut access at the box).
-The training sshd logs every accepted login with the client's port and the key's fingerprint; the
-agent's connection to sshd has its own local port, so the two meet there. The log is written in the
-training user's container, so it can only keep a session open, never protect one: a session it
-cannot place on a key that is still allowed is closed. The door's cut (lock 1) never relies on
-it."""
+"""Which key each training session logged in with (training design §7.1, Cut access at the box):
+sshd logs each accepted login's client port and key fingerprint, and the agent's connection to sshd
+has its own local port. The log is the training user's to write, so it can only keep a session open:
+one it cannot place on a still-allowed key is closed. The door's cut (lock 1) never relies on it."""
 
 from __future__ import annotations
 
