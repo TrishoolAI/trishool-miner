@@ -6,13 +6,19 @@ set -eu
 ACCESS=/run/trishool-training
 CERT="$ACCESS/ssh_host_ed25519_key-cert.pub"
 LOG=/run/trishool-training-log/sshd.log
+# sshd refuses a host key others may read; the agent's folder is shared, so sshd reads a private
+# copy (this container's own tmpfs).
+KEYS=/tmp/trishool-sshd
 mkdir -p "$HOME"
+umask 077
 
 stamp() { cksum < "$CERT" 2>/dev/null || echo none; }
 
 while :; do
     until [ -s "$CERT" ] && [ -s "$ACCESS/ssh_host_ed25519_key" ]; do sleep 1; done
     started=$(stamp)
+    mkdir -p "$KEYS"
+    cp "$ACCESS/ssh_host_ed25519_key" "$CERT" "$KEYS/"
     /usr/sbin/sshd -D -f /etc/trishool/sshd_config -E "$LOG" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do

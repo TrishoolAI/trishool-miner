@@ -68,11 +68,11 @@ Hardening per container (non-TEE; the sealed TEE compose is unchanged):
 
 | Container | Root | User | Capabilities | Seccomp | Network | Mounts |
 |---|---|---|---|---|---|---|
-| agent (compose) | read-only, tmpfs /tmp (1777) | 10001 | none | strict | egress + box | data volume, Miner Key secret |
+| agent (compose) | read-only, tmpfs /tmp (1777) | 10001 | none | strict | egress + box (+ `launcher_net`, `training_net` on a v1 box) | data volume, Miner Key secret; v1 box: writes `training-access`, reads `training-sshd-log` |
 | prepare (compose, runs once) | read-only | 10001 | none | strict | box only | data volume: makes `/data/models` before the engine is created |
 | engine (compose) | read-only, tmpfs /tmp (1777), home + /run/trishool (10001, 0700) | 10001 | none | strict | box only | data volume, weights read-only |
 | one-container box | read-only, tmpfs /tmp, /root, /run/trishool | root starter → agent 10001 | CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL | strict | host's default bridge | /data, /data/models |
-| training (added by TS4) | `hardening.harden()` | non-root | none | strict | its own | scratch disk folder |
+| training (`training.Dockerfile`: the engine image + OpenSSH) | `hardening.harden()`, `init` | 20001 (`trishool-train`) | none | strict | `training_net` (internal; the agent is its only peer) | scratch volume; `training-access` read-only (in memory: the allow-list as `authorized_keys`, this job's host key and certificate, written by the agent); `training-sshd-log` (in memory: sshd's log, which the agent reads to cut a key's sessions) |
 | launcher (added by TS4) | `hardening.harden()` | as TS4 sets | none | strict | `launcher_net` only (internal, shared with the agent alone) | **only** the Docker socket; the only service allowed it; no privileged, no host network/pid/ipc/userns (`hardening.launcher_violations`) |
 
 The supervisor runs as root and the agent as uid 10001; the Miner Key is only in the agent's
@@ -89,6 +89,18 @@ On a clean host the operator compose's one-shot `prepare` step (the agent image,
 /data/models`) runs before the engine is created: Docker refuses the engine's read-only
 `/weights` subpath mount while that folder does not exist. A fresh data volume copies the agent
 image's `/data`, so it is owned by the box user. The compose needs no host step.
+
+## Training container (v1 box)
+The operator value `TRAINING_IMAGE` (by digest) is `training.Dockerfile`: the engine image plus
+OpenSSH, run as `trishool-train` (uid 20001, home `/scratch/home`). Its entrypoint waits for the
+job's host key and certificate in `/run/trishool-training`, then runs `sshd` as that user
+(`training/sshd_config`: keys only, no root, no passwords, local forwards and SFTP only) and
+starts it again when the certificate changes. The agent writes those files; for each allowed
+training session it opens one TCP connection to `training:2222` and copies the sealed bytes, within
+the session's `ssh_window` credit. Cut access at the box: the agent rewrites `authorized_keys`, and
+closes every open session that sshd's log does not show on a key still allowed. sshd runs as the
+training user, so this second lock holds against outsiders, not against someone already inside;
+the door's own cut never relies on it.
 
 ## Rules enforced
 Exactly two services `trishool-agent` + `engine`; images by digest only; no `ports`/`expose`,

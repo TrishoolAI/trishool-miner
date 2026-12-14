@@ -8,6 +8,10 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from trishool_miner.agent.ssh.training_pipe import TrainingPipe
 
 _ACCEPTED = re.compile(
     rb"Accepted publickey for \S+ from \S+ port (\d{1,5}) ssh2: \S+ (SHA256:[A-Za-z0-9+/]{43})"
@@ -47,3 +51,14 @@ def sessions_to_cut(
         for session_id, port in ports.items()
         if port is None or logins.get(port) not in allowed
     ]
+
+
+async def close_cut_sessions(
+    pipe: TrainingPipe, logins: SshdLogins, allowed: set[str]
+) -> list[str]:
+    """Close every open session not on a key in `allowed`, telling the platform `access_cut`."""
+    ports = {session_id: pipe.local_port(session_id) for session_id in pipe.session_ids()}
+    cut = sessions_to_cut(ports, logins.by_port(), allowed)
+    for session_id in cut:
+        await pipe.close(session_id, "access_cut")
+    return cut

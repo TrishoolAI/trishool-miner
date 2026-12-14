@@ -3,8 +3,9 @@
 # Keys only, from the allow-list the agent writes (read-only mount); the host key and its
 # certificate are this job's own. Connections arrive only from the agent's pass-through.
 Port 2222
-HostKey /run/trishool-training/ssh_host_ed25519_key
-HostCertificate /run/trishool-training/ssh_host_ed25519_key-cert.pub
+# The entrypoint's private copies of the job's host key and certificate (sshd wants 0600).
+HostKey /tmp/trishool-sshd/ssh_host_ed25519_key
+HostCertificate /tmp/trishool-sshd/ssh_host_ed25519_key-cert.pub
 AuthorizedKeysFile /run/trishool-training/authorized_keys
 # The allow-list folder is the agent's, not the training user's: sshd may not insist they own it.
 StrictModes no

@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # trishool-training image: the training user's environment (training design D18, §5.3). Build
 # context = repo root. It is the engine image (CUDA, PyTorch, transformers) plus OpenSSH, run as
 # uid 20001 with no root. Its walls come from compose (release.py training rules): read-only root,

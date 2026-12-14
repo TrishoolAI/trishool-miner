@@ -64,7 +64,7 @@ from trishool_miner.agent.serve.policy import (
 from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.ssh.training_access import TrainingAccess
 from trishool_miner.agent.ssh.training_files import TrainingFiles
-from trishool_miner.agent.ssh.training_logins import SshdLogins, sessions_to_cut
+from trishool_miner.agent.ssh.training_logins import SshdLogins, close_cut_sessions
 from trishool_miner.agent.ssh.training_pipe import TrainingPipe, tcp_connect
 from trishool_miner.agent.steps import heartbeat_step
 from trishool_miner.agent.weights import (
@@ -852,11 +852,8 @@ class AgentRuntime:
             return
         allowed = set(self.training.allowed_keys)
         self.training_files.write_keys(self.training.allowed_keys)
-        if not before - allowed:
-            return
-        ports = {session_id: pipe.local_port(session_id) for session_id in pipe.session_ids()}
-        for session_id in sessions_to_cut(ports, self.training_logins.by_port(), allowed):
-            await pipe.close(session_id, "access_cut")
+        if before - allowed:
+            await close_cut_sessions(pipe, self.training_logins, allowed)
 
     async def send_training_host_key(self, target_gen: int, host_key: str) -> None:
         """Tell the platform this job's training sshd host key; its certificate comes back as
