@@ -1,5 +1,6 @@
-"""Training access messages (box_protocol_v1.md "Training access", training_rev 2): the shapes of
-`ssh_open.to`, `training_keys`, `training_host_key` and `training_host_cert`.
+"""Training access messages (box_protocol_v1.md "Training access", training_rev 2, and "Training
+flow control", training_rev 3): the shapes of `ssh_open.to`, `training_keys`, `training_host_key`,
+`training_host_cert` and `ssh_window`.
 
 Only shape here, the same checks the hub runs: a frame that fails one is refused before its
 signature is checked. What the box does with a good frame is agent/ssh/training_access.py."""
@@ -20,6 +21,10 @@ HOST_CERT_TYPE = "ssh-ed25519-cert-v01@openssh.com"
 MAX_KEYS = 64
 MAX_KEY_TEXT = 2048
 MAX_CERT_TEXT = 8192
+# training_rev 3: a training session starts with this much box-to-laptop credit; each
+# ssh_window adds 1 to MAX_WINDOW_GRANT bytes.
+WINDOW_INITIAL = 4 << 20
+MAX_WINDOW_GRANT = 64 << 20
 
 _FINGERPRINT = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}\Z")
 _PERSON = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
@@ -31,6 +36,10 @@ def check(message_type: str, body: dict[str, Any]) -> None:
     if message_type == "ssh_open":
         if "to" in body and body["to"] not in SSH_OPEN_TO:
             raise ProtocolError("bad_field", "to")
+        return
+    if message_type == "ssh_window":
+        if not 1 <= body["bytes"] <= MAX_WINDOW_GRANT:
+            raise ProtocolError("bad_field", "bytes")
         return
     if body["target_gen"] < 1:
         raise ProtocolError("bad_field", "target_gen")

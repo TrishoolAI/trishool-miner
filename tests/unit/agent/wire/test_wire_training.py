@@ -44,3 +44,19 @@ async def test_training_access(hub: StrictHub, make_real_box: MakeBox) -> None:
     ]
     assert conn.of("training_host_key") == [{"target_gen": 7, "host_key": HOST_KEY}]
     assert box.runtime.training.open_refusal() is None
+
+
+@pytest.mark.frames("ssh_window")
+async def test_a_window_grant_is_taken_and_ignored_until_the_box_keeps_windows(
+    hub: StrictHub, make_real_box: MakeBox
+) -> None:
+    """training_rev 3's ssh_window (box_protocol_v1.md "Training flow control") parses on this
+    box; it declares training below 3, so the hub sends none, and one arriving changes nothing."""
+    make_real_box(hub)
+    conn = await hub.wait_admitted()
+
+    await hub.send(conn, "ssh_window", {"session_id": "t-0", "bytes": 1 << 20})
+    await hub.send(conn, "ssh_open", {"session_id": "t-0", "to": "training"})
+    await hub.wait_for(lambda: len(conn.of("ssh_close")) == 1)
+
+    assert conn.of("ssh_close") == [{"session_id": "t-0", "reason": "training_closed"}]
