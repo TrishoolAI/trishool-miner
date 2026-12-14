@@ -2,13 +2,17 @@
 Docker SDK). Every call has a timeout; a failed call raises DockerError with a short reason."""
 
 import json
+import re
 import struct
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-API = "http://docker/v1.43"
+HOST = "http://docker"
+# The daemon's own version, asked once: Docker 29 refuses clients older than API 1.44, so a pinned
+# version breaks on new hosts (#202, 14 Dec).
+API_VERSION_RE = re.compile(r"^1\.\d{1,3}$")
 CALL_TIMEOUT_S = 60.0
 # A pull of a ~10 GB engine image; Docker's own pull may take this long (dstack fix, 14 Dec).
 PULL_TIMEOUT_S = 1800.0
@@ -29,16 +33,32 @@ def demux(raw: bytes) -> str:
 
 
 class DockerApi:
-    def __init__(self, socket_path: str = "/var/run/docker.sock") -> None:
+    def __init__(
+        self,
+        socket_path: str = "/var/run/docker.sock",
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self._http = httpx.Client(
-            transport=httpx.HTTPTransport(uds=socket_path), timeout=CALL_TIMEOUT_S
+            transport=transport or httpx.HTTPTransport(uds=socket_path), timeout=CALL_TIMEOUT_S
         )
+        self._api: str | None = None
+
+    def _base(self) -> str:
+        if self._api is None:
+            try:
+                version = self._http.get(HOST + "/_ping").headers.get("Api-Version", "")
+            except httpx.HTTPError as error:
+                raise DockerError(f"GET /_ping: {type(error).__name__}") from error
+            if not API_VERSION_RE.match(version):
+                raise DockerError(f"GET /_ping: unusable API version {version[:20]!r}")
+            self._api = f"{HOST}/v{version}"
+        return self._api
 
     def _call(
         self, method: str, path: str, *, ok: tuple[int, ...] = (200, 201, 204), **kw: Any
     ) -> httpx.Response:
         try:
-            response = self._http.request(method, API + path, **kw)
+            response = self._http.request(method, self._base() + path, **kw)
         except httpx.HTTPError as error:
             raise DockerError(f"{method} {path.split('?')[0]}: {type(error).__name__}") from error
         if response.status_code not in ok:
@@ -58,7 +78,7 @@ class DockerApi:
         repo, _, digest = ref.partition("@")
         params = {"fromImage": repo, "tag": digest}
         with self._http.stream(
-            "POST", API + "/images/create", params=params, timeout=PULL_TIMEOUT_S
+            "POST", self._base() + "/images/create", params=params, timeout=PULL_TIMEOUT_S
         ) as response:
             if response.status_code != 200:
                 raise DockerError(f"pull: {response.status_code}")
