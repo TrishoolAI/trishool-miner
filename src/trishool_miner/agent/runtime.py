@@ -1049,7 +1049,15 @@ class AgentRuntime:
         self._next_check = (ev["report_data"], self._clock_ms() + RECHECK_SWITCH_MS)
         return OK
 
-    async def _restart_engine(self, reason: str, step: str = "engine_restart") -> str:
+    async def _restart_engine(
+        self,
+        reason: str,
+        step: str = "engine_restart",
+        gone: Callable[[], Awaitable[None]] | None = None,
+    ) -> str:
+        """Restart the engine and wait for it to serve. `gone`, when given, returns once the
+        engine's container has exited (v1 box launcher): the start then fails `engine_crash`
+        at once instead of waiting out the release's ready timeout (#202 T6)."""
         if self._lifecycle.locked():
             return "busy"
         async with self._lifecycle:
@@ -1063,7 +1071,7 @@ class AgentRuntime:
             watcher = asyncio.create_task(self._watch_engine_start(step))
             try:
                 await self.engine.restart(reason)
-                await self._until_ready(watcher, self._ready_timeout_s)
+                await self._until_ready(watcher, self._ready_timeout_s, gone)
             except Exception as exc:
                 log.warning("engine_restart_failed", exc_info=True)
                 self.state = FAILED
@@ -1349,12 +1357,25 @@ class AgentRuntime:
             return step, {**detail, "elapsed_ms": int((now - since) * 1000)}
         return step, dict(detail)
 
-    async def _until_ready(self, watcher: asyncio.Task[None], timeout_s: float) -> None:
+    async def _until_ready(
+        self,
+        watcher: asyncio.Task[None],
+        timeout_s: float,
+        gone: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         """The engine's wait_ready, unless the start watch gives up first (U1): then the start
-        fails `engine_start_stalled`. A watch that fails by a bug never fails a start."""
+        fails `engine_start_stalled`; or the engine's container exits first: `engine_crash`.
+        A watch that fails by a bug never fails a start."""
         ready = asyncio.create_task(self.engine.wait_ready(timeout_s))
+        exited = asyncio.create_task(gone()) if gone is not None else None
         try:
-            await asyncio.wait({ready, watcher}, return_when=asyncio.FIRST_COMPLETED)
+            waits = {ready, watcher} if exited is None else {ready, watcher, exited}
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            if not ready.done() and exited is not None and exited.done():
+                if exited.exception() is None:
+                    raise EngineError("engine_crash")
+                log.error("engine_exit_watch_failed", exc_info=exited.exception())
+                await asyncio.wait({ready, watcher}, return_when=asyncio.FIRST_COMPLETED)
             if ready.done() or watcher.exception() is not None:
                 if not ready.done():
                     log.error("engine_start_watch_failed", exc_info=watcher.exception())
@@ -1362,9 +1383,11 @@ class AgentRuntime:
                 return
             raise EngineError("engine_start_stalled")
         finally:
-            ready.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await ready
+            for task in (ready, exited):
+                if task is not None:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
 
     async def _read_gpu(self) -> dict[str, int]:
         gpu = await self.gpu_reader.read()
