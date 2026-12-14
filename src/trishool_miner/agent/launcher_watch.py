@@ -1,0 +1,199 @@
+"""The agent's hand-off with the v1 box launcher (Brewhall #200 F4/F5, #201 B1). Polled each
+second, the launcher's state drives the agent:
+- an engine container (re)start (swap, rollback, restart, end of training, host reboot): once
+  the engine's supervisor has booted, the agent re-sends its start at once (F4; the supervisor
+  ignores a start written before it booted) and reports ready with the running digest (F5);
+- swap, rollback and training events become the box's status steps;
+- while training is open the box is `training`: no engine checks, no self-heal (D27).
+The agent's own self-heal restarts the engine container through the launcher (one owner)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from typing import TYPE_CHECKING, Any
+
+from trishool_miner.agent.launcher_link import ACCEPTED, LauncherLink
+from trishool_miner.agent.logs import log_event
+
+if TYPE_CHECKING:
+    from trishool_miner.agent.runtime import AgentRuntime
+
+log = logging.getLogger(__name__)
+TRAINING = "training"
+POLL_S = 1.0
+# How long a restarted container may take before its supervisor writes "idle" (image start).
+BOOT_WAIT_S = 120.0
+# The step the agent's re-sent start reports, by what started the container.
+SWAP_STEP = "engine_swap"
+TRAINING_CLOSED_STEP = "training_closed"
+RESTART_STEP = "engine_restart"
+TRAINING_REFUSED = "training_open"
+RELEASE_FAILED = "engine_release_failed"
+
+
+class LauncherWatch:
+    def __init__(self, runtime: AgentRuntime, link: LauncherLink, poll_s: float = POLL_S) -> None:
+        self.rt = runtime
+        self.link = link
+        self.poll_s = poll_s
+        self.digest = ""  # the running engine's digest, as the launcher reads it (F5)
+        self._boot = ""
+        self._event_n = 0
+        self._started: float | None = None  # the engine container start already acted on
+        self._next_step = RESTART_STEP
+        self._phase = "idle"
+        self._own_restart = False  # the self-heal asked for this restart and re-sends itself
+        self._resend: asyncio.Task[None] | None = None
+
+    # ---- what the rest of the agent asks ------------------------------------------------------
+
+    def busy(self) -> bool:
+        """The launcher is working on the engine (swap, restart, training): an engine exit now is
+        its work, not a crash for the agent to fail and heal."""
+        return self._phase != "idle"
+
+    async def heal_restart(self, reason: str) -> str:
+        """Self-heal: restart the engine container through the launcher, then re-send the start.
+        `training_open` when the launcher refuses because training is open (stop healing)."""
+        before = self._started
+        self._own_restart = True
+        try:
+            answer = await self.link.restart_engine()
+            if answer == TRAINING_REFUSED:
+                return TRAINING_REFUSED
+            if answer != ACCEPTED:
+                log_event(log, "launcher_restart_refused", level=logging.WARNING, code=answer)
+                return str(await self.rt._restart_engine(reason))
+            started = await self._until_container_start(before)
+            if started is None:
+                return "engine_error"
+            self._started = started
+            if not await self._supervisor_booted(started):
+                return "engine_error"
+            return str(await self.rt._restart_engine(reason))
+        finally:
+            self._own_restart = False
+
+    # ---- the poll loop ----------------------------------------------------------------------
+
+    async def run(self) -> None:
+        first = True
+        while not self.rt._stop.is_set():
+            state = await self.link.state()
+            if state is not None:
+                await self._look(state, first)
+                first = False
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.rt._stop.wait(), self.poll_s)
+
+    async def _look(self, state: dict[str, Any], first: bool) -> None:
+        self._phase = str(state.get("phase") or "idle")
+        engine = state.get("engine") or {}
+        self._note_digest(str(engine.get("digest") or ""))
+        if state.get("boot") != self._boot:
+            self._boot, self._event_n = str(state.get("boot") or ""), 0
+        events = [e for e in state.get("events") or [] if int(e.get("n", 0)) > self._event_n]
+        if first:
+            self._event_n = max([self._event_n, *(int(e["n"]) for e in events)])
+            self._started = engine.get("started_epoch")
+            if state.get("training") == "open":
+                await self._enter_training()
+            return
+        for event in events:
+            self._event_n = int(event["n"])
+            await self._on_event(event)
+        started = engine.get("started_epoch")
+        if (
+            started is not None
+            and started != self._started
+            and engine.get("status") == "running"
+            and state.get("training") != "open"
+            and not self._own_restart
+            and (self._resend is None or self._resend.done())
+        ):
+            self._started = started
+            self._resend = asyncio.create_task(self._resend_start(started, self._next_step))
+            self._next_step = RESTART_STEP
+
+    async def _on_event(self, event: dict[str, Any]) -> None:
+        kind = event.get("event")
+        rt = self.rt
+        if kind == "swap_started":
+            self._next_step = SWAP_STEP
+            if rt.state != TRAINING:
+                rt.state = "starting"
+            detail = {"release_id": event.get("release_id"), "engine_digest": event.get("digest")}
+            await rt._status("starting", step=SWAP_STEP, detail=detail)
+        elif kind == "rolled_back":
+            self._note_digest(str(event.get("digest") or self.digest))
+            detail = {"release_id": event.get("release_id"), "engine_digest": self.digest}
+            await rt._status(step="engine_rolled_back", error_code=RELEASE_FAILED, detail=detail)
+        elif kind == "rollback_failed":
+            rt.state = "failed"
+            detail = {"release_id": event.get("release_id")}
+            await rt._status(
+                "failed", step="engine_rollback_failed", error_code=RELEASE_FAILED, detail=detail
+            )
+        elif kind == "training_opened":
+            await self._enter_training()
+        elif kind in ("training_closed", "training_wipe_failed"):
+            self._next_step = TRAINING_CLOSED_STEP
+            rt.state = "starting" if rt.loaded_release is not None else "hardware_verified"
+            code = "" if kind == "training_closed" else "training_wipe_failed"
+            detail = {"scratch_files": event.get("scratch_files")}
+            await rt._status(step=TRAINING_CLOSED_STEP, error_code=code, detail=detail)
+
+    async def _enter_training(self) -> None:
+        if self.rt.state == TRAINING:
+            return
+        self.rt.state = TRAINING
+        await self.rt._status(TRAINING, step="training_open")
+
+    def _note_digest(self, digest: str) -> None:
+        if digest and digest != self.digest:
+            self.digest = digest
+            self.rt.note_engine_digest(digest)
+
+    # ---- re-sending the start (F4) ----------------------------------------------------------
+
+    async def _resend_start(self, started: float, step: str) -> None:
+        if self.rt.engine.model_release_id is None:
+            return  # nothing was loaded: the next model order starts the engine
+        if not await self._supervisor_booted(started):
+            return
+        # A rollback starts a second container while this one waits: the start below is for
+        # whichever container runs now, so a later start already seen must not send another.
+        now = ((await self.link.state()) or {}).get("engine") or {}
+        self._started = now.get("started_epoch", self._started)
+        result = await self.rt._restart_engine(step, step=step)
+        if result != "ok":
+            log_event(log, "engine_resend_failed", level=logging.WARNING, result=result)
+            if result == "busy":
+                self._started = None  # look again on the next poll
+
+    async def _supervisor_booted(self, started: float) -> bool:
+        booted_since = getattr(self.rt.engine, "booted_since", None)
+        if booted_since is None:
+            return True
+        deadline = time.monotonic() + BOOT_WAIT_S
+        while not booted_since(started):
+            if time.monotonic() >= deadline:
+                log_event(log, "engine_supervisor_not_booted", level=logging.WARNING)
+                return False
+            await asyncio.sleep(min(self.poll_s, 0.2))
+        return True
+
+    async def _until_container_start(self, before: float | None) -> float | None:
+        deadline = time.monotonic() + BOOT_WAIT_S
+        while time.monotonic() < deadline:
+            state = await self.link.state()
+            engine = (state or {}).get("engine") or {}
+            started = engine.get("started_epoch")
+            if started is not None and started != before and engine.get("status") == "running":
+                return float(started)
+            await asyncio.sleep(min(self.poll_s, 0.2))
+        log_event(log, "launcher_restart_not_seen", level=logging.WARNING)
+        return None

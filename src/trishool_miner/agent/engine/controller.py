@@ -174,6 +174,16 @@ class EngineController:
         self._generation = gen
         log_event(log, "engine_restart_requested", reason=reason, count=gen)
 
+    def booted_since(self, epoch: float) -> bool:
+        """The supervisor of an engine container started at `epoch` (Unix s) has booted and
+        waits for a start: it wrote `idle` at or after that time. A start written before that
+        is read as stale and ignored, so the agent waits for this first (v1 box launcher, F4)."""
+        state = cf.read_state(self.control_dir)
+        if state is None or state.get("state") != cf.IDLE:
+            return False
+        written = state.get("ts")
+        return isinstance(written, int | float) and written >= epoch
+
     async def start_progress(self) -> dict[str, Any]:
         """The supervisor's progress for the start in hand (phase, counter, CPU ticks: numbers
         and list words only); {} when it has none or it is about another start."""

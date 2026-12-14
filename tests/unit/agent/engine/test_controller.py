@@ -948,3 +948,17 @@ async def test_a_health_error_status_is_unhealthy(tmp_path: Path) -> None:
     look = await c.liveness(2.0)
 
     assert (look.healthy, look.tokens) == (False, None)
+
+
+def test_the_supervisor_counts_as_booted_only_once_it_wrote_idle_after_the_start(
+    tmp_path: Path,
+) -> None:
+    ctl = make(tmp_path)
+    cf.write_state(ctl.control_dir, 3, cf.READY)
+    started = time.time()
+
+    assert ctl.booted_since(started + 60) is False  # an older state, from before the restart
+    cf.write_state(ctl.control_dir, 3, cf.IDLE)
+    assert ctl.booted_since(started) is True
+    cf.write_state(ctl.control_dir, 4, cf.STARTING)
+    assert ctl.booted_since(started) is False

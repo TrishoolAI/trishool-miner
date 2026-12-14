@@ -1,0 +1,229 @@
+"""The agent with the v1 box launcher (Brewhall #200 F4/F5, #201 B1): it re-sends the engine's
+start as soon as a new engine container's supervisor has booted, reports the running digest,
+turns swap/rollback/training into status steps, holds its engine checks while training is open,
+and heals the engine through the launcher, never twice."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from .stubs import StubLauncher
+from .test_runtime import FakePlatform, MakeBox, Release, do_load, statuses
+
+NEW = "sha256:" + "2" * 64
+
+
+@pytest.fixture
+def release(tmp_path: Path, plat: FakePlatform) -> Release:
+    return Release(tmp_path, plat)
+
+
+async def loaded(
+    plat: FakePlatform, make_box: MakeBox, release: Release, launcher: StubLauncher, **kw: Any
+) -> tuple[Any, Any]:
+    box = make_box(
+        plat, http=release.server.client(), launcher=launcher, launcher_poll_s=0.01, **kw
+    )
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    await asyncio.sleep(0.05)  # the watch has had its first look
+    return box, conn
+
+
+def rolled_back(conn: Any) -> dict[str, Any] | None:
+    return next((s for s in statuses(conn) if s["step"] == "engine_rolled_back"), None)
+
+
+def steps(conn: Any) -> list[tuple[str, str, str]]:
+    return [(s["state"], s["step"], s["error_code"]) for s in statuses(conn)]
+
+
+async def test_a_swap_resends_the_start_and_reports_the_new_digest(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.event("swap_started", release_id="c14s", digest=NEW)
+    launcher.container_started(digest=NEW)
+    await plat.wait_for(lambda: box.engine.restarts == ["engine_swap"], timeout=2)
+    await plat.wait_for(lambda: statuses(conn)[-1]["step"] == "engine_ready", timeout=2)
+
+    assert ("starting", "engine_swap", "") in steps(conn)
+    assert statuses(conn)[-1]["state"] == "active"
+    assert statuses(conn)[-1]["detail"]["engine_digest"] == NEW
+
+
+async def test_a_rollback_right_after_a_swap_resends_the_start_once(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """#202 T4: the broken release's container starts, exits, and the kept one starts again
+    before any supervisor booted: one start for the engine that serves, not one per start."""
+    launcher = StubLauncher()
+    box, _ = await loaded(plat, make_box, release, launcher)
+    box.engine.supervisor_booted = False
+
+    launcher.event("swap_started", release_id="broken", digest=NEW)
+    launcher.container_started(digest=NEW)
+    await asyncio.sleep(0.05)
+    launcher.container_started()
+    await asyncio.sleep(0.05)
+    box.engine.supervisor_booted = True
+    await plat.wait_for(lambda: len(box.engine.restarts) == 1, timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert box.engine.restarts == ["engine_swap"]
+
+
+async def test_the_start_waits_for_the_new_supervisor_to_boot(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, _ = await loaded(plat, make_box, release, launcher)
+    box.engine.supervisor_booted = False
+
+    launcher.container_started()
+    await asyncio.sleep(0.1)
+    assert box.engine.restarts == []
+    box.engine.supervisor_booted = True
+
+    await plat.wait_for(lambda: box.engine.restarts == ["engine_restart"], timeout=2)
+
+
+async def test_the_first_look_after_an_agent_start_resends_nothing(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    launcher.container_started()
+    box, _ = await loaded(plat, make_box, release, launcher)
+
+    await asyncio.sleep(0.1)
+
+    assert box.engine.restarts == []
+
+
+async def test_a_rollback_says_engine_release_failed_and_keeps_serving_the_kept_release(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.event("swap_started", release_id="bad", digest=NEW)
+    launcher.event("swap_failed", release_id="bad", why="engine_exited")
+    launcher.container_started()
+    await plat.wait_for(
+        lambda: box.engine.restarts == ["engine_swap"] and box.runtime.state == "active",
+        timeout=2,
+    )
+    launcher.event("rolled_back", release_id="bad", digest="sha256:" + "1" * 64)
+    await plat.wait_for(lambda: rolled_back(conn) is not None, timeout=2)
+
+    last = rolled_back(conn)
+    assert last is not None
+    assert (last["state"], last["error_code"]) == ("active", "engine_release_failed")
+    assert last["detail"] == {"release_id": "bad", "engine_digest": "sha256:" + "1" * 64}
+
+
+async def test_training_holds_the_engine_checks_and_the_self_heal(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(
+        plat, make_box, release, launcher, engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+
+    launcher.event("training_opened")
+    launcher.value["training"] = "open"
+    await plat.wait_for(lambda: box.runtime.state == "training", timeout=2)
+    box.engine.exit_code = "engine_crash"
+    await asyncio.sleep(0.1)
+
+    assert ("training", "training_open", "") in steps(conn)
+    assert all(s["state"] != "failed" for s in statuses(conn))
+    assert box.engine.restarts == [] and launcher.restarts == 0
+
+
+async def test_training_close_brings_the_engine_back_with_a_ready_status(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+    launcher.event("training_opened")
+    launcher.value["training"] = "open"
+    await plat.wait_for(lambda: steps(conn)[-1][0] == "training", timeout=2)
+
+    launcher.value["training"] = "closed"
+    launcher.event("training_closed", scratch_files=0)
+    launcher.container_started()
+    await plat.wait_for(lambda: steps(conn)[-1][1] == "engine_ready", timeout=2)
+
+    assert ("starting", "training_closed", "") in steps(conn)
+    assert box.engine.restarts == ["training_closed"]
+    assert box.runtime.state == "active"
+
+
+async def test_an_agent_started_during_training_says_training(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher(training="open")
+    box = make_box(plat, http=release.server.client(), launcher=launcher, launcher_poll_s=0.01)
+    conn = await plat.wait_admitted()
+
+    await plat.wait_for(lambda: any(s["state"] == "training" for s in statuses(conn)), timeout=2)
+
+    assert box.runtime.state == "training"
+
+
+async def test_self_heal_restarts_the_engine_container_through_the_launcher_once(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(
+        plat, make_box, release, launcher, engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: box.runtime.state == "active" and launcher.restarts == 1, timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert launcher.restarts == 1
+    assert box.engine.restarts == ["self_heal"]  # the start re-sent once, not twice
+    assert statuses(conn)[-1]["step"] == "engine_ready"
+
+
+async def test_self_heal_stops_when_the_launcher_says_training_is_open(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    launcher.restart_answer = "training_open"
+    box, conn = await loaded(
+        plat, make_box, release, launcher, engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: launcher.restarts == 1, timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert launcher.restarts == 1
+    assert all(s["error_code"] != "engine_heal_gave_up" for s in statuses(conn))
+
+
+async def test_an_engine_stop_during_a_launcher_swap_is_not_a_crash(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(
+        plat, make_box, release, launcher, engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+
+    launcher.value["phase"] = "engine_release"
+    await asyncio.sleep(0.05)
+    box.engine.exit_code = "engine_exited"
+    await asyncio.sleep(0.1)
+
+    assert all(s["state"] != "failed" for s in statuses(conn))
+    assert launcher.restarts == 0

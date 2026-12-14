@@ -172,6 +172,10 @@ class OperatorEvidenceCollector:
         self._clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self._seen_nonces: set[str] = set()
 
+    def set_image_digest(self, name: str, digest: str) -> None:
+        """The launcher swapped an image (v1 box): later statements name the running one."""
+        self._images[name] = digest
+
     async def hardware(self) -> list[Hardware]:
         return [Hardware.model_validate(item) for item in await gpu_inventory(self._gpu_runner)]
 

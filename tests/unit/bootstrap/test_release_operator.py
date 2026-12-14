@@ -15,6 +15,7 @@ import pytest
 
 from trishool_miner.agent.engine import supervisor
 from trishool_miner.bootstrap import hardening
+from trishool_miner.protocol import signing
 
 from .test_release import (
     CURRENT_APP_COMPOSE_HASH,
@@ -29,8 +30,11 @@ from .test_release import (
 KEY_FILE = "/etc/trishool/secrets/miner_key"
 
 
+ORDER_KEY = signing.public_key_text(signing.private_key_from_bytes(bytes(range(32))))
+
+
 def operator_values(**over: Any) -> dict[str, Any]:
-    return values(MINER_KEY_FILE=KEY_FILE, **over)
+    return values(**{"MINER_KEY_FILE": KEY_FILE, "LAUNCHER_ORDER_PUBKEY": ORDER_KEY, **over})
 
 
 def good() -> dict[str, Any]:
@@ -183,10 +187,15 @@ def test_the_engine_differs_from_the_sealed_one_only_by_hardening() -> None:
     engine["environment"].pop("HOME")
 
     assert engine == sealed
-    assert good()["networks"] == rel.build_compose(values())["networks"]
+    assert good()["networks"] == {
+        **rel.build_compose(values())["networks"],
+        **rel.LAUNCHER_NETWORKS,
+    }
 
 
-@pytest.mark.parametrize("service", [rel.AGENT, rel.ENGINE, rel.PREPARE])
+@pytest.mark.parametrize(
+    "service", [rel.AGENT, rel.ENGINE, rel.PREPARE, rel.LAUNCHER, rel.TRAINING]
+)
 def test_every_operator_service_is_hardened(service: str) -> None:
     assert hardening.violations(service, good()["services"][service]) == []
 

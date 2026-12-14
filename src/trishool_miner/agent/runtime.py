@@ -44,6 +44,9 @@ from trishool_miner.agent.interfaces import (
     Server,
 )
 from trishool_miner.agent.keys import BoxKeys
+from trishool_miner.agent.launcher_link import LauncherLink
+from trishool_miner.agent.launcher_watch import POLL_S as LAUNCHER_POLL_S
+from trishool_miner.agent.launcher_watch import TRAINING_REFUSED, LauncherWatch
 from trishool_miner.agent.line.client import LineClient
 from trishool_miner.agent.line.watchdog import (
     FAULT_GPU_BROKEN,
@@ -256,6 +259,8 @@ class AgentRuntime:
         gpu_reader: Any = None,
         engine_progress_s: float = ENGINE_PROGRESS_S,
         serving_check_s: float = SERVING_CHECK_S,
+        launcher: LauncherLink | None = None,
+        launcher_poll_s: float = LAUNCHER_POLL_S,
     ) -> None:
         self.config = config
         self.engine = engine
@@ -283,6 +288,12 @@ class AgentRuntime:
         self._e2e_lock = asyncio.Lock()
         register_secret(config.miner_key)
         self.state = BOOTED
+        # v1 box: the launcher restarts and swaps the engine container; the agent follows it.
+        if launcher is None and config.launcher_url:
+            launcher = LauncherLink(config.launcher_url)
+        self.launcher_watch = (
+            LauncherWatch(self, launcher, launcher_poll_s) if launcher is not None else None
+        )
         # What the engine really serves, read from it (never from memory) at start-up, before
         # every order and in every status that is not a download tick. `loaded_release` below
         # is this process's own note, checked against it.
@@ -604,20 +615,29 @@ class AgentRuntime:
         await self._status(detail=detail, observe=False)
 
     async def _engine_detail(self) -> dict[str, Any]:
+        detail: dict[str, Any] = {}
+        if self.launcher_watch is not None and self.launcher_watch.digest:
+            detail["engine_digest"] = self.launcher_watch.digest  # F5: the engine that runs
         describe = getattr(self.engine, "describe", None)
         if describe is None:
-            return {}
+            return detail
         try:
             info = await describe()
         except Exception:
             log.debug("engine_describe_failed", exc_info=True)
-            return {}
+            return detail
         if not isinstance(info, dict):
-            return {}
+            return detail
         note = getattr(self.server, "note_engine", None)
         if note is not None:
             note(info)
-        return {"engine": info}
+        return {"engine": info, **detail}
+
+    def note_engine_digest(self, digest: str) -> None:
+        """F5: after a swap the evidence names the engine that really runs, not the compose's."""
+        set_digest = getattr(self.collector, "set_image_digest", None)
+        if set_digest is not None:
+            set_digest("engine", digest)
 
     def in_flight(self) -> int:
         return self.server.in_flight
@@ -1029,7 +1049,7 @@ class AgentRuntime:
         self._next_check = (ev["report_data"], self._clock_ms() + RECHECK_SWITCH_MS)
         return OK
 
-    async def _restart_engine(self, reason: str) -> str:
+    async def _restart_engine(self, reason: str, step: str = "engine_restart") -> str:
         if self._lifecycle.locked():
             return "busy"
         async with self._lifecycle:
@@ -1038,9 +1058,9 @@ class AgentRuntime:
             reset = getattr(self.server, "cache_reset", None)
             if reset is not None:
                 reset()
-            await self._status(STARTING, step="engine_restart")
+            await self._status(STARTING, step=step)
             started = self._now_s()
-            watcher = asyncio.create_task(self._watch_engine_start("engine_restart"))
+            watcher = asyncio.create_task(self._watch_engine_start(step))
             try:
                 await self.engine.restart(reason)
                 await self._until_ready(watcher, self._ready_timeout_s)
@@ -1874,6 +1894,8 @@ class AgentRuntime:
             # The engine log goes to the platform always, start-up and serving (Brewhall #97).
             asyncio.create_task(self._contained("engine_log", self.engine_log.run)),
         ]
+        if self.launcher_watch is not None:
+            tasks.append(asyncio.create_task(self._contained("launcher", self.launcher_watch.run)))
         stop = asyncio.create_task(self._stop.wait())
         try:
             done, _ = await asyncio.wait([*tasks, stop], return_when=asyncio.FIRST_COMPLETED)
@@ -1927,6 +1949,8 @@ class AgentRuntime:
             code = self._engine_exit_code()
             if not code or self.state != ACTIVE:
                 continue
+            if self.launcher_watch is not None and self.launcher_watch.busy():
+                continue  # the launcher is swapping or restarting it: its work, not a crash
             self.state = FAILED
             await self._status(FAILED, error_code=code, detail=self._serving_crash())
             await self._heal_engine()
@@ -2061,7 +2085,15 @@ class AgentRuntime:
                 log_event(log, "engine_heal_skipped", level=logging.WARNING, reason="gpu_fault")
                 return
             log_event(log, "engine_heal", delay_s=delay)
-            if await self._restart_engine("self_heal") == OK and self.state == ACTIVE:
+            if self.launcher_watch is not None:
+                result = await self.launcher_watch.heal_restart("self_heal")
+            else:
+                result = await self._restart_engine("self_heal")
+            if result == TRAINING_REFUSED:
+                # D27: a training claim owns the box; the engine is stopped on purpose.
+                log_event(log, "engine_heal_skipped", reason=TRAINING_REFUSED)
+                return
+            if result == OK and self.state == ACTIVE:
                 return
         log_event(log, "engine_heal_gave_up", level=logging.WARNING)
         await self._status(FAILED, error_code="engine_heal_gave_up")

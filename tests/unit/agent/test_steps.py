@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[3]
 AGENT = ROOT / "src" / "trishool_miner" / "agent"
 SENDERS = [
     AGENT / "runtime.py",
+    AGENT / "launcher_watch.py",
     AGENT / "engine" / "controller.py",
     *sorted((AGENT / "weights").glob("*.py")),
 ]

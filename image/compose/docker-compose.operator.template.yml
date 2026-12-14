@@ -28,11 +28,13 @@
       "TRISHOOL_AGENT_IMAGE_DIGEST": "{{AGENT_DIGEST}}"
       "TRISHOOL_ENGINE_IMAGE_DIGEST": "{{ENGINE_DIGEST}}"
       "TRISHOOL_MINER_KEY_FILE": "/run/secrets/miner_key"
+      "TRISHOOL_LAUNCHER_URL": "http://launcher:8080"
     "volumes":
       - "trishool-data:/data"
     "networks":
       - "egress"
       - "box"
+      - "launcher_net"
     "logging":
       "driver": "json-file"
       "options":
@@ -126,14 +128,86 @@
     "security_opt":
       - "no-new-privileges:true"
       - "seccomp=./trishool-strict.json"
+  "launcher":
+    "image": "{{AGENT_IMAGE}}"
+    "user": "0:0"
+    "entrypoint":
+      - "python"
+      - "-m"
+      - "trishool_miner.launcher"
+    "restart": "always"
+    "ulimits":
+      "core": 0
+    "environment":
+      "TRISHOOL_LAUNCHER_ORDER_PUBKEY": "{{LAUNCHER_ORDER_PUBKEY}}"
+      "TRISHOOL_LAUNCHER_PROJECT": "{{NAME}}"
+    "volumes":
+      - "/var/run/docker.sock:/var/run/docker.sock"
+    "networks":
+      - "launcher_net"
+    "logging":
+      "driver": "json-file"
+      "options":
+        "max-size": "10m"
+        "max-file": "2"
+    "read_only": true
+    "tmpfs": []
+    "cap_drop":
+      - "ALL"
+    "security_opt":
+      - "no-new-privileges:true"
+      - "seccomp=./trishool-strict.json"
+  "training":
+    "image": "{{ENGINE_IMAGE}}"
+    "entrypoint":
+      - "sleep"
+      - "infinity"
+    "restart": "always"
+    "tmpfs":
+      - "/tmp:mode=1777"
+    "ulimits":
+      "core": 0
+    "volumes":
+      - "training-scratch:/scratch"
+    "networks":
+      - "training_net"
+    "shm_size": "1gb"
+    "logging":
+      "driver": "json-file"
+      "options":
+        "max-size": "10m"
+        "max-file": "2"
+    "deploy":
+      "resources":
+        "reservations":
+          "devices":
+            - "driver": "nvidia"
+              "count": "all"
+              "capabilities":
+                - "gpu"
+                - "compute"
+                - "utility"
+    "read_only": true
+    "cap_drop":
+      - "ALL"
+    "security_opt":
+      - "no-new-privileges:true"
+      - "seccomp=./trishool-strict.json"
 "networks":
   "egress":
     "driver": "bridge"
   "box":
     "driver": "bridge"
     "internal": true
+  "launcher_net":
+    "driver": "bridge"
+    "internal": true
+  "training_net":
+    "driver": "bridge"
+    "internal": true
 "volumes":
   "trishool-data": {}
+  "training-scratch": {}
 "secrets":
   "miner_key":
     "file": "{{MINER_KEY_FILE}}"
