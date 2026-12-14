@@ -410,6 +410,26 @@ async def test_an_old_crash_is_never_shown_as_the_cause_of_a_later_one(
     assert c.crash_report() is None
 
 
+async def test_restarting_is_the_supervisor_s_own_restart_of_this_start(tmp_path: Path) -> None:
+    """GPU-4: `starting` with the crash it came from is the supervisor's automatic restart."""
+    c = make(tmp_path)
+    assert not c.restarting()  # nothing started
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)
+    crash = {"reason": "unknown", "exit_code": 0, "phase": "api_up"}
+
+    cf.write_state(c.control_dir, 1, cf.STARTING, last_crash=crash)
+    assert c.restarting()
+    for state, kw in [
+        (cf.STARTING, {}),  # a first start, no crash behind it
+        (cf.READY, {}),
+        (cf.EXITED, {"crash": crash}),
+    ]:
+        cf.write_state(c.control_dir, 1, state, **kw)
+        assert not c.restarting(), state
+    cf.write_state(c.control_dir, 0, cf.STARTING, last_crash=crash)  # an older start's
+    assert not c.restarting()
+
+
 async def test_restart_report_is_this_start_s_count_and_last_crash_cleaned(tmp_path: Path) -> None:
     c = make(tmp_path)
     await c.start(tmp_path / "data" / "models" / "rel", "rel", SETTINGS)

@@ -13,8 +13,10 @@ print every request body to stdout and stderr, as request logging at DEBUG would
 oom (a GPU out-of-memory line, exit 1) | oom_sigkill (the same line, then killed) |
 oom_after_ready_once (first run: ready, then the line and exit 1; later runs: an unknown line,
 exit 3) | oom_after_ready (every run: ready, then a CUDA error with a prompt-like marker in it and
-exit 1) | slow_start (a weight-shard bar redrawn with carriage returns, then a wait in
-`<model_dir>/hold` seconds before serving).
+exit 1) | engine_dead_after_ready_once (first run: ready, then vLLM's EngineDeadError line and
+exit 0, as the API server does after its EngineCore is killed; later runs serve) |
+slow_start (a weight-shard bar redrawn with carriage returns, then a wait in `<model_dir>/hold`
+seconds before serving).
 It prints a start-up line (`STARTUP_LINE`) and, after each answer, a serving line
 (`SERVING_LINE`), as vLLM does at INFO; the engine-log canary looks for both.
 It never prints prompts or answers, except with FAKE_VLLM_LOG_REQUESTS (a leak test).
@@ -78,6 +80,16 @@ if mode in ("oom_after_ready_once", "oom_after_ready"):
         os._exit(1)
 
     threading.Thread(target=die_after_ready, daemon=True).start()
+
+if mode == "engine_dead_after_ready_once" and n == 0:
+
+    def engine_core_killed():
+        time.sleep(1.5)
+        print("vllm.v1.engine.exceptions.EngineDeadError: EngineCore encountered an issue.")
+        sys.stdout.flush()
+        os._exit(0)
+
+    threading.Thread(target=engine_core_killed, daemon=True).start()
 
 if mode == "slow_start":
     sys.stderr.write("Loading safetensors checkpoint shards:   0% Completed | 0/2 [00:00<?]\r")

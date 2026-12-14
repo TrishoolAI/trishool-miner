@@ -1903,6 +1903,7 @@ class AgentRuntime:
         it fails `engine_hung`, which takes it out of routing at once (as a crash does), and the
         same self-heal restarts the engine. The watch starts afresh each time the box is active."""
         watch: ServingWatch | None = None
+        restarting_since: float | None = None
         while not self._stop.is_set():
             try:
                 await asyncio.wait_for(self._stop.wait(), self._serving_check_s)
@@ -1911,12 +1912,23 @@ class AgentRuntime:
             else:
                 return
             if self.state != ACTIVE:
-                watch = None
+                watch, restarting_since = None, None
                 continue
             look = await self._engine_look()
             if look is None or self.state != ACTIVE:
                 continue
             now = self._monotonic()
+            if self._supervisor_restarting():
+                # GPU-4 (13 Dec): the engine crashed (an exit 0 after EngineDeadError too) and the
+                # supervisor is restarting it. A failing /health is that restart, not a hang:
+                # stand down, so no second restart throws it away; the crash watch says it once
+                # it is back. Only as long as an engine start may take, then the watch resumes.
+                restarting_since = now if restarting_since is None else restarting_since
+                if now - restarting_since < self._ready_timeout_s:
+                    watch = None
+                    continue
+            else:
+                restarting_since = None
             watch = watch or ServingWatch(now=now, no_progress_s=self.config.engine_no_progress_s)
             reason = watch.observe(look, self.in_flight(), now)
             if reason is None:
@@ -1933,6 +1945,16 @@ class AgentRuntime:
             self.state = FAILED
             await self._status(FAILED, error_code="engine_hung")
             await self._heal_engine()
+
+    def _supervisor_restarting(self) -> bool:
+        probe = getattr(self.engine, "restarting", None)
+        if probe is None:
+            return False
+        try:
+            return probe() is True
+        except Exception:
+            log.debug("engine_restarting_probe_failed", exc_info=True)
+            return False
 
     async def _engine_look(self) -> EngineLook | None:
         look = getattr(self.engine, "liveness", None)

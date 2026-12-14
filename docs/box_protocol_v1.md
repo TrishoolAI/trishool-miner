@@ -993,6 +993,10 @@ takes; a slow engine is never failed.
   (the platform takes it out of routing at once; a ready check comes before it serves again).
   With nothing in flight the 30 s clock does not run. This holds from the moment the box is
   `active` again, after an update as after joining.
+- While the engine restarts by itself after a crash while serving (its one automatic restart;
+  an engine exit with code 0, such as vLLM's after `EngineDeadError`, is a crash too), a failing
+  `/health` is that restart, not a hang: no `engine_hung` and no second restart. Once it is back
+  the box says `engine_restarted` as usual. Past the engine's start wait the check applies again.
 - Every engine start is watched the same way: joining, a model switch (also a rollout or a
   rollback), a settings change, a `restart_engine` order and a self-heal. While the engine
   starts, no sign of life for 10 min (GPU memory, GPU
