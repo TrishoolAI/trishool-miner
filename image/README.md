@@ -134,6 +134,44 @@ as uid 10001, and the measured pre-launch script chowns the volume the same way 
 `models/` (that early directory would otherwise leave the volume root-owned). The engine runs as
 root, so both can write.
 
+## Upgrading vLLM
+
+The engine log leaves the box through a privacy guard whose rules are audited per vLLM version
+(`src/trishool_miner/agent/engine/engine_log_rules.py`). An image whose vLLM has no audited ruleset
+does not build (`check_vllm_flags.py --log-rules`), and an engine that still starts on one
+withholds every engine line and says so. So a vLLM upgrade is a short review, in this order:
+
+1. **Diff the logging.** List every log call, print and raise that is new or changed since the last
+   audited version. Flagged calls (request-like values in the text) come first:
+
+       python3 image/vllm_log_audit_diff.py 0.35.0 0.36.0 -o audit-0.36.0.md
+
+   Each side can be a version (the wheel is fetched with pip, no dependencies), a wheel, or a
+   source folder.
+2. **Review.** Tick every line of the checklist:
+   - Section 1, flagged: add a drop pattern, or note why the value can never hold request text.
+   - Section 2, fixed-text raises: add the ones staff need to read to `safe_messages`, as a full
+     match of the fixed text, quoted from the source.
+   - Section 3, everything else: read and confirm.
+
+   Also check the request-logging flags still exist and still default off (`engine_cmd.py`).
+3. **Add the ruleset.** Add `_V<version>_DROP` and `_V<version>_SAFE_MESSAGES` and an entry in
+   `RULESETS`. Start from the previous version's lists and apply the review. Never edit an audited
+   version's ruleset: a fix to it is a new review.
+4. **Flags check.** Move `--vllm-version` and the `VLLM_IMAGE` digest in `engine.Dockerfile` and
+   build. The build fails on a missing logging flag or a missing ruleset.
+5. **Canary tests.** `make check`. The engine-log tests feed request-bearing lines and a unique
+   prompt every way the audit found; none may come out. Add a canary line for each new flagged
+   call you dropped.
+6. **Move the pin.** Commit the ruleset, the Dockerfile pin and the audit checklist together, then
+   publish the new engine image as a new release (a new compose hash).
+
+**Pools can run different vLLM versions.** Each engine image carries every audited ruleset and
+picks the one for its own vLLM at start, from the installed package's metadata. One pool can stay
+on the old image while another runs the new one, and the platform admits each release by its own
+compose hash. A built image keeps the rulesets it was built with, so removing an old version's
+ruleset here only stops new builds of that vLLM; do it once no pool needs a rebuild of it.
+
 ## Render + hash
 
     cp image/values.dev.json my.json   # fill CONTROL_PUBKEY, SSH_CA_PUBKEYS, LINE_URL, ...

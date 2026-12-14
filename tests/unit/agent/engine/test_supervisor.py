@@ -85,8 +85,17 @@ class Rig:
 def rig(tmp_path: Path) -> Iterator[Callable[..., Rig]]:
     made: list[Rig] = []
 
-    def make(**extra: str) -> Rig:
+    def make(vllm_version: str | None = "0.35.0", **extra: str) -> Rig:
         data = tmp_path / "data"
+        # The engine's vLLM as package metadata: the guard picks its ruleset by this version.
+        site = tmp_path / "site"
+        site.mkdir()
+        if vllm_version is not None:
+            info = site / f"vllm-{vllm_version}.dist-info"
+            info.mkdir()
+            (info / "METADATA").write_text(
+                f"Metadata-Version: 2.1\nName: vllm\nVersion: {vllm_version}\n"
+            )
         model_dir = data / "models" / "rel"
         model_dir.mkdir(parents=True)
         bin_dir = tmp_path / "bin"
@@ -111,6 +120,7 @@ def rig(tmp_path: Path) -> Iterator[Callable[..., Rig]]:
             "TRISHOOL_ENGINE_HEALTH_URL": f"http://127.0.0.1:{port}/health",
             "TRISHOOL_SUPERVISOR_POLL_S": "0.05",
             "TRISHOOL_ENGINE_KILL_AFTER_S": "5",
+            "PYTHONPATH": str(site),
         }
         env.update({name: value for name, value in extra.items() if not name.startswith("FAKE_")})
         proc = subprocess.Popen(  # noqa: S603
@@ -273,6 +283,30 @@ def test_the_whole_engine_log_streams_start_up_and_serving_always(rig: Callable[
     assert f"{MARK} phase=api_up" in lines
     assert f"{MARK} engine_state=ready generation={gen}" in lines
     assert lines.index(f"{MARK} engine_state=ready generation={gen}") < len(lines) - 3
+
+
+@pytest.mark.parametrize(
+    ("version", "said"),
+    [("0.99.0", "vLLM 0.99.0 has no audited log ruleset"), (None, "vLLM version unknown")],
+)
+def test_an_engine_on_an_unaudited_vllm_logs_nothing_but_says_why(
+    rig: Callable[..., Rig], version: str | None, said: str
+) -> None:
+    """Brewhall #175, behind the image build's refusal: with no audited ruleset for the engine's
+    vLLM, every engine line is withheld (counted), and the log says why."""
+    r = rig(vllm_version=version)
+    gen = r.request()
+    r.wait_state(gen, "ready")
+    chat(r, "hello")
+
+    r.stop()
+    lines = engine_log_lines(r)
+
+    assert f"{MARK} {said}: every engine line is withheld" in lines
+    assert fake_vllm_line("STARTUP_LINE") not in lines
+    assert fake_vllm_line("SERVING_LINE") not in lines
+    assert any(line.endswith("lines withheld by the privacy guard") for line in lines)
+    assert f"{MARK} engine_state=ready generation={gen}" in lines
 
 
 def test_a_killed_engine_s_exit_code_and_signal_reach_the_engine_log(

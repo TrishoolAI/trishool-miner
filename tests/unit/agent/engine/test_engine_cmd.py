@@ -443,7 +443,7 @@ def test_the_engine_image_build_checks_exactly_the_logging_flags_the_code_passes
     run = dockerfile[dockerfile.index("python3 /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
     listed = [word for word in run.split() if word.startswith("--") and "=" not in word]
 
-    assert listed == ["--vllm-version", *engine_cmd.IMAGE_CHECKED_FLAGS]
+    assert listed == ["--vllm-version", "--log-rules", *engine_cmd.IMAGE_CHECKED_FLAGS]
     assert set(engine_cmd.REQUEST_LOG_FLAGS) <= set(engine_cmd.IMAGE_CHECKED_FLAGS)
 
 
@@ -460,6 +460,39 @@ def test_the_engine_image_is_vllm_0_35_0_pinned_by_digest() -> None:
         "626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56"
     )
     assert run.split()[run.split().index("--vllm-version") + 1] == "0.35.0"
+
+
+RULES_FILE = Path(__file__).parents[4] / "src/trishool_miner/agent/engine/engine_log_rules.py"
+
+
+def vllm_at(tmp_path: Path, version: str) -> Path:
+    root = tmp_path / "vllm"
+    root.mkdir()
+    (root / "_version.py").write_text(f"__version__ = version = '{version}'\n")
+    return root
+
+
+def test_the_image_build_refuses_a_vllm_with_no_audited_log_ruleset(tmp_path: Path) -> None:
+    """Brewhall #175: a vLLM bump fails the build until its engine-log ruleset is audited."""
+    problems = _flag_check().ruleset_problems(vllm_at(tmp_path, "0.36.0"), RULES_FILE)
+
+    assert problems == ["vLLM 0.36.0 has no audited engine-log ruleset in engine_log_rules.py"]
+
+
+def test_the_image_build_accepts_the_audited_vllm(tmp_path: Path) -> None:
+    assert _flag_check().ruleset_problems(vllm_at(tmp_path, "0.35.0"), RULES_FILE) == []
+
+
+def test_the_engine_image_build_checks_the_log_ruleset_and_ships_it() -> None:
+    dockerfile = (Path(__file__).parents[4] / "image" / "engine.Dockerfile").read_text()
+    run = dockerfile[dockerfile.index("python3 /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
+
+    assert run.split()[run.split().index("--log-rules") + 1] == "/tmp/engine_log_rules.py"  # noqa: S108 - a build mount
+    assert (
+        "source=src/trishool_miner/agent/engine/engine_log_rules.py,"
+        "target=/tmp/engine_log_rules.py" in dockerfile
+    )
+    assert "src/trishool_miner/agent/engine/engine_log_rules.py \\\n" in dockerfile
 
 
 def test_the_dev_compose_builds_the_same_pinned_vllm() -> None:

@@ -5,9 +5,11 @@ STDLIB ONLY: copied next to supervisor.py in the engine image; the agent imports
 Settled (CLAUDE.md, Brewhall #97): never discard engine output, never cut it to a start-up tail.
 vLLM runs with request logging off, so its log holds no prompts or answers; this file is the
 guard for the paths that setting does not cover:
-- DROP: records a vLLM v0.35.0 source audit found can carry request text (DROP_PATTERNS), whole;
-  an exception's message (only its type and stack locations stay, unless the message is wholly
-  one of vLLM's or torch's fixed texts: CUDA out of memory, EngineDeadError, the step timeout).
+- DROP, by the audited ruleset of the engine's own vLLM version (engine_log_rules): records that
+  version's source audit found can carry request text, whole; an exception's message (only its
+  type and stack locations stay, unless the message is wholly one of the version's fixed texts:
+  CUDA out of memory, EngineDeadError, the step timeout). A version with no ruleset: every line
+  is withheld (counted), never guessed.
 - Caps: a line longer than MAX_LINE is cut; a byte bucket (BURST_BYTES, refilled RATE_BYTES a
   minute) bounds the rate. Nothing is dropped silently: a `[trishool] ...` marker says how many.
 - Progress-bar redraws (carriage returns) are kept at most every REDRAW_EVERY_S.
@@ -18,6 +20,7 @@ Guarded lines go to a small two-file spool in the control dir; the agent reads i
 from __future__ import annotations
 
 import contextlib
+import importlib.metadata
 import json
 import os
 import queue
@@ -27,6 +30,14 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+
+if __package__:
+    from . import engine_log_rules
+else:  # flat next to supervisor.py in the engine image
+    import engine_log_rules  # type: ignore[import-not-found,no-redef,unused-ignore]
+
+Ruleset = engine_log_rules.Ruleset
+ruleset_for = engine_log_rules.ruleset_for
 
 MAX_LINE = 2000
 BURST_BYTES = 256 * 1024
@@ -61,84 +72,6 @@ _EXCEPTION = re.compile(
     r"Cancelled|StopIteration))(?::|$)"
 )
 
-# Records and lines that can carry request or answer text at INFO and above with request logging
-# off: the vLLM v0.35.0 source audit (Brewhall #97), numbered as in the PR's write-up. Searched on
-# the line without its process prefix and colour codes; a record that matches goes whole.
-DROP_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(p)
-    for p in (
-        # 1 the crash dump: sampling params (stop strings, schemas, grammars), media tensors.
-        r"\[dump_input\.py:\d+\] Dumping scheduler output",
-        r"\bSchedulerOutput\(|\bNewRequestData\(|\bCachedRequestData\(",
-        # 2-3 grammar failures: generated token ids, grammar and text fragments.
-        r"\[scheduler\.py:\d+\] Unexpected: grammar rejected tokens ",
-        r"\[backend_guidance\.py:\d+\] LLMatcher error: ",
-        # 4-6 media: the message part, the customer's URL or object URI.
-        r"\[chat_message\.py:\d+\] Skipping multimodal part '",
-        r"\[connections\.py:\d+\] HTTP fetch failed for ",
-        r"\[s3_transport\.py:\d+\] Could not load ",
-        # 7-9 chat template errors, raw tool-call text, model citations.
-        r"\[hf\.py:\d+\] Chat template rejected the request: ",
-        r"\[harmony\.py:\d+\] Invalid JSON in browser tool call",
-        r"\[serving\.py:\d+\] Skipping malformed citation payload: ",
-        # 10-12 exception text from the Anthropic/Cohere routes, realtime audio, engine validation.
-        r"\[api_router\.py:\d+\] Error in (?:create_messages|count_tokens|/cohere/v2/chat)",
-        r"\[connection\.py:\d+\] (?:Error handling event|Unexpected error in connection|"
-        r"Failed to decode audio|Error in generation): ",
-        r"\[core\.py:\d+\] Request \S+ failed validation: ",
-        # 13-15 generated tool-call arguments; every tool or reasoning parser warning and error.
-        r"\[utils\.py:\d+\] (?:Tool call arguments '|Tool call has non-simple function name:|"
-        r"Non-JSON-representable constant|Dict argument keys are not all literals|"
-        r"Unsupported unary operand|Unsupported AST node type)",
-        r"^(?:WARNING|ERROR|CRITICAL) \S+ \S+ \[\w+_(?:tool|reasoning)_parser\.py:\d+\] ",
-        r"\[mistral\.py:\d+\] (?:Named tool .* not found in tools list|Failed to convert token |"
-        r"Truncating tool[_ ]call[_ ]?(?:ID|id))",
-        # 16 multimodal ids the client chooses.
-        r"\[scheduler\.py:\d+\] (?:Encoder cache entry for multimodal identifier |"
-        r"Request \S+ input \d+ \(identifier )",
-        # 17-19 request and response logging: off by our flags, dropped if ever on.
-        r"\[request_logger\.py:\d+\] ",
-        r"\[log_response\.py:\d+\] response_body=",
-        r"\[async_llm\.py:\d+\] Request \S+ failed (?:\(bad request\): |\(input error\): |due to )",
-        r"\bReceived request\b|\bGenerated response\b",
-        # 20 pydantic warnings and errors echo the values they refused.
-        r"Pydantic serializer warnings|\binput_value=",
-        # Generic shapes of request text, whatever printed them.
-        r"\bSamplingParams\(|\bprompt_token_ids\b|\bprompt_embeds\b",
-        r"\bdata:[\w/+.-]+;base64,",
-        r"https?://(?!127\.0\.0\.1|localhost|0\.0\.0\.0)",
-        r"\bRequest body\b|\"(?:messages|prompt|content|input|text|arguments|tools)\"\s*:",
-        r"^Exception in callback ",
-    )
-)
-# Exception messages are withheld unless they are wholly one of these: torch, the CUDA runtime
-# and vLLM build them from numbers and a fixed vocabulary, never from a request. The vLLM and
-# torch texts are quoted from their source (vLLM v0.35.0, Brewhall #173): the crash reasons a
-# sealed box must be able to show. The type always stays, whatever the message.
-SAFE_EXCEPTION_MESSAGES: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(p)
-    for p in (
-        r"CUDA out of memory\.[\w .,;:()%/=-]*",
-        r"CUDA error: [a-z ,'-]+",
-        r"NCCL error[\w .,:()/-]*",
-        r"(?:CPU|cpu) out of memory[\w .,;:()%/=-]*",
-        # torch aten/src/ATen/EmptyTensor.cpp: pinned memory asked for on a box with no GPU.
-        r"pin_memory=True requires a CUDA or other accelerator backend; no pinned memory "
-        r"allocator is available on this system\.",
-        # vllm/v1/engine/exceptions.py EngineDeadError.ENGINE_DEAD_MESSAGE.
-        r"EngineCore encountered an issue\. See stack trace \(above\) for the root cause\.",
-        # vllm/v1/executor/multiproc_executor.py: the step limit; the method is vLLM's own name.
-        r"RPC call to [a-z_]{1,64} timed out\.",
-        r"Executor failed\.",
-        r"One or more workers failed",
-        r"Worker failed with KV connector output",
-    )
-)
-
-
-def _dropped(text: str) -> bool:
-    return any(pattern.search(text) for pattern in DROP_PATTERNS)
-
 
 class LogGuard:
     """Decides what of the engine's output leaves the box. Pure: fed lines, returns lines.
@@ -149,7 +82,8 @@ class LogGuard:
     fragments show up) are withheld, as is everything after an unsafe message up to the next
     record. Every withheld or dropped line is counted in a marker."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, rules: Ruleset | None, clock: Callable[[], float] = time.monotonic) -> None:
+        self._rules = rules  # None: this vLLM version has no audited ruleset, withhold all
         self._clock = clock
         self._tokens = float(BURST_BYTES)
         self._refilled_at = clock()
@@ -165,6 +99,9 @@ class LogGuard:
     def feed(self, raw: str, ending: str = "\n") -> list[str]:
         """One line of engine output and what ended it: `\n`, `\r\n` (the record goes on) or
         `\r` (a progress bar redrawing itself)."""
+        if self._rules is None:
+            self._withheld += 1
+            return []
         if ending == "\r":
             return self._feed_redraw(raw)
         self._redraw = None  # the bar's newline-ended line is its final state
@@ -188,8 +125,12 @@ class LogGuard:
 
     # ---- deciding ---------------------------------------------------------------------------
 
+    def _dropped(self, text: str) -> bool:
+        assert self._rules is not None  # noqa: S101 - feed withholds everything without rules
+        return any(pattern.search(text) for pattern in self._rules.drop)
+
     def _feed_redraw(self, raw: str) -> list[str]:
-        if self._dropping or _dropped(_ANSI.sub("", raw)):
+        if self._dropping or self._dropped(_ANSI.sub("", raw)):
             self._withheld += 1
             return []
         if self._clock() - self._redraw_at < REDRAW_EVERY_S:
@@ -208,11 +149,11 @@ class LogGuard:
         message = text[len(lead) :]
         if (header or _UVICORN.match(text)) and not continued:
             self._in_traceback = False  # a new record ends any block
-            self._dropping = _dropped(text)
+            self._dropping = self._dropped(text)
             return None if self._dropping else raw
         if self._dropping:
             return None
-        if continued and _dropped(text):
+        if continued and self._dropped(text):
             self._dropping = True
             return None
         if message.startswith(_TRACEBACK_START):
@@ -222,11 +163,11 @@ class LogGuard:
             return self._traceback_line(prefix + lead, message)
         if not message.strip() or continued:
             return raw
-        if _PROGRESS.match(message) and not _dropped(message):
+        if _PROGRESS.match(message) and not self._dropped(message):
             return raw
         if _EXCEPTION.match(message):
             return self._exception_line(prefix, message)
-        if _dropped(text):
+        if self._dropped(text):
             self._dropping = True
             return None
         return raw
@@ -250,10 +191,14 @@ class LogGuard:
         exception = _EXCEPTION.match(message)
         assert exception is not None  # noqa: S101 - callers matched it
         name, text = exception.group(1), message[exception.end() :].strip()
-        if not text or any(p.fullmatch(text) for p in SAFE_EXCEPTION_MESSAGES):
+        if not text or self._safe(text):
             return lead + message
         self._dropping = True
         return f"{lead}{name}: {MARK} message withheld"
+
+    def _safe(self, message: str) -> bool:
+        assert self._rules is not None  # noqa: S101 - feed withholds everything without rules
+        return any(pattern.fullmatch(message) for pattern in self._rules.safe_messages)
 
     # ---- caps -------------------------------------------------------------------------------
 
@@ -326,11 +271,11 @@ class EngineLog:
     def __init__(
         self,
         writer: SpoolWriter,
-        guard: LogGuard | None = None,
+        guard: LogGuard,
         wall_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         tick_s: float = 2.0,
     ) -> None:
-        self.writer, self.guard = writer, guard or LogGuard()
+        self.writer, self.guard = writer, guard
         self._wall_ms, self._tick_s = wall_ms, tick_s
         self._queue: queue.Queue[tuple[int, str, str] | None] = queue.Queue(QUEUE_MAX)
         self._lock = threading.Lock()
@@ -352,14 +297,16 @@ class EngineLog:
         self.take(f"{MARK} {text}")
 
     def drain(self) -> None:
-        """Write everything queued so far (tests, and before the supervisor exits)."""
+        """Write everything queued so far, then the counts still owed (tests, and before the
+        supervisor exits: lines withheld with nothing kept after them are still said)."""
         while True:
             try:
                 item = self._queue.get_nowait()
             except queue.Empty:
-                return
+                break
             if item is not None:
                 self._handle(item)
+        self._write(self._wall_ms(), self.guard.tick())
 
     def _run(self) -> None:
         while True:
@@ -391,6 +338,14 @@ class EngineLog:
                 self.writer.write(ts, line)
             except OSError:
                 return  # a full or missing disk stops the log, never the engine
+
+
+def installed_vllm_version() -> str | None:
+    """The vLLM this engine runs, from its installed package metadata (never imports vLLM)."""
+    try:
+        return importlib.metadata.version("vllm")
+    except importlib.metadata.PackageNotFoundError:
+        return None
 
 
 def split_output(pending: bytes) -> tuple[list[tuple[bytes, str]], bytes]:
