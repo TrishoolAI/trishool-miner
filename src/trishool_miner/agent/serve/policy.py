@@ -33,7 +33,10 @@ def safe_params(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def engine_stream_options(params: dict[str, Any]) -> dict[str, Any]:
-    """The engine's `stream_options`: the customer's, with `include_usage` added when missing.
+    """The engine's `stream_options`: the customer's, with `include_usage` always true. The
+    box signs the engine's token counts, so it asks for them even when the customer turned
+    them off (a sealed body reaches the box unrewritten); `wants_usage` says whether the
+    customer sees them.
 
     A top-level `cache_salt` is not part of this. The platform's salt is `trishool.cache_salt`.
     """
@@ -43,8 +46,14 @@ def engine_stream_options(params: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise BadRequestError("bad_payload")
     options = {key: raw[key] for key in allow_list.STREAM_OPTION_KEYS if key in raw}
-    options.setdefault("include_usage", True)
+    options["include_usage"] = True
     return options
+
+
+def wants_usage(params: dict[str, Any]) -> bool:
+    """Whether the customer wants the usage frame in their stream (OpenAI's default: yes)."""
+    raw = params.get("stream_options")
+    return not (isinstance(raw, dict) and raw.get("include_usage") is False)
 
 
 class BadRequestError(ValueError):
