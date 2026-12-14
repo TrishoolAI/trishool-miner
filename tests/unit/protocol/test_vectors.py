@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from tests.unit.box_state_overlay import bad_order_args, overlaid, raw_vectors
+from tests.unit.box_state_overlay import bad_order_args, box_state, overlaid, raw_vectors
 from trishool_miner.agent.serve.covered import locate_cut, rebuild
 from trishool_miner.agent.serve.policy import BadRequestError, parse_request
 from trishool_miner.agent.weights import keywrap, manifest
@@ -175,8 +175,11 @@ def test_weights_key_vector_unwraps_to_the_data_key() -> None:
     assert data_key.hex() == case["data_key_hex"]
 
 
+# The training order's frames live in box_state.training.rev1 (training_rev 1).
 ORDER_VECTORS = [
-    vector for vector in VECTORS["valid"] if json.loads(vector["frame"])["type"] == "order"
+    vector
+    for vector in [*VECTORS["valid"], *box_state()["training"]["rev1"]["valid"]]
+    if json.loads(vector["frame"])["type"] == "order"
 ]
 
 

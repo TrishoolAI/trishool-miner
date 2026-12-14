@@ -46,7 +46,7 @@ from trishool_miner.agent.interfaces import (
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.launcher_link import LauncherLink
 from trishool_miner.agent.launcher_watch import POLL_S as LAUNCHER_POLL_S
-from trishool_miner.agent.launcher_watch import TRAINING_REFUSED, LauncherWatch
+from trishool_miner.agent.launcher_watch import TRAINING, TRAINING_REFUSED, LauncherWatch
 from trishool_miner.agent.line.client import LineClient
 from trishool_miner.agent.line.watchdog import (
     FAULT_GPU_BROKEN,
@@ -63,7 +63,11 @@ from trishool_miner.agent.serve.policy import (
 )
 from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.ssh.training_access import TrainingAccess
+from trishool_miner.agent.ssh.training_files import TrainingFiles
+from trishool_miner.agent.ssh.training_logins import SshdLogins, close_cut_sessions
+from trishool_miner.agent.ssh.training_pipe import TrainingPipe, tcp_connect
 from trishool_miner.agent.steps import heartbeat_step
+from trishool_miner.agent.training_order import TrainingOrders
 from trishool_miner.agent.weights import (
     TICKET_SOURCES,
     HfLoader,
@@ -92,6 +96,7 @@ from trishool_miner.protocol.objects import (
     RecheckArgs,
     RestartEngineArgs,
     Shape,
+    TrainingArgs,
     WeightHashes,
     WeightsSpec,
 )
@@ -432,6 +437,19 @@ class AgentRuntime:
                 self._send,
             )
         self.training = TrainingAccess(signing.to_text(self.keys.session_pubkey))
+        self.training_pipe = (
+            TrainingPipe(self._send, tcp_connect(config.training_sshd), windowed=True)
+            if config.training_sshd and self.gateway is not None
+            else None
+        )
+        self.training_files = TrainingFiles(config.training_access_dir)
+        self.training_logins = SshdLogins(config.training_sshd_log)
+        self.training_orders = TrainingOrders(
+            launcher_state=self._launcher_state,
+            set_job=self.set_training_job,
+            end_job=self._end_training_job,
+            report=self._report_training_step,
+        )
         self.watchdog.set_report(self._on_watchdog_fault)
         self.attestor = CustomerAttestor(
             dstack, self.keys, self._clock_ms, self._attest_subject, box_key=self.box_key
@@ -720,6 +738,8 @@ class AgentRuntime:
         close_all = getattr(self.gateway, "close_all", None)
         if close_all is not None:
             await close_all("line_down")
+        if self.training_pipe is not None:
+            await self.training_pipe.close_all("line_down")
 
     async def handle(self, type: str, body: dict[str, Any]) -> None:
         if type == "attest":
@@ -761,7 +781,10 @@ class AgentRuntime:
             else:
                 await self.gateway.on_open(body["session_id"])
         elif type == "training_keys":
+            before = set(self.training.allowed_keys)
             why = self.training.take_keys(body)
+            if why is None:
+                await self._training_list_changed(before)
             log_event(
                 log,
                 "training_keys_ignored" if why else "training_keys",
@@ -772,27 +795,89 @@ class AgentRuntime:
             )
         elif type == "training_host_cert":
             why = self.training.take_cert(body)
+            if why is None and self.training_pipe is not None:
+                self.training_files.write_cert(body["cert"])
             log_event(
                 log,
                 "training_host_cert_ignored" if why else "training_host_cert",
                 reason=why or "",
                 target_gen=body["target_gen"],
             )
+        elif type == "ssh_window":
+            if self.training_pipe is not None:
+                self.training_pipe.on_window(body["session_id"], body["bytes"])
         elif type == "ssh_data":
-            if self.gateway is None:
-                return
-            await self.gateway.on_data(body["session_id"], signing.from_text(body["data"]))
+            data = signing.from_text(body["data"])
+            pipe = self._training_session(body["session_id"])
+            if pipe is not None:
+                await pipe.on_data(body["session_id"], data)
+            elif self.gateway is not None:
+                await self.gateway.on_data(body["session_id"], data)
         elif type == "ssh_close":
-            if self.gateway is None:
-                return
-            await self.gateway.on_close(body["session_id"], body["reason"])
+            pipe = self._training_session(body["session_id"])
+            if pipe is not None:
+                await pipe.on_close(body["session_id"], body["reason"])
+            elif self.gateway is not None:
+                await self.gateway.on_close(body["session_id"], body["reason"])
+
+    def _training_session(self, session_id: str) -> TrainingPipe | None:
+        """The pipe, when this session is one of its training sessions."""
+        pipe = self.training_pipe
+        return pipe if pipe is not None and pipe.has(session_id) else None
 
     async def _open_training(self, session_id: str) -> None:
-        # The pass-through to the training container's sshd is not built yet (training design
-        # TS4): a session the rules would allow is still closed, as training_unavailable.
-        reason = self.training.open_refusal() or "training_unavailable"
+        reason = self.training.open_refusal()
+        pipe = self.training_pipe
+        if reason is None and pipe is None:
+            reason = "training_unavailable"  # no training container on this box
+        if reason is None and pipe is not None:
+            await pipe.open(session_id)
+            return
         log_event(log, "training_ssh_refused", session=session_id, reason=reason)
         await self._send("ssh_close", {"session_id": session_id, "reason": reason})
+
+    async def set_training_job(self, target_gen: int, step: str) -> None:
+        """A training job's step (from the training order). A new job starts clean: no sessions,
+        no allow-list, and a fresh host key, whose public half goes to the platform."""
+        new_job = self.training.job_gen != target_gen
+        self.training.set_job(target_gen, step)
+        pipe = self.training_pipe
+        if pipe is None:
+            return
+        if new_job:
+            await pipe.close_all("training_closed")
+            self.training_files.clear()
+            await self.send_training_host_key(target_gen, self.training_files.new_host_key())
+        if self.training.open_refusal() == "training_closed":
+            for session_id in pipe.session_ids():
+                await pipe.close(session_id, "training_closed")
+
+    async def _end_training_job(self) -> None:
+        """End: every session out, the job's files gone, nothing let in until a new claim."""
+        pipe = self.training_pipe
+        if pipe is not None:
+            for session_id in pipe.session_ids():
+                await pipe.close(session_id, "training_closed")
+        self.training_files.clear()
+        self.training.clear_job()
+
+    async def _report_training_step(self, step: str) -> None:
+        await self._status(TRAINING, step=step, observe=False)
+
+    async def _launcher_state(self) -> dict[str, Any] | None:
+        watch = self.launcher_watch
+        return None if watch is None else await watch.link.state()
+
+    async def _training_list_changed(self, before: set[str]) -> None:
+        """Cut access at the box (training design §7.1): sshd gets the new list for new logins,
+        and when a key left it, every open session not shown to be on a key still allowed ends."""
+        pipe = self.training_pipe
+        if pipe is None:
+            return
+        allowed = set(self.training.allowed_keys)
+        self.training_files.write_keys(self.training.allowed_keys)
+        if before - allowed:
+            await close_cut_sessions(pipe, self.training_logins, allowed)
 
     async def send_training_host_key(self, target_gen: int, host_key: str) -> None:
         """Tell the platform this job's training sshd host key; its certificate comes back as
@@ -810,6 +895,10 @@ class AgentRuntime:
         If the line drops first, that connection's `order_result` is lost; the `status` sent
         after the next `admitted` says where the box is (`starting` with its step, or `active`).
         """
+        if isinstance(args, TrainingArgs):
+            if self.training_pipe is None or self.launcher_watch is None:
+                return "training_unavailable"  # no training container (a TEE box: until P2)
+            return await self.training_orders.run(args)
         await self._observe()
         refused_for = self._gpu_fault_code() if _model_action(args) else None
         if refused_for is not None:

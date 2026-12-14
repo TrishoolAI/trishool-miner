@@ -27,6 +27,10 @@ class TrainingAccess:
         self._host_key: str | None = None
         self.host_cert: str | None = None
 
+    @property
+    def job_gen(self) -> int | None:
+        return self._job_gen
+
     @staticmethod
     def wants_training(ssh_open: dict[str, Any]) -> bool:
         return ssh_open.get("to", "ops") == "training"
