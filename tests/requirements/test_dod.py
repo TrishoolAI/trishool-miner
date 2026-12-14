@@ -407,3 +407,20 @@ async def test_6_no_prompt_or_answer_text_in_any_log(marker_world: World) -> Non
         if path.is_file():
             data = path.read_bytes()
             assert PROMPT_MARKER.encode() not in data and ANSWER_MARKER.encode() not in data, path
+
+
+async def test_7_container_stop_closes_the_line_with_shutdown_at_once(world: World) -> None:
+    """GPU-3: a container stop (SIGTERM to the agent and the engine together) ends the line with
+    a clean close, 1001 "shutdown", in seconds: the platform shows Offline at once instead of
+    waiting for a ping timeout."""
+    agent = world.launch_agent(auto_restart=False)
+    rec = await world.wait_active()
+    assert agent.proc is not None
+    started = time.monotonic()
+    agent._stopping = True
+    agent.proc.send_signal(signal.SIGTERM)
+    await asyncio.to_thread(world.engine.stop)
+    await world.plat.wait_for(lambda: rec.connection == "offline", timeout=10)
+    took = time.monotonic() - started
+    assert rec.line_end == (1001, "shutdown")
+    assert took < 5, took

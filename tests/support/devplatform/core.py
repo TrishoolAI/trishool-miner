@@ -163,6 +163,8 @@ class ServerRec:
     state: str = "hardware_verified"
     connection: str = "connected"  # connected | offline
     conn: BoxConn | None = None
+    # How the last line ended: the box's close frame (code, reason), or None for no close frame.
+    line_end: tuple[int, str] | None = None
     last_heartbeat: float = field(default_factory=time.monotonic)
     last_heartbeat_ms: int | None = None
     beats: int = 0
@@ -590,6 +592,8 @@ class Platform:
         if rec is None or rec.conn is not conn:
             return
         rec.conn = None
+        rcvd = conn.ws.protocol.close_rcvd
+        rec.line_end = None if rcvd is None else (rcvd.code, rcvd.reason)
         self._set_connection(rec, "offline", "disconnected")
         if rec.recheck_task:
             rec.recheck_task.cancel()
