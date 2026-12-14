@@ -44,7 +44,7 @@ from trishool_miner.agent.interfaces import (
     Server,
 )
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.agent.launcher_link import LauncherLink
+from trishool_miner.agent.launcher_link import LauncherLink, relay_code
 from trishool_miner.agent.launcher_watch import POLL_S as LAUNCHER_POLL_S
 from trishool_miner.agent.launcher_watch import TRAINING, TRAINING_REFUSED, LauncherWatch
 from trishool_miner.agent.line.client import LineClient
@@ -92,6 +92,7 @@ from trishool_miner.protocol.e2e import E2EError, open_request
 from trishool_miner.protocol.objects import (
     CleanArgs,
     DrainArgs,
+    LauncherOrderArgs,
     LoadModelArgs,
     RecheckArgs,
     RestartEngineArgs,
@@ -895,6 +896,10 @@ class AgentRuntime:
         If the line drops first, that connection's `order_result` is lost; the `status` sent
         after the next `admitted` says where the box is (`starting` with its step, or `active`).
         """
+        if isinstance(args, LauncherOrderArgs):
+            if self.launcher_watch is None:
+                return "launcher_unavailable"
+            return relay_code(await self.launcher_watch.link.send_order(args.order))
         if isinstance(args, TrainingArgs):
             if self.training_pipe is None or self.launcher_watch is None:
                 return "training_unavailable"  # no training container (a TEE box: until P2)

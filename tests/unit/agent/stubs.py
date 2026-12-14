@@ -142,6 +142,8 @@ class StubLauncher:
         }
         self.restarts = 0
         self.restart_answer = "accepted"
+        self.orders: list[str] = []  # relayed launcher orders, as the agent sent them
+        self.order_answer = "accepted"
         # How many of the next restarted containers exit once the agent has seen them running.
         self.dying_starts = 0
         self._dies_next_look = False
@@ -169,6 +171,10 @@ class StubLauncher:
             self._dies_next_look = False
             self.value["engine"] = {**self.value["engine"], "status": "exited"}
         return seen
+
+    async def send_order(self, text: str) -> str:
+        self.orders.append(text)
+        return self.order_answer
 
     async def restart_engine(self) -> str:
         self.restarts += 1

@@ -178,7 +178,11 @@ def test_weights_key_vector_unwraps_to_the_data_key() -> None:
 # The training order's frames live in box_state.training.rev1 (training_rev 1).
 ORDER_VECTORS = [
     vector
-    for vector in [*VECTORS["valid"], *box_state()["training"]["rev1"]["valid"]]
+    for vector in [
+        *VECTORS["valid"],
+        *box_state()["training"]["rev1"]["valid"],
+        *box_state()["launcher_order"]["valid"],
+    ]
     if json.loads(vector["frame"])["type"] == "order"
 ]
 

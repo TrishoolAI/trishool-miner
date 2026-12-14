@@ -787,6 +787,7 @@ after the next `admitted` says where the box is (`starting` with the current `st
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
 | `recheck` | `nonce: str`, `full_gpu?: bool`† (default false), `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s (no `evidence` is sent for either) |
 | `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `launcher_order`† | `order: str` (1 to 8192 characters: a launcher order an admin signed) | hands the order's bytes to its launcher unchanged and answers with what the launcher said. See [Launcher order relay](#launcher-order-relay-box_statelauncher_order) | `ok`, `launcher_unavailable`, `launcher_error`, `launcher_<code>` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
 `manifest_sig` is the control key's signature over the [manifest](#manifest) (else `refused`);
@@ -1752,6 +1753,31 @@ numbers and the box's sending rule as `cases`).
 - **The other way** (laptop to box) needs no window: the hub sends a session's bytes only as fast
   as the line carries them, and SSH's own window slows the laptop.
 
+### Launcher order relay (`box_state.launcher_order`)
+
+Added 15 Dec 2026 (Brewhall #159, after TS4). A v1 box's launcher starts and stops the training
+container, and swaps or restarts the engine, only on an order an admin signed with the launcher
+order key pinned in the box's compose. Until now that order reached the launcher only through
+`docker exec` into the agent, which only the miner can run. This relay carries it over the line.
+Vectors: `box_state.launcher_order` (its order frames in `valid` / `invalid`, a test admin key
+and the two orders those frames carry).
+
+- **The order:** `launcher_order {order}`, a control-signed `order` like any other (60 s life,
+  `to` the box's session key). `order` is the launcher order's JSON text exactly as the admin's
+  `launcher.tool sign` printed it, 1 to 8192 characters. No other arg (`bad_field`).
+- **Nobody between signs or changes it.** The platform relays the text staff pasted after an
+  approval; the hub signs only the `order` envelope; the box POSTs the text's UTF-8 bytes to the
+  launcher's `/order` as they are, without parsing or re-encoding them. The launcher checks the
+  admin signature, its own id (`to`), freshness and `seq` exactly as for an order sent by hand, so
+  a forged, altered, stale or replayed order is refused by the launcher, never by the relay.
+- **The answer:** `order_result.code` is `ok` when the launcher accepted the order (it runs it in
+  the background and reports the outcome through its events, which the box sends as status steps:
+  `training_open`, `training_closed`, …); `launcher_<code>` when the launcher refused it with
+  `<code>` (`bad_signature`, `not_this_launcher`, `expired`, `bad_order`, `replay`, `busy`,
+  `training_open`, `training_not_open`); `launcher_error` for any other answer; and
+  `launcher_unavailable` when the box has no launcher or it did not answer. A box from before this
+  relay answers `refused` (an unknown action).
+
 ## Changes from the tested draft
 
 The vectors of the tested draft are unchanged and every one of them still passes. What the
@@ -1930,6 +1956,9 @@ which release it names. The platform must recompute it.
 - Training access (14 Dec 2026, training_rev 2): `ssh_open.to`, and new messages
   `training_keys` and `training_host_cert` (platform, control key) and `training_host_key`
   (box, session key). See [Training access](#training-access-box_statetrainingrev2-training_rev-2).
+- Launcher order relay (15 Dec 2026): new order action `launcher_order`: an admin-signed launcher
+  order, relayed unchanged to the box's launcher. See
+  [Launcher order relay](#launcher-order-relay-box_statelauncher_order).
 - Training flow control (15 Dec 2026, training_rev 3): new platform message `ssh_window` (line
   key): credit for a training session's box-to-laptop bytes. See
   [Training flow control](#training-flow-control-box_statetrainingrev3-training_rev-3).
