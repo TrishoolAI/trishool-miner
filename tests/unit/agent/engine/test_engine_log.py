@@ -159,6 +159,83 @@ def test_a_cuda_error_with_more_than_its_fixed_words_is_withheld() -> None:
     assert out == [f"RuntimeError: {MARK} message withheld"]
 
 
+# Brewhall #173: the crash reasons the guard hid on the 13 Dec Phala run. Each is a fixed text
+# from vLLM or torch (quoted from their source), so it is kept whole; anything more is withheld.
+API = "(APIServer pid=466) ERROR 12-13 21:54:34 [serving.py:982] "
+SITE = "/opt/venv/lib/python3.14/site-packages/vllm"
+
+
+def test_the_engine_dead_crash_shows_its_reason() -> None:
+    """The c13d run: the API server's logged traceback when its engine core died."""
+    lines = [
+        API + "Error in chat completion stream generator.",
+        API + "Traceback (most recent call last):",
+        API + f'  File "{SITE}/v1/engine/core_client.py", line 1320, in get_output_async',
+        API + "    raise self._format_exception(outputs) from None",
+        API + "vllm.v1.engine.exceptions.EngineDeadError: EngineCore encountered an issue. "
+        "See stack trace (above) for the root cause.",
+    ]
+    guard = LogGuard(Clock())
+
+    out = [
+        kept
+        for n, line in enumerate(lines)
+        for kept in guard.feed(line, "\r\n" if n < len(lines) - 1 else "\n")
+    ]
+
+    assert out[-1] == lines[-1]
+
+
+def test_the_pin_memory_crash_on_a_cpu_box_shows_its_reason() -> None:
+    """torch's check (aten EmptyTensor.cpp) that killed every TOPLOC CPU box."""
+    line = (
+        "(EngineCore_DP0 pid=9) RuntimeError: pin_memory=True requires a CUDA or other "
+        "accelerator backend; no pinned memory allocator is available on this system."
+    )
+
+    assert feed_all(LogGuard(Clock()), [line]) == [line]
+
+
+@pytest.mark.parametrize("method", ["execute_model", "sample_tokens"])
+def test_the_step_timeout_shows_which_call_timed_out(method: str) -> None:
+    """vLLM's multiproc executor when a step passes VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS."""
+    line = f"TimeoutError: RPC call to {method} timed out."
+
+    assert feed_all(LogGuard(Clock()), [line]) == [line]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "RuntimeError: Executor failed.",
+        "RuntimeError: One or more workers failed",
+        "RuntimeError: Worker failed with KV connector output",
+        "TimeoutError",
+        "concurrent.futures._base.TimeoutError",
+    ],
+)
+def test_vllm_s_other_fixed_crash_messages_are_kept(line: str) -> None:
+    assert feed_all(LogGuard(Clock()), [line]) == [line]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"ValueError: The decoder prompt (length 9000) is longer than the maximum: {CANARY}",
+        f"TimeoutError: RPC call to execute_model timed out. {CANARY}",
+        f"TimeoutError: RPC call to {CANARY} timed out.",
+        f"vllm.v1.engine.exceptions.EngineDeadError: EngineCore encountered an issue. {CANARY}",
+        f"RuntimeError: Worker failed with error '{CANARY}', please check the stack trace above "
+        "for the root cause",
+        f"RuntimeError: pin_memory=True requires a CUDA or other accelerator backend; {CANARY}",
+    ],
+)
+def test_a_crash_message_carrying_request_text_keeps_only_its_type(line: str) -> None:
+    out = feed_all(LogGuard(Clock()), [line])
+
+    assert out == [f"{line.split(':')[0]}: {MARK} message withheld"]
+
+
 # What staff need to see why a box is stuck: kept as printed.
 USEFUL = [
     "(APIServer pid=7) INFO 12-13 10:00:00 [utils.py:1] non-default args: {'model': '/weights/m', "
