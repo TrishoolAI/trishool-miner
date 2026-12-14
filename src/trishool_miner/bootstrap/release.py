@@ -518,8 +518,10 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
 def _make_confidential(compose: dict[str, Any]) -> None:
     agent_env = compose["services"][AGENT]["environment"]
     agent_env["TRISHOOL_CONFIDENTIAL"] = "true"
+    # No keys, written out empty: the platform's Phala recipe wants the line present and empty
+    # (#163). A key here is refused by lint_compose.
     if not str(agent_env.get("TRISHOOL_SSH_CA_PUBKEYS", "")).strip():
-        agent_env.pop("TRISHOOL_SSH_CA_PUBKEYS", None)
+        agent_env["TRISHOOL_SSH_CA_PUBKEYS"] = ""
     compose["services"][ENGINE]["environment"]["TRISHOOL_ENGINE_LOG"] = "memory"
 
 
