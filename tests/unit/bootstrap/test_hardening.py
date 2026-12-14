@@ -114,3 +114,85 @@ def test_the_check_names_each_missing_piece(needle: str, mutate: Any) -> None:
     mutate(service)
 
     assert any(needle in error for error in hardening.violations("engine", service))
+
+
+# ---- the launcher (added by TS4): the only service with the Docker socket ---------------------
+
+SOCKET_MOUNT = f"{hardening.DOCKER_SOCKET}:{hardening.DOCKER_SOCKET}"
+
+
+def compose_with_launcher() -> dict[str, Any]:
+    launcher: dict[str, Any] = {
+        "image": "launcher",
+        "volumes": [SOCKET_MOUNT],
+        "networks": [hardening.LAUNCHER_NET],
+    }
+    hardening.harden(launcher, writable=[])
+    return {
+        "services": {
+            "trishool-agent": {"networks": ["egress", "box", hardening.LAUNCHER_NET]},
+            "engine": {"networks": ["box"]},
+            "training": {"networks": ["training"]},
+            hardening.LAUNCHER: launcher,
+        },
+        "networks": {hardening.LAUNCHER_NET: {"driver": "bridge", "internal": True}},
+    }
+
+
+def launcher(compose: dict[str, Any]) -> dict[str, Any]:
+    return compose["services"][hardening.LAUNCHER]  # type: ignore[no-any-return]
+
+
+def test_a_compose_without_a_launcher_has_no_launcher_findings() -> None:
+    compose = compose_with_launcher()
+    del compose["services"][hardening.LAUNCHER]
+    del compose["networks"][hardening.LAUNCHER_NET]
+
+    assert hardening.launcher_violations(compose) == []
+
+
+def test_a_hardened_launcher_on_its_own_network_passes() -> None:
+    assert hardening.launcher_violations(compose_with_launcher()) == []
+
+
+@pytest.mark.parametrize(
+    ("needle", "mutate"),
+    [
+        ("read-only", lambda c: launcher(c).pop("read_only")),
+        ("seccomp", lambda c: launcher(c).update(security_opt=["no-new-privileges:true"])),
+        ("privileged", lambda c: launcher(c).update(privileged=True)),
+        ("network_mode", lambda c: launcher(c).update(network_mode="host")),
+        ("pid", lambda c: launcher(c).update(pid="host")),
+        ("userns_mode", lambda c: launcher(c).update(userns_mode="host")),
+        ("only the Docker socket", lambda c: launcher(c)["volumes"].append("/:/host")),
+        ("only the Docker socket", lambda c: launcher(c).update(volumes=[])),
+        ("launcher_net only", lambda c: launcher(c)["networks"].append("egress")),
+        ("internal", lambda c: c["networks"][hardening.LAUNCHER_NET].pop("internal")),
+        ("internal", lambda c: c.update(networks={})),
+        (
+            "shared only with",
+            lambda c: c["services"]["engine"]["networks"].append(hardening.LAUNCHER_NET),
+        ),
+        (
+            "shared only with",
+            lambda c: c["services"]["training"]["networks"].append(hardening.LAUNCHER_NET),
+        ),
+        (
+            "agent must be on",
+            lambda c: c["services"]["trishool-agent"]["networks"].remove(hardening.LAUNCHER_NET),
+        ),
+        (
+            "Docker socket",
+            lambda c: c["services"]["training"].update(volumes=[SOCKET_MOUNT]),
+        ),
+        (
+            "Docker socket",
+            lambda c: c["services"]["engine"].update(volumes=["/run/docker.sock:/s"]),
+        ),
+    ],
+)
+def test_the_launcher_check_refuses(needle: str, mutate: Any) -> None:
+    compose = compose_with_launcher()
+    mutate(compose)
+
+    assert any(needle in error for error in hardening.launcher_violations(compose))

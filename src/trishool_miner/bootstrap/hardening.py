@@ -2,6 +2,8 @@
 gain, and a strict seccomp profile. The sealed (TEE) compose does not use this: changing it changes
 the measured compose hash. The training container must be passed through `harden` too; the operator
 lint runs `violations` on every service, so a service added without it is refused.
+The launcher (added by TS4) is the one service that may hold the Docker socket;
+`launcher_violations` keeps it hardened, socket-only and on a network shared with the agent alone.
 
 The strict profile is Docker's default (image/seccomp/docker-default.json, from moby/profiles,
 Apache-2.0) with two changes: no call is allowed because a capability is held (our containers hold
@@ -65,4 +67,46 @@ def violations(name: str, service: dict[str, Any]) -> list[str]:
         errors.append(f"{name}: must use the strict seccomp profile {SECCOMP_HOST_PATH} only")
     if any(option.startswith(("apparmor=unconfined", "label=disable")) for option in options):
         errors.append(f"{name}: apparmor/label confinement must not be switched off")
+    return errors
+
+
+# ---- the launcher (added by TS4) ----------------------------------------------------------------
+# It stops, starts and recreates the engine and training containers, so it alone holds the Docker
+# socket (root on the host). Only the agent may reach it: the engine and training containers must
+# never be able to ask it for anything.
+LAUNCHER = "launcher"
+LAUNCHER_NET = "launcher_net"
+LAUNCHER_PEER = "trishool-agent"
+DOCKER_SOCKET = "/var/run/docker.sock"
+HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode")
+
+
+def launcher_violations(compose: dict[str, Any]) -> list[str]:
+    services = compose.get("services") or {}
+    errors = [
+        f"{name}: only the {LAUNCHER} may mount the Docker socket"
+        for name, service in services.items()
+        if name != LAUNCHER and "docker.sock" in str(service.get("volumes") or [])
+    ]
+    if LAUNCHER not in services:
+        return errors
+    launcher = services[LAUNCHER]
+    errors += violations(LAUNCHER, launcher)
+    if launcher.get("privileged"):
+        errors.append(f"{LAUNCHER}: privileged")
+    errors += [
+        f"{LAUNCHER}: forbidden key '{key}'" for key in HOST_NAMESPACE_KEYS if key in launcher
+    ]
+    if list(launcher.get("volumes") or []) != [f"{DOCKER_SOCKET}:{DOCKER_SOCKET}"]:
+        errors.append(f"{LAUNCHER}: must mount only the Docker socket ({DOCKER_SOCKET})")
+    if list(launcher.get("networks") or []) != [LAUNCHER_NET]:
+        errors.append(f"{LAUNCHER}: must be on {LAUNCHER_NET} only")
+    if not ((compose.get("networks") or {}).get(LAUNCHER_NET) or {}).get("internal"):
+        errors.append(f"network '{LAUNCHER_NET}' must be internal: true")
+    for name, service in services.items():
+        on_net = LAUNCHER_NET in (service.get("networks") or [])
+        if name not in (LAUNCHER, LAUNCHER_PEER) and on_net:
+            errors.append(f"{name}: {LAUNCHER_NET} is shared only with {LAUNCHER_PEER}")
+        if name == LAUNCHER_PEER and not on_net:
+            errors.append(f"{LAUNCHER_PEER}: the agent must be on {LAUNCHER_NET}")
     return errors

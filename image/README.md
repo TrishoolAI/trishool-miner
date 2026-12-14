@@ -63,6 +63,16 @@ CHOWN, DAC_OVERRIDE, FOWNER (hand `/data` and the control folder to the agent), 
 `userns-remap` so root in the box is not root on the host; the box reports it before a training
 claim and refuses a claim on a host kernel older than 5.15 (`agent/host_check.py`).
 
+Hardening per container (non-TEE; the sealed TEE compose is unchanged):
+
+| Container | Root | User | Capabilities | Seccomp | Network | Mounts |
+|---|---|---|---|---|---|---|
+| agent (compose) | read-only | 10001 | none | strict | egress + box | data volume, Miner Key secret |
+| engine (compose) | read-only, tmpfs home | 10001 | none | strict | box only | data volume, weights read-only |
+| one-container box | read-only, tmpfs /tmp + /root | root starter → agent 10001 | CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL | strict | host's default bridge | /data, /data/models |
+| training (added by TS4) | `hardening.harden()` | non-root | none | strict | its own | scratch disk folder |
+| launcher (added by TS4) | `hardening.harden()` | as TS4 sets | none | strict | `launcher_net` only (internal, shared with the agent alone) | **only** the Docker socket; the only service allowed it; no privileged, no host network/pid/ipc/userns (`hardening.launcher_violations`) |
+
 The supervisor runs as root and the agent as uid 10001; the Miner Key is only in the agent's
 environment (root in the container can still read the starter's; the miner owns this host). On a non-TEE box the miner controls the host, so the TEE compose's split
 networks would protect nothing; the box's trust stays `operator_attested` (staff approve its box

@@ -900,6 +900,7 @@ def lint_operator_compose(compose: Mapping[str, Any]) -> None:
         errors.append(f"the Miner Key must be the file secret '{MINER_KEY_SECRET}', agent only")
     for name, service in services.items():
         errors += hardening.violations(name, service)
+    errors += hardening.launcher_violations(dict(compose))
     for key in ENGINE_KMSG_GRANT:
         if key in (services.get(ENGINE) or {}):
             errors.append(f"{ENGINE}: forbidden key '{key}' (the operator engine holds no grant)")
