@@ -1404,6 +1404,12 @@ running answers finish for up to 20 s, ends the rest (receipt outcome `interrupt
 closes with `1001` and the reason `shutdown`, all within 25 s. It does not redial. The platform
 moves its traffic at once instead of waiting for a ping timeout.
 
+This needs the VM's OS to stop the containers before it powers off. A graceful shutdown does
+(in dstack: `systemctl poweroff` runs `docker compose stop`). A hard power-off sends no SIGTERM, so
+the box can't say goodbye. Examples: a dstack VM `stop`, which kills the VM process, so the host
+ends the TCP connection and the hub sees `client_gone`; or a cloud stop that presses the ACPI power
+button on an image that doesn't handle it, so the VM is cut later and the hub sees `pong_timeout`.
+
 ## Box state and reconcile†
 
 Agreed as vectors before code (10 Dec 2026; the `box_state` object in the vectors). Everything
