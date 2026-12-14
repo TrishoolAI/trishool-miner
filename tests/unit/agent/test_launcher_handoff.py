@@ -58,6 +58,27 @@ async def test_a_swap_resends_the_start_and_reports_the_new_digest(
     assert statuses(conn)[-1]["detail"]["engine_digest"] == NEW
 
 
+async def test_a_rollback_right_after_a_swap_resends_the_start_once(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """#202 T4: the broken release's container starts, exits, and the kept one starts again
+    before any supervisor booted: one start for the engine that serves, not one per start."""
+    launcher = StubLauncher()
+    box, _ = await loaded(plat, make_box, release, launcher)
+    box.engine.supervisor_booted = False
+
+    launcher.event("swap_started", release_id="broken", digest=NEW)
+    launcher.container_started(digest=NEW)
+    await asyncio.sleep(0.05)
+    launcher.container_started()
+    await asyncio.sleep(0.05)
+    box.engine.supervisor_booted = True
+    await plat.wait_for(lambda: len(box.engine.restarts) == 1, timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert box.engine.restarts == ["engine_swap"]
+
+
 async def test_the_start_waits_for_the_new_supervisor_to_boot(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

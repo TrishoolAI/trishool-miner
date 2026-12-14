@@ -164,6 +164,10 @@ class LauncherWatch:
             return  # nothing was loaded: the next model order starts the engine
         if not await self._supervisor_booted(started):
             return
+        # A rollback starts a second container while this one waits: the start below is for
+        # whichever container runs now, so a later start already seen must not send another.
+        now = ((await self.link.state()) or {}).get("engine") or {}
+        self._started = now.get("started_epoch", self._started)
         result = await self.rt._restart_engine(step, step=step)
         if result != "ok":
             log_event(log, "engine_resend_failed", level=logging.WARNING, result=result)
