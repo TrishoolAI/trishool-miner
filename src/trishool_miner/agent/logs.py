@@ -49,6 +49,7 @@ ALLOWED_FIELDS = frozenset(
         "ttft_ms",
         "source",
         "in_seq",
+        "child",
     }
 )
 

@@ -770,3 +770,34 @@ async def test_image_requests_and_failed_image_requests_are_counted(rig: RigFact
 
     assert served.server.features.fields() == {"image_requests": 1}
     assert refused.server.features.fields() == {"image_requests": 1, "image_failed": 1}
+
+
+async def test_a_finished_answer_with_no_usage_is_never_signed_completed(rig: RigFactory) -> None:
+    """M2: the engine ends with a finish frame but no usage frame (the stream broke between
+    them): the receipt says interrupted, never completed with made-up counts."""
+    r = rig(Engine(parts=sse(ROLE, delta("a"), delta("b"), finish("stop"))))
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert verify_receipt(rc, r.keys.session_pubkey).ok
+    assert rc["outcome"] == "interrupted" and rc["finish_reason"] is None
+    assert rc["tokens"]["output"] == 2
+
+
+async def test_a_customer_who_turns_usage_off_still_gets_a_counted_receipt_and_no_usage_frame(
+    rig: RigFactory,
+) -> None:
+    """M2: `include_usage: false` reaches the engine as true, so the receipt carries the
+    engine's counts; the usage-only frame is left out of what the customer sees."""
+    r = rig(Engine(parts=GOOD))
+    sink = Sink()
+
+    await r.server.handle(make_req(params={"stream_options": {"include_usage": False}}), sink)
+
+    assert r.engine.seen[0]["stream_options"] == {"include_usage": True}
+    rc = sink.of("done")[0]["receipt"]
+    assert rc["outcome"] == "completed"
+    assert rc["tokens"] == {"input": 7, "cached_input": 3, "output": 2}
+    assert all("usage" not in event for event in sink.events)

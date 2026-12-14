@@ -48,7 +48,7 @@ from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
-from .policy import engine_stream_options, safe_params
+from .policy import engine_stream_options, safe_params, wants_usage
 from .receipts import ReceiptBuilder
 from .sealed import AnswerSeal, proof_commitment
 from .sse import DONE, iter_sse
@@ -106,6 +106,7 @@ class _Req:
     line_down: bool = False
     first_token_mono: float | None = None
     cache_armed: bool = False
+    hide_usage: bool = False  # the customer turned usage off: the engine still sends it
     # Receipt v2's resp_sha256, added up as the engine's events arrive (no text is kept).
     answer: AnswerHash = field(default_factory=AnswerHash)
     model: str = ""
@@ -345,7 +346,10 @@ class RequestServer:
             sealer = AnswerSeal(req.e2e_response_pk, req.e2e_stream, send_chunk)
             bundler: ChunkBundler | AnswerSeal = sealer
         else:
+            # A sealed answer keeps its usage beside the sealed pieces for billing; a plain one
+            # shows the customer the usage frame only when they asked for it.
             bundler = ChunkBundler(send_chunk, on_line_down, self._chunk_interval_s)
+            rs.hide_usage = not wants_usage(req.params)
         pump = asyncio.create_task(self._pump(req, payload, rs, bundler))
         intr = asyncio.create_task(rs.interrupt.wait())
         reason: str | None = None
@@ -393,38 +397,42 @@ class RequestServer:
                 bundler.discard()
                 await self._error(send, req.request_id, code)
                 return
-            if sealer is not None:
-                sealer.seal_done = (
-                    reason is None and rs.error_code is None and rs.finish_reason in FINISH_OK
-                )
-            if (
-                rs.toploc_name is not None
-                and reason is None
+            usage = rs.usage or {}
+            details = usage.get("prompt_tokens_details") or {}
+            have_usage = isinstance(usage.get("prompt_tokens"), int) and isinstance(
+                usage.get("completion_tokens"), int
+            )
+            # Never signed `completed` without the engine's own counts (M2).
+            finished = (
+                reason is None
                 and rs.error_code is None
                 and rs.finish_reason in FINISH_OK
-            ):
+                and have_usage
+            )
+            if sealer is not None:
+                sealer.seal_done = finished
+            if rs.toploc_name is not None and finished:
                 await self._add_proof(rs, bundler)
             await bundler.close()
             if reason is None and rs.error_code is not None:
                 reason = "engine_error"
 
-            usage = rs.usage or {}
-            details = usage.get("prompt_tokens_details") or {}
-            have_usage = isinstance(usage.get("completion_tokens"), int)
             tokens = (
                 (
-                    int(usage.get("prompt_tokens") or 0),
+                    int(usage["prompt_tokens"]),
                     int(details.get("cached_tokens") or 0),
                     int(usage["completion_tokens"]),
                 )
                 if have_usage
                 else (0, 0, rs.deltas)
             )
-            if reason is None and rs.finish_reason in FINISH_OK:
+            if finished:
                 outcome, finish = "completed", rs.finish_reason
                 rs.completed = True
             else:
                 outcome, finish = "interrupted", None
+                if reason is None and rs.finish_reason in FINISH_OK:
+                    reason = "usage_missing"
                 reason = reason or ("stream_broken" if rs.stream_broken else "engine_finish")
             await self._finish(send, req, ctx, rs, received_at, outcome, finish, tokens, reason)
             t_end = time.monotonic()
@@ -640,6 +648,11 @@ class RequestServer:
                     if not rs.cache_armed:
                         rs.cache_armed = True
                         self.cache.spawn(req, payload["messages"], str(payload["model"]))
+                    if rs.hide_usage and "usage" in obj:
+                        obj = {key: value for key, value in obj.items() if key != "usage"}
+                        if not obj.get("choices"):
+                            continue
+                        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
                     if "\n" in data:  # an event is one `data:` line on the wire
                         data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
                     await bundler.add(f"data: {data}\n\n")

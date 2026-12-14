@@ -572,7 +572,7 @@ class AgentRuntime:
                 "bytes": p.size,
                 "active": p.name.split("/", 1)[0] == self._load_folder,
             }
-            for p in self.cache.partials()
+            for p in self.cache.reportable_partials()
         ]
         return {
             "folders": self.cache.report(),

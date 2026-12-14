@@ -61,12 +61,17 @@ def test_stream_options_keep_continuous_usage_and_add_include_usage() -> None:
     }
 
 
-def test_an_explicit_include_usage_is_kept() -> None:
+def test_the_engine_is_always_asked_for_usage_even_when_the_customer_turns_it_off() -> None:
+    """M2: the box signs token counts, so vLLM must always send them. A sealed body is never
+    rewritten by the platform, so the box forces it itself."""
     request = parse_request(
         "r-1", payload(stream_options={"include_usage": False, "continuous_usage_stats": True})
     )
 
-    assert engine_stream_options(request.params)["include_usage"] is False
+    assert engine_stream_options(request.params) == {
+        "include_usage": True,
+        "continuous_usage_stats": True,
+    }
 
 
 @pytest.mark.parametrize(

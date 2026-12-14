@@ -12,6 +12,7 @@ Only this module deletes under `models`, and never outside it: no link is follow
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import time
@@ -19,7 +20,17 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from trishool_miner.agent.logs import log_event
+from trishool_miner.protocol.messages import (
+    MAX_DISK_MODELS,
+    MAX_PARTIALS,
+    is_model_folder,
+    is_partial_name,
+)
+
 from .errors import WeightsError
+
+log = logging.getLogger("trishool_miner.agent.weights.cache")
 
 # Room kept free on top of the model itself: temp files and logs (design D3).
 MARGIN_PCT = 5
@@ -62,6 +73,7 @@ class ModelCache:
         # Bumped on every change, so the heartbeat re-sends the list only when it moved.
         self.version = 0
         self._report: dict[str, int] | None = None
+        self._left_out = 0
 
     def usage(self) -> tuple[int, int]:
         self.models_dir.mkdir(parents=True, exist_ok=True)
@@ -112,8 +124,15 @@ class ModelCache:
     def report(self) -> dict[str, int]:
         """{folder: bytes} for the heartbeat, measured afresh each call: a download grows its
         folder without any other change. A different list bumps the version, so the heartbeat
-        sends it only when it moved."""
-        models = {m.name: m.size for m in self.models()}
+        sends it only when it moved. Only what the wire can carry: a folder name the protocol
+        refuses, or folders past its limit (least recently used first), are left out and
+        counted in a log line, so one odd folder never fails every heartbeat and status."""
+        found = self.models()
+        fits = [m for m in found if is_model_folder(m.name)][-MAX_DISK_MODELS:]
+        if len(found) - len(fits) != self._left_out:
+            self._left_out = len(found) - len(fits)
+            log_event(log, "disk_models_left_out", logging.WARNING, count=self._left_out)
+        models = {m.name: m.size for m in fits}
         if self._report is not None and self._report != models:
             self.version += 1
         self._report = models
@@ -131,6 +150,11 @@ class ModelCache:
                     name = path.relative_to(self.models_dir).as_posix()
                     found.append(Partial(name, stat.st_size, stat.st_mtime))
         return sorted(found, key=lambda p: p.name)
+
+    def reportable_partials(self) -> list[Partial]:
+        """The partials a status `inventory` can carry: names the protocol accepts, at most
+        its limit. The rest are still on disk and still swept; they just go unreported."""
+        return [p for p in self.partials() if is_partial_name(p.name)][:MAX_PARTIALS]
 
     def sweep_partials(self, now: float | None = None) -> list[str]:
         """At start-up (no download runs yet): delete partial downloads (and their sidecars)
