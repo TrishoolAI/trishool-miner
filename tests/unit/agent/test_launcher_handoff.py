@@ -195,6 +195,47 @@ async def test_self_heal_restarts_the_engine_container_through_the_launcher_once
     assert statuses(conn)[-1]["step"] == "engine_ready"
 
 
+async def test_a_heal_try_ends_when_the_restarted_container_exits_not_at_the_ready_timeout(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """#202 T6: an engine container that dies while the agent waits for it to be ready fails
+    that try at once (engine_crash); the next try follows, not the release's ready timeout."""
+    launcher = StubLauncher()
+    launcher.dying_starts = 1
+    box, conn = await loaded(
+        plat, make_box, release, launcher, engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+    box.engine.ready_gate = asyncio.Event()  # never ready on its own: only an exit ends a try
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(lambda: launcher.restarts == 2, timeout=2)
+    box.engine.ready_gate.set()
+    await plat.wait_for(lambda: box.runtime.state == "active", timeout=2)
+
+    assert ("failed", "", "engine_crash") in steps(conn)[-6:]
+    assert statuses(conn)[-1]["step"] == "engine_ready"
+    assert all(s["error_code"] != "engine_heal_gave_up" for s in statuses(conn))
+
+
+async def test_the_heal_gives_up_after_three_restarted_containers_exit(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    launcher.dying_starts = 3
+    box, conn = await loaded(
+        plat, make_box, release, launcher, engine_watch_s=0.01, heal_delays_s=(0.0, 0.0, 0.0)
+    )
+    box.engine.ready_gate = asyncio.Event()
+
+    box.engine.exit_code = "engine_crash"
+    await plat.wait_for(
+        lambda: any(s["error_code"] == "engine_heal_gave_up" for s in statuses(conn)), timeout=2
+    )
+
+    assert launcher.restarts == 3
+    assert box.runtime.state == "failed"
+
+
 async def test_self_heal_stops_when_the_launcher_says_training_is_open(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
@@ -227,3 +268,28 @@ async def test_an_engine_stop_during_a_launcher_swap_is_not_a_crash(
 
     assert all(s["state"] != "failed" for s in statuses(conn))
     assert launcher.restarts == 0
+
+
+class _Answers:
+    """A launcher link that answers each state poll from a list, in order."""
+
+    def __init__(self, *answers: dict[str, Any] | None) -> None:
+        self.answers = list(answers)
+        self.polls = 0
+
+    async def state(self) -> dict[str, Any] | None:
+        self.polls += 1
+        return self.answers.pop(0)
+
+
+async def test_a_launcher_that_does_not_answer_does_not_end_a_heal_try() -> None:
+    from trishool_miner.agent.launcher_watch import LauncherWatch
+
+    running = {"engine": {"started_epoch": 5.0, "status": "running"}}
+    exited = {"engine": {"started_epoch": 5.0, "status": "exited"}}
+    link = _Answers(None, running, None, exited)
+    watch = LauncherWatch(runtime=None, link=link, poll_s=0.0)  # type: ignore[arg-type]
+
+    await asyncio.wait_for(watch._gone(5.0), timeout=1)
+
+    assert link.polls == 4

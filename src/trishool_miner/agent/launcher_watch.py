@@ -73,7 +73,7 @@ class LauncherWatch:
             self._started = started
             if not await self._supervisor_booted(started):
                 return "engine_error"
-            return str(await self.rt._restart_engine(reason))
+            return str(await self.rt._restart_engine(reason, gone=lambda: self._gone(started)))
         finally:
             self._own_restart = False
 
@@ -185,6 +185,19 @@ class LauncherWatch:
                 return False
             await asyncio.sleep(min(self.poll_s, 0.2))
         return True
+
+    async def _gone(self, started: float) -> None:
+        """Returns once the engine container started at `started` no longer runs: it exited, or
+        another container replaced it. A launcher that does not answer proves nothing."""
+        while True:
+            state = await self.link.state()
+            engine = (state or {}).get("engine") or {}
+            if state is not None and (
+                engine.get("started_epoch") != started or engine.get("status") != "running"
+            ):
+                log_event(log, "engine_container_gone", level=logging.WARNING)
+                return
+            await asyncio.sleep(self.poll_s)
 
     async def _until_container_start(self, before: float | None) -> float | None:
         deadline = time.monotonic() + BOOT_WAIT_S

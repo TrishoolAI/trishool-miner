@@ -781,10 +781,11 @@ async def test_a_crashed_engine_heals_itself_with_an_engine_restart(
 
     box.engine.exit_code = "engine_crash"
     await plat.wait_for(lambda: box.engine.restarts == ["self_heal"], timeout=2)
-    await plat.wait_for(lambda: box.runtime.state == "active", timeout=2)
+    # The state turns active just before the ready status is sent: wait for the status.
+    await plat.wait_for(lambda: statuses(conn)[-1]["step"] == "engine_ready", timeout=2)
 
     assert any(s["error_code"] == "engine_crash" for s in statuses(conn))
-    assert statuses(conn)[-1]["step"] == "engine_ready"
+    assert box.runtime.state == "active"
     assert box.exits == [] and len(box.engine.started) == 1  # no agent exit, no reload
 
 

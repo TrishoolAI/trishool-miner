@@ -142,6 +142,9 @@ class StubLauncher:
         }
         self.restarts = 0
         self.restart_answer = "accepted"
+        # How many of the next restarted containers exit once the agent has seen them running.
+        self.dying_starts = 0
+        self._dies_next_look = False
 
     def event(self, event: str, **detail: Any) -> None:
         self.n += 1
@@ -151,18 +154,28 @@ class StubLauncher:
 
     def container_started(self, digest: str | None = None) -> None:
         self.started += 1.0
-        self.value["engine"] = {**self.value["engine"], "started_epoch": self.started}
+        self.value["engine"] = {
+            **self.value["engine"],
+            "started_epoch": self.started,
+            "status": "running",
+        }
         if digest:
             self.value["engine"]["digest"] = digest
         self.event("engine_container_started")
 
     async def state(self) -> dict[str, Any] | None:
-        return json.loads(json.dumps(self.value))
+        seen = json.loads(json.dumps(self.value))
+        if self._dies_next_look:
+            self._dies_next_look = False
+            self.value["engine"] = {**self.value["engine"], "status": "exited"}
+        return seen
 
     async def restart_engine(self) -> str:
         self.restarts += 1
         if self.restart_answer == "accepted":
             self.container_started()
+            self._dies_next_look = self.dying_starts > 0
+            self.dying_starts = max(self.dying_starts - 1, 0)
         return self.restart_answer
 
 
