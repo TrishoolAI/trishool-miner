@@ -440,6 +440,18 @@ def test_the_installed_vllm_version_comes_from_package_metadata(
     assert installed_vllm_version() == "0.35.0"
 
 
+def test_a_build_label_on_the_installed_version_is_not_a_new_vllm_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The CPU engine's wheel says "0.35.0+cpu" in its metadata, while its `_version.py` (what the
+    # image build check gates on) says "0.35.0". Unstripped, every CPU engine line was withheld as
+    # "no audited log ruleset", hiding its flags and crash reasons.
+    monkeypatch.setattr(engine_log.importlib.metadata, "version", lambda name: "0.35.0+cpu")
+
+    assert installed_vllm_version() == "0.35.0"
+    assert ruleset_for(installed_vllm_version()) is RULESETS["0.35.0"]
+
+
 def test_no_installed_vllm_reads_as_no_version(monkeypatch: pytest.MonkeyPatch) -> None:
     def missing(name: str) -> str:
         raise engine_log.importlib.metadata.PackageNotFoundError(name)
