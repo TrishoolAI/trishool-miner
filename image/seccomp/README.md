@@ -8,5 +8,8 @@
   allowed because a capability is held, and `ptrace`, `process_vm_readv`, `process_vm_writev`,
   `name_to_handle_at` are refused.
 
-The box image carries the profile at `/etc/trishool/trishool-strict.json`; the miner copies it to
-the same host path once (README "Run a box"). The sealed (TEE) compose does not use it.
+Nothing is installed on the host. The box image carries the profile at
+`/etc/trishool/trishool-strict.json` and the one-container `docker run` is fed it on stdin
+(README "Run a box"); the operator compose names `./trishool-strict.json`, which compose resolves
+from the compose file's folder (`render-operator` writes both). The sealed (TEE) compose does not
+use it.

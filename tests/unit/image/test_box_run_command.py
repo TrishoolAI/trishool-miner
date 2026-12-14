@@ -31,9 +31,10 @@ def run_command(doc: Path) -> str:
         "--read-only",
         "--tmpfs /tmp",
         "--tmpfs /root",
+        "--tmpfs /run/trishool",
         "--cap-drop ALL",
         "--security-opt no-new-privileges",
-        f"--security-opt seccomp={hardening.SECCOMP_HOST_PATH}",
+        "--security-opt seccomp=/dev/stdin",
     ],
 )
 def test_the_box_run_command_is_hardened(doc: Path, flag: str) -> None:
@@ -41,11 +42,18 @@ def test_the_box_run_command_is_hardened(doc: Path, flag: str) -> None:
 
 
 @pytest.mark.parametrize("doc", DOCS, ids=lambda d: d.parent.name)
-def test_the_docs_say_how_to_install_the_profile_from_the_image(doc: Path) -> None:
+def test_the_profile_is_piped_from_the_image_in_the_same_command(doc: Path) -> None:
+    """One key, one command: no host file to install (checked from an empty /etc, also under
+    sudo). The docker CLI reads the profile from its stdin, fed by the box image itself."""
     text = doc.read_text()
+    pipeline = (
+        r"docker run --rm --entrypoint cat .+? "
+        + re.escape(hardening.SECCOMP_IMAGE_PATH)
+        + r" \\\n\s*\| docker run -d --name trishool-box"
+    )
 
-    assert "--entrypoint cat" in text
-    assert hardening.SECCOMP_HOST_PATH in text.split("docker run -d --name trishool-box")[0]
+    assert re.search(pipeline, text)
+    assert not re.search(r"(^|\s)>\s*/etc/trishool|mkdir -p .*/etc/trishool", text)
 
 
 @pytest.mark.parametrize("doc", DOCS, ids=lambda d: d.parent.name)

@@ -15,9 +15,11 @@ import copy
 from typing import Any
 
 SECCOMP_FILE_NAME = "trishool-strict.json"
-# Fixed host path: Docker reads the profile on the host when the container is created, so the
-# miner installs it once (extracted from the box image) and both `docker run` and compose name it.
-SECCOMP_HOST_PATH = f"/etc/trishool/{SECCOMP_FILE_NAME}"
+# Docker reads a seccomp profile on the client when the container is created, so no host step is
+# needed: compose finds it next to the compose file (a relative path resolves from the compose
+# file's folder), and the one-container `docker run` is fed it on stdin from the box image itself.
+SECCOMP_COMPOSE_REF = f"./{SECCOMP_FILE_NAME}"
+SECCOMP_IMAGE_PATH = f"/etc/trishool/{SECCOMP_FILE_NAME}"
 NO_NEW_PRIVILEGES = "no-new-privileges:true"
 
 REMOVED_SYSCALLS = {
@@ -49,7 +51,7 @@ def harden(service: dict[str, Any], writable: list[str]) -> None:
     service["read_only"] = True
     service["tmpfs"] = [*service.get("tmpfs", []), *writable]
     service["cap_drop"] = ["ALL"]
-    service["security_opt"] = [NO_NEW_PRIVILEGES, f"seccomp={SECCOMP_HOST_PATH}"]
+    service["security_opt"] = [NO_NEW_PRIVILEGES, f"seccomp={SECCOMP_COMPOSE_REF}"]
 
 
 def violations(name: str, service: dict[str, Any]) -> list[str]:
@@ -62,9 +64,9 @@ def violations(name: str, service: dict[str, Any]) -> list[str]:
     if NO_NEW_PRIVILEGES not in options:
         errors.append(f"{name}: must set {NO_NEW_PRIVILEGES}")
     if [option for option in options if option.startswith("seccomp=")] != [
-        f"seccomp={SECCOMP_HOST_PATH}"
+        f"seccomp={SECCOMP_COMPOSE_REF}"
     ]:
-        errors.append(f"{name}: must use the strict seccomp profile {SECCOMP_HOST_PATH} only")
+        errors.append(f"{name}: must use the strict seccomp profile {SECCOMP_COMPOSE_REF} only")
     if any(option.startswith(("apparmor=unconfined", "label=disable")) for option in options):
         errors.append(f"{name}: apparmor/label confinement must not be switched off")
     return errors

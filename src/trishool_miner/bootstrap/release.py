@@ -800,6 +800,8 @@ ENGINE_USER = "10001:10001"
 # vLLM and its libraries write small files under the home folder; with a read-only root it is a
 # tmpfs. Compiled kernels go to the data volume instead (supervisor.ENGINE_COMPILE_CACHES).
 ENGINE_HOME = "/home/engine"
+# The supervisor writes engine.json here (supervisor.ENGINE_FILE), outside the data volume.
+ENGINE_RUN_DIR = "/run/trishool"
 
 
 def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
@@ -831,7 +833,7 @@ def _harden_operator_services(compose: dict[str, Any]) -> None:
     engine["user"] = ENGINE_USER
     engine["environment"]["HOME"] = ENGINE_HOME
     hardening.harden(agent, writable=[])
-    hardening.harden(engine, writable=[ENGINE_HOME])
+    hardening.harden(engine, writable=[ENGINE_HOME, ENGINE_RUN_DIR])
 
 
 def _image_digest(ref: str) -> str:
@@ -945,8 +947,8 @@ def render_operator(values: Mapping[str, Any]) -> str:
         "# Before the first `docker compose up`, as root on the host:\n"
         "#   - the Miner Key file holds only the key, owned by uid 10001, mode 0400, in a\n"
         "#     folder only root can open (0700);\n"
-        f"#   - {hardening.SECCOMP_FILE_NAME} (written next to this file) installed at\n"
-        f"#     {hardening.SECCOMP_HOST_PATH}, mode 0644: Docker reads it there;\n"
+        f"#   - keep {hardening.SECCOMP_FILE_NAME} next to this file (written with it): compose\n"
+        "#     reads the seccomp profile from this file's folder;\n"
         f"#   - docker volume create {name}_{DATA_VOLUME}\n"
         "#     (a volume from an older release: hand its engine folder to the box user once,\n"
         f"#     docker run --rm --user 0 --entrypoint chown -v {name}_{DATA_VOLUME}:/data \\\n"

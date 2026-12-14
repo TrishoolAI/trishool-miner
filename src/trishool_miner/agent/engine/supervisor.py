@@ -136,6 +136,8 @@ ENGINE_COMPILE_CACHES = {
     "FLASHINFER_WORKSPACE_BASE": "flashinfer",
 }
 DEFAULT_CACHE_ROOT = "/data/engine/cache"
+# Outside the data volume: a hardened container needs its folder as a tmpfs (read-only root).
+ENGINE_FILE = "/run/trishool/engine.json"
 # Engine output with no line break is cut into pieces of at most this size (memory stays bounded).
 MAX_PENDING = 1024 * 1024
 SIGNALS = {
@@ -325,7 +327,7 @@ class Supervisor:
         data_dir: Path,
         control_dir: Path,
         log_dir: Path,
-        engine_file: Path = Path("/run/trishool/engine.json"),
+        engine_file: Path = Path(ENGINE_FILE),
         weights_dir: Path = Path("/weights"),
         health_url: str = "http://127.0.0.1:8000/health",
         poll_s: float = 1.0,
@@ -682,7 +684,7 @@ def main() -> int:
         data,
         Path(os.environ.get("TRISHOOL_CONTROL_DIR", str(data / "engine" / "control"))),
         Path(os.environ.get("TRISHOOL_ENGINE_LOG_DIR", str(data / "engine" / "logs"))),
-        engine_file=Path(os.environ.get("TRISHOOL_ENGINE_FILE", "/run/trishool/engine.json")),
+        engine_file=Path(os.environ.get("TRISHOOL_ENGINE_FILE", ENGINE_FILE)),
         weights_dir=Path(os.environ.get("TRISHOOL_WEIGHTS_DIR", "/weights")),
         health_url=os.environ.get("TRISHOOL_ENGINE_HEALTH_URL", "http://127.0.0.1:8000/health"),
         poll_s=float(os.environ.get("TRISHOOL_SUPERVISOR_POLL_S", "1.0")),

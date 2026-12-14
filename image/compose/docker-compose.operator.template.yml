@@ -12,7 +12,7 @@
       - "ALL"
     "security_opt":
       - "no-new-privileges:true"
-      - "seccomp=/etc/trishool/trishool-strict.json"
+      - "seccomp=./trishool-strict.json"
     "ulimits":
       "core": 0
     "environment":
@@ -60,9 +60,10 @@
     "tmpfs":
       - "/tmp"
       - "/home/engine"
+      - "/run/trishool"
     "security_opt":
       - "no-new-privileges:true"
-      - "seccomp=/etc/trishool/trishool-strict.json"
+      - "seccomp=./trishool-strict.json"
     "ulimits":
       "core": 0
     "environment":

@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from trishool_miner.agent.engine import supervisor
 from trishool_miner.bootstrap import hardening
 
 from .test_release import (
@@ -184,10 +185,17 @@ def test_the_engine_runs_as_the_box_user_with_a_writable_home_in_memory() -> Non
     assert "/tmp" in engine["tmpfs"]  # noqa: S108
 
 
-def test_the_render_says_where_the_seccomp_profile_goes() -> None:
-    text = rel.render_operator(operator_values())
+def test_the_render_asks_for_no_host_install_of_the_profile() -> None:
+    header = rel.render_operator(operator_values()).split('"name"')[0]
 
-    assert hardening.SECCOMP_HOST_PATH in text.split('"name"')[0]
+    assert "/etc/trishool" not in header
+    assert f"{hardening.SECCOMP_FILE_NAME} next to this file" in header
+
+
+def test_the_engine_can_write_its_engine_file_under_a_read_only_root() -> None:
+    engine = good()["services"][rel.ENGINE]
+
+    assert str(Path(supervisor.ENGINE_FILE).parent) in engine["tmpfs"]
 
 
 def test_the_operator_render_is_deterministic_and_names_the_project() -> None:

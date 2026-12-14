@@ -69,11 +69,17 @@ def test_the_committed_strict_profile_is_in_sync() -> None:
     assert committed == hardening.strict_profile(docker_default())
 
 
+def test_compose_reads_the_profile_next_to_the_compose_file() -> None:
+    """Compose resolves a relative seccomp path from the compose file's folder (checked on Compose
+    2.40 from an empty /etc): no host step for the miner."""
+    assert f"./{hardening.SECCOMP_FILE_NAME}" == hardening.SECCOMP_COMPOSE_REF
+
+
 def test_the_box_image_carries_the_profile_where_the_run_command_reads_it() -> None:
     dockerfile = (ROOT / "image" / "box.Dockerfile").read_text()
 
     assert (
-        f"image/seccomp/{hardening.SECCOMP_FILE_NAME} {hardening.SECCOMP_HOST_PATH}" in dockerfile
+        f"image/seccomp/{hardening.SECCOMP_FILE_NAME} {hardening.SECCOMP_IMAGE_PATH}" in dockerfile
     )
 
 
@@ -87,7 +93,7 @@ def test_harden_makes_a_service_read_only_with_no_capabilities() -> None:
     assert service["cap_drop"] == ["ALL"]
     assert service["security_opt"] == [
         "no-new-privileges:true",
-        f"seccomp={hardening.SECCOMP_HOST_PATH}",
+        f"seccomp={hardening.SECCOMP_COMPOSE_REF}",
     ]
     assert service["tmpfs"] == ["/tmp", "/home/engine"]  # noqa: S108
 
