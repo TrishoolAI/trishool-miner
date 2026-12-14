@@ -1048,8 +1048,8 @@ Updating ("–": none).
 | `warmed_up` | `engine_starting` | the engine answered its warm-up: `detail.attempt`, `took_ms` |
 | `engine_ready` | – | the engine serves; state `active` |
 | `engine_swap` | `engine_starting` | v1 box: the launcher swaps the engine container to a release by digest: `detail.release_id`, `engine_digest` (the target) |
-| `engine_rolled_back` | – | v1 box: that release failed its first answer and the kept engine serves again; `error_code` `failed_load`, `detail.release_id` (the failed one), `engine_digest` (the running one) |
-| `engine_rollback_failed` | – | v1 box: the rollback failed too; state `failed`, `error_code` `failed_load` |
+| `engine_rolled_back` | – | v1 box: that release failed its first answer (or a restart cut the swap off) and the kept engine serves again; `error_code` `engine_release_failed`, `detail.release_id` (the failed one), `engine_digest` (the running one) |
+| `engine_rollback_failed` | – | v1 box: the rollback failed too; state `failed`, `error_code` `engine_release_failed` |
 | `training_open` | – | v1 box: a training claim is open and the engine is stopped on purpose; state `training` |
 | `training_closed` | `engine_starting` | v1 box: training container recreated, scratch deleted and checked (`detail.scratch_files`); the engine starts again |
 

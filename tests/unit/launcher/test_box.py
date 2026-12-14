@@ -310,6 +310,30 @@ def test_recover_leaves_the_engine_stopped_while_training_is_open(docker: FakeDo
     assert engine(docker)["State"]["Status"] == "exited"
 
 
+@pytest.mark.parametrize("new_engine_created", [True, False])
+def test_recover_rolls_back_a_swap_cut_off_by_a_restart(
+    docker: FakeDocker, new_engine_created: bool
+) -> None:
+    """Fix B/C: an engine that never answered must not come back with restart `always`."""
+    docker.add_image(NEW)
+    old = engine(docker)
+    old["State"]["Status"] = "exited"
+    old["HostConfig"]["RestartPolicy"]["Name"] = "no"
+    docker.rename(old["Id"], f"{P}-engine-1-swap")
+    if new_engine_created:
+        docker.add_container(f"{P}-engine-1", NEW, status="exited")
+
+    box = launcher(docker)
+    box.recover()
+
+    back = engine(docker)
+    assert (back["Id"], back["State"]["Status"]) == (old["Id"], "running")
+    assert back["HostConfig"]["RestartPolicy"]["Name"] == "always"
+    assert docker.by_name(f"{P}-engine-1-swap") is None
+    assert NEW not in [c["Config"]["Image"] for c in docker.containers_by_id.values()]
+    assert "rolled_back" in events(box)
+
+
 def marker_names(docker: FakeDocker) -> list[str]:
     return [m["Names"][0][1:] for m in docker.containers("trishool.launcher.state=box")]
 

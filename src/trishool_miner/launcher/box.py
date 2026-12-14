@@ -405,6 +405,7 @@ class Launcher:
         """After the launcher (or the host) restarted: a closed box's engine runs again, an open
         training keeps it stopped (fix C: the agent then re-sends start and the platform's ready
         check sees a real answer)."""
+        self._undo_cut_off_swap()
         engine = self.docker.inspect(self.engine_name)
         status = (engine or {}).get("State", {}).get("Status")
         self.log(
@@ -417,6 +418,25 @@ class Launcher:
             self.docker.start(engine["Id"])
             self.docker.set_restart(engine["Id"], "always")
             self.log("engine_container_started", release_id=_release(engine), reused=True)
+
+    def _undo_cut_off_swap(self) -> None:
+        """A swap stopped mid-way by a launcher or host restart leaves the old engine parked as
+        `-swap`. The new engine never answered a real request, so it goes and the old one comes
+        back (fix B: nothing unproven gets restart `always`)."""
+        parked = self.docker.inspect(self.engine_name + "-swap")
+        if parked is None:
+            return
+        unproven = self.docker.inspect(self.engine_name)
+        if unproven is not None:
+            self.docker.remove(unproven["Id"])
+        self.docker.rename(parked["Id"], self.engine_name)
+        self.log(
+            "rolled_back",
+            release_id=_release(unproven) if unproven else None,
+            running_release=_release(parked),
+            digest=digest_of(parked["Config"]["Image"]),
+            why="swap_cut_off",
+        )
 
 
 def _release(attrs: dict[str, Any] | None) -> str:

@@ -31,6 +31,7 @@ SWAP_STEP = "engine_swap"
 TRAINING_CLOSED_STEP = "training_closed"
 RESTART_STEP = "engine_restart"
 TRAINING_REFUSED = "training_open"
+RELEASE_FAILED = "engine_release_failed"
 
 
 class LauncherWatch:
@@ -129,12 +130,12 @@ class LauncherWatch:
         elif kind == "rolled_back":
             self._note_digest(str(event.get("digest") or self.digest))
             detail = {"release_id": event.get("release_id"), "engine_digest": self.digest}
-            await rt._status(step="engine_rolled_back", error_code="failed_load", detail=detail)
+            await rt._status(step="engine_rolled_back", error_code=RELEASE_FAILED, detail=detail)
         elif kind == "rollback_failed":
             rt.state = "failed"
             detail = {"release_id": event.get("release_id")}
             await rt._status(
-                "failed", step="engine_rollback_failed", error_code="failed_load", detail=detail
+                "failed", step="engine_rollback_failed", error_code=RELEASE_FAILED, detail=detail
             )
         elif kind == "training_opened":
             await self._enter_training()

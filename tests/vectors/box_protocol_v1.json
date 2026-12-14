@@ -4521,12 +4521,12 @@
           "meaning": "Collecting fresh GPU and NVSwitch evidence took over 30 s"
         },
         {
-          "code": "failed_load",
+          "code": "engine_release_failed",
           "class": "load",
           "source": "box launcher, 14 Dec (#201)",
           "emitted_by": "box",
           "label": "New engine release failed",
-          "meaning": "A v1 box's launcher swapped the engine to a new release, it failed its first answer, and the launcher rolled back to the kept release (the box serves the kept one)"
+          "meaning": "A v1 box's launcher swapped the engine to a new release, it failed its first answer or a restart cut the swap off, and the launcher rolled back to the kept release (the box serves the kept one)"
         }
       ],
       "lookups": [

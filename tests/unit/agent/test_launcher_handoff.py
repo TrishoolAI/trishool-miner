@@ -85,7 +85,7 @@ async def test_the_first_look_after_an_agent_start_resends_nothing(
     assert box.engine.restarts == []
 
 
-async def test_a_rollback_says_failed_load_and_keeps_serving_the_kept_release(
+async def test_a_rollback_says_engine_release_failed_and_keeps_serving_the_kept_release(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:
     launcher = StubLauncher()
@@ -103,7 +103,7 @@ async def test_a_rollback_says_failed_load_and_keeps_serving_the_kept_release(
 
     last = rolled_back(conn)
     assert last is not None
-    assert (last["state"], last["error_code"]) == ("active", "failed_load")
+    assert (last["state"], last["error_code"]) == ("active", "engine_release_failed")
     assert last["detail"] == {"release_id": "bad", "engine_digest": "sha256:" + "1" * 64}
 
 
