@@ -31,6 +31,7 @@ from trishool_miner.protocol.errors import ProtocolError
 from trishool_miner.protocol.linecrypt import FLAG_COMPRESSED, LineCryptoError
 from trishool_miner.protocol.objects import ARGS, Declared, Hardware, Shape
 from trishool_miner.protocol.orders import OrderGuard
+from trishool_miner.protocol.training import WINDOW_LEVEL
 
 log = logging.getLogger("trishool_miner.agent.line")
 
@@ -511,6 +512,7 @@ class LineClient:
             box_state=messages.BOX_STATE_LEVEL,
             gpu_fault_xid=self._gpu_fault_xid(),
             switch_evidence=1,
+            training=WINDOW_LEVEL if c.training_sshd and not c.confidential else None,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:
@@ -519,6 +521,8 @@ class LineClient:
             del declared_body["receipt_versions"]
         if declared_body.get("gpu_fault_xid") is None:
             del declared_body["gpu_fault_xid"]
+        if declared_body.get("training") is None:
+            del declared_body["training"]
         await self.send(
             "hello",
             {

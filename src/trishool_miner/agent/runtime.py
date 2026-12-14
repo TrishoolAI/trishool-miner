@@ -63,6 +63,7 @@ from trishool_miner.agent.serve.policy import (
 )
 from trishool_miner.agent.serve.sealed import accept_e2e
 from trishool_miner.agent.ssh.training_access import TrainingAccess
+from trishool_miner.agent.ssh.training_pipe import TrainingPipe, tcp_connect
 from trishool_miner.agent.steps import heartbeat_step
 from trishool_miner.agent.weights import (
     TICKET_SOURCES,
@@ -432,6 +433,11 @@ class AgentRuntime:
                 self._send,
             )
         self.training = TrainingAccess(signing.to_text(self.keys.session_pubkey))
+        self.training_pipe = (
+            TrainingPipe(self._send, tcp_connect(config.training_sshd), windowed=True)
+            if config.training_sshd and self.gateway is not None
+            else None
+        )
         self.watchdog.set_report(self._on_watchdog_fault)
         self.attestor = CustomerAttestor(
             dstack, self.keys, self._clock_ms, self._attest_subject, box_key=self.box_key
@@ -720,6 +726,8 @@ class AgentRuntime:
         close_all = getattr(self.gateway, "close_all", None)
         if close_all is not None:
             await close_all("line_down")
+        if self.training_pipe is not None:
+            await self.training_pipe.close_all("line_down")
 
     async def handle(self, type: str, body: dict[str, Any]) -> None:
         if type == "attest":
@@ -778,19 +786,36 @@ class AgentRuntime:
                 reason=why or "",
                 target_gen=body["target_gen"],
             )
+        elif type == "ssh_window":
+            if self.training_pipe is not None:
+                self.training_pipe.on_window(body["session_id"], body["bytes"])
         elif type == "ssh_data":
-            if self.gateway is None:
-                return
-            await self.gateway.on_data(body["session_id"], signing.from_text(body["data"]))
+            data = signing.from_text(body["data"])
+            pipe = self._training_session(body["session_id"])
+            if pipe is not None:
+                await pipe.on_data(body["session_id"], data)
+            elif self.gateway is not None:
+                await self.gateway.on_data(body["session_id"], data)
         elif type == "ssh_close":
-            if self.gateway is None:
-                return
-            await self.gateway.on_close(body["session_id"], body["reason"])
+            pipe = self._training_session(body["session_id"])
+            if pipe is not None:
+                await pipe.on_close(body["session_id"], body["reason"])
+            elif self.gateway is not None:
+                await self.gateway.on_close(body["session_id"], body["reason"])
+
+    def _training_session(self, session_id: str) -> TrainingPipe | None:
+        """The pipe, when this session is one of its training sessions."""
+        pipe = self.training_pipe
+        return pipe if pipe is not None and pipe.has(session_id) else None
 
     async def _open_training(self, session_id: str) -> None:
-        # The pass-through to the training container's sshd is not built yet (training design
-        # TS4): a session the rules would allow is still closed, as training_unavailable.
-        reason = self.training.open_refusal() or "training_unavailable"
+        reason = self.training.open_refusal()
+        pipe = self.training_pipe
+        if reason is None and pipe is None:
+            reason = "training_unavailable"  # no training container on this box
+        if reason is None and pipe is not None:
+            await pipe.open(session_id)
+            return
         log_event(log, "training_ssh_refused", session=session_id, reason=reason)
         await self._send("ssh_close", {"session_id": session_id, "reason": reason})
 

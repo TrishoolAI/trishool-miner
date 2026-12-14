@@ -25,6 +25,8 @@ MAX_CERT_TEXT = 8192
 # ssh_window adds 1 to MAX_WINDOW_GRANT bytes.
 WINDOW_INITIAL = 4 << 20
 MAX_WINDOW_GRANT = 64 << 20
+# What a box that keeps the credit rule declares as `hello.declared.training`.
+WINDOW_LEVEL = 3
 
 _FINGERPRINT = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}\Z")
 _PERSON = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")

@@ -70,6 +70,9 @@ class Declared(Shape):
     # 1: this box understands switch_evidence on challenge, recheck, load_model and attest.
     # The platform sends it only to a box that declares it. Optional: absent on older boxes.
     switch_evidence: Annotated[int, Field(ge=0, strict=True)] | None = None
+    # The training revision this box keeps (box_protocol_v1.md "Training"): 3 = training access
+    # with flow control. Optional: absent on a box with no training container.
+    training: Annotated[int, Field(ge=1, strict=True)] | None = None
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
