@@ -109,6 +109,10 @@ class FakePlatform:
         self.links_without_expiry = False  # a broken platform: urls without urls_expires_at
         self.verdicts: list[Verdict] = []
         self.auto_admit = True
+        # A slow hub: with admit_hold set, the hub has the box's evidence (admit_waiting is set)
+        # and waits for admit_hold before it sends `admitted`.
+        self.admit_hold: asyncio.Event | None = None
+        self.admit_waiting = asyncio.Event()
         self.refuse_with: str | None = None  # refuse every admission with this code
         self.close_code: int | None = None  # close every line with this code after `hello`
         self.throttle_s: int | None = None  # answer every dial with 429 and this Retry-After
@@ -452,6 +456,9 @@ class FakePlatform:
             await self._refuse(conn, verdict.failed_check or "refused")
             return
         self.sessions.add(conn.session_pubkey)
+        if self.admit_hold is not None:
+            self.admit_waiting.set()
+            await self.admit_hold.wait()
         conn.admitted = True
         body: dict[str, Any] = {
             "server_id": self.server_id,

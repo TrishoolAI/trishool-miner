@@ -30,6 +30,16 @@ class StrictHub(FakePlatform):
             self.sent_actions.add(body["action"])
         await super().send(conn, mtype, body, **kw)
 
+    async def wait_admitted(self, n: int = 1, timeout: float = 10.0) -> PlatConn:  # noqa: ASYNC109
+        """Admitted on both ends: the hub sent `admitted` and the box has taken it, shown by its
+        first frame after the join. A test that drives the box before then races the box's own
+        reading of `admitted` (the box refuses to send in that gap)."""
+        conn = await super().wait_admitted(n, timeout)
+        await self.wait_for(
+            lambda: any(t not in ("hello", "evidence") for t, _ in conn.received), timeout
+        )
+        return conn
+
     # ---- what the box sent -------------------------------------------------------------------
 
     def seen_types(self) -> set[str]:
