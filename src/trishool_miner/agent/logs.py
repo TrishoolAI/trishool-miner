@@ -50,6 +50,14 @@ ALLOWED_FIELDS = frozenset(
         "source",
         "in_seq",
         "child",
+        # Detected hardware (hardware_detected, hardware_env_ignored): counts and names only.
+        "gpus",
+        "gpu_model",
+        "nvswitches",
+        "proof",
+        "boot_record",
+        "values",
+        "gpu_devices",
     }
 )
 

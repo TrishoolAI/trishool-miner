@@ -85,7 +85,7 @@ def env(compose: dict[str, Any]) -> dict[str, Any]:
         ("forbidden key 'ports'", lambda c: agent(c).update(ports=["8000:8000"])),
         ("docker socket", lambda c: agent(c)["volumes"].append("/var/run/docker.sock:/x")),
         ("must be false", lambda c: env(c).update(TRISHOOL_ALLOW_INSECURE_LINE="true")),
-        ("expect GPUs", lambda c: agent(c).pop("deploy")),
+        ("reserve GPUs", lambda c: agent(c).pop("deploy")),
         ("data volume", lambda c: agent(c).update(volumes=[])),
         ("read-only", lambda c: c["services"][rel.ENGINE].update(read_only=False)),
         ("cap_drop", lambda c: c["services"][rel.ENGINE].pop("cap_drop")),

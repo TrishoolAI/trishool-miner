@@ -184,7 +184,6 @@ class AgentRunner:
             "TRISHOOL_MINER_KEY": MINER_KEY,
             "TRISHOOL_DATA_DIR": str(w.data),
             "TRISHOOL_ENGINE_URL": f"http://127.0.0.1:{w.engine.port}",
-            "TRISHOOL_EXPECT_GPUS": "true",
             "TRISHOOL_RESTART_AFTER_S": "30",
             "TRISHOOL_REBOOT_AFTER_S": "60",
             "TRISHOOL_BACKOFF_BASE_S": "0.2",

@@ -70,6 +70,15 @@ def main() -> int:
     if config.redundant_env:
         # Old composes set what the image now carries: still honoured, safe to remove.
         log_event(log, "env_redundant", names=",".join(config.redundant_env))
+    if config.hardware_env:
+        # An old compose's hardware lines: never used, the agent measures its own hardware.
+        log_event(
+            log,
+            "hardware_env_ignored",
+            level=logging.WARNING,
+            values=",".join(f"{name}={value}" for name, value in config.hardware_env.items()),
+            gpu_devices=config.expect_gpus,
+        )
     try:
         return asyncio.run(amain(config, box_key))
     except KeyboardInterrupt:

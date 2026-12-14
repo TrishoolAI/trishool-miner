@@ -6,9 +6,12 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 from trishool_miner.agent.attest import ppcie, versioned
@@ -16,6 +19,7 @@ from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.attest.fake import fake_quote_report_data
 from trishool_miner.agent.attest.gpu import Runner, gpu_inventory
 from trishool_miner.agent.keys import BoxKeys
+from trishool_miner.agent.logs import log_event
 from trishool_miner.protocol import binding, orders
 from trishool_miner.protocol.messages import without_floats
 from trishool_miner.protocol.objects import (
@@ -27,6 +31,7 @@ from trishool_miner.protocol.objects import (
 )
 
 _TPM_KEYS = ("tpm", "vtpm")
+log = logging.getLogger("trishool_miner.agent.attest")
 
 
 class DstackLike(Protocol):
@@ -37,9 +42,51 @@ class GpuSetupSource(Protocol):
     async def read(self) -> dict[str, Any]: ...
 
 
-# How the box proves its GPUs: dstack's boot record (CC on, the default), or, on a multi-GPU
-# box booted with attest_gpu false, fresh GPU + NVSwitch evidence (ppcie.py).
-GPU_PROOFS = ("boot_record", "ppcie")
+# How the box proves its GPUs: dstack's boot record (CC on, the default), or fresh GPU +
+# NVSwitch evidence over our nonce (ppcie.py). `auto` picks one from what the box measures
+# (detect_gpu_plan); a compose never says which (DECIDED.md, 14 Dec 2026).
+GPU_PROOFS = ("auto", "boot_record", "ppcie")
+NO_GPU = "none"
+# The NVSwitch device nodes the container was given: nvattest can only reach these.
+NVSWITCH_GLOB = "nvidia-nvswitch[0-9]*"
+
+
+@dataclass(frozen=True)
+class GpuPlan:
+    """What this box proves its GPUs with, measured once per boot (GPUs are fixed for a VM's
+    life): the proof kind, how many GPUs nvidia-smi lists and how many NVSwitches it can attest."""
+
+    proof: str
+    gpu_count: int
+    nvswitch_count: int
+
+
+def detect_gpu_plan(
+    inventory: list[Hardware],
+    expect_gpus: bool,
+    has_boot_record: bool,
+    nvswitch_nodes: int,
+    can_attest_gpu: bool = True,
+) -> GpuPlan:
+    """The proof from measured facts only. No GPU: none. One GPU with dstack's boot record and
+    no NVSwitch: the boot record (single-GPU CC). Anything else with GPUs (several GPUs, or no
+    boot record because dstack's GPU check was off): fresh AttestGpu evidence for every GPU, plus
+    every NVSwitch the box can reach. The platform then holds that evidence to the layout of the
+    shape NVIDIA proves; the box never refuses itself on a count. dstack's measured boot record
+    is GPU evidence of its own: with nvidia-smi silent it is still sent (the platform then holds
+    its claims to the inventory, as before). A box given GPUs with neither fails closed: its
+    driver is not answering yet. A dstack with no AttestGpu (the test FakeDstack) keeps the
+    boot record."""
+    count = len(inventory)
+    if has_boot_record and nvswitch_nodes == 0 and (count <= 1 or not can_attest_gpu):
+        return GpuPlan("boot_record", count, 0)
+    if count == 0:
+        if expect_gpus:
+            raise AttestError("no_gpus")
+        return GpuPlan(NO_GPU, 0, 0)
+    return GpuPlan("ppcie", count, nvswitch_nodes)
+
+
 # Opens a quiet moment: no answer in flight and none accepted until it closes (the request
 # server's `quiet_moment`); raises serve.server.NotQuietError when none comes in time.
 QuietMoment = Callable[[], AbstractAsyncContextManager[None]]
@@ -278,6 +325,7 @@ class EvidenceCollector:
         nvswitch_count: int = 0,
         quiet: QuietMoment | None = None,
         gpu_setup: GpuSetupSource | None = None,
+        dev_dir: Path = Path("/dev"),
     ) -> None:
         if gpu_proof not in GPU_PROOFS:
             raise ValueError(f"gpu_proof must be one of {GPU_PROOFS}")
@@ -289,6 +337,8 @@ class EvidenceCollector:
         self._nvswitch_count = nvswitch_count
         self._quiet = quiet
         self._gpu_setup = gpu_setup
+        self._dev_dir = Path(dev_dir)
+        self._plan: GpuPlan | None = None
         # Learn mode: a failed switch try is not repeated for the rest of this boot.
         self._switch_learning_stopped = False
         self._keys = keys
@@ -334,15 +384,19 @@ class EvidenceCollector:
         tdx_digest = binding.tdx_report_data(digest)
         cpu_resp, attest_text = await self._attest(tdx_digest)
         cpu = _cpu_evidence(cpu_resp, tdx_digest)
-        if self._gpu_proof == "ppcie":
-            gpus, learning = (
-                await self._ppcie(binding.gpu_nonce(digest), switch_evidence)
-                if full_gpu
-                else ([], None)
-            )
-            boot_gpu = None
+        plan = await self._gpu_plan(attest_text)
+        gpus: list[GpuEvidence] = []
+        learning: dict[str, Any] | None = None
+        if plan.proof == "ppcie":
+            if full_gpu:
+                gpus, learning = await self._ppcie(binding.gpu_nonce(digest), switch_evidence, plan)
+            # Detected: dstack's boot record goes along when it has one, so a platform that
+            # checks this box on the single-GPU path still has it for a plain recheck.
+            boot_gpu = self._boot_gpu(attest_text) if self._gpu_proof == "auto" else None
+        elif plan.proof == "boot_record":
+            boot_gpu = self._boot_record(attest_text)
         else:
-            boot_gpu, gpus, learning = self._boot_record(attest_text), [], None
+            boot_gpu = None
         weights = (
             WeightHashes.model_validate(await self._weight_report())
             if self._weight_report
@@ -367,6 +421,40 @@ class EvidenceCollector:
         self.served_tee = served_tee(cpu, boot_gpu)
         return dumped
 
+    async def _gpu_plan(self, attest_text: str | None) -> GpuPlan:
+        """A forced mode as given; `auto` measured on the first proof and kept for the boot
+        (only a measurement that listed the GPUs is kept, so a driver still starting is asked
+        again)."""
+        if self._gpu_proof != "auto":
+            return GpuPlan(self._gpu_proof, self._gpu_count, self._nvswitch_count)
+        if self._plan is None:
+            inventory = await self.hardware()
+            has_boot_record = self._boot_gpu(attest_text) is not None
+            plan = detect_gpu_plan(
+                inventory,
+                self._expect_gpus,
+                has_boot_record,
+                self._nvswitch_nodes(),
+                can_attest_gpu=getattr(self._dstack, "attest_gpu_body", None) is not None,
+            )
+            log_event(
+                log,
+                "hardware_detected",
+                gpus=plan.gpu_count,
+                gpu_model=inventory[0].name if inventory else "",
+                nvswitches=plan.nvswitch_count,
+                proof=plan.proof,
+                boot_record=has_boot_record,
+            )
+            # A box given GPUs whose nvidia-smi listed none is measured again next time.
+            if inventory or not self._expect_gpus:
+                self._plan = plan
+            return plan
+        return self._plan
+
+    def _nvswitch_nodes(self) -> int:
+        return sum(1 for _ in self._dev_dir.glob(NVSWITCH_GLOB))
+
     def _boot_record(self, attest_text: str | None) -> str | None:
         # The GPUs are proven by the record dstack's measured boot wrote (its sha256 is the
         # RTMR3 `gpu-attestation` event), not by AttestGpu: that stalls under load and its
@@ -377,7 +465,7 @@ class EvidenceCollector:
         return boot_gpu
 
     async def _ppcie(
-        self, gpu_nonce: bytes, switch_mode: str
+        self, gpu_nonce: bytes, switch_mode: str, plan: GpuPlan
     ) -> tuple[list[GpuEvidence], dict[str, Any] | None]:
         """GPU evidence from AttestGpu and NVSwitch evidence from nvattest, for one nonce, only
         inside a quiet moment: AttestGpu stalls when the GPUs are busy, so it never runs while an
@@ -391,8 +479,8 @@ class EvidenceCollector:
                 attest_gpu,
                 gpu_nonce,
                 self._switch_runner,
-                self._gpu_count,
-                self._nvswitch_count,
+                plan.gpu_count,
+                plan.nvswitch_count,
                 switch_mode,
                 self._switch_learning_stopped,
             )

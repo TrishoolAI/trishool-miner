@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -29,7 +30,7 @@ def test_from_env_defaults_and_mask() -> None:
     assert (cfg.ping_interval_s, cfg.ping_timeout_s) == (20, 30)
     assert cfg.max_message_bytes == 64 * 1024 * 1024
     assert (cfg.restart_after_s, cfg.reboot_after_s) == (300, 900)
-    assert cfg.expect_gpus and cfg.tee_mode == "dstack"
+    assert cfg.tee_mode == "dstack"
     assert str(cfg.state_file) == "/data/.trishool/line-state.json"
     assert "trmk_supersecret" not in repr(cfg) and "trmk_supersecret" not in str(cfg)
     assert cfg.miner_key == "trmk_supersecret"
@@ -77,57 +78,62 @@ def test_env_overrides_and_ssh_keys() -> None:
         {
             **ENV,
             "TRISHOOL_SSH_CA_PUBKEYS": "ssh-ed25519 AAA ca1;ssh-ed25519 BBB ca2\n\nssh-ed25519 CCC",
-            "TRISHOOL_EXPECT_GPUS": "false",
             "TRISHOOL_MAX_IN_FLIGHT": "7",
             "TRISHOOL_TEE_MODE": "fake",
         }
     )
-    assert len(cfg.ssh_ca_pubkeys) == 3 and not cfg.expect_gpus
+    assert len(cfg.ssh_ca_pubkeys) == 3
     assert not cfg.gpu_report  # off unless the image switches it on
     assert cfg.max_in_flight == 7 and cfg.tee_mode == "fake"
     assert split_keys(None) == []
 
 
-PPCIE_ENV = {
-    **ENV,
+HARDWARE_LINES = {
+    "TRISHOOL_DECLARED_PROFILE": "4xB300",
+    "TRISHOOL_EXPECT_GPUS": "false",
     "TRISHOOL_GPU_PROOF": "ppcie",
-    "TRISHOOL_GPU_COUNT": "8",
-    "TRISHOOL_NVSWITCH_COUNT": "4",
+    "TRISHOOL_GPU_COUNT": "4",
+    "TRISHOOL_NVSWITCH_COUNT": "0",
 }
 
 
-def test_the_gpu_proof_defaults_to_the_boot_record_and_takes_ppcie_with_its_counts() -> None:
-    ppcie = AgentConfig.from_env(PPCIE_ENV)
-
-    assert AgentConfig.from_env(ENV).gpu_proof == "boot_record"
-    assert (ppcie.gpu_proof, ppcie.gpu_count, ppcie.nvswitch_count) == ("ppcie", 8, 4)
+def test_the_gpu_proof_is_always_detected(tmp_path: Path) -> None:
+    assert AgentConfig.from_env(ENV, dev_dir=tmp_path).gpu_proof == "auto"
 
 
-def test_a_ppcie_box_without_nvswitches_starts() -> None:
-    assert AgentConfig.from_env({**PPCIE_ENV, "TRISHOOL_NVSWITCH_COUNT": "0"}).nvswitch_count == 0
+@pytest.mark.parametrize(
+    ("nodes", "expected"),
+    [((), False), (("nvidiactl",), True), (("nvidia0",), True), (("nvidia-nvswitch0",), False)],
+    ids=["cpu-box", "control-node", "gpu-node", "switch-only"],
+)
+def test_gpus_are_expected_only_when_the_container_was_given_gpu_devices(
+    tmp_path: Path, nodes: tuple[str, ...], expected: bool
+) -> None:
+    for node in nodes:
+        (tmp_path / node).touch()
+
+    assert AgentConfig.from_env(ENV, dev_dir=tmp_path).expect_gpus is expected
+
+
+def test_an_old_composes_hardware_lines_are_kept_for_the_log_and_never_used(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "nvidiactl").touch()
+
+    cfg = AgentConfig.from_env({**ENV, **HARDWARE_LINES}, dev_dir=tmp_path)
+
+    assert cfg.hardware_env == HARDWARE_LINES
+    assert cfg.expect_gpus and cfg.gpu_proof == "auto"
+    assert set(HARDWARE_LINES) <= set(cfg.redundant_env)
 
 
 @pytest.mark.parametrize(
     "patch",
-    [
-        {"TRISHOOL_GPU_COUNT": ""},
-        {"TRISHOOL_NVSWITCH_COUNT": ""},
-        {"TRISHOOL_GPU_COUNT": "0"},
-        {"TRISHOOL_GPU_COUNT": "17"},
-        {"TRISHOOL_GPU_COUNT": "8.0"},
-        {"TRISHOOL_NVSWITCH_COUNT": "-1"},
-        {"TRISHOOL_NVSWITCH_COUNT": "17"},
-    ],
-    ids=["no-gpus", "no-switches", "zero-gpus", "too-many-gpus", "not-whole", "negative", "many"],
+    [{"TRISHOOL_GPU_PROOF": "none"}, {"TRISHOOL_GPU_COUNT": "8.0"}, {"TRISHOOL_GPU_COUNT": ""}],
+    ids=["unknown-proof", "not-whole", "empty"],
 )
-def test_a_ppcie_box_without_sane_release_counts_stops_the_agent(patch: dict[str, str]) -> None:
-    with pytest.raises(ConfigError):
-        AgentConfig.from_env({**PPCIE_ENV, **patch})
-
-
-def test_an_unknown_gpu_proof_stops_the_agent() -> None:
-    with pytest.raises(ConfigError):
-        AgentConfig.from_env({**ENV, "TRISHOOL_GPU_PROOF": "none"})
+def test_odd_hardware_lines_never_stop_the_agent(tmp_path: Path, patch: dict[str, str]) -> None:
+    assert AgentConfig.from_env({**ENV, **patch}, dev_dir=tmp_path).gpu_proof == "auto"
 
 
 @pytest.mark.parametrize(

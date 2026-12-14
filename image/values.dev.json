@@ -6,8 +6,6 @@
   "CONTROL_PUBKEY": "REPLACE_WITH_B64URL_ED25519_CONTROL_PUBKEY",
   "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAAREPLACE_WITH_SSH_CA_PUBKEY trishool-ssh-ca-dev"],
   "BOX_RELEASE_ID": "box-dev-0",
-  "HARDWARE_PROFILE": "dev-h100x1",
-  "EXPECT_GPUS": "true",
   "ALLOW_INSECURE_LINE": "false",
   "TEE_MODE": "dstack",
   "GPU": true,
