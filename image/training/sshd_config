@@ -1,0 +1,35 @@
+# OpenSSH for the training container (training design §5.3). sshd runs as the training user
+# (uid 20001), so only that user can log in and there is no privilege separation and no root.
+# Keys only, from the allow-list the agent writes (read-only mount); the host key and its
+# certificate are this job's own. Connections arrive only from the agent's pass-through.
+Port 2222
+HostKey /run/trishool-training/ssh_host_ed25519_key
+HostCertificate /run/trishool-training/ssh_host_ed25519_key-cert.pub
+AuthorizedKeysFile /run/trishool-training/authorized_keys
+# The allow-list folder is the agent's, not the training user's: sshd may not insist they own it.
+StrictModes no
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+HostbasedAuthentication no
+PermitRootLogin no
+PermitEmptyPasswords no
+PermitUserEnvironment no
+UsePAM no
+MaxAuthTries 3
+LoginGraceTime 30
+# Forwards land inside the training container only (JupyterLab and the like).
+AllowTcpForwarding local
+GatewayPorts no
+PermitTunnel no
+X11Forwarding no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+PermitListen none
+ClientAliveInterval 30
+ClientAliveCountMax 4
+PidFile /tmp/sshd.pid
+# VERBOSE logs each login's key fingerprint and client port: the agent reads them to cut a key's
+# open sessions (agent/ssh/training_logins.py).
+LogLevel VERBOSE
+Subsystem sftp internal-sftp

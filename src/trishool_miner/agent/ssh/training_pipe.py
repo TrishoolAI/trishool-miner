@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 ConnectFn = Callable[[], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]]
 CHUNK = 16384
 CONNECT_TIMEOUT_S = 5.0
-MAX_SESSIONS = 16
+MAX_SESSIONS = 8  # training design §5.4: editors use 1-2 per window
 
 
 class _Session:

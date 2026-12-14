@@ -29,12 +29,16 @@
       "TRISHOOL_ENGINE_IMAGE_DIGEST": "{{ENGINE_DIGEST}}"
       "TRISHOOL_MINER_KEY_FILE": "/run/secrets/miner_key"
       "TRISHOOL_LAUNCHER_URL": "http://launcher:8080"
+      "TRISHOOL_TRAINING_SSHD": "training:2222"
     "volumes":
       - "trishool-data:/data"
+      - "training-access:/run/trishool-training"
+      - "training-sshd-log:/run/trishool-training-log:ro"
     "networks":
       - "egress"
       - "box"
       - "launcher_net"
+      - "training_net"
     "logging":
       "driver": "json-file"
       "options":
@@ -158,10 +162,9 @@
       - "no-new-privileges:true"
       - "seccomp=./trishool-strict.json"
   "training":
-    "image": "{{ENGINE_IMAGE}}"
-    "entrypoint":
-      - "sleep"
-      - "infinity"
+    "image": "{{TRAINING_IMAGE}}"
+    "user": "20001:20001"
+    "init": true
     "restart": "always"
     "tmpfs":
       - "/tmp:mode=1777"
@@ -169,6 +172,8 @@
       "core": 0
     "volumes":
       - "training-scratch:/scratch"
+      - "training-access:/run/trishool-training:ro"
+      - "training-sshd-log:/run/trishool-training-log"
     "networks":
       - "training_net"
     "shm_size": "1gb"
@@ -208,6 +213,18 @@
 "volumes":
   "trishool-data": {}
   "training-scratch": {}
+  "training-access":
+    "driver": "local"
+    "driver_opts":
+      "type": "tmpfs"
+      "device": "tmpfs"
+      "o": "size=1m,uid=10001,gid=10001,mode=0755"
+  "training-sshd-log":
+    "driver": "local"
+    "driver_opts":
+      "type": "tmpfs"
+      "device": "tmpfs"
+      "o": "size=16m,uid=20001,gid=20001,mode=0755"
 "secrets":
   "miner_key":
     "file": "{{MINER_KEY_FILE}}"

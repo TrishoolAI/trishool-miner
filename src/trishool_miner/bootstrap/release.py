@@ -745,10 +745,44 @@ LAUNCHER_URL_ENV = "TRISHOOL_LAUNCHER_URL"
 LAUNCHER_URL = f"http://{LAUNCHER}:{LAUNCHER_PORT}"
 LAUNCHER_KEY_ENV = "TRISHOOL_LAUNCHER_ORDER_PUBKEY"
 LAUNCHER_PROJECT_ENV = "TRISHOOL_LAUNCHER_PROJECT"
+# Training (training design §5.3, D18): its own image (the engine's plus OpenSSH), run as the
+# training user; its entrypoint starts sshd once the agent has written the job's host key and
+# certificate. The agent reaches sshd over training_net and writes its files into an in-memory
+# volume the training container mounts read-only; sshd's log comes back the other way.
 TRAINING = "training"
 TRAINING_NET = "training_net"
-TRAINING_ENTRYPOINT = ["sleep", "infinity"]
+TRAINING_USER = "20001:20001"
+TRAINING_SSHD = "training:2222"
 SCRATCH_VOLUME = "training-scratch"
+ACCESS_VOLUME = "training-access"
+SSHD_LOG_VOLUME = "training-sshd-log"
+ACCESS_DIR = "/run/trishool-training"
+SSHD_LOG_DIR = "/run/trishool-training-log"
+TRAINING_VOLUMES = [
+    f"{SCRATCH_VOLUME}:/scratch",
+    f"{ACCESS_VOLUME}:{ACCESS_DIR}:ro",
+    f"{SSHD_LOG_VOLUME}:{SSHD_LOG_DIR}",
+]
+AGENT_TRAINING_VOLUMES = [f"{ACCESS_VOLUME}:{ACCESS_DIR}", f"{SSHD_LOG_VOLUME}:{SSHD_LOG_DIR}:ro"]
+TRAINING_MEMORY_VOLUMES = {
+    ACCESS_VOLUME: {
+        "driver": "local",
+        "driver_opts": {
+            "type": "tmpfs",
+            "device": "tmpfs",
+            "o": "size=1m,uid=10001,gid=10001,mode=0755",
+        },
+    },
+    SSHD_LOG_VOLUME: {
+        "driver": "local",
+        "driver_opts": {
+            "type": "tmpfs",
+            "device": "tmpfs",
+            "o": "size=16m,uid=20001,gid=20001,mode=0755",
+        },
+    },
+}
+TRAINING_SSHD_ENV = "TRISHOOL_TRAINING_SSHD"
 LAUNCHER_NETWORKS = {
     hardening.LAUNCHER_NET: {"driver": "bridge", "internal": True},
     TRAINING_NET: {"driver": "bridge", "internal": True},
@@ -794,12 +828,13 @@ def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
         "logging": copy.deepcopy(agent["logging"]),
     }
     training: dict[str, Any] = {
-        "image": ph("ENGINE_IMAGE"),
-        "entrypoint": list(TRAINING_ENTRYPOINT),
+        "image": ph("TRAINING_IMAGE"),
+        "user": TRAINING_USER,
+        "init": True,  # reaps what the users leave behind
         "restart": "always",
         "tmpfs": ["/tmp"],  # noqa: S108
         "ulimits": dict(NO_CORE_DUMPS),
-        "volumes": [f"{SCRATCH_VOLUME}:/scratch"],
+        "volumes": list(TRAINING_VOLUMES),
         "networks": [TRAINING_NET],
         "shm_size": "1gb",
         "logging": copy.deepcopy(agent["logging"]),
@@ -807,8 +842,12 @@ def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
     if gpu:
         training["deploy"] = _gpu_reservation(["gpu", "compute", "utility"])
     compose["services"][TRAINING] = training
+    agent["networks"] = [*agent["networks"], TRAINING_NET]
+    agent["volumes"] = [*agent["volumes"], *AGENT_TRAINING_VOLUMES]
+    env[TRAINING_SSHD_ENV] = TRAINING_SSHD
     compose["networks"].update(copy.deepcopy(LAUNCHER_NETWORKS))
     compose["volumes"][SCRATCH_VOLUME] = {}
+    compose["volumes"].update(copy.deepcopy(TRAINING_MEMORY_VOLUMES))
     _harden_operator_services(compose)
     compose["secrets"] = {MINER_KEY_SECRET: {"file": ph("MINER_KEY_FILE")}}
     # A fixed project name, so the data volume is always `<name>_trishool-data`.
@@ -850,6 +889,11 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     key_file = str(values.get("MINER_KEY_FILE") or "").strip()
     if not key_file:
         raise ReleaseError("missing required values: MINER_KEY_FILE")
+    training_image = str(values.get("TRAINING_IMAGE") or "").strip()
+    if not DIGEST_REF_RE.match(training_image):
+        raise ReleaseError(
+            f"TRAINING_IMAGE={training_image!r} must be a digest reference name@sha256:<64 hex>"
+        )
     order_key = str(values.get("LAUNCHER_ORDER_PUBKEY") or "").strip()
     try:
         signing.load_public_key(order_key)
@@ -864,6 +908,7 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
         "ENGINE_DIGEST": _image_digest(placeholders["ENGINE_IMAGE"]),
         "MINER_KEY_FILE": key_file,
         "LAUNCHER_ORDER_PUBKEY": order_key,
+        "TRAINING_IMAGE": training_image,
     }
     compose = _substitute(operator_compose_dict(gpu=bool(options["GPU"])), filled)
     left = _find_placeholders(compose)
@@ -931,10 +976,14 @@ def _core_view(compose: Mapping[str, Any]) -> dict[str, Any]:
         services.pop(name, None)
     for name in LAUNCHER_NETWORKS:
         (view.get("networks") or {}).pop(name, None)
-    (view.get("volumes") or {}).pop(SCRATCH_VOLUME, None)
+    for name in (SCRATCH_VOLUME, *TRAINING_MEMORY_VOLUMES):
+        (view.get("volumes") or {}).pop(name, None)
     agent = services.get(AGENT) or {}
-    if hardening.LAUNCHER_NET in (agent.get("networks") or []):
-        agent["networks"] = [n for n in agent["networks"] if n != hardening.LAUNCHER_NET]
+    own_networks = (hardening.LAUNCHER_NET, TRAINING_NET)
+    agent["networks"] = [n for n in agent.get("networks") or [] if n not in own_networks]
+    if "volumes" in agent:
+        agent["volumes"] = [v for v in agent["volumes"] if v not in AGENT_TRAINING_VOLUMES]
+    (agent.get("environment") or {}).pop(TRAINING_SSHD_ENV, None)
     return view
 
 
@@ -958,7 +1007,8 @@ LAUNCHER_KEYS = frozenset(
 TRAINING_KEYS = frozenset(
     {
         "image",
-        "entrypoint",
+        "user",
+        "init",
         "restart",
         "read_only",
         "tmpfs",
@@ -1010,12 +1060,21 @@ def _launcher_box_violations(compose: Mapping[str, Any]) -> list[str]:
         errors.append(f"{LAUNCHER}: environment must be exactly the order key and project name")
     if (agent.get("environment") or {}).get(LAUNCHER_URL_ENV) != LAUNCHER_URL:
         errors.append(f"{LAUNCHER_URL_ENV} must be {LAUNCHER_URL}")
-    if training.get("image") != (services.get(ENGINE) or {}).get("image"):
-        errors.append(f"{TRAINING}: image must be the engine image until the training build")
-    if training.get("entrypoint") != TRAINING_ENTRYPOINT:
-        errors.append(f"{TRAINING}: entrypoint must be exactly {TRAINING_ENTRYPOINT}")
-    if training.get("volumes") != [f"{SCRATCH_VOLUME}:/scratch"]:
-        errors.append(f"{TRAINING}: volumes must be exactly the scratch volume")
+    if not OPERATOR_DIGEST_RE.match(_image_digest(str(training.get("image", "")))):
+        errors.append(f"{TRAINING}: image must be pinned by digest")
+    if training.get("user") != TRAINING_USER:
+        errors.append(f"{TRAINING}: user must be {TRAINING_USER} (the training user, never root)")
+    if training.get("init") is not True:
+        errors.append(f"{TRAINING}: init must be true (reaps the users' processes)")
+    if training.get("volumes") != TRAINING_VOLUMES:
+        errors.append(f"{TRAINING}: volumes must be exactly {TRAINING_VOLUMES}")
+    if [v for v in agent.get("volumes") or [] if "training" in v] != AGENT_TRAINING_VOLUMES:
+        errors.append(f"{AGENT}: training volumes must be exactly {AGENT_TRAINING_VOLUMES}")
+    if (agent.get("environment") or {}).get(TRAINING_SSHD_ENV) != TRAINING_SSHD:
+        errors.append(f"{TRAINING_SSHD_ENV} must be {TRAINING_SSHD}")
+    for name, want in TRAINING_MEMORY_VOLUMES.items():
+        if (compose.get("volumes") or {}).get(name) != want:
+            errors.append(f"top-level volume {name} must be exactly {want}")
     if training.get("networks") != [TRAINING_NET]:
         errors.append(f"{TRAINING}: networks must be exactly [{TRAINING_NET}]")
     if not (networks.get(TRAINING_NET) or {}).get("internal"):

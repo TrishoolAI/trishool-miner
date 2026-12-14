@@ -33,8 +33,18 @@ KEY_FILE = "/etc/trishool/secrets/miner_key"
 ORDER_KEY = signing.public_key_text(signing.private_key_from_bytes(bytes(range(32))))
 
 
+D_TRAINING = "registry.example/trishool-training@sha256:" + "c" * 64
+
+
 def operator_values(**over: Any) -> dict[str, Any]:
-    return values(**{"MINER_KEY_FILE": KEY_FILE, "LAUNCHER_ORDER_PUBKEY": ORDER_KEY, **over})
+    return values(
+        **{
+            "MINER_KEY_FILE": KEY_FILE,
+            "LAUNCHER_ORDER_PUBKEY": ORDER_KEY,
+            "TRAINING_IMAGE": D_TRAINING,
+            **over,
+        }
+    )
 
 
 def good() -> dict[str, Any]:
@@ -172,7 +182,8 @@ def test_no_dstack_socket_and_the_box_key_stays_on_the_data_volume() -> None:
     text = rel.render_operator(operator_values())
 
     assert rel.DSTACK_SOCKET not in text
-    assert agent(good())["volumes"] == [f"{rel.DATA_VOLUME}:/data"]
+    assert agent(good())["volumes"][0] == f"{rel.DATA_VOLUME}:/data"
+    assert agent(good())["volumes"][1:] == rel.AGENT_TRAINING_VOLUMES
     assert env(good())["TRISHOOL_DATA_DIR"] == "/data"
 
 
