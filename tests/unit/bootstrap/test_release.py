@@ -4,6 +4,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -475,7 +476,9 @@ def test_confidential_release_without_ssh_builds_and_lints() -> None:
         text = rel.render(raw)
         env = compose["services"]["trishool-agent"]["environment"]
         assert env["TRISHOOL_CONFIDENTIAL"] == "true"
-        assert "TRISHOOL_SSH_CA_PUBKEYS" not in env and "TRISHOOL_SSH_CA_PUBKEYS" not in text
+        # Present and empty, as the platform's Phala recipe requires (#163): no keys either way.
+        assert env["TRISHOOL_SSH_CA_PUBKEYS"] == ""
+        assert '"TRISHOOL_SSH_CA_PUBKEYS": ""' in text
         assert compose["services"]["engine"]["environment"]["TRISHOOL_ENGINE_LOG"] == "memory"
         assert '"TRISHOOL_ENGINE_LOG": "memory"' in text
 
@@ -611,3 +614,13 @@ def test_no_device_or_host_os_borrow_is_allowed(mutate: Any) -> None:
 
     with pytest.raises(rel.ReleaseError):
         rel.lint_compose(compose)
+
+
+def test_the_confidential_render_passes_the_platforms_phala_ssh_line_check() -> None:
+    # #163: the platform's Phala recipe check (admission/phala_recipe.py `_check_env`) wants
+    # every `TRISHOOL_SSH_CA_PUBKEYS:` line present and empty; dropping it was refused.
+    line = re.compile(r'^\s*"?TRISHOOL_SSH_CA_PUBKEYS"?\s*:\s*"?([^"\n]*)"?\s*$', re.MULTILINE)
+
+    found = line.findall(rel.render(values(CONFIDENTIAL=True, SSH_CA_PUBKEYS=[])))
+
+    assert found == [""]
