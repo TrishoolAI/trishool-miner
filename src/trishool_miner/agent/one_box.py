@@ -1,9 +1,11 @@
 """The one-container box (non-TEE, `docker run` with only the Miner Key): starts the engine
 supervisor as root and the agent as uid 10001, both with the image's defaults. The Miner Key is
 never in the supervisor's or vLLM's environment (it stays in this process's start-up environment,
-which root in the container can read: on a non-TEE box the miner owns the host anyway). When
-either child ends, the other is stopped and the container exits with that code, so Docker's
-restart policy restarts the box.
+which root in the container can read: on a non-TEE box the miner owns the host anyway). A dead
+agent (its planned restart after a long time offline, or a crash) is restarted in place, at most
+RESTARTS_PER_HOUR times an hour, and the engine keeps serving: the new agent adopts it. When the
+engine supervisor ends, or the agent passes that limit, the other child is stopped and the
+container exits with that code, so Docker's restart policy restarts the box.
 Never used on a TEE box: there the agent and engine stay two containers on separate networks."""
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from trishool_miner.agent.config import DEFAULTS_DIR, ConfigError, layered_env
 from trishool_miner.agent.logs import configure_logging, log_event
@@ -28,6 +31,7 @@ SUPERVISOR = "/opt/trishool/supervisor.py"
 # The supervisor runs on the engine image's own Python (vLLM's); the agent on its own Python 3.12.
 ENGINE_PYTHON = "/usr/bin/python3"
 AGENT_ONLY = ("TRISHOOL_MINER_KEY", "TRISHOOL_MINER_KEY_FILE", "PYTHONPATH")
+RESTARTS_PER_HOUR = 5
 
 
 class StartError(RuntimeError):
@@ -40,6 +44,7 @@ class Child:
     command: list[str]
     env: dict[str, str]
     user: tuple[int, int] | None  # None: stay root
+    restart: bool = False  # restarted in place when it ends, within RESTARTS_PER_HOUR
 
 
 def plan(environ: Mapping[str, str]) -> tuple[Child, Child]:
@@ -53,7 +58,11 @@ def plan(environ: Mapping[str, str]) -> tuple[Child, Child]:
     supervisor = Child("engine", [ENGINE_PYTHON, SUPERVISOR], engine_env, None)
     # The agent applies the image defaults itself, so it can tell what the miner really set.
     agent = Child(
-        "agent", [sys.executable, "-m", "trishool_miner.agent"], dict(environ), AGENT_USER
+        "agent",
+        [sys.executable, "-m", "trishool_miner.agent"],
+        dict(environ),
+        AGENT_USER,
+        restart=True,
     )
     return supervisor, agent
 
@@ -81,24 +90,36 @@ def exit_code(returncode: int) -> int:
     return 128 - returncode if returncode < 0 else returncode
 
 
+def launch(child: Child) -> subprocess.Popen[bytes]:
+    uid, gid = child.user if child.user else (None, None)
+    return subprocess.Popen(  # noqa: S603 - fixed commands from plan()
+        child.command,
+        env=child.env,
+        user=uid,
+        group=gid,
+        extra_groups=[] if child.user else None,
+    )
+
+
 class Box:
-    def __init__(self, children: list[Child]) -> None:
+    def __init__(
+        self,
+        children: list[Child],
+        launch: Callable[[Child], Any] = launch,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         self.children = children
-        self.processes: list[subprocess.Popen[bytes]] = []
+        self.processes: list[Any] = []
         self.stopping = False
+        self._launch = launch
+        self._clock = clock
+        self._sleep = sleep
+        self._restarts: list[float] = []
 
     def start(self) -> None:
         for child in self.children:
-            uid, gid = child.user if child.user else (None, None)
-            self.processes.append(
-                subprocess.Popen(  # noqa: S603 - fixed commands from plan()
-                    child.command,
-                    env=child.env,
-                    user=uid,
-                    group=gid,
-                    extra_groups=[] if child.user else None,
-                )
-            )
+            self.processes.append(self._launch(child))
             log_event(log, "box_child_started", child=child.name)
 
     def stop(self) -> None:
@@ -107,22 +128,43 @@ class Box:
             if process.poll() is None:
                 process.terminate()
 
+    def take_restart(self, child: Child) -> bool:
+        """Whether `child` may be restarted now; a yes counts against this hour's limit."""
+        if self.stopping or not child.restart:
+            return False
+        now = self._clock()
+        self._restarts = [at for at in self._restarts if now - at < 3600]
+        if len(self._restarts) >= RESTARTS_PER_HOUR:
+            return False
+        self._restarts.append(now)
+        return True
+
     def wait(self, kill_after_s: float) -> int:
-        """First child to end decides the exit code (0 when we were asked to stop)."""
+        """Restart a dead agent in place; otherwise the first child to end decides the exit code
+        (0 when we were asked to stop)."""
         code: int | None = None
         while code is None:
-            for child, process in zip(self.children, self.processes, strict=True):
-                if process.poll() is not None:
-                    code = 0 if self.stopping else exit_code(process.returncode)
-                    log_event(log, "box_child_exited", child=child.name, code=process.returncode)
-                    break
+            for index, (child, process) in enumerate(
+                zip(self.children, self.processes, strict=True)
+            ):
+                if process.poll() is None:
+                    continue
+                log_event(log, "box_child_exited", child=child.name, code=process.returncode)
+                if self.take_restart(child):
+                    self.processes[index] = self._launch(child)
+                    log_event(
+                        log, "box_child_restarted", child=child.name, count=len(self._restarts)
+                    )
+                    continue
+                code = 0 if self.stopping else exit_code(process.returncode)
+                break
             else:
-                time.sleep(0.2)
+                self._sleep(0.2)
         self.stop()
-        deadline = time.monotonic() + kill_after_s
+        deadline = self._clock() + kill_after_s
         for process in self.processes:
             try:
-                process.wait(timeout=max(deadline - time.monotonic(), 0.1))
+                process.wait(timeout=max(deadline - self._clock(), 0.1))
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
