@@ -10,7 +10,7 @@ from trishool_miner.protocol.messages import check_body
 
 ORDER_TTL_MS = 60_000
 CLOCK_SKEW_MS = 30_000
-ACTIONS = frozenset({"drain", "load_model", "restart_engine", "recheck", "clean"})
+ACTIONS = frozenset({"drain", "load_model", "restart_engine", "recheck", "clean", "training"})
 
 
 def within_clock(expires_at: int, now_ms: int) -> bool:

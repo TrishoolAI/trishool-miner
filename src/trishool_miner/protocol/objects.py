@@ -265,12 +265,21 @@ class CleanArgs(Shape):
         return self
 
 
+class TrainingArgs(Shape):
+    """A training job's step (box_protocol_v1.md "Training", training_rev 1). `reboot` parses
+    but is refused: a training job ends with no reboot (the box keeps its key)."""
+
+    target_gen: Annotated[int, Field(ge=1, strict=True)]
+    step: Literal["claim", "open", "close", "end", "reboot"]
+
+
 ARGS: dict[str, type[Shape]] = {
     "drain": DrainArgs,
     "restart_engine": RestartEngineArgs,
     "recheck": RecheckArgs,
     "load_model": LoadModelArgs,
     "clean": CleanArgs,
+    "training": TrainingArgs,
 }
 
 # ---- request.payload extension ---------------------------------------------------------------

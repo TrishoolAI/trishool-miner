@@ -46,7 +46,7 @@ from trishool_miner.agent.interfaces import (
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.launcher_link import LauncherLink
 from trishool_miner.agent.launcher_watch import POLL_S as LAUNCHER_POLL_S
-from trishool_miner.agent.launcher_watch import TRAINING_REFUSED, LauncherWatch
+from trishool_miner.agent.launcher_watch import TRAINING, TRAINING_REFUSED, LauncherWatch
 from trishool_miner.agent.line.client import LineClient
 from trishool_miner.agent.line.watchdog import (
     FAULT_GPU_BROKEN,
@@ -67,6 +67,7 @@ from trishool_miner.agent.ssh.training_files import TrainingFiles
 from trishool_miner.agent.ssh.training_logins import SshdLogins, close_cut_sessions
 from trishool_miner.agent.ssh.training_pipe import TrainingPipe, tcp_connect
 from trishool_miner.agent.steps import heartbeat_step
+from trishool_miner.agent.training_order import TrainingOrders
 from trishool_miner.agent.weights import (
     TICKET_SOURCES,
     HfLoader,
@@ -95,6 +96,7 @@ from trishool_miner.protocol.objects import (
     RecheckArgs,
     RestartEngineArgs,
     Shape,
+    TrainingArgs,
     WeightHashes,
     WeightsSpec,
 )
@@ -442,6 +444,12 @@ class AgentRuntime:
         )
         self.training_files = TrainingFiles(config.training_access_dir)
         self.training_logins = SshdLogins(config.training_sshd_log)
+        self.training_orders = TrainingOrders(
+            launcher_state=self._launcher_state,
+            set_job=self.set_training_job,
+            end_job=self._end_training_job,
+            report=self._report_training_step,
+        )
         self.watchdog.set_report(self._on_watchdog_fault)
         self.attestor = CustomerAttestor(
             dstack, self.keys, self._clock_ms, self._attest_subject, box_key=self.box_key
@@ -844,6 +852,22 @@ class AgentRuntime:
             for session_id in pipe.session_ids():
                 await pipe.close(session_id, "training_closed")
 
+    async def _end_training_job(self) -> None:
+        """End: every session out, the job's files gone, nothing let in until a new claim."""
+        pipe = self.training_pipe
+        if pipe is not None:
+            for session_id in pipe.session_ids():
+                await pipe.close(session_id, "training_closed")
+        self.training_files.clear()
+        self.training.clear_job()
+
+    async def _report_training_step(self, step: str) -> None:
+        await self._status(TRAINING, step=step, observe=False)
+
+    async def _launcher_state(self) -> dict[str, Any] | None:
+        watch = self.launcher_watch
+        return None if watch is None else await watch.link.state()
+
     async def _training_list_changed(self, before: set[str]) -> None:
         """Cut access at the box (training design §7.1): sshd gets the new list for new logins,
         and when a key left it, every open session not shown to be on a key still allowed ends."""
@@ -871,6 +895,10 @@ class AgentRuntime:
         If the line drops first, that connection's `order_result` is lost; the `status` sent
         after the next `admitted` says where the box is (`starting` with its step, or `active`).
         """
+        if isinstance(args, TrainingArgs):
+            if self.training_pipe is None or self.launcher_watch is None:
+                return "training_unavailable"  # no training container (a TEE box: until P2)
+            return await self.training_orders.run(args)
         await self._observe()
         refused_for = self._gpu_fault_code() if _model_action(args) else None
         if refused_for is not None:

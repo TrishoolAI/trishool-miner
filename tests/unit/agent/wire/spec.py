@@ -86,13 +86,19 @@ def failed_codes() -> frozenset[str]:
 
 @cache
 def order_result_codes() -> frozenset[str]:
-    return _bullet_codes("order_result.code") | set(box_state()["order_result_codes_added"])
+    training = box_state()["training"]["rev1"]["order_result_codes"]  # the training order's
+    return (
+        _bullet_codes("order_result.code")
+        | set(box_state()["order_result_codes_added"])
+        | set(training)
+    )
 
 
 @cache
 def status_states() -> frozenset[str]:
     text = doc_text().split("`status.state` is one of", 1)[1].split(":", 1)[0]
-    return frozenset(re.findall(r"`(\w+)`", text))
+    training = box_state()["training"]["rev1"]["status_state"]  # a box in a training job
+    return frozenset(re.findall(r"`(\w+)`", text)) | {training}
 
 
 @cache
@@ -100,7 +106,8 @@ def order_actions() -> frozenset[str]:
     found = re.search(r"`action` is one of ([^.]*)\.", doc_text())
     assert found is not None, "the spec no longer lists the order actions"
     listed = frozenset(re.findall(r"`(\w+)`", found.group(1)))
-    return listed | set(box_state()["order_args"])
+    training = box_state()["training"]["rev1"]["order_args"]  # training_rev 1
+    return listed | set(box_state()["order_args"]) | set(training)
 
 
 @cache
