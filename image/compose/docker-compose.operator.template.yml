@@ -7,7 +7,7 @@
     "restart": "always"
     "read_only": true
     "tmpfs":
-      - "/tmp"
+      - "/tmp:mode=1777"
     "cap_drop":
       - "ALL"
     "security_opt":
@@ -56,9 +56,9 @@
     "image": "{{ENGINE_IMAGE}}"
     "restart": "always"
     "tmpfs":
-      - "/tmp"
-      - "/home/engine"
-      - "/run/trishool"
+      - "/tmp:mode=1777"
+      - "/home/engine:uid=10001,gid=10001,mode=0700"
+      - "/run/trishool:uid=10001,gid=10001,mode=0700"
     "security_opt":
       - "no-new-privileges:true"
       - "seccomp=./trishool-strict.json"
@@ -94,10 +94,38 @@
                 - "gpu"
                 - "compute"
                 - "utility"
+    "depends_on":
+      "prepare":
+        "condition": "service_completed_successfully"
     "user": "10001:10001"
     "read_only": true
     "cap_drop":
       - "ALL"
+  "prepare":
+    "image": "{{AGENT_IMAGE}}"
+    "user": "10001:10001"
+    "entrypoint":
+      - "mkdir"
+      - "-p"
+      - "/data/models"
+    "ulimits":
+      "core": 0
+    "volumes":
+      - "trishool-data:/data"
+    "networks":
+      - "box"
+    "logging":
+      "driver": "json-file"
+      "options":
+        "max-size": "10m"
+        "max-file": "2"
+    "read_only": true
+    "tmpfs": []
+    "cap_drop":
+      - "ALL"
+    "security_opt":
+      - "no-new-privileges:true"
+      - "seccomp=./trishool-strict.json"
 "networks":
   "egress":
     "driver": "bridge"

@@ -29,9 +29,11 @@ def run_command(doc: Path) -> str:
     "flag",
     [
         "--read-only",
-        "--tmpfs /tmp",
-        "--tmpfs /root",
-        "--tmpfs /run/trishool",
+        # Docker 29 brings a tmpfs with no options back as root 755 after a container restart,
+        # and the agent (uid 10001) could no longer write /tmp: each one names its mode.
+        "--tmpfs /tmp:mode=1777 ",
+        "--tmpfs /root:mode=0700 ",
+        "--tmpfs /run/trishool:mode=0700 ",
         "--cap-drop ALL",
         "--security-opt no-new-privileges",
         "--security-opt seccomp=/dev/stdin",
@@ -61,3 +63,18 @@ def test_the_box_keeps_exactly_the_supervisor_capabilities(doc: Path) -> None:
     command = run_command(doc)
 
     assert re.findall(r"--cap-add (\S+)", command) == SUPERVISOR_CAPS
+
+
+@pytest.mark.parametrize("doc", DOCS, ids=lambda d: d.parent.name)
+def test_every_box_tmpfs_names_its_mode(doc: Path) -> None:
+    mounts = re.findall(r"--tmpfs (\S+)", run_command(doc))
+
+    assert mounts
+    assert all(":mode=" in mount for mount in mounts)
+
+
+@pytest.mark.parametrize("doc", DOCS, ids=lambda d: d.parent.name)
+def test_a_clean_host_needs_no_folder_made_first(doc: Path) -> None:
+    """docker run makes a missing bind folder, and the box's root starter hands /data and
+    /data/models to the agent (one_box.prepare_data): one key, one command."""
+    assert "mkdir -p /data/trishool" not in doc.read_text()

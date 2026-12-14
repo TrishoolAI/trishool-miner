@@ -41,11 +41,10 @@ public and fixed per image, or a security setting that must be measured (TEE) or
 
 ## Non-TEE box (one container)
 
-    mkdir -p /data/trishool/runtime /data/trishool/models
-    docker run --rm --entrypoint cat REGISTRY/trishool-box@sha256:<digest> /etc/trishool/trishool-strict.json \
+        docker run --rm --entrypoint cat REGISTRY/trishool-box@sha256:<digest> /etc/trishool/trishool-strict.json \
       | docker run -d --name trishool-box --restart always --init --stop-timeout 45 \
       --gpus all --shm-size 16g \
-      --read-only --tmpfs /tmp --tmpfs /root --tmpfs /run/trishool \
+      --read-only --tmpfs /tmp:mode=1777 --tmpfs /root:mode=0700 --tmpfs /run/trishool:mode=0700 \
       --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
       --cap-add SETUID --cap-add SETGID --cap-add KILL \
       --security-opt no-new-privileges \
@@ -54,7 +53,10 @@ public and fixed per image, or a security setting that must be measured (TEE) or
       -v /data/trishool/runtime:/data -v /data/trishool/models:/data/models \
       REGISTRY/trishool-box@sha256:<digest>
 
-Hardening (TS6): read-only root (`/tmp`, root's home and `/run/trishool` are memory-only; compiled kernels go to
+Docker makes the two host folders if they are missing, and the root starter hands `/data` and
+`/data/models` to the agent (`one_box.prepare_data`): nothing to prepare on the host.
+
+Hardening (TS6): read-only root (`/tmp`, root's home and `/run/trishool` are memory-only, each with its mode written in; compiled kernels go to
 `/data/engine/cache`), no privilege gain, the strict seccomp profile (`seccomp/`, Docker's default
 minus capability-gated and cross-process memory calls), and every capability dropped except
 CHOWN, DAC_OVERRIDE, FOWNER (hand `/data` and the control folder to the agent), SETUID, SETGID
@@ -66,8 +68,9 @@ Hardening per container (non-TEE; the sealed TEE compose is unchanged):
 
 | Container | Root | User | Capabilities | Seccomp | Network | Mounts |
 |---|---|---|---|---|---|---|
-| agent (compose) | read-only | 10001 | none | strict | egress + box | data volume, Miner Key secret |
-| engine (compose) | read-only, tmpfs home + /run/trishool | 10001 | none | strict | box only | data volume, weights read-only |
+| agent (compose) | read-only, tmpfs /tmp (1777) | 10001 | none | strict | egress + box | data volume, Miner Key secret |
+| prepare (compose, runs once) | read-only | 10001 | none | strict | box only | data volume: makes `/data/models` before the engine is created |
+| engine (compose) | read-only, tmpfs /tmp (1777), home + /run/trishool (10001, 0700) | 10001 | none | strict | box only | data volume, weights read-only |
 | one-container box | read-only, tmpfs /tmp, /root, /run/trishool | root starter → agent 10001 | CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL | strict | host's default bridge | /data, /data/models |
 | training (added by TS4) | `hardening.harden()` | non-root | none | strict | its own | scratch disk folder |
 | launcher (added by TS4) | `hardening.harden()` | as TS4 sets | none | strict | `launcher_net` only (internal, shared with the agent alone) | **only** the Docker socket; the only service allowed it; no privileged, no host network/pid/ipc/userns (`hardening.launcher_violations`) |
@@ -76,6 +79,16 @@ The supervisor runs as root and the agent as uid 10001; the Miner Key is only in
 environment (root in the container can still read the starter's; the miner owns this host). On a non-TEE box the miner controls the host, so the TEE compose's split
 networks would protect nothing; the box's trust stays `operator_attested` (staff approve its box
 key and build). XID faults are read through NVML (no `/dev/kmsg` device is passed).
+
+Every tmpfs names its mode, and a private one its owner (`uid=10001,gid=10001,mode=0700`); the
+lint refuses one that does not. Without options, Docker 29 mounts a tmpfs 1777 on the first start
+but root 755 after any container restart, so the engine could no longer write `engine.json` and
+the box was marked failed after a crash restart, a reboot or a rollback.
+
+On a clean host the operator compose's one-shot `prepare` step (the agent image, `mkdir -p
+/data/models`) runs before the engine is created: Docker refuses the engine's read-only
+`/weights` subpath mount while that folder does not exist. A fresh data volume copies the agent
+image's `/data`, so it is owned by the box user. The compose needs no host step.
 
 ## Rules enforced
 Exactly two services `trishool-agent` + `engine`; images by digest only; no `ports`/`expose`,

@@ -572,6 +572,7 @@ def _shared_violations(
     allow_tags: bool,
     top_keys: frozenset[str],
     service_keys: frozenset[str],
+    service_names: tuple[str, ...] = (AGENT, ENGINE),
 ) -> list[str]:
     """The rules every box compose follows, sealed or operator-attested."""
     errors: list[str] = []
@@ -579,8 +580,8 @@ def _shared_violations(
     if extra_top:
         errors.append(f"unexpected top-level keys: {sorted(extra_top)}")
     services = compose.get("services") or {}
-    if sorted(services) != sorted([AGENT, ENGINE]):
-        errors.append(f"services must be exactly [{AGENT}, {ENGINE}], got {sorted(services)}")
+    if sorted(services) != sorted(service_names):
+        errors.append(f"services must be exactly {sorted(service_names)}, got {sorted(services)}")
 
     errors.extend(_hardware_env_violations(services.get(AGENT) or {}))
     for name, svc in services.items():
@@ -589,7 +590,7 @@ def _shared_violations(
                 name == ENGINE
                 and key in ENGINE_KMSG_GRANT
                 and svc.get(key) == ENGINE_KMSG_GRANT[key]
-            )
+            ) or (name == PREPARE and key == "entrypoint" and svc[key] == PREPARE_ENTRYPOINT)
             if key in svc and not granted:
                 errors.append(f"{name}: forbidden key '{key}'")
         for key in set(svc) - service_keys - set(FORBIDDEN_SERVICE_KEYS):
@@ -723,6 +724,13 @@ ENGINE_USER = "10001:10001"
 ENGINE_HOME = "/home/engine"
 # The supervisor writes engine.json here (supervisor.ENGINE_FILE), outside the data volume.
 ENGINE_RUN_DIR = "/run/trishool"
+# A one-shot step that runs before the engine is created. The engine's read-only /weights is the
+# data volume's `models` subpath, and Docker refuses to create the engine while that folder does
+# not exist, so on a clean host nothing started. It runs from the agent image: a fresh volume
+# copies the image's /data, owned by the box user, so the volume and the folder get that owner.
+PREPARE = "prepare"
+PREPARE_ENTRYPOINT = ["mkdir", "-p", "/data/models"]
+PREPARE_DONE = {"condition": "service_completed_successfully"}
 
 
 def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
@@ -737,6 +745,16 @@ def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
     env[MINER_KEY_FILE_ENV] = f"/run/secrets/{MINER_KEY_SECRET}"
     agent["volumes"] = [f"{DATA_VOLUME}:/data"]  # the box key lives here (operator-attest/box_key)
     agent["secrets"] = [MINER_KEY_SECRET]
+    compose["services"][PREPARE] = {
+        "image": ph("AGENT_IMAGE"),
+        "user": ENGINE_USER,
+        "entrypoint": list(PREPARE_ENTRYPOINT),
+        "ulimits": dict(NO_CORE_DUMPS),
+        "volumes": [f"{DATA_VOLUME}:/data"],
+        "networks": ["box"],
+        "logging": copy.deepcopy(agent["logging"]),
+    }
+    compose["services"][ENGINE]["depends_on"] = {PREPARE: dict(PREPARE_DONE)}
     _harden_operator_services(compose)
     compose["secrets"] = {MINER_KEY_SECRET: {"file": ph("MINER_KEY_FILE")}}
     # A fixed project name, so the data volume is always `<name>_trishool-data`.
@@ -755,6 +773,7 @@ def _harden_operator_services(compose: dict[str, Any]) -> None:
     engine["environment"]["HOME"] = ENGINE_HOME
     hardening.harden(agent, writable=[])
     hardening.harden(engine, writable=[ENGINE_HOME, ENGINE_RUN_DIR])
+    hardening.harden(compose["services"][PREPARE], writable=[])
 
 
 def _image_digest(ref: str) -> str:
@@ -795,7 +814,9 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
 
 def lint_operator_compose(compose: Mapping[str, Any]) -> None:
     """The operator-attested box rules; raise ReleaseError listing every violation."""
-    errors = _shared_violations(compose, False, OPERATOR_TOP_KEYS, OPERATOR_SERVICE_KEYS)
+    errors = _shared_violations(
+        compose, False, OPERATOR_TOP_KEYS, OPERATOR_SERVICE_KEYS, (AGENT, ENGINE, PREPARE)
+    )
     if DSTACK_SOCKET in json.dumps(compose):
         errors.append("an operator-attested box must not mount or name the dstack socket")
     services = compose.get("services") or {}
@@ -814,13 +835,14 @@ def lint_operator_compose(compose: Mapping[str, Any]) -> None:
     secret = (compose.get("secrets") or {}).get(MINER_KEY_SECRET)
     if (
         (services.get(AGENT) or {}).get("secrets") != [MINER_KEY_SECRET]
-        or "secrets" in (services.get(ENGINE) or {})
+        or any("secrets" in service for name, service in services.items() if name != AGENT)
         or set(compose.get("secrets") or {}) != {MINER_KEY_SECRET}
         or not isinstance(secret, Mapping)
         or set(secret) != {"file"}
         or not str(secret["file"]).strip()
     ):
         errors.append(f"the Miner Key must be the file secret '{MINER_KEY_SECRET}', agent only")
+    errors += _prepare_violations(services)
     for name, service in services.items():
         errors += hardening.violations(name, service)
     errors += hardening.launcher_violations(dict(compose))
@@ -830,6 +852,24 @@ def lint_operator_compose(compose: Mapping[str, Any]) -> None:
     errors += _release_violations(compose)
     if errors:
         raise ReleaseError("operator-attested box violations:\n  - " + "\n  - ".join(errors))
+
+
+def _prepare_violations(services: Mapping[str, Any]) -> list[str]:
+    errors = []
+    step = services.get(PREPARE) or {}
+    if step.get("image") != (services.get(AGENT) or {}).get("image"):
+        errors.append(f"{PREPARE}: must use the agent image")
+    if step.get("entrypoint") != PREPARE_ENTRYPOINT:
+        errors.append(f"{PREPARE}: entrypoint must be exactly {PREPARE_ENTRYPOINT}")
+    if "restart" in step:
+        errors.append(f"{PREPARE}: runs once; no restart policy")
+    if step.get("networks") != ["box"]:
+        errors.append(f"{PREPARE}: networks must be exactly [box]")
+    if "deploy" in step:
+        errors.append(f"{PREPARE}: must not reserve GPUs")
+    if (services.get(ENGINE) or {}).get("depends_on") != {PREPARE: PREPARE_DONE}:
+        errors.append(f"{ENGINE}: depends_on must wait for {PREPARE} to complete")
+    return errors
 
 
 # Release tooling runs from the repository: the profile is generated next to Docker's default.
@@ -870,12 +910,11 @@ def render_operator(values: Mapping[str, Any]) -> str:
         "#     folder only root can open (0700);\n"
         f"#   - keep {hardening.SECCOMP_FILE_NAME} next to this file (written with it): compose\n"
         "#     reads the seccomp profile from this file's folder;\n"
-        f"#   - docker volume create {name}_{DATA_VOLUME}\n"
-        "#     (a volume from an older release: hand its engine folder to the box user once,\n"
+        "#   - only for a data volume from an older release: hand its engine folder to the\n"
+        "#     box user once,\n"
         f"#     docker run --rm --user 0 --entrypoint chown -v {name}_{DATA_VOLUME}:/data \\\n"
-        f"#       {compose['services'][AGENT]['image']} -R 10001:10001 /data/engine)\n"
-        f"#   - docker run --rm --entrypoint mkdir -v {name}_{DATA_VOLUME}:/data \\\n"
-        f"#       {compose['services'][AGENT]['image']} -p /data/models\n" + to_yaml(compose)
+        f"#       {compose['services'][AGENT]['image']} -R 10001:10001 /data/engine\n"
+        + to_yaml(compose)
     )
 
 
