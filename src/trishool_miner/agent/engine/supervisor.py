@@ -362,7 +362,13 @@ class Supervisor:
         self._toploc: subprocess.Popen[bytes] | None = None
         self._reader: threading.Thread | None = None
         self._logger = self._make_logger(log_max_bytes)
-        self.engine_log = engine_log.EngineLog(engine_log.SpoolWriter(control_dir, self._run))
+        # The guard's rules are those audited for this engine's own vLLM (Brewhall #175); with
+        # none, every line is withheld. The image build already refuses an unaudited vLLM.
+        self.vllm_version = engine_log.installed_vllm_version()
+        self.engine_log = engine_log.EngineLog(
+            engine_log.SpoolWriter(control_dir, self._run),
+            engine_log.LogGuard(engine_log.ruleset_for(self.vllm_version)),
+        )
 
     # ---- helpers ----------------------------------------------------------------------------
 
@@ -560,6 +566,12 @@ class Supervisor:
         handled = int(stale["generation"]) if stale else -1
         cf.write_state(self.control_dir, max(handled, 0), cf.IDLE)
         self.engine_log.start()
+        if engine_log.ruleset_for(self.vllm_version) is None:
+            unaudited = f"vLLM {self.vllm_version} has no audited log ruleset"
+            self.engine_log.note(
+                f"{unaudited if self.vllm_version else 'vLLM version unknown'}: "
+                "every engine line is withheld"
+            )
         self._say("engine_state=idle")
         threading.Thread(
             target=XidFollower(self.control_dir).guarded, name="xid", daemon=True

@@ -17,7 +17,8 @@ ENV VLLM_LOGGING_LEVEL=INFO \
     VLLM_MEDIA_URL_ALLOW_REDIRECTS=0 \
     VLLM_CACHE_ROOT=/data/engine/cache
 
-# The installed vLLM must be 0.35.0, and the flags that keep request and access logging off and
+# The installed vLLM must be 0.35.0 with an audited engine-log ruleset (engine_log_rules.py,
+# Brewhall #175), and the flags that keep request and access logging off and
 # media fetching closed (engine_cmd.py IMAGE_CHECKED_FLAGS; a unit test keeps this list equal to
 # it) must exist in it, or the build fails. Read
 # from vLLM's source: its help screen needs a GPU, the build machine has none. Not left in the image.
@@ -25,7 +26,8 @@ ENV VLLM_LOGGING_LEVEL=INFO \
 # `vllm:*` metric, so the box would report no room and get no requests. Its stats line and metrics
 # carry counts and server-config labels only (engine_cmd.py has the review).
 RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
-    python3 /tmp/check_vllm_flags.py --vllm-version 0.35.0 --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt
+    --mount=type=bind,source=src/trishool_miner/agent/engine/engine_log_rules.py,target=/tmp/engine_log_rules.py \
+    python3 /tmp/check_vllm_flags.py --vllm-version 0.35.0 --log-rules /tmp/engine_log_rules.py --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt
 
 # TOPLOC on a CPU engine: vLLM 0.35's hidden-states connector copies with CUDA streams, events and
 # pinned memory only, so on a CPU engine the first finished request killed the engine
@@ -35,11 +37,12 @@ RUN --mount=type=bind,source=image/patch_hidden_states_cpu.py,target=/tmp/patch_
     python3 /tmp/patch_hidden_states_cpu.py
 
 # supervisor.py + controlfile.py + engine_cmd.py + crash_reason.py + start_phase.py + engine_log.py
-# are stdlib-only and live flat next to each other.
+# + engine_log_rules.py are stdlib-only and live flat next to each other.
 COPY src/trishool_miner/agent/engine/supervisor.py src/trishool_miner/agent/engine/controlfile.py \
      src/trishool_miner/agent/engine/engine_cmd.py src/trishool_miner/agent/engine/toploc_server.py \
      src/trishool_miner/agent/engine/crash_reason.py src/trishool_miner/agent/engine/start_phase.py \
      src/trishool_miner/agent/engine/engine_log.py \
+     src/trishool_miner/agent/engine/engine_log_rules.py \
      /opt/trishool/
 
 # Every environment name the image sets must be reviewed: kept for the engine, fixed, or known to

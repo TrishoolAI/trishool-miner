@@ -19,10 +19,13 @@ from trishool_miner.agent.engine.engine_log import (
     LogGuard,
     SpoolReader,
     SpoolWriter,
+    installed_vllm_version,
     split_output,
 )
+from trishool_miner.agent.engine.engine_log_rules import RULESETS, ruleset_for
 
 CANARY = "CANARY-7f3e-do-not-ship"
+RULES = RULESETS["0.35.0"]
 
 
 class Clock:
@@ -76,7 +79,7 @@ REQUEST_BEARING = [
 
 @pytest.mark.parametrize("line", REQUEST_BEARING)
 def test_a_request_bearing_line_is_withheld_and_counted(line: str) -> None:
-    guard = LogGuard(Clock())
+    guard = LogGuard(RULES, Clock())
 
     out = feed_all(guard, [line])
 
@@ -87,7 +90,7 @@ def test_a_request_bearing_line_is_withheld_and_counted(line: str) -> None:
 def test_a_withheld_record_goes_whole_with_its_continued_lines() -> None:
     """vLLM repeats the header on each line of a multi-line record and ends all but the last
     with `\r\n`: the crash dump spans many such lines."""
-    guard = LogGuard(Clock())
+    guard = LogGuard(RULES, Clock())
     first = CORE + "Dumping scheduler output for model execution: SchedulerOutput("
     metrics = "INFO 12-13 10:00:02 [loggers.py:1] Engine 000: Avg prompt throughput: 1.0 tokens/s"
 
@@ -100,7 +103,7 @@ def test_a_withheld_record_goes_whole_with_its_continued_lines() -> None:
 
 
 def test_a_withheld_line_s_headerless_continuation_goes_with_it() -> None:
-    guard = LogGuard(Clock())
+    guard = LogGuard(RULES, Clock())
     metrics = "INFO 12-13 10:00:02 [loggers.py:1] Engine 000: Avg prompt throughput: 1.0 tokens/s"
 
     out = feed_all(
@@ -119,7 +122,7 @@ def test_a_withheld_line_s_headerless_continuation_goes_with_it() -> None:
 def test_a_logged_traceback_keeps_frames_and_type_never_its_message() -> None:
     """`logger.exception(...)`: every traceback line carries the record's header."""
     head = HEAD.format(level="ERROR", file="serving_chat.py:300")
-    guard = LogGuard(Clock())
+    guard = LogGuard(RULES, Clock())
     lines = [
         head + "Error in chat completion stream generator.",
         head + "Traceback (most recent call last):",
@@ -150,11 +153,13 @@ def test_a_logged_traceback_keeps_frames_and_type_never_its_message() -> None:
 def test_a_cuda_out_of_memory_message_is_kept_whole() -> None:
     line = "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB. GPU 0 has 3 MiB"
 
-    assert feed_all(LogGuard(Clock()), [line]) == [line]
+    assert feed_all(LogGuard(RULES, Clock()), [line]) == [line]
 
 
 def test_a_cuda_error_with_more_than_its_fixed_words_is_withheld() -> None:
-    out = feed_all(LogGuard(Clock()), [f"RuntimeError: CUDA error: illegal memory access {CANARY}"])
+    out = feed_all(
+        LogGuard(RULES, Clock()), [f"RuntimeError: CUDA error: illegal memory access {CANARY}"]
+    )
 
     assert out == [f"RuntimeError: {MARK} message withheld"]
 
@@ -175,7 +180,7 @@ def test_the_engine_dead_crash_shows_its_reason() -> None:
         API + "vllm.v1.engine.exceptions.EngineDeadError: EngineCore encountered an issue. "
         "See stack trace (above) for the root cause.",
     ]
-    guard = LogGuard(Clock())
+    guard = LogGuard(RULES, Clock())
 
     out = [
         kept
@@ -193,7 +198,7 @@ def test_the_pin_memory_crash_on_a_cpu_box_shows_its_reason() -> None:
         "accelerator backend; no pinned memory allocator is available on this system."
     )
 
-    assert feed_all(LogGuard(Clock()), [line]) == [line]
+    assert feed_all(LogGuard(RULES, Clock()), [line]) == [line]
 
 
 @pytest.mark.parametrize("method", ["execute_model", "sample_tokens"])
@@ -201,7 +206,7 @@ def test_the_step_timeout_shows_which_call_timed_out(method: str) -> None:
     """vLLM's multiproc executor when a step passes VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS."""
     line = f"TimeoutError: RPC call to {method} timed out."
 
-    assert feed_all(LogGuard(Clock()), [line]) == [line]
+    assert feed_all(LogGuard(RULES, Clock()), [line]) == [line]
 
 
 @pytest.mark.parametrize(
@@ -215,7 +220,7 @@ def test_the_step_timeout_shows_which_call_timed_out(method: str) -> None:
     ],
 )
 def test_vllm_s_other_fixed_crash_messages_are_kept(line: str) -> None:
-    assert feed_all(LogGuard(Clock()), [line]) == [line]
+    assert feed_all(LogGuard(RULES, Clock()), [line]) == [line]
 
 
 @pytest.mark.parametrize(
@@ -231,7 +236,7 @@ def test_vllm_s_other_fixed_crash_messages_are_kept(line: str) -> None:
     ],
 )
 def test_a_crash_message_carrying_request_text_keeps_only_its_type(line: str) -> None:
-    out = feed_all(LogGuard(Clock()), [line])
+    out = feed_all(LogGuard(RULES, Clock()), [line])
 
     assert out == [f"{line.split(':')[0]}: {MARK} message withheld"]
 
@@ -263,12 +268,12 @@ USEFUL = [
 
 @pytest.mark.parametrize("line", USEFUL)
 def test_a_diagnostic_line_is_kept_as_printed(line: str) -> None:
-    assert feed_all(LogGuard(Clock()), [line]) == [line]
+    assert feed_all(LogGuard(RULES, Clock()), [line]) == [line]
 
 
 def test_a_unique_prompt_fed_every_way_never_comes_out() -> None:
     """The canary: the whole stream, request-bearing lines among useful ones, in any order."""
-    guard = LogGuard(Clock())
+    guard = LogGuard(RULES, Clock())
     stream = [*USEFUL[:3], *REQUEST_BEARING, *USEFUL[3:], *REQUEST_BEARING[::-1]]
 
     out = feed_all(guard, stream)
@@ -278,14 +283,14 @@ def test_a_unique_prompt_fed_every_way_never_comes_out() -> None:
 
 
 def test_a_long_line_is_cut_with_a_marker() -> None:
-    out = feed_all(LogGuard(Clock()), ["x" * (MAX_LINE + 500)])
+    out = feed_all(LogGuard(RULES, Clock()), ["x" * (MAX_LINE + 500)])
 
     assert out == ["x" * MAX_LINE + f" {MARK} cut 500 chars"]
 
 
 def test_past_the_rate_cap_lines_are_dropped_and_then_counted() -> None:
     clock = Clock()
-    guard = LogGuard(clock)
+    guard = LogGuard(RULES, clock)
     line = "y" * 999  # 1000 bytes with its line break
     burst = BURST_BYTES // 1000
 
@@ -302,7 +307,7 @@ def test_past_the_rate_cap_lines_are_dropped_and_then_counted() -> None:
 
 def test_a_progress_bar_redraw_is_kept_at_most_every_few_seconds() -> None:
     clock = Clock()
-    guard = LogGuard(clock)
+    guard = LogGuard(RULES, clock)
 
     first = guard.feed("shards:  10%|#", "\r")
     held = guard.feed("shards:  20%|##", "\r")
@@ -326,7 +331,7 @@ def test_output_splits_into_lines_with_what_ended_each() -> None:
 
 
 def test_a_full_queue_never_blocks_and_is_counted(tmp_path: Path) -> None:
-    log = EngineLog(SpoolWriter(tmp_path, "r1"), LogGuard(Clock()), wall_ms=lambda: 5)
+    log = EngineLog(SpoolWriter(tmp_path, "r1"), LogGuard(RULES, Clock()), wall_ms=lambda: 5)
     for n in range(engine_log.QUEUE_MAX + 3):
         log.take(f"line {n}")
 
@@ -343,7 +348,7 @@ def test_a_full_queue_never_blocks_and_is_counted(tmp_path: Path) -> None:
 
 
 def test_our_own_notes_skip_the_guard(tmp_path: Path) -> None:
-    log = EngineLog(SpoolWriter(tmp_path, "r1"), LogGuard(Clock()), wall_ms=lambda: 9)
+    log = EngineLog(SpoolWriter(tmp_path, "r1"), LogGuard(RULES, Clock()), wall_ms=lambda: 9)
 
     log.note("engine_exit code=-9 signal=SIGKILL")
     log.drain()
@@ -399,3 +404,46 @@ def test_the_spool_is_readable_by_the_non_root_agent(tmp_path: Path) -> None:
     assert os.stat(tmp_path / "engine_log").st_mode & 0o005 == 0o005
     assert os.stat(tmp_path / "engine_log" / "current.jsonl").st_mode & 0o004
     assert json.loads((tmp_path / "engine_log" / "current.jsonl").read_text())["line"] == "x"
+
+
+# Brewhall #175: rules per vLLM version, picked by the engine's own version.
+
+
+def test_an_unaudited_vllm_version_has_no_ruleset() -> None:
+    assert ruleset_for("0.36.0") is None
+    assert ruleset_for(None) is None
+    assert ruleset_for("0.35.0") is RULES
+
+
+def test_with_no_ruleset_every_line_is_withheld_and_counted() -> None:
+    """Belt and braces behind the image build's refusal: an unaudited vLLM shows nothing."""
+    harmless = "INFO 12-13 10:00:00 [api_server.py:4] Starting vLLM server on http://0.0.0.0:8000"
+
+    out = feed_all(LogGuard(None, Clock()), [harmless, "TimeoutError", f"{CANARY}"])
+
+    assert out == [f"{MARK} 3 lines withheld by the privacy guard"]
+
+
+def test_a_progress_redraw_with_no_ruleset_is_withheld_too() -> None:
+    guard = LogGuard(None, Clock())
+
+    out = guard.feed("Loading: 50% Completed | 1/2", "\r") + guard.tick()
+
+    assert out == [f"{MARK} 1 lines withheld by the privacy guard"]
+
+
+def test_the_installed_vllm_version_comes_from_package_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(engine_log.importlib.metadata, "version", lambda name: "0.35.0")
+
+    assert installed_vllm_version() == "0.35.0"
+
+
+def test_no_installed_vllm_reads_as_no_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(name: str) -> str:
+        raise engine_log.importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(engine_log.importlib.metadata, "version", missing)
+
+    assert installed_vllm_version() is None
