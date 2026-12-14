@@ -179,6 +179,8 @@ class AgentConfig:
     # operator mode: the digests of the images this box runs, written into its compose file.
     agent_image_digest: str = ""
     engine_image_digest: str = ""
+    # v1 box: the launcher (the only Docker socket holder); "" on boxes without one.
+    launcher_url: str = ""
     allow_insecure: bool = False
     # timing knobs
     gpu_every: int = 4
@@ -304,6 +306,7 @@ class AgentConfig:
             tee_mode=get("TRISHOOL_TEE_MODE", "dstack"),
             agent_image_digest=get("TRISHOOL_AGENT_IMAGE_DIGEST"),
             engine_image_digest=get("TRISHOOL_ENGINE_IMAGE_DIGEST"),
+            launcher_url=get("TRISHOOL_LAUNCHER_URL"),
             allow_insecure=_truthy(e.get("TRISHOOL_ALLOW_INSECURE_LINE"), False),
             gpu_every=int(num("TRISHOOL_GPU_EVERY", 4)),
             backoff_base_s=num("TRISHOOL_BACKOFF_BASE_S", 1.0),

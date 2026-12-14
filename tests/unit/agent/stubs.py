@@ -41,6 +41,8 @@ class StubEngine:
         self.on_step: Any = None
         self.ready_steps: list[tuple[str, dict[str, Any]]] = []
         self.step_gate: asyncio.Event | None = None
+        # The engine's supervisor has booted since a container start (v1 box launcher).
+        self.supervisor_booted = True
 
     async def adopt(
         self, model_dir: Path, model_release_id: str, engine_settings: dict[str, Any]
@@ -114,6 +116,54 @@ class StubEngine:
 
     def restarting(self) -> bool:
         return self.restarting_now
+
+    def booted_since(self, epoch: float) -> bool:
+        return self.supervisor_booted
+
+
+class StubLauncher:
+    """The v1 box launcher as the agent sees it: a state it polls and an engine restart."""
+
+    def __init__(self, training: str = "closed") -> None:
+        self.n = 0
+        self.started = 1000.0
+        self.value: dict[str, Any] = {
+            "launcher_id": "launcher-test",
+            "boot": "b1",
+            "phase": "idle",
+            "training": training,
+            "engine": {
+                "status": "running",
+                "started_epoch": self.started,
+                "digest": "sha256:" + "1" * 64,
+                "release_id": "compose",
+            },
+            "events": [],
+        }
+        self.restarts = 0
+        self.restart_answer = "accepted"
+
+    def event(self, event: str, **detail: Any) -> None:
+        self.n += 1
+        self.value["events"] = [*self.value["events"], {"n": self.n, "event": event, **detail}][
+            -12:
+        ]
+
+    def container_started(self, digest: str | None = None) -> None:
+        self.started += 1.0
+        self.value["engine"] = {**self.value["engine"], "started_epoch": self.started}
+        if digest:
+            self.value["engine"]["digest"] = digest
+        self.event("engine_container_started")
+
+    async def state(self) -> dict[str, Any] | None:
+        return json.loads(json.dumps(self.value))
+
+    async def restart_engine(self) -> str:
+        self.restarts += 1
+        if self.restart_answer == "accepted":
+            self.container_started()
+        return self.restart_answer
 
 
 class StubServer:

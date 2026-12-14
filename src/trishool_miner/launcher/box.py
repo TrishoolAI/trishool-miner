@@ -9,8 +9,10 @@ start file: after each engine container start the agent does (F4); the launcher 
 a real answer, read by exec inside the engine (it has no network path to the engine)."""
 
 import json
+import secrets
 import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any, Protocol
 
 from trishool_miner.launcher.counter import Counter
@@ -141,6 +143,8 @@ class Launcher:
         self._monotonic = monotonic
         self._now_ms = now_ms
         self.phase = "idle"
+        # Events are numbered per launcher process; `boot` tells the agent the numbering restarted.
+        self.boot = secrets.token_hex(4)
         self.events: list[dict[str, Any]] = []
         self._event_n = 0
 
@@ -162,6 +166,7 @@ class Launcher:
         kept = self.docker.inspect(self.engine_name + "-prev")
         return {
             "launcher_id": self.counter.memory.launcher_id,
+            "boot": self.boot,
             "seq": self.counter.memory.seq,
             "phase": self.phase,
             "training": "open" if self.training_open else "closed",
@@ -425,6 +430,19 @@ def _container_view(attrs: dict[str, Any] | None) -> dict[str, Any] | None:
         "container_id": attrs["Id"],
         "status": attrs["State"]["Status"],
         "started_at": attrs["State"].get("StartedAt", ""),
+        "started_epoch": started_epoch(attrs["State"].get("StartedAt", "")),
         "release_id": _release(attrs),
         "digest": digest_of(attrs["Config"]["Image"]),
     }
+
+
+def started_epoch(started_at: str) -> float | None:
+    """Docker's RFC 3339 start time (nanoseconds, Z) as Unix seconds; None before any start."""
+    if not started_at or started_at.startswith("0001-"):
+        return None
+    head, _, fraction = started_at.rstrip("Z").partition(".")
+    try:
+        whole = datetime.fromisoformat(head + "+00:00").timestamp()
+    except ValueError:
+        return None
+    return whole + (float("0." + fraction) if fraction.isdigit() else 0.0)

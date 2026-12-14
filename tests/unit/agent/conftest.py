@@ -77,11 +77,12 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
         serving_check_s = kw.pop("serving_check_s", None)
         # An engine passed in outlives the agent: an agent restart keeps the engine running.
         engine = kw.pop("engine", None) or StubEngine()
+        launcher_kw = {key: kw.pop(key) for key in ("launcher", "launcher_poll_s") if key in kw}
         cfg = make_config(plat, tmp_path, **kw)
         server, gw = StubServer(), StubGateway()
         exits: list[int] = []
         wd = Watchdog(cfg.state_file, cfg.restart_after_s, cfg.reboot_after_s, exit_fn=exits.append)
-        extra: dict[str, Any] = {"heal_delays_s": heal_delays_s}
+        extra: dict[str, Any] = {"heal_delays_s": heal_delays_s, **launcher_kw}
         if engine_watch_s is not None:
             extra["engine_watch_s"] = engine_watch_s
         if recheck_budget_s is not None:
@@ -92,6 +93,7 @@ async def make_box(tmp_path: Path) -> AsyncIterator[Callable[..., Box]]:
             extra["engine_progress_s"] = engine_progress_s
         if serving_check_s is not None:
             extra["serving_check_s"] = serving_check_s
+
         rt = AgentRuntime(
             cfg,
             engine,

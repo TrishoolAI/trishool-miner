@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from tests.unit.launcher.fake_docker import FakeDocker
-from trishool_miner.launcher.box import Launcher, RefusedError, recreate_body
+from trishool_miner.launcher.box import Launcher, RefusedError, recreate_body, started_epoch
 from trishool_miner.launcher.counter import Counter
 
 P = "box"
@@ -312,3 +312,16 @@ def test_recover_leaves_the_engine_stopped_while_training_is_open(docker: FakeDo
 
 def marker_names(docker: FakeDocker) -> list[str]:
     return [m["Names"][0][1:] for m in docker.containers("trishool.launcher.state=box")]
+
+
+@pytest.mark.parametrize(
+    ("text", "epoch"),
+    [
+        ("2026-12-14T16:40:01.5Z", 1797266401.5),
+        ("2026-12-14T16:40:01Z", 1797266401.0),
+        ("0001-01-01T00:00:00Z", None),
+        ("", None),
+    ],
+)
+def test_docker_start_times_become_unix_seconds(text: str, epoch: float | None) -> None:
+    assert started_epoch(text) == epoch
