@@ -13,6 +13,9 @@ from typing import Any
 
 import pytest
 
+from trishool_miner.agent.engine import supervisor
+from trishool_miner.bootstrap import hardening
+
 from .test_release import (
     CURRENT_APP_COMPOSE_HASH,
     CURRENT_COMPOSE_SHA256,
@@ -84,6 +87,10 @@ def env(compose: dict[str, Any]) -> dict[str, Any]:
         ("must be false", lambda c: env(c).update(TRISHOOL_ALLOW_INSECURE_LINE="true")),
         ("expect GPUs", lambda c: agent(c).pop("deploy")),
         ("data volume", lambda c: agent(c).update(volumes=[])),
+        ("read-only", lambda c: c["services"][rel.ENGINE].update(read_only=False)),
+        ("cap_drop", lambda c: c["services"][rel.ENGINE].pop("cap_drop")),
+        ("seccomp", lambda c: agent(c).update(security_opt=["no-new-privileges:true"])),
+        ("forbidden key 'cap_add'", lambda c: c["services"][rel.ENGINE].update(cap_add=["SYSLOG"])),
     ],
 )
 def test_the_operator_lint_refuses(needle: str, mutate: Any) -> None:
@@ -150,11 +157,45 @@ def test_no_dstack_socket_and_the_box_key_stays_on_the_data_volume() -> None:
     assert env(good())["TRISHOOL_DATA_DIR"] == "/data"
 
 
-def test_the_engine_service_is_the_same_as_in_the_sealed_compose() -> None:
-    sealed = rel.build_compose(values())
+def test_the_engine_differs_from_the_sealed_one_only_by_hardening() -> None:
+    sealed = copy.deepcopy(rel.build_compose(values())["services"][rel.ENGINE])
+    engine = copy.deepcopy(good()["services"][rel.ENGINE])
+    for key in ("cap_add", "devices"):  # the kernel-log grant needs root; XIDs come from NVML
+        sealed.pop(key)
+    for key in ("read_only", "cap_drop", "security_opt", "tmpfs", "user"):
+        sealed.pop(key, None)
+        engine.pop(key)
+    engine["environment"].pop("HOME")
 
-    assert good()["services"][rel.ENGINE] == sealed["services"][rel.ENGINE]
-    assert good()["networks"] == sealed["networks"]
+    assert engine == sealed
+    assert good()["networks"] == rel.build_compose(values())["networks"]
+
+
+@pytest.mark.parametrize("service", [rel.AGENT, rel.ENGINE])
+def test_every_operator_service_is_hardened(service: str) -> None:
+    assert hardening.violations(service, good()["services"][service]) == []
+
+
+def test_the_engine_runs_as_the_box_user_with_a_writable_home_in_memory() -> None:
+    engine = good()["services"][rel.ENGINE]
+
+    assert engine["user"] == "10001:10001"
+    assert engine["environment"]["HOME"] == rel.ENGINE_HOME
+    assert rel.ENGINE_HOME in engine["tmpfs"]
+    assert "/tmp" in engine["tmpfs"]  # noqa: S108
+
+
+def test_the_render_asks_for_no_host_install_of_the_profile() -> None:
+    header = rel.render_operator(operator_values()).split('"name"')[0]
+
+    assert "/etc/trishool" not in header
+    assert f"{hardening.SECCOMP_FILE_NAME} next to this file" in header
+
+
+def test_the_engine_can_write_its_engine_file_under_a_read_only_root() -> None:
+    engine = good()["services"][rel.ENGINE]
+
+    assert str(Path(supervisor.ENGINE_FILE).parent) in engine["tmpfs"]
 
 
 def test_the_operator_render_is_deterministic_and_names_the_project() -> None:
@@ -175,6 +216,9 @@ def test_the_cli_writes_the_operator_compose(tmp_path: Path) -> None:
     assert (tmp_path / "out" / "docker-compose.yml").read_text() == rel.render_operator(
         operator_values()
     )
+    assert (tmp_path / "out" / hardening.SECCOMP_FILE_NAME).read_text() == (
+        ROOT / "image" / "seccomp" / hardening.SECCOMP_FILE_NAME
+    ).read_text()
 
 
 def test_the_dstack_compose_bytes_are_unchanged() -> None:
