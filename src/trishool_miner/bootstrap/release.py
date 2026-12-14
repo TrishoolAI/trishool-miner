@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 
 from trishool_miner.bootstrap import hardening
+from trishool_miner.protocol import signing
+from trishool_miner.protocol.errors import ProtocolError
 
 AGENT = "trishool-agent"
 ENGINE = "engine"
@@ -731,6 +733,26 @@ ENGINE_RUN_DIR = "/run/trishool"
 PREPARE = "prepare"
 PREPARE_ENTRYPOINT = ["mkdir", "-p", "/data/models"]
 PREPARE_DONE = {"condition": "service_completed_successfully"}
+# v1 box (D24, launcher decided on Brewhall #155): agent, launcher, engine, training in this one
+# compose. The launcher runs the agent image as root with no capabilities: the Docker socket is
+# root's. Training idles until a claim opens it; the real training image comes with the training
+# build, until then the engine image waits in it.
+LAUNCHER = hardening.LAUNCHER
+LAUNCHER_PORT = 8080
+LAUNCHER_ENTRYPOINT = ["python", "-m", "trishool_miner.launcher"]
+LAUNCHER_USER = "0:0"
+LAUNCHER_URL_ENV = "TRISHOOL_LAUNCHER_URL"
+LAUNCHER_URL = f"http://{LAUNCHER}:{LAUNCHER_PORT}"
+LAUNCHER_KEY_ENV = "TRISHOOL_LAUNCHER_ORDER_PUBKEY"
+LAUNCHER_PROJECT_ENV = "TRISHOOL_LAUNCHER_PROJECT"
+TRAINING = "training"
+TRAINING_NET = "training_net"
+TRAINING_ENTRYPOINT = ["sleep", "infinity"]
+SCRATCH_VOLUME = "training-scratch"
+LAUNCHER_NETWORKS = {
+    hardening.LAUNCHER_NET: {"driver": "bridge", "internal": True},
+    TRAINING_NET: {"driver": "bridge", "internal": True},
+}
 
 
 def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
@@ -755,6 +777,38 @@ def operator_compose_dict(gpu: bool = True) -> dict[str, Any]:
         "logging": copy.deepcopy(agent["logging"]),
     }
     compose["services"][ENGINE]["depends_on"] = {PREPARE: dict(PREPARE_DONE)}
+    env[LAUNCHER_URL_ENV] = LAUNCHER_URL
+    agent["networks"] = [*agent["networks"], hardening.LAUNCHER_NET]
+    compose["services"][LAUNCHER] = {
+        "image": ph("AGENT_IMAGE"),
+        "user": LAUNCHER_USER,
+        "entrypoint": list(LAUNCHER_ENTRYPOINT),
+        "restart": "always",
+        "ulimits": dict(NO_CORE_DUMPS),
+        "environment": {
+            LAUNCHER_KEY_ENV: ph("LAUNCHER_ORDER_PUBKEY"),
+            LAUNCHER_PROJECT_ENV: ph("NAME"),
+        },
+        "volumes": [f"{hardening.DOCKER_SOCKET}:{hardening.DOCKER_SOCKET}"],
+        "networks": [hardening.LAUNCHER_NET],
+        "logging": copy.deepcopy(agent["logging"]),
+    }
+    training: dict[str, Any] = {
+        "image": ph("ENGINE_IMAGE"),
+        "entrypoint": list(TRAINING_ENTRYPOINT),
+        "restart": "always",
+        "tmpfs": ["/tmp"],  # noqa: S108
+        "ulimits": dict(NO_CORE_DUMPS),
+        "volumes": [f"{SCRATCH_VOLUME}:/scratch"],
+        "networks": [TRAINING_NET],
+        "shm_size": "1gb",
+        "logging": copy.deepcopy(agent["logging"]),
+    }
+    if gpu:
+        training["deploy"] = _gpu_reservation(["gpu", "compute", "utility"])
+    compose["services"][TRAINING] = training
+    compose["networks"].update(copy.deepcopy(LAUNCHER_NETWORKS))
+    compose["volumes"][SCRATCH_VOLUME] = {}
     _harden_operator_services(compose)
     compose["secrets"] = {MINER_KEY_SECRET: {"file": ph("MINER_KEY_FILE")}}
     # A fixed project name, so the data volume is always `<name>_trishool-data`.
@@ -774,6 +828,8 @@ def _harden_operator_services(compose: dict[str, Any]) -> None:
     hardening.harden(agent, writable=[])
     hardening.harden(engine, writable=[ENGINE_HOME, ENGINE_RUN_DIR])
     hardening.harden(compose["services"][PREPARE], writable=[])
+    hardening.harden(compose["services"][LAUNCHER], writable=[])
+    hardening.harden(compose["services"][TRAINING], writable=[])
 
 
 def _image_digest(ref: str) -> str:
@@ -794,12 +850,20 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     key_file = str(values.get("MINER_KEY_FILE") or "").strip()
     if not key_file:
         raise ReleaseError("missing required values: MINER_KEY_FILE")
+    order_key = str(values.get("LAUNCHER_ORDER_PUBKEY") or "").strip()
+    try:
+        signing.load_public_key(order_key)
+    except ProtocolError:
+        raise ReleaseError(
+            "LAUNCHER_ORDER_PUBKEY must be the admin order key (Ed25519 public key, base64url)"
+        ) from None
     filled = {
         **placeholders,
         "NAME": str(options["NAME"]),
         "AGENT_DIGEST": _image_digest(placeholders["AGENT_IMAGE"]),
         "ENGINE_DIGEST": _image_digest(placeholders["ENGINE_IMAGE"]),
         "MINER_KEY_FILE": key_file,
+        "LAUNCHER_ORDER_PUBKEY": order_key,
     }
     compose = _substitute(operator_compose_dict(gpu=bool(options["GPU"])), filled)
     left = _find_placeholders(compose)
@@ -815,8 +879,13 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
 def lint_operator_compose(compose: Mapping[str, Any]) -> None:
     """The operator-attested box rules; raise ReleaseError listing every violation."""
     errors = _shared_violations(
-        compose, False, OPERATOR_TOP_KEYS, OPERATOR_SERVICE_KEYS, (AGENT, ENGINE, PREPARE)
+        _core_view(compose),
+        False,
+        OPERATOR_TOP_KEYS,
+        OPERATOR_SERVICE_KEYS,
+        (AGENT, ENGINE, PREPARE),
     )
+    errors += _launcher_box_violations(compose)
     if DSTACK_SOCKET in json.dumps(compose):
         errors.append("an operator-attested box must not mount or name the dstack socket")
     services = compose.get("services") or {}
@@ -843,15 +912,120 @@ def lint_operator_compose(compose: Mapping[str, Any]) -> None:
     ):
         errors.append(f"the Miner Key must be the file secret '{MINER_KEY_SECRET}', agent only")
     errors += _prepare_violations(services)
-    for name, service in services.items():
-        errors += hardening.violations(name, service)
-    errors += hardening.launcher_violations(dict(compose))
+    for name in (AGENT, ENGINE, PREPARE):
+        errors += hardening.violations(name, services.get(name) or {})
     for key in ENGINE_KMSG_GRANT:
         if key in (services.get(ENGINE) or {}):
             errors.append(f"{ENGINE}: forbidden key '{key}' (the operator engine holds no grant)")
     errors += _release_violations(compose)
     if errors:
         raise ReleaseError("operator-attested box violations:\n  - " + "\n  - ".join(errors))
+
+
+def _core_view(compose: Mapping[str, Any]) -> dict[str, Any]:
+    """The compose as the shared rules know it (agent, engine, prepare): the launcher, training,
+    their networks and the scratch volume have their own rules (_launcher_box_violations)."""
+    view = copy.deepcopy(dict(compose))
+    services = view.get("services") or {}
+    for name in (LAUNCHER, TRAINING):
+        services.pop(name, None)
+    for name in LAUNCHER_NETWORKS:
+        (view.get("networks") or {}).pop(name, None)
+    (view.get("volumes") or {}).pop(SCRATCH_VOLUME, None)
+    agent = services.get(AGENT) or {}
+    if hardening.LAUNCHER_NET in (agent.get("networks") or []):
+        agent["networks"] = [n for n in agent["networks"] if n != hardening.LAUNCHER_NET]
+    return view
+
+
+LAUNCHER_KEYS = frozenset(
+    {
+        "image",
+        "user",
+        "entrypoint",
+        "restart",
+        "read_only",
+        "tmpfs",
+        "cap_drop",
+        "security_opt",
+        "ulimits",
+        "environment",
+        "volumes",
+        "networks",
+        "logging",
+    }
+)
+TRAINING_KEYS = frozenset(
+    {
+        "image",
+        "entrypoint",
+        "restart",
+        "read_only",
+        "tmpfs",
+        "cap_drop",
+        "security_opt",
+        "ulimits",
+        "volumes",
+        "networks",
+        "shm_size",
+        "logging",
+        "deploy",
+    }
+)
+
+
+def _launcher_box_violations(compose: Mapping[str, Any]) -> list[str]:
+    """The launcher and training rules (Brewhall #155 conditions, D24-D27)."""
+    errors = hardening.launcher_violations(dict(compose))
+    services = compose.get("services") or {}
+    launcher = services.get(LAUNCHER) or {}
+    training = services.get(TRAINING) or {}
+    agent = services.get(AGENT) or {}
+    networks = compose.get("networks") or {}
+    if not launcher or not training:
+        return [*errors, f"a v1 box must have the {LAUNCHER} and {TRAINING} services"]
+    for name, service, allowed in (
+        (LAUNCHER, launcher, LAUNCHER_KEYS),
+        (TRAINING, training, TRAINING_KEYS),
+    ):
+        errors += [
+            f"{name}: key '{key}' is not in the allow-list"
+            for key in sorted(set(service) - allowed)
+        ]
+        errors += hardening.violations(name, service)
+        if service.get("ulimits") != NO_CORE_DUMPS:
+            errors.append(f"{name}: core dumps must be off (ulimits {NO_CORE_DUMPS})")
+        if service.get("restart") != "always":
+            errors.append(f"{name}: restart must be 'always'")
+    if launcher.get("image") != agent.get("image"):
+        errors.append(f"{LAUNCHER}: must use the agent image")
+    if launcher.get("entrypoint") != LAUNCHER_ENTRYPOINT:
+        errors.append(f"{LAUNCHER}: entrypoint must be exactly {LAUNCHER_ENTRYPOINT}")
+    if launcher.get("user") != LAUNCHER_USER:
+        errors.append(f"{LAUNCHER}: user must be {LAUNCHER_USER} (the Docker socket is root's)")
+    env = launcher.get("environment") or {}
+    if set(env) != {LAUNCHER_KEY_ENV, LAUNCHER_PROJECT_ENV} or env.get(
+        LAUNCHER_PROJECT_ENV
+    ) != compose.get("name"):
+        errors.append(f"{LAUNCHER}: environment must be exactly the order key and project name")
+    if (agent.get("environment") or {}).get(LAUNCHER_URL_ENV) != LAUNCHER_URL:
+        errors.append(f"{LAUNCHER_URL_ENV} must be {LAUNCHER_URL}")
+    if training.get("image") != (services.get(ENGINE) or {}).get("image"):
+        errors.append(f"{TRAINING}: image must be the engine image until the training build")
+    if training.get("entrypoint") != TRAINING_ENTRYPOINT:
+        errors.append(f"{TRAINING}: entrypoint must be exactly {TRAINING_ENTRYPOINT}")
+    if training.get("volumes") != [f"{SCRATCH_VOLUME}:/scratch"]:
+        errors.append(f"{TRAINING}: volumes must be exactly the scratch volume")
+    if training.get("networks") != [TRAINING_NET]:
+        errors.append(f"{TRAINING}: networks must be exactly [{TRAINING_NET}]")
+    if not (networks.get(TRAINING_NET) or {}).get("internal"):
+        errors.append(f"network '{TRAINING_NET}' must be internal: true")
+    if SCRATCH_VOLUME not in (compose.get("volumes") or {}):
+        errors.append(f"top-level volumes must include {SCRATCH_VOLUME}")
+    for device in _devices(training):
+        if set(device.get("capabilities") or []) - GPU_CAPABILITIES:
+            errors.append(f"{TRAINING}: device reservation beyond {GPU_CAPABILITIES}")
+    return errors
 
 
 def _prepare_violations(services: Mapping[str, Any]) -> list[str]:
