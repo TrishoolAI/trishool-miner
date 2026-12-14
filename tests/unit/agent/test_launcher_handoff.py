@@ -38,6 +38,12 @@ def rolled_back(conn: Any) -> dict[str, Any] | None:
     return next((s for s in statuses(conn) if s["step"] == "engine_rolled_back"), None)
 
 
+def ready_after(conn: Any, step: str) -> bool:
+    """Whether the box reported engine_ready after its last `step` status."""
+    names = [s["step"] for s in statuses(conn)]
+    return step in names and "engine_ready" in names[len(names) - names[::-1].index(step) :]
+
+
 def steps(conn: Any) -> list[tuple[str, str, str]]:
     return [(s["state"], s["step"], s["error_code"]) for s in statuses(conn)]
 
@@ -51,7 +57,8 @@ async def test_a_swap_resends_the_start_and_reports_the_new_digest(
     launcher.event("swap_started", release_id="c14s", digest=NEW)
     launcher.container_started(digest=NEW)
     await plat.wait_for(lambda: box.engine.restarts == ["engine_swap"], timeout=2)
-    await plat.wait_for(lambda: statuses(conn)[-1]["step"] == "engine_ready", timeout=2)
+    # The load already left an engine_ready: wait for the one after the swap's own status.
+    await plat.wait_for(lambda: ready_after(conn, "engine_swap"), timeout=2)
 
     assert ("starting", "engine_swap", "") in steps(conn)
     assert statuses(conn)[-1]["state"] == "active"
@@ -210,7 +217,11 @@ async def test_a_heal_try_ends_when_the_restarted_container_exits_not_at_the_rea
     box.engine.exit_code = "engine_crash"
     await plat.wait_for(lambda: launcher.restarts == 2, timeout=2)
     box.engine.ready_gate.set()
-    await plat.wait_for(lambda: box.runtime.state == "active", timeout=2)
+    # Active on the box first, then its engine_ready reaches the platform.
+    await plat.wait_for(
+        lambda: box.runtime.state == "active" and statuses(conn)[-1]["step"] == "engine_ready",
+        timeout=2,
+    )
 
     assert ("failed", "", "engine_crash") in steps(conn)[-6:]
     assert statuses(conn)[-1]["step"] == "engine_ready"
