@@ -334,6 +334,29 @@ def test_recover_rolls_back_a_swap_cut_off_by_a_restart(
     assert "rolled_back" in events(box)
 
 
+def test_takes_back_the_engine_compose_restarted_under_the_kept_name(docker: FakeDocker) -> None:
+    """#202: `docker compose up` after a swap removes the launcher's engine and starts the kept
+    one, which still carries the compose labels, under its `-prev` name."""
+    docker.rename(engine(docker)["Id"], f"{P}-engine-1-prev")
+    box = launcher(docker)
+
+    view = box.state()["engine"]
+    box.run({"kind": "engine_restart", "seq": 1})
+
+    assert view is not None
+    assert docker.by_name(f"{P}-engine-1-prev") is None
+    assert engine(docker)["State"]["Status"] == "running"
+    assert "engine_adopted" in events(box)
+
+
+def test_leaves_a_stopped_kept_engine_alone(docker: FakeDocker) -> None:
+    docker.rename(engine(docker)["Id"], f"{P}-engine-1-prev")
+    docker.by_name(f"{P}-engine-1-prev")["State"]["Status"] = "exited"  # type: ignore[index]
+
+    assert launcher(docker).state()["engine"] is None
+    assert docker.by_name(f"{P}-engine-1-prev") is not None
+
+
 def marker_names(docker: FakeDocker) -> list[str]:
     return [m["Names"][0][1:] for m in docker.containers("trishool.launcher.state=box")]
 

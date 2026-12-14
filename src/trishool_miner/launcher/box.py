@@ -162,7 +162,7 @@ class Launcher:
         return self.counter.memory.training_open
 
     def state(self) -> dict[str, Any]:
-        engine = self.docker.inspect(self.engine_name)
+        engine = self._find_engine()
         kept = self.docker.inspect(self.engine_name + "-prev")
         return {
             "launcher_id": self.counter.memory.launcher_id,
@@ -199,8 +199,24 @@ class Launcher:
 
     # ---- engine -----------------------------------------------------------------------------
 
-    def _engine(self) -> dict[str, Any]:
+    def _find_engine(self) -> dict[str, Any] | None:
+        """The engine container. `docker compose up` after a swap removes the launcher's engine
+        and starts the kept one (it still has the compose labels) under its `-prev` name: a
+        running `-prev` with no engine beside it is the engine, so it gets the name back."""
         engine = self.docker.inspect(self.engine_name)
+        if engine is not None:
+            return engine
+        kept = self.docker.inspect(self.engine_name + "-prev")
+        if kept is None or kept["State"]["Status"] != "running":
+            return None
+        self.docker.rename(kept["Id"], self.engine_name)
+        self.log(
+            "engine_adopted", release_id=_release(kept), digest=digest_of(kept["Config"]["Image"])
+        )
+        return self.docker.inspect(self.engine_name)
+
+    def _engine(self) -> dict[str, Any]:
+        engine = self._find_engine()
         if engine is None:
             raise DockerError(f"no engine container {self.engine_name}")
         return engine
@@ -406,7 +422,7 @@ class Launcher:
         training keeps it stopped (fix C: the agent then re-sends start and the platform's ready
         check sees a real answer)."""
         self._undo_cut_off_swap()
-        engine = self.docker.inspect(self.engine_name)
+        engine = self._find_engine()
         status = (engine or {}).get("State", {}).get("Status")
         self.log(
             "launcher_up",
