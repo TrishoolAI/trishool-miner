@@ -34,6 +34,8 @@ class StubEngine:
         self.ready_gate: asyncio.Event | None = None  # when set, wait_ready waits for it
         # What a stuck check reads (slow vs stuck S1): healthy, token counters.
         self.look = EngineLook(healthy=True, tokens=0)
+        # The supervisor is restarting a crashed engine by itself (its one automatic restart).
+        self.restarting_now = False
         # Start-up steps wait_ready reports through on_step (engine_up, warm-up tries), in order;
         # `step_gate`, when set, holds wait_ready after them.
         self.on_step: Any = None
@@ -109,6 +111,9 @@ class StubEngine:
 
     def restart_report(self) -> tuple[str, int, dict[str, Any]] | None:
         return self.restart_record
+
+    def restarting(self) -> bool:
+        return self.restarting_now
 
 
 class StubServer:

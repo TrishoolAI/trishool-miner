@@ -767,6 +767,28 @@ def test_a_restart_that_recovered_stays_on_record_once_ready_again(
     assert "illegal memory access" not in "\n".join(engine_log_lines(r))
 
 
+def test_an_engine_dead_exit_0_while_serving_is_one_crash_restart(rig: Callable[..., Rig]) -> None:
+    """GPU-4 (13 Dec, G6): `kill -9` on EngineCore makes vLLM's API server log EngineDeadError and
+    exit 0. That is a crash: one automatic restart, kept on record with exit code 0."""
+    r = rig()
+    gen = r.request("engine_dead_after_ready_once")
+    r.wait_state(gen, "ready")
+
+    ready_again = wait_for_state(
+        r, lambda st: st.get("state") == cf.READY and st.get("restarts", {}).get("count", 0) >= 1
+    )
+    runs = r.runs()
+    r.stop()
+
+    assert len(runs) == 2
+    assert ready_again["restarts"]["count"] == 1
+    assert ready_again["restarts"]["crash"] == {
+        "reason": "unknown",
+        "exit_code": 0,
+        "phase": "api_up",
+    }
+
+
 def wait_for_state(r: Rig, done: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
     end = time.time() + 20
     while time.time() < end:

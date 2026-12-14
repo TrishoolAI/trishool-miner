@@ -954,6 +954,66 @@ async def test_a_frozen_health_check_three_times_fails_engine_hung(
     await plat.wait_for(lambda: bool(hung(conn)), timeout=2)
 
 
+async def test_an_engine_crash_the_supervisor_restarts_is_one_restart_said_as_a_crash(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """GPU-4 (13 Dec, G6): EngineCore killed, vLLM's API server exits 0 and the supervisor
+    restarts the engine by itself. `/health` fails while it does: the serving watch stands down,
+    so no `engine_hung` and no second (self-heal) restart; once back, the one restart is said as
+    "engine restarted after a crash" with exit code 0."""
+    from trishool_miner.agent.engine_liveness import EngineLook
+
+    box = make_box(plat, http=release.server.client(), serving_check_s=0.01, engine_watch_s=0.01)
+    quiet_clock(box, step_s=10.0)
+    conn = await plat.wait_admitted()
+    assert (await do_load(plat, conn, release))["ok"]
+    box.server.in_flight = 1
+    looks = [0]
+
+    async def down(timeout_s: float) -> EngineLook:
+        looks[0] += 1
+        return EngineLook(healthy=False, tokens=None)
+
+    box.engine.restarting_now = True
+    box.engine.liveness = down  # type: ignore[method-assign]
+    await plat.wait_for(lambda: looks[0] >= 12)  # 120 s of failed checks while it restarts
+
+    assert not hung(conn)
+    assert box.runtime.state == "active"
+    assert box.engine.restarts == []
+
+    crash = {"reason": "unknown", "exit_code": 0, "phase": "api_up"}
+    del box.engine.liveness  # healthy again
+    box.server.in_flight = 0  # the crash ended the answers in flight
+    box.engine.restarting_now = False
+    box.engine.restart_record = ("1:a1", 1, crash)
+    await plat.wait_for(lambda: any(s["step"] == "engine_restarted" for s in statuses(conn)))
+    await asyncio.sleep(0.1)
+
+    said = [s for s in statuses(conn) if s["step"] == "engine_restarted"]
+    assert [(s["state"], s["error_code"], s["detail"]) for s in said] == [
+        ("active", "", {"crash": crash, "restarts": 1, "restart_id": "1:a1"}),
+    ]
+    assert not hung(conn)
+    assert box.engine.restarts == []  # exactly one restart: the supervisor's own
+
+
+async def test_a_supervisor_restart_that_never_comes_back_is_still_called_hung(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """The serving watch stands down for a supervisor restart only as long as any engine start
+    may take (the release's ready wait); past that a dead `/health` fails `engine_hung` again."""
+    from trishool_miner.agent.engine_liveness import EngineLook
+
+    box, conn = await serving_box(plat, make_box, release)
+    box.engine.restarting_now = True
+    box.engine.look = EngineLook(healthy=False, tokens=None)
+
+    await plat.wait_for(lambda: bool(hung(conn)), timeout=10)
+
+    assert box.runtime.state == "failed"
+
+
 async def test_a_slow_engine_moving_tokens_keeps_serving(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

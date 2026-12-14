@@ -296,6 +296,20 @@ class EngineController:
             return crash_reason.clean(st.get("last_crash"))
         return None
 
+    def restarting(self) -> bool:
+        """The supervisor is restarting this start's engine by itself after a crash (its one
+        automatic restart, also after an exit 0 such as vLLM's EngineDeadError): the state is
+        `starting` with the crash it came from."""
+        if self._generation is None:
+            return False
+        st = cf.read_state(self.control_dir)
+        return (
+            st is not None
+            and st.get("generation") == self._generation
+            and st.get("state") == cf.STARTING
+            and isinstance(st.get("last_crash"), dict)
+        )
+
     def restart_report(self) -> tuple[str, int, dict[str, Any]] | None:
         """This start's automatic restarts that came back ready: (a key for this supervisor
         run of this start, how many so far, the crash the last one came back from, cleaned);
