@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from trishool_miner.protocol import training
 from trishool_miner.protocol.errors import ProtocolError
 
 VERSION = 1
@@ -281,11 +282,24 @@ MESSAGES: dict[str, MessageSpec] = {
         "platform", {"model_release_id": "str", "ticket": "object", "expires_at": "int"}
     ),
     "hf_ticket_request": MessageSpec("box", {"model_release_id": "str"}),
-    "ssh_open": MessageSpec("platform", {"session_id": "str"}),
+    # `to` (training_rev 2): "ops" (the default) or "training", a session in the training
+    # container (box_protocol_v1.md "Training access"; shapes in protocol/training.py).
+    "ssh_open": MessageSpec(
+        "platform", {"session_id": "str", "to": "str"}, optional=frozenset({"to"})
+    ),
     "ssh_data": MessageSpec("both", {"session_id": "str", "data": "str"}),
     "ssh_close": MessageSpec("both", {"session_id": "str", "reason": "str"}),
     "ssh_recording": MessageSpec(
         "box", {"session_id": "str", "part": "int", "final": "bool", "data": "str"}
+    ),
+    # Training access (training_rev 2): the allow-list and the host certificate come from the
+    # platform under the control key, bound to this box by `to`; the box sends its per-job host key.
+    "training_keys": MessageSpec(
+        "platform", {"target_gen": "int", "list_seq": "int", "keys": "object", "to": "str"}
+    ),
+    "training_host_key": MessageSpec("box", {"target_gen": "int", "host_key": "str"}),
+    "training_host_cert": MessageSpec(
+        "platform", {"target_gen": "int", "cert": "str", "to": "str"}
     ),
     "cache_report": MessageSpec("box", {"held": "str_list", "dropped": "str_list"}),
     # The engine's guarded log, all of it, start-up and serving (Brewhall #97): lines `seq`,
@@ -349,7 +363,13 @@ CONTROL_SIGNED = frozenset(
         "weights_urls",
         "grant_challenge",
         "grant_refused",
+        "training_keys",
+        "training_host_cert",
     }
+)
+
+_TRAINING_TYPES = frozenset(
+    {"ssh_open", "training_keys", "training_host_key", "training_host_cert"}
 )
 
 ENVELOPE_KEYS = frozenset({"v", "type", "seq", "body", "sig"})
@@ -537,6 +557,8 @@ def check_body(message_type: str, body: Any) -> None:
         _check_admitted(body)
     if message_type == "attest_result":
         _check_attest_result(body)
+    if message_type in _TRAINING_TYPES:
+        training.check(message_type, body)
 
 
 def without_floats(value: Any) -> Any:

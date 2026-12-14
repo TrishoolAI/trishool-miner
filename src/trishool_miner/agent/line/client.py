@@ -139,6 +139,8 @@ DISPATCHED = frozenset(
         "ssh_data",
         "ssh_close",
         "attest",
+        "training_keys",
+        "training_host_cert",
     }
 )
 _SSH_TYPES = frozenset({"ssh_open", "ssh_data", "ssh_close"})
