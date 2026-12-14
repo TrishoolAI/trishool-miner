@@ -133,12 +133,12 @@ async def test_training_close_brings_the_engine_back_with_a_ready_status(
     box, conn = await loaded(plat, make_box, release, launcher)
     launcher.event("training_opened")
     launcher.value["training"] = "open"
-    await plat.wait_for(lambda: box.runtime.state == "training", timeout=2)
+    await plat.wait_for(lambda: steps(conn)[-1][0] == "training", timeout=2)
 
     launcher.value["training"] = "closed"
     launcher.event("training_closed", scratch_files=0)
     launcher.container_started()
-    await plat.wait_for(lambda: statuses(conn)[-1]["step"] == "engine_ready", timeout=2)
+    await plat.wait_for(lambda: steps(conn)[-1][1] == "engine_ready", timeout=2)
 
     assert ("starting", "training_closed", "") in steps(conn)
     assert box.engine.restarts == ["training_closed"]
@@ -152,9 +152,9 @@ async def test_an_agent_started_during_training_says_training(
     box = make_box(plat, http=release.server.client(), launcher=launcher, launcher_poll_s=0.01)
     conn = await plat.wait_admitted()
 
-    await plat.wait_for(lambda: box.runtime.state == "training", timeout=2)
+    await plat.wait_for(lambda: any(s["state"] == "training" for s in statuses(conn)), timeout=2)
 
-    assert statuses(conn)[-1]["state"] == "training"
+    assert box.runtime.state == "training"
 
 
 async def test_self_heal_restarts_the_engine_container_through_the_launcher_once(
