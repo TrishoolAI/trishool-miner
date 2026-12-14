@@ -273,6 +273,16 @@ class TrainingArgs(Shape):
     step: Literal["claim", "open", "close", "end", "reboot"]
 
 
+# The longest launcher order text the relay carries (box_protocol_v1.md "Launcher order relay").
+MAX_LAUNCHER_ORDER = 8192
+
+
+class LauncherOrderArgs(Shape):
+    """An admin-signed launcher order, as text: relayed to the launcher unchanged, never read."""
+
+    order: Annotated[str, Field(min_length=1, max_length=MAX_LAUNCHER_ORDER, strict=True)]
+
+
 ARGS: dict[str, type[Shape]] = {
     "drain": DrainArgs,
     "restart_engine": RestartEngineArgs,
@@ -280,6 +290,7 @@ ARGS: dict[str, type[Shape]] = {
     "load_model": LoadModelArgs,
     "clean": CleanArgs,
     "training": TrainingArgs,
+    "launcher_order": LauncherOrderArgs,
 }
 
 # ---- request.payload extension ---------------------------------------------------------------

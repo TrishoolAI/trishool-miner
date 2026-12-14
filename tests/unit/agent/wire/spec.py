@@ -91,6 +91,7 @@ def order_result_codes() -> frozenset[str]:
         _bullet_codes("order_result.code")
         | set(box_state()["order_result_codes_added"])
         | set(training)
+        | set(box_state()["launcher_order"]["order_result_codes"])
     )
 
 
@@ -107,7 +108,8 @@ def order_actions() -> frozenset[str]:
     assert found is not None, "the spec no longer lists the order actions"
     listed = frozenset(re.findall(r"`(\w+)`", found.group(1)))
     training = box_state()["training"]["rev1"]["order_args"]  # training_rev 1
-    return listed | set(box_state()["order_args"]) | set(training)
+    relay = box_state()["launcher_order"]["order_args"]
+    return listed | set(box_state()["order_args"]) | set(training) | set(relay)
 
 
 @cache

@@ -6777,6 +6777,92 @@
           "took_ms": 0
         }
       }
+    },
+    "launcher_order": {
+      "launcher_rev": 1,
+      "about": "Launcher order relay (box_protocol_v1.md 'Launcher order relay'). The platform carries an order an admin already signed for the box's launcher; the box hands its bytes to the launcher unchanged and answers with what the launcher said. Neither the platform nor the box signs, reads into or changes the launcher order: the launcher alone checks it.",
+      "order_args": {
+        "launcher_order": {
+          "order": "str, 1 to 8192 characters: the signed launcher order exactly as the admin's `launcher.tool sign` printed it (JSON text)",
+          "nothing_else": "any other arg is refused (bad_field)"
+        }
+      },
+      "max_order_text": 8192,
+      "admin_test_key": "launcher_admin (test_key_seed_text)",
+      "admin_public_key": "X9uSAFsaxoyID21IjgRiRLGKW_1OGEy7pNwopBse-wQ",
+      "launcher_id": "launcher-test",
+      "signed_orders": {
+        "training_open": "{\"kind\": \"training_open\", \"seq\": 7, \"to\": \"launcher-test\", \"expires_at\": 1800000060000, \"sig\": \"SbetgbxLU0MDuZAQIgig3UknSmKG7nc6Vu-SZ8s4kR9stYl_sRMvd3wQXh1zqRray3RD2UC5d_49kfWfc9mGCg\"}",
+        "training_close": "{\"kind\": \"training_close\", \"seq\": 8, \"to\": \"launcher-test\", \"expires_at\": 1800000060000, \"sig\": \"5837R4iFfckDEPj37TVbq-blgtkMl2b3IVERb7L5LKtqr8dfoIPrgRoN-2noMody2hOk46aqgrHLPI1DTEOhBA\"}"
+      },
+      "order_result_codes": [
+        "launcher_bad_order",
+        "launcher_bad_signature",
+        "launcher_busy",
+        "launcher_error",
+        "launcher_expired",
+        "launcher_not_this_launcher",
+        "launcher_replay",
+        "launcher_training_not_open",
+        "launcher_training_open",
+        "launcher_unavailable",
+        "ok"
+      ],
+      "result_rule": "ok: the launcher accepted the order (HTTP 202); it runs it in the background and reports the outcome through its own events (status steps training_open, training_closed, ...). launcher_<code>: the launcher refused it with <code> (bad_signature, not_this_launcher, expired, bad_order, replay, busy, training_open, training_not_open). launcher_error: any other answer. launcher_unavailable: the box has no launcher, or it did not answer.",
+      "bytes_rule": "The box POSTs the UTF-8 bytes of args.order to the launcher's /order exactly, and never parses or re-encodes them; a forged or altered order is refused by the launcher (launcher_bad_signature), never by the relay.",
+      "valid": [
+        {
+          "name": "lo_order_training_open",
+          "sender": "platform",
+          "signed_by": "control",
+          "frame": "{\"v\":1,\"type\":\"order\",\"seq\":32001,\"body\":{\"order_id\":\"o-lo-training_open\",\"action\":\"launcher_order\",\"args\":{\"order\":\"{\\\"kind\\\": \\\"training_open\\\", \\\"seq\\\": 7, \\\"to\\\": \\\"launcher-test\\\", \\\"expires_at\\\": 1800000060000, \\\"sig\\\": \\\"SbetgbxLU0MDuZAQIgig3UknSmKG7nc6Vu-SZ8s4kR9stYl_sRMvd3wQXh1zqRray3RD2UC5d_49kfWfc9mGCg\\\"}\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"yWbkpXm3WiYAH036SJDB_0kmn-TeIMoQSNgp3El2IXrrwg8h3OVz9WY94jAM5-dudcuPwgnezxS2YBguNb-wDg\"}",
+          "canonical": "{\"body\":{\"action\":\"launcher_order\",\"args\":{\"order\":\"{\\\"kind\\\": \\\"training_open\\\", \\\"seq\\\": 7, \\\"to\\\": \\\"launcher-test\\\", \\\"expires_at\\\": 1800000060000, \\\"sig\\\": \\\"SbetgbxLU0MDuZAQIgig3UknSmKG7nc6Vu-SZ8s4kR9stYl_sRMvd3wQXh1zqRray3RD2UC5d_49kfWfc9mGCg\\\"}\"},\"expires_at\":1800000060000,\"order_id\":\"o-lo-training_open\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":32001,\"type\":\"order\",\"v\":1}"
+        },
+        {
+          "name": "lo_order_training_close",
+          "sender": "platform",
+          "signed_by": "control",
+          "frame": "{\"v\":1,\"type\":\"order\",\"seq\":32002,\"body\":{\"order_id\":\"o-lo-training_close\",\"action\":\"launcher_order\",\"args\":{\"order\":\"{\\\"kind\\\": \\\"training_close\\\", \\\"seq\\\": 8, \\\"to\\\": \\\"launcher-test\\\", \\\"expires_at\\\": 1800000060000, \\\"sig\\\": \\\"5837R4iFfckDEPj37TVbq-blgtkMl2b3IVERb7L5LKtqr8dfoIPrgRoN-2noMody2hOk46aqgrHLPI1DTEOhBA\\\"}\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"5zXg2khHRPoIH59dG9HJJafRVJyQd_30uI5CFHmXbTCMR2GrOD8jv5VxRFv1uLcCZh_k8f359VSKYkEAsut5BA\"}",
+          "canonical": "{\"body\":{\"action\":\"launcher_order\",\"args\":{\"order\":\"{\\\"kind\\\": \\\"training_close\\\", \\\"seq\\\": 8, \\\"to\\\": \\\"launcher-test\\\", \\\"expires_at\\\": 1800000060000, \\\"sig\\\": \\\"5837R4iFfckDEPj37TVbq-blgtkMl2b3IVERb7L5LKtqr8dfoIPrgRoN-2noMody2hOk46aqgrHLPI1DTEOhBA\\\"}\"},\"expires_at\":1800000060000,\"order_id\":\"o-lo-training_close\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":32002,\"type\":\"order\",\"v\":1}"
+        }
+      ],
+      "invalid": [
+        {
+          "name": "lo_order_empty",
+          "sender": "platform",
+          "signed_by": "control",
+          "frame": "{\"v\":1,\"type\":\"order\",\"seq\":32010,\"body\":{\"order_id\":\"o-lo-empty\",\"action\":\"launcher_order\",\"args\":{\"order\":\"\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"kSM8H0cmGEYRA4ruW-WoCQg-bnbLYkRPAOUp48887N1rGDM9atZw0hRcwf6FL33anngd5MVyYNslMVVu0bMqCw\"}",
+          "code": "bad_field"
+        },
+        {
+          "name": "lo_order_too_long",
+          "sender": "platform",
+          "signed_by": "control",
+          "frame": "{\"v\":1,\"type\":\"order\",\"seq\":32011,\"body\":{\"order_id\":\"o-lo-too_long\",\"action\":\"launcher_order\",\"args\":{\"order\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"xSCPTrxrThZTFTpOucniF8KTqzW5eRX9XNdM0b8NeV9ovLsCccLSQFHZFPtoO2kcKPVUgFP0sX5h8TBV-FmXBw\"}",
+          "code": "bad_field"
+        },
+        {
+          "name": "lo_order_not_string",
+          "sender": "platform",
+          "signed_by": "control",
+          "frame": "{\"v\":1,\"type\":\"order\",\"seq\":32012,\"body\":{\"order_id\":\"o-lo-not_string\",\"action\":\"launcher_order\",\"args\":{\"order\":{\"kind\":\"training_open\"}},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"HgcX_oWR15b0buuKyL-OQvv9epbt9otGjxRLcHP7NxDKOfItTO0gTksVlZmNGZ2Taee5QgtnSKKImaW2YDS7Bw\"}",
+          "code": "bad_field"
+        },
+        {
+          "name": "lo_order_extra_arg",
+          "sender": "platform",
+          "signed_by": "control",
+          "frame": "{\"v\":1,\"type\":\"order\",\"seq\":32013,\"body\":{\"order_id\":\"o-lo-extra_arg\",\"action\":\"launcher_order\",\"args\":{\"order\":\"{\\\"kind\\\": \\\"training_open\\\", \\\"seq\\\": 7, \\\"to\\\": \\\"launcher-test\\\", \\\"expires_at\\\": 1800000060000, \\\"sig\\\": \\\"SbetgbxLU0MDuZAQIgig3UknSmKG7nc6Vu-SZ8s4kR9stYl_sRMvd3wQXh1zqRray3RD2UC5d_49kfWfc9mGCg\\\"}\",\"kind\":\"training_open\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"wD4oqD_5exl6l_RJ_-27WI1ci0bNC6n7EJwgypYihXM0omv4_5HexxnfI-ioA9290VBbwruRFE4xBGwhHoZFDQ\"}",
+          "code": "bad_field"
+        },
+        {
+          "name": "lo_order_missing",
+          "sender": "platform",
+          "signed_by": "control",
+          "frame": "{\"v\":1,\"type\":\"order\",\"seq\":32014,\"body\":{\"order_id\":\"o-lo-missing\",\"action\":\"launcher_order\",\"args\":{},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"w7rSZg4QBwD18D_686EuENARzawEyN7WLKmM3QDVPT6mIPbmQWHwfCI-8MSiIjo58nvgIts51AY1gjve3Yi6BA\"}",
+          "code": "bad_field"
+        }
+      ]
     }
   }
 }
