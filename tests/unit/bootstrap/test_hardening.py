@@ -31,7 +31,7 @@ def allowed(profile: dict[str, Any]) -> set[str]:
 
 
 def hardened() -> dict[str, Any]:
-    service: dict[str, Any] = {"image": "x", "tmpfs": ["/tmp"]}  # noqa: S108
+    service: dict[str, Any] = {"image": "x", "user": "10001:10001", "tmpfs": ["/tmp"]}  # noqa: S108
     hardening.harden(service, writable=["/home/engine"])
     return service
 
@@ -95,7 +95,25 @@ def test_harden_makes_a_service_read_only_with_no_capabilities() -> None:
         "no-new-privileges:true",
         f"seccomp={hardening.SECCOMP_COMPOSE_REF}",
     ]
-    assert service["tmpfs"] == ["/tmp", "/home/engine"]  # noqa: S108
+    assert service["tmpfs"] == [
+        "/tmp:mode=1777",  # noqa: S108
+        "/home/engine:uid=10001,gid=10001,mode=0700",
+    ]
+
+
+def test_harden_keeps_existing_tmpfs_options() -> None:
+    service: dict[str, Any] = {"image": "x", "tmpfs": ["/tmp:exec"]}  # noqa: S108
+
+    hardening.harden(service, writable=[])
+
+    assert service["tmpfs"] == ["/tmp:exec,mode=1777"]  # noqa: S108
+
+
+def test_harden_refuses_a_private_tmpfs_without_a_user() -> None:
+    """Docker 29 remounts a tmpfs with no options as root 755 after a restart: a private folder
+    needs the owner written in, so the service must name its user."""
+    with pytest.raises(ValueError, match="user"):
+        hardening.harden({"image": "x"}, writable=["/home/engine"])
 
 
 def test_a_hardened_service_passes_the_check() -> None:
@@ -113,6 +131,10 @@ def test_a_hardened_service_passes_the_check() -> None:
         ("seccomp", lambda s: s.update(security_opt=["no-new-privileges:true"])),
         ("seccomp", lambda s: s["security_opt"].append("seccomp=unconfined")),
         ("apparmor", lambda s: s["security_opt"].append("apparmor=unconfined")),
+        ("tmpfs", lambda s: s["tmpfs"].append("/run/trishool")),
+        ("tmpfs", lambda s: s["tmpfs"].append("/run/trishool:mode=0700")),
+        ("tmpfs", lambda s: s["tmpfs"].append("/run/trishool:uid=0,gid=0,mode=0700")),
+        ("tmpfs", lambda s: s["tmpfs"].append("/run/trishool:uid=10001,mode=0700")),
     ],
 )
 def test_the_check_names_each_missing_piece(needle: str, mutate: Any) -> None:

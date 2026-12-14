@@ -46,10 +46,33 @@ def strict_profile(docker_default: dict[str, Any]) -> dict[str, Any]:
     return profile
 
 
+# Docker 29 mounts a tmpfs with no options as 1777 on the first start but as root 755 after any
+# container restart, so a non-root service lost its scratch folders (restart: always, a reboot,
+# a rollback). Every tmpfs names its mode, and a private one its owner.
+SHARED_TMPFS_MODE = "mode=1777"
+PRIVATE_TMPFS_MODE = "mode=0700"
+
+
+def _with_option(mount: str, option: str) -> str:
+    return f"{mount},{option}" if ":" in mount else f"{mount}:{option}"
+
+
+def _tmpfs_options(mount: str) -> dict[str, str]:
+    _, _, options = mount.partition(":")
+    return dict(item.partition("=")[::2] for item in options.split(",") if item)
+
+
 def harden(service: dict[str, Any], writable: list[str]) -> None:
-    """Make `service` read-only with no capabilities; `writable` paths become tmpfs."""
+    """Make `service` read-only with no capabilities. Its existing tmpfs mounts stay shared
+    scratch (1777); `writable` paths become tmpfs private to the service's user."""
+    if writable and not service.get("user"):
+        raise ValueError("a private tmpfs needs the service's user, to write in its owner")
+    uid, _, gid = str(service.get("user", "")).partition(":")
     service["read_only"] = True
-    service["tmpfs"] = [*service.get("tmpfs", []), *writable]
+    service["tmpfs"] = [
+        *(_with_option(mount, SHARED_TMPFS_MODE) for mount in service.get("tmpfs", [])),
+        *(f"{path}:uid={uid},gid={gid or uid},{PRIVATE_TMPFS_MODE}" for path in writable),
+    ]
     service["cap_drop"] = ["ALL"]
     service["security_opt"] = [NO_NEW_PRIVILEGES, f"seccomp={SECCOMP_COMPOSE_REF}"]
 
@@ -69,6 +92,23 @@ def violations(name: str, service: dict[str, Any]) -> list[str]:
         errors.append(f"{name}: must use the strict seccomp profile {SECCOMP_COMPOSE_REF} only")
     if any(option.startswith(("apparmor=unconfined", "label=disable")) for option in options):
         errors.append(f"{name}: apparmor/label confinement must not be switched off")
+    errors += _tmpfs_violations(name, service)
+    return errors
+
+
+def _tmpfs_violations(name: str, service: dict[str, Any]) -> list[str]:
+    uid, _, gid = str(service.get("user", "")).partition(":")
+    errors = []
+    for mount in service.get("tmpfs") or []:
+        options = _tmpfs_options(str(mount))
+        if "mode" not in options:
+            errors.append(f"{name}: tmpfs {mount} must name its mode (and owner unless 1777)")
+        elif options["mode"] != "1777" and (
+            "uid" not in options
+            or "gid" not in options
+            or (uid and (options["uid"], options["gid"]) != (uid, gid or uid))
+        ):
+            errors.append(f"{name}: tmpfs {mount} must name the service user as uid and gid")
     return errors
 
 

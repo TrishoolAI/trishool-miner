@@ -9,16 +9,16 @@ Everything else is built into the image. `--stop-timeout 45` lets the engine sto
 `--init` reaps stray processes. The first `docker run` feeds the box's strict seccomp profile from
 the image to the second on stdin, so nothing is installed on the host; the hardening flags make the
 container read-only and keep only the capabilities its starter needs to hand the data folders to
-the agent.
+the agent. Docker makes the two data folders if they are missing. Each `--tmpfs` names its mode:
+without one, Docker 29 brings it back owned by root after a restart and the agent cannot write it.
 
 **Non-TEE server** (one container):
 
 ```bash
-mkdir -p /data/trishool/runtime /data/trishool/models
 docker run --rm --entrypoint cat "<box image reference>" /etc/trishool/trishool-strict.json \
   | docker run -d --name trishool-box --restart always --init --stop-timeout 45 \
   --gpus all --shm-size 16g \
-  --read-only --tmpfs /tmp --tmpfs /root --tmpfs /run/trishool \
+  --read-only --tmpfs /tmp:mode=1777 --tmpfs /root:mode=0700 --tmpfs /run/trishool:mode=0700 \
   --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
   --cap-add SETUID --cap-add SETGID --cap-add KILL \
   --security-opt no-new-privileges \

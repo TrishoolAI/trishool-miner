@@ -41,6 +41,10 @@ def agent(compose: dict[str, Any]) -> dict[str, Any]:
     return compose["services"][rel.AGENT]  # type: ignore[no-any-return]
 
 
+def prepare(compose: dict[str, Any]) -> dict[str, Any]:
+    return compose["services"][rel.PREPARE]  # type: ignore[no-any-return]
+
+
 def env(compose: dict[str, Any]) -> dict[str, Any]:
     return agent(compose)["environment"]  # type: ignore[no-any-return]
 
@@ -91,6 +95,17 @@ def env(compose: dict[str, Any]) -> dict[str, Any]:
         ("cap_drop", lambda c: c["services"][rel.ENGINE].pop("cap_drop")),
         ("seccomp", lambda c: agent(c).update(security_opt=["no-new-privileges:true"])),
         ("forbidden key 'cap_add'", lambda c: c["services"][rel.ENGINE].update(cap_add=["SYSLOG"])),
+        ("tmpfs", lambda c: c["services"][rel.ENGINE].update(tmpfs=["/tmp", "/run/trishool"])),  # noqa: S108
+        ("services must be exactly", lambda c: c["services"].pop(rel.PREPARE)),
+        ("restart", lambda c: prepare(c).update(restart="always")),
+        ("agent image", lambda c: prepare(c).update(image=c["services"][rel.ENGINE]["image"])),
+        ("entrypoint", lambda c: prepare(c).update(entrypoint=["sh", "-c", "id"])),
+        ("entrypoint", lambda c: agent(c).update(entrypoint=rel.PREPARE_ENTRYPOINT)),
+        ("data volume", lambda c: prepare(c)["volumes"].append("/:/host")),
+        ("secret", lambda c: prepare(c).update(secrets=["miner_key"])),
+        ("networks", lambda c: prepare(c).update(networks=["egress"])),
+        ("GPU", lambda c: prepare(c).update(deploy=agent(c)["deploy"])),
+        ("depends_on", lambda c: c["services"][rel.ENGINE].pop("depends_on")),
     ],
 )
 def test_the_operator_lint_refuses(needle: str, mutate: Any) -> None:
@@ -162,7 +177,7 @@ def test_the_engine_differs_from_the_sealed_one_only_by_hardening() -> None:
     engine = copy.deepcopy(good()["services"][rel.ENGINE])
     for key in ("cap_add", "devices"):  # the kernel-log grant needs root; XIDs come from NVML
         sealed.pop(key)
-    for key in ("read_only", "cap_drop", "security_opt", "tmpfs", "user"):
+    for key in ("read_only", "cap_drop", "security_opt", "tmpfs", "user", "depends_on"):
         sealed.pop(key, None)
         engine.pop(key)
     engine["environment"].pop("HOME")
@@ -171,7 +186,7 @@ def test_the_engine_differs_from_the_sealed_one_only_by_hardening() -> None:
     assert good()["networks"] == rel.build_compose(values())["networks"]
 
 
-@pytest.mark.parametrize("service", [rel.AGENT, rel.ENGINE])
+@pytest.mark.parametrize("service", [rel.AGENT, rel.ENGINE, rel.PREPARE])
 def test_every_operator_service_is_hardened(service: str) -> None:
     assert hardening.violations(service, good()["services"][service]) == []
 
@@ -181,8 +196,45 @@ def test_the_engine_runs_as_the_box_user_with_a_writable_home_in_memory() -> Non
 
     assert engine["user"] == "10001:10001"
     assert engine["environment"]["HOME"] == rel.ENGINE_HOME
-    assert rel.ENGINE_HOME in engine["tmpfs"]
-    assert "/tmp" in engine["tmpfs"]  # noqa: S108
+    assert engine["tmpfs"] == [
+        "/tmp:mode=1777",  # noqa: S108
+        f"{rel.ENGINE_HOME}:uid=10001,gid=10001,mode=0700",
+        f"{rel.ENGINE_RUN_DIR}:uid=10001,gid=10001,mode=0700",
+    ]
+
+
+def test_the_agent_can_write_tmp_after_a_restart() -> None:
+    """Docker 29 brings a tmpfs with no options back as root 755 after a container restart."""
+    assert agent(good())["tmpfs"] == ["/tmp:mode=1777"]  # noqa: S108
+
+
+def test_a_cpu_box_keeps_an_executable_tmp_with_its_mode() -> None:
+    engine = rel.build_operator_compose(operator_values(GPU=False))["services"][rel.ENGINE]
+
+    assert engine["tmpfs"][0] == "/tmp:exec,mode=1777"  # noqa: S108
+
+
+def test_a_clean_host_gets_the_models_folder_before_the_engine_is_created() -> None:
+    """The engine's read-only /weights is the data volume's `models` subpath, which Docker refuses
+    while that folder does not exist. A one-shot step in the agent image (its /data is owned by
+    the box user, so a fresh volume takes that owner) makes it first; no host step."""
+    compose = good()
+    step = prepare(compose)
+
+    assert step["image"] == agent(compose)["image"]
+    assert step["entrypoint"] == ["mkdir", "-p", "/data/models"]
+    assert step["volumes"] == [f"{rel.DATA_VOLUME}:/data"]
+    assert "restart" not in step
+    assert compose["services"][rel.ENGINE]["depends_on"] == {
+        rel.PREPARE: {"condition": "service_completed_successfully"}
+    }
+
+
+def test_the_render_asks_for_no_host_step_on_a_clean_host() -> None:
+    header = rel.render_operator(operator_values()).split('"name"')[0]
+
+    assert "docker volume create" not in header
+    assert "mkdir" not in header
 
 
 def test_the_render_asks_for_no_host_install_of_the_profile() -> None:
@@ -194,8 +246,9 @@ def test_the_render_asks_for_no_host_install_of_the_profile() -> None:
 
 def test_the_engine_can_write_its_engine_file_under_a_read_only_root() -> None:
     engine = good()["services"][rel.ENGINE]
+    run_dir = str(Path(supervisor.ENGINE_FILE).parent)
 
-    assert str(Path(supervisor.ENGINE_FILE).parent) in engine["tmpfs"]
+    assert any(mount.split(":")[0] == run_dir for mount in engine["tmpfs"])
 
 
 def test_the_operator_render_is_deterministic_and_names_the_project() -> None:
