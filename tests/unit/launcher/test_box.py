@@ -485,3 +485,38 @@ def test_opening_training_still_stops_the_engine_gracefully(docker: FakeDocker) 
     box.run({"kind": "training_open", "seq": 1})
 
     assert docker.stop_grace_s == [30]
+
+
+def closed_after_training(docker: FakeDocker, engine_model: str | None) -> Launcher:
+    """A training window on a box whose engine never answers a request (no model loaded)."""
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+    docker.engine_health[OLD] = False
+    docker.engine_model = engine_model
+    box.run({"kind": "training_close", "seq": 2})
+    return box
+
+
+def test_close_on_an_emptied_box_does_not_wait_for_an_engine_with_no_model(
+    docker: FakeDocker,
+) -> None:
+    """F10: the next job's training_open was refused launcher_busy for ~30 min."""
+    box = closed_after_training(docker, "none")
+
+    back = next(e for e in box.events if e["event"].startswith("engine_back"))
+    assert back["event"] == "engine_back" and back["model"] == "none"
+    assert box.phase == "idle"
+    assert engine(docker)["State"]["Status"] == "running"
+    assert engine(docker)["HostConfig"]["RestartPolicy"] == {"Name": "always"}
+    box.run({"kind": "training_open", "seq": 3})  # the next job's window opens
+    assert box.state()["training"] == "open"
+
+
+@pytest.mark.parametrize("engine_model", ["model", None], ids=["model-assigned", "unreadable"])
+def test_close_waits_for_the_engine_when_a_model_is_assigned_or_unknown(
+    docker: FakeDocker, engine_model: str | None
+) -> None:
+    box = closed_after_training(docker, engine_model)
+
+    assert events(box)[-1] == "engine_back_failed"
+    assert box.events[-1]["why"] == "ready_timeout"
