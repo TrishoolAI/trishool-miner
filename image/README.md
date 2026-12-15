@@ -248,6 +248,7 @@ and tests only; never part of an image). Generic commands, run with `PYTHONPATH=
 `python -m devplatform keygen | ca-keygen | serve | declare | ssh | issue-cert`.
 
 ### (a) Cheap CPU-only TDX smoke test (small confidential VM with TDX)
+Give the VM at least 16 GB RAM: on 8 GB the CPU engine runs out of memory while loading.
 1. On a reachable host run the dev platform (`keygen`, `ca-keygen`, `serve`); note the control public
    key, the SSH CA public key and the public URL (`ws://<host>:<port>/v1/box/connect`; use TLS if possible).
 2. Build + push both images; take digests (or push to a registry and use tags with `--allow-tags`).
