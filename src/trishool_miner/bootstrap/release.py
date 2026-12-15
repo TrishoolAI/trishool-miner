@@ -888,6 +888,13 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     for key in OPERATOR_DEV_ONLY:
         if options[key]:
             raise ReleaseError(f"{key} is dev only (not for an operator-attested box)")
+    if options["CONFIDENTIAL"]:
+        # A confidential agent never declares training, and every operator box carries the
+        # training service: it would sit there unusable, with no error anywhere.
+        raise ReleaseError(
+            "CONFIDENTIAL=true is refused on an operator-attested box: it switches training "
+            "off, and this compose always carries the training service"
+        )
     key_file = str(values.get("MINER_KEY_FILE") or "").strip()
     if not key_file:
         raise ReleaseError("missing required values: MINER_KEY_FILE")
@@ -916,10 +923,6 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     left = _find_placeholders(compose)
     if left:
         raise ReleaseError(f"unreplaced placeholders: {sorted(set(left))}")
-    # CONFIDENTIAL on an operator-attested box is hardening only (no SSH CA, in-memory engine
-    # log). It does NOT make the box sealed or a TEE: its trust stays operator_attested.
-    if options["CONFIDENTIAL"]:
-        _make_confidential(compose)
     return compose  # type: ignore[no-any-return]
 
 
@@ -1119,8 +1122,7 @@ def strict_seccomp_text() -> str:
 
 OPERATOR_RENDER_HELP = (
     "Render an operator-attested (non-TEE) box's plain Docker Compose file. CONFIDENTIAL=true "
-    "on an operator-attested box is hardening only (no SSH, in-memory engine log); it does NOT "
-    "make the box sealed or a TEE."
+    "is refused here: it would switch training off on a box that always carries it."
 )
 
 
