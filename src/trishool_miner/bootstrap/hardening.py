@@ -1,6 +1,7 @@
 """Container hardening for non-TEE boxes: every service read-only, no capabilities, no privilege
-gain, and a strict seccomp profile. The sealed (TEE) compose does not use this: changing it changes
-the measured compose hash. The training container must be passed through `harden` too; the operator
+gain, and a strict seccomp profile. The sealed (TEE) compose uses it only for its launcher and
+training services, without the profile file (`seccomp=False`); changing it changes the measured
+compose hash. The training container must be passed through `harden` too; the operator
 lint runs `violations` on every service, so a service added without it is refused.
 The launcher (added by TS4) is the one service that may hold the Docker socket;
 `launcher_violations` keeps it hardened, socket-only and on a network shared with the agent alone.
@@ -62,9 +63,10 @@ def _tmpfs_options(mount: str) -> dict[str, str]:
     return dict(item.partition("=")[::2] for item in options.split(",") if item)
 
 
-def harden(service: dict[str, Any], writable: list[str]) -> None:
+def harden(service: dict[str, Any], writable: list[str], seccomp: bool = True) -> None:
     """Make `service` read-only with no capabilities. Its existing tmpfs mounts stay shared
-    scratch (1777); `writable` paths become tmpfs private to the service's user."""
+    scratch (1777); `writable` paths become tmpfs private to the service's user. `seccomp=False`
+    leaves Docker's default profile (the sealed compose, see `violations`)."""
     if writable and not service.get("user"):
         raise ValueError("a private tmpfs needs the service's user, to write in its owner")
     uid, _, gid = str(service.get("user", "")).partition(":")
@@ -74,10 +76,14 @@ def harden(service: dict[str, Any], writable: list[str]) -> None:
         *(f"{path}:uid={uid},gid={gid or uid},{PRIVATE_TMPFS_MODE}" for path in writable),
     ]
     service["cap_drop"] = ["ALL"]
-    service["security_opt"] = [NO_NEW_PRIVILEGES, f"seccomp={SECCOMP_COMPOSE_REF}"]
+    service["security_opt"] = [NO_NEW_PRIVILEGES] + (
+        [f"seccomp={SECCOMP_COMPOSE_REF}"] if seccomp else []
+    )
 
 
-def violations(name: str, service: dict[str, Any]) -> list[str]:
+def violations(name: str, service: dict[str, Any], seccomp: bool = True) -> list[str]:
+    """`seccomp=False` is the sealed (dstack) compose: dstack writes only the compose, so no
+    profile file can sit beside it and the service keeps Docker's default profile."""
     errors = []
     options = list(service.get("security_opt") or [])
     if service.get("read_only") is not True:
@@ -86,10 +92,11 @@ def violations(name: str, service: dict[str, Any]) -> list[str]:
         errors.append(f"{name}: must drop every capability (cap_drop: [ALL])")
     if NO_NEW_PRIVILEGES not in options:
         errors.append(f"{name}: must set {NO_NEW_PRIVILEGES}")
-    if [option for option in options if option.startswith("seccomp=")] != [
-        f"seccomp={SECCOMP_COMPOSE_REF}"
-    ]:
+    seccomp_options = [option for option in options if option.startswith("seccomp=")]
+    if seccomp and seccomp_options != [f"seccomp={SECCOMP_COMPOSE_REF}"]:
         errors.append(f"{name}: must use the strict seccomp profile {SECCOMP_COMPOSE_REF} only")
+    if not seccomp and seccomp_options:
+        errors.append(f"{name}: must keep Docker's default seccomp profile")
     if any(option.startswith(("apparmor=unconfined", "label=disable")) for option in options):
         errors.append(f"{name}: apparmor/label confinement must not be switched off")
     errors += _tmpfs_violations(name, service)
@@ -123,7 +130,7 @@ DOCKER_SOCKET = "/var/run/docker.sock"
 HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode")
 
 
-def launcher_violations(compose: dict[str, Any]) -> list[str]:
+def launcher_violations(compose: dict[str, Any], seccomp: bool = True) -> list[str]:
     services = compose.get("services") or {}
     errors = [
         f"{name}: only the {LAUNCHER} may mount the Docker socket"
@@ -133,7 +140,7 @@ def launcher_violations(compose: dict[str, Any]) -> list[str]:
     if LAUNCHER not in services:
         return errors
     launcher = services[LAUNCHER]
-    errors += violations(LAUNCHER, launcher)
+    errors += violations(LAUNCHER, launcher, seccomp)
     if launcher.get("privileged"):
         errors.append(f"{LAUNCHER}: privileged")
     errors += [
