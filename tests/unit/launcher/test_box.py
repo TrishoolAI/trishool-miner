@@ -520,3 +520,13 @@ def test_close_waits_for_the_engine_when_a_model_is_assigned_or_unknown(
 
     assert events(box)[-1] == "engine_back_failed"
     assert box.events[-1]["why"] == "ready_timeout"
+
+
+def test_launcher_up_names_the_launcher_and_its_last_seq(docker: FakeDocker) -> None:
+    """Staff read the id and seq they address an order with from the start-up line, too."""
+    box = launcher(docker)
+
+    box.recover()
+
+    up = next(e for e in box.events if e["event"] == "launcher_up")
+    assert (up["launcher_id"], up["seq"]) == (box.counter.memory.launcher_id, 0)
