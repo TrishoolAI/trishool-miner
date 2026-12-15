@@ -208,8 +208,9 @@ async def test_closing_the_job_ends_its_sessions_and_a_new_job_gets_a_new_host_k
 async def test_the_training_order_opens_the_gate_only_while_the_launcher_has_training_open(
     hub: StrictHub, make_real_box: MakeBox, tmp_path: Path
 ) -> None:
-    """TS4: claim is refused until the launcher (alone) has opened training; then claim and open
-    let a session through once the allow-list is in; end waits for the launcher to close it."""
+    """TS4, TS7: claim is taken before the launcher opens training; open is refused until the
+    launcher (alone) has opened it, then lets a session through once the allow-list is in; end
+    waits for the launcher to close it."""
     launcher = StubLauncher(training="closed")
     sshd = await asyncio.start_server(_drain, "127.0.0.1", 0)
     box = make_real_box(
@@ -221,9 +222,9 @@ async def test_the_training_order_opens_the_gate_only_while_the_launcher_has_tra
     conn = await hub.wait_admitted()
     me = signing.to_text(box.keys.session_pubkey)
 
-    refused = await hub.order_wait(conn, "training", {"target_gen": 3, "step": "claim"})
-    launcher.value["training"] = "open"
     claimed = await hub.order_wait(conn, "training", {"target_gen": 3, "step": "claim"})
+    refused = await hub.order_wait(conn, "training", {"target_gen": 4, "step": "open"})
+    launcher.value["training"] = "open"
     opened = await hub.order_wait(conn, "training", {"target_gen": 4, "step": "open"})
     await hub.send(conn, "training_keys", {"target_gen": 4, "list_seq": 1, "keys": {}, "to": me})
     await hub.wait_for(lambda: box.runtime.training.open_refusal() is None)
@@ -236,8 +237,8 @@ async def test_the_training_order_opens_the_gate_only_while_the_launcher_has_tra
     launcher.event("training_closed", scratch_files=0)
     ended = await hub.order_wait(conn, "training", {"target_gen": 5, "step": "end"})
 
-    codes = [r["code"] for r in (refused, claimed, opened, ending, ended)]
-    assert codes == ["training_unavailable", "ok", "ok", "in_progress", "ok"]
+    codes = [r["code"] for r in (claimed, refused, opened, ending, ended)]
+    assert codes == ["ok", "training_unavailable", "ok", "in_progress", "ok"]
     assert pipe.session_ids() == []
     assert ("training", "claimed") in [(s["state"], s["step"]) for s in conn.of("status")]
     assert [h["target_gen"] for h in conn.of("training_host_key")] == [3, 4]
