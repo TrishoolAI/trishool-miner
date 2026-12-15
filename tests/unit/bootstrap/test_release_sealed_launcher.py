@@ -85,12 +85,13 @@ def test_training_is_idle_pinned_isolated_and_hardened() -> None:
     assert service["restart"] == "always"
     assert "entrypoint" not in service and "command" not in service
     assert service["volumes"] == rel.TRAINING_VOLUMES
-    assert service["networks"] == [rel.TRAINING_NET]
+    assert service["networks"] == [rel.TRAINING_NET, rel.TRAINING_EGRESS_NET]
     assert service["read_only"] is True
     assert service["cap_drop"] == ["ALL"]
     assert service["security_opt"] == ["no-new-privileges:true"]
     assert service["ulimits"] == {"core": 0}
     assert compose["networks"][rel.TRAINING_NET]["internal"] is True
+    assert compose["networks"][rel.TRAINING_EGRESS_NET] == {"driver": "bridge"}
     assert compose["networks"][hardening.LAUNCHER_NET]["internal"] is True
     for name, want in rel.TRAINING_MEMORY_VOLUMES.items():
         assert compose["volumes"][name] == want
@@ -168,6 +169,28 @@ def _mutations() -> list[tuple[str, Any]]:
         ),
         ("training: networks", lambda c: training(c)["networks"].append("box")),
         ("training: networks", lambda c: training(c)["networks"].append("egress")),
+        ("training: networks", lambda c: training(c)["networks"].remove(rel.TRAINING_EGRESS_NET)),
+        ("training: key 'ports'", lambda c: training(c).update(ports=["2222:2222"])),
+        (
+            "exactly one network with a way out",
+            lambda c: c["networks"][rel.TRAINING_NET].pop("internal"),
+        ),
+        (
+            "exactly one network with a way out",
+            lambda c: c["networks"][rel.TRAINING_EGRESS_NET].update(internal=True),
+        ),
+        (
+            "network 'training_egress' is the training container's alone",
+            lambda c: agent(c)["networks"].append(rel.TRAINING_EGRESS_NET),
+        ),
+        (
+            "network 'training_egress' is the training container's alone",
+            lambda c: services(c)[rel.ENGINE]["networks"].append(rel.TRAINING_EGRESS_NET),
+        ),
+        (
+            "network 'training_egress' is the training container's alone",
+            lambda c: launcher(c)["networks"].append(rel.TRAINING_EGRESS_NET),
+        ),
         ("training: volumes", lambda c: training(c)["volumes"].append("trishool-data:/data")),
         ("training: key 'entrypoint'", lambda c: training(c).update(entrypoint=["sh"])),
         ("training: key 'devices'", lambda c: training(c).update(devices=["/dev/kmsg"])),

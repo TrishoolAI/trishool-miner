@@ -120,6 +120,7 @@
       - "training-sshd-log:/run/trishool-training-log"
     "networks":
       - "training_net"
+      - "training_egress"
     "shm_size": "1gb"
     "logging":
       "driver": "json-file"
@@ -143,6 +144,8 @@
   "training_net":
     "driver": "bridge"
     "internal": true
+  "training_egress":
+    "driver": "bridge"
 "volumes":
   "trishool-data": {}
   "training-scratch": {}

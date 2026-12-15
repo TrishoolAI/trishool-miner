@@ -80,8 +80,10 @@ def test_training_runs_its_own_image_as_the_training_user_isolated_and_hardened(
         f"{rel.ACCESS_VOLUME}:/run/trishool-training:ro",
         f"{rel.SSHD_LOG_VOLUME}:/run/trishool-training-log",
     ]
-    assert service["networks"] == [rel.TRAINING_NET]
+    assert service["networks"] == [rel.TRAINING_NET, rel.TRAINING_EGRESS_NET]
     assert compose["networks"][rel.TRAINING_NET]["internal"] is True
+    assert compose["networks"][rel.TRAINING_EGRESS_NET] == {"driver": "bridge"}
+    assert "ports" not in service
     assert rel.SCRATCH_VOLUME in compose["volumes"]
     assert hardening.violations(rel.TRAINING, service) == []
 
@@ -139,6 +141,20 @@ def test_the_order_key_must_be_an_ed25519_public_key() -> None:
             ),
         ),
         ("internal", lambda c: c["networks"][rel.TRAINING_NET].pop("internal")),
+        ("training: key 'ports'", lambda c: training(c).update(ports=["2222:2222"])),
+        ("training: networks", lambda c: training(c)["networks"].remove(rel.TRAINING_EGRESS_NET)),
+        (
+            "exactly one network with a way out",
+            lambda c: c["networks"][rel.TRAINING_EGRESS_NET].update(internal=True),
+        ),
+        (
+            "network 'training_egress' is the training container's alone",
+            lambda c: services(c)[rel.AGENT]["networks"].append(rel.TRAINING_EGRESS_NET),
+        ),
+        (
+            "network 'training_egress' is the training container's alone",
+            lambda c: services(c)[rel.ENGINE]["networks"].append(rel.TRAINING_EGRESS_NET),
+        ),
         (
             "launcher: must use the agent image",
             lambda c: launcher(c).update(image="x/y@sha256:" + "f" * 64),
