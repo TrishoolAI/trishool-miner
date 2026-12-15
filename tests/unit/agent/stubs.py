@@ -129,6 +129,7 @@ class StubLauncher:
         self.started = 1000.0
         self.value: dict[str, Any] = {
             "launcher_id": "launcher-test",
+            "seq": 0,
             "boot": "b1",
             "phase": "idle",
             "training": training,
