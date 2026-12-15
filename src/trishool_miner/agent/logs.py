@@ -1,6 +1,8 @@
 """Privacy-preserving logging: JSON lines on stderr, whitelisted metadata only.
 
-Never log message bodies, prompts, answers, keys or the Miner Key.
+Never log message bodies, prompts, answers, keys or the Miner Key. A logged exception keeps
+its type and its stack as code locations only (file:line function), never its message,
+arguments or source lines: those can carry request data.
 """
 
 from __future__ import annotations
@@ -9,17 +11,22 @@ import json
 import logging
 import sys
 import time
+import traceback
 from typing import Any
 
 ALLOWED_FIELDS = frozenset(
     {
         "request_id",
+        "names",
         "server_id",
         "code",
         "step",
         "seq",
         "type",
         "bytes",
+        "bytes_freed",
+        "bytes_expected",
+        "free_bytes",
         "reason",
         "session_id",
         "state",
@@ -40,6 +47,17 @@ ALLOWED_FIELDS = frozenset(
         "tokens_out",
         "duration_ms",
         "ttft_ms",
+        "source",
+        "in_seq",
+        "child",
+        # Detected hardware (hardware_detected, hardware_env_ignored): counts and names only.
+        "gpus",
+        "gpu_model",
+        "nvswitches",
+        "proof",
+        "boot_record",
+        "values",
+        "gpu_devices",
     }
 )
 
@@ -59,10 +77,24 @@ def _scrub(text: str) -> str:
     return text
 
 
+def event_extra(event: str, **fields: Any) -> dict[str, Any]:
+    """The `extra` of a structured event, for a direct `log.<level>(event, exc_info=True, ...)`
+    in an `except` block (so the lint sees the exception is logged)."""
+    kept = {k: v for k, v in fields.items() if k in ALLOWED_FIELDS}
+    return {"trishool_event": event, "trishool_fields": kept}
+
+
 def log_event(logger: logging.Logger, event: str, level: int = logging.INFO, **fields: Any) -> None:
     """Log `event` with only whitelisted fields; everything else is dropped."""
-    kept = {k: v for k, v in fields.items() if k in ALLOWED_FIELDS}
-    logger.log(level, event, extra={"trishool_event": event, "trishool_fields": kept})
+    logger.log(level, event, extra=event_extra(event, **fields))
+
+
+_STACK_FRAMES = 12
+
+
+def _stack(tb: Any) -> list[str]:
+    frames = traceback.extract_tb(tb)[-_STACK_FRAMES:]
+    return [f"{frame.filename.rsplit('/', 1)[-1]}:{frame.lineno} {frame.name}" for frame in frames]
 
 
 class JsonFormatter(logging.Formatter):
@@ -81,7 +113,8 @@ class JsonFormatter(logging.Formatter):
         }
         out.update({k: v for k, v in fields.items() if k in ALLOWED_FIELDS})
         if record.exc_info and record.exc_info[0] is not None:
-            out["error_type"] = record.exc_info[0].__name__  # never the message or traceback
+            out["error_type"] = record.exc_info[0].__name__  # never the message
+            out["stack"] = _stack(record.exc_info[2])  # code locations only
         return _scrub(json.dumps(out, default=str))
 
 

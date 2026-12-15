@@ -12,8 +12,11 @@ import pytest
 from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.serve import RequestServer
+from trishool_miner.protocol import messages
 
-CTX = ReceiptContext("srv-1", "wrk-1", "att-1", "box-1", None, "rel-1", "mh-1")
+CTX = ReceiptContext(
+    "srv-1", "wrk-1", "att-1", "box-1", None, "rel-1", "mh-1", served_tee="dstack-tdx"
+)
 
 
 def sse(*objs: Any, done: bool = True) -> list[bytes]:
@@ -73,6 +76,7 @@ class Engine:
     closed: int = 0
     models_calls: int = 0
     connect_error: bool = False
+    error: Exception | None = None
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         if req.url.path == "/v1/models":
@@ -81,6 +85,8 @@ class Engine:
         assert req.url.path == "/v1/chat/completions"
         if self.connect_error:
             raise httpx.ConnectError("down")
+        if self.error is not None:
+            raise self.error
         self.seen.append(json.loads(req.content))
         if self.status >= 400:
             return httpx.Response(self.status, text=self.error_body)
@@ -103,6 +109,10 @@ class Sink:
             and body["index"] >= self.fail_on_chunk
         ):
             raise LineDownError
+        # The real line client refuses to send a frame the platform wouldn't accept
+        # (client.send → messages.parse); the sink does the same, so a body the protocol
+        # doesn't allow fails here and not first on a live box.
+        messages.check_body(type, body)
         self.msgs.append((type, body))
 
     def of(self, type: str) -> list[dict[str, Any]]:
@@ -134,15 +144,15 @@ class Rig:
 
 def make_req(
     request_id: str = "r1",
-    tier: str = "blue",
     messages: list[dict[str, Any]] | None = None,
     params: dict[str, Any] | None = None,
+    cache_salt: str = "salt-1",
 ) -> ChatRequest:
     return ChatRequest(
         request_id=request_id,
         params=params if params is not None else {"temperature": 0.2},
         messages=messages or [{"role": "user", "content": "hi"}],
-        tier=tier,
+        cache_salt=cache_salt,
         client_nonce="nonce-1",
     )
 

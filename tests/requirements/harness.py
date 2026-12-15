@@ -120,16 +120,24 @@ class Engine:
             FAKE_VLLM.read_text().replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1)
         )
         fake.chmod(0o755)
+        knobs = {
+            "FAKE_VLLM_PORT": str(self.port),
+            "FAKE_VLLM_ANSWER": self.answer,
+            "FAKE_VLLM_DELAY_FILE": str(self.delay_file),
+        }
+        (bin_dir / "fake_vllm.json").write_text(json.dumps(knobs))
+        weights = self.data.parent / "weights"
+        if not weights.exists():
+            weights.symlink_to(self.data / "models")
         env = {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "TRISHOOL_DATA_DIR": str(self.data),
+            "TRISHOOL_ENGINE_FILE": str(self.data.parent / "run" / "engine.json"),
+            "TRISHOOL_WEIGHTS_DIR": str(weights),
             "TRISHOOL_ENGINE_HEALTH_URL": f"http://127.0.0.1:{self.port}/health",
             "TRISHOOL_SUPERVISOR_POLL_S": "0.1",
             "TRISHOOL_ENGINE_KILL_AFTER_S": "5",
-            "FAKE_VLLM_PORT": str(self.port),
-            "FAKE_VLLM_ANSWER": self.answer,
-            "FAKE_VLLM_DELAY_FILE": str(self.delay_file),
         }
         out = self.out_path.open("ab")
         self.proc = subprocess.Popen(  # noqa: S603
@@ -176,7 +184,6 @@ class AgentRunner:
             "TRISHOOL_MINER_KEY": MINER_KEY,
             "TRISHOOL_DATA_DIR": str(w.data),
             "TRISHOOL_ENGINE_URL": f"http://127.0.0.1:{w.engine.port}",
-            "TRISHOOL_EXPECT_GPUS": "true",
             "TRISHOOL_RESTART_AFTER_S": "30",
             "TRISHOOL_REBOOT_AFTER_S": "60",
             "TRISHOOL_BACKOFF_BASE_S": "0.2",
@@ -185,6 +192,7 @@ class AgentRunner:
             "TRISHOOL_BOOT_ID_FILE": str(w.boot_id_file),
             "TRISHOOL_REBOOT_COMMAND": str(w.reboot_script),
             "TRISHOOL_TEST_REBOOT_MARKER": str(w.reboot_marker),
+            "PATH": str(w.tmp / "bin") + os.pathsep + os.environ.get("PATH", ""),
             **self.extra_env,
         }
 
@@ -382,6 +390,8 @@ class ScriptedBox:
             "declared": {
                 "max_in_flight": 8,
                 "kex_key": signing.to_text(self.keys.kex_pubkey),
+                "e2e_key": self.keys.e2e_key,
+                "receipt_key": self.keys.receipt_key,
                 "hardware": [],
                 "agent_version": "scripted",
             },
@@ -417,7 +427,7 @@ class ScriptedBox:
 
 
 async def make_world(
-    tmp: Path, *, answer: str = "hello from fake vllm", **cfg_kw: Any
+    tmp: Path, *, answer: str = "hello from fake vllm with enough words to stream", **cfg_kw: Any
 ) -> AsyncIterator[World]:
     tmp.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240
     src = tmp / "model-src"
@@ -469,6 +479,24 @@ async def make_world(
     reboot = tmp / "reboot.sh"
     reboot.write_text('#!/bin/sh\ntouch "$TRISHOOL_TEST_REBOOT_MARKER"\nkill -9 $PPID\n')
     reboot.chmod(0o755)
+    # The e2e box admits with expect_gpus, but this machine has no GPU. A healthy probe
+    # keeps the watchdog from treating that as gpu_gone. Inventory queries still fail.
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    smi = bindir / "nvidia-smi"
+    smi.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        '  case "$a" in\n'
+        "    --query-gpu=index,temperature.gpu,*)\n"
+        "      echo '0, 40, 100, 0, 0, 0x0'\n"
+        "      exit 0\n"
+        "      ;;\n"
+        "  esac\n"
+        "done\n"
+        "exit 127\n"
+    )
+    smi.chmod(0o755)
     (tmp / "boot_id").write_text("boot-initial")
     world = World(tmp, plat, engine, main_proxy, backup_proxy, ca, user, ca_pub, data_key)
     engine.start()

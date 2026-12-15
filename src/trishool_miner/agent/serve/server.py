@@ -9,6 +9,9 @@ one delta is normally one token).
 Streaming: every engine event is forwarded whole as `data: <json>\\n\\n`, bundled by ChunkBundler
 (first event at once, then at most one chunk per 50 ms); the engine's `[DONE]` is not sent.
 
+`policy_refused` stays a known failed-code name. The box does not scan answers for it and does
+not fail a request because the marker appeared.
+
 Privacy: prompt and answer text only ever appear inside `chunk` messages. Logs carry request ids,
 codes, counts and durations only.
 """
@@ -20,20 +23,34 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 
 from trishool_miner.agent.config import AgentConfig
-from trishool_miner.agent.interfaces import ChatRequest, LineDownError, ReceiptContext, SendFn
+from trishool_miner.agent.engine import engine_cmd
+from trishool_miner.agent.engine.features import FeatureCounts
+from trishool_miner.agent.interfaces import (
+    ChatRequest,
+    LineDownError,
+    NotQuietError,
+    ReceiptContext,
+    SendFn,
+)
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.agent.logs import log_event
+from trishool_miner.agent.logs import event_extra, log_event
+from trishool_miner.protocol.messages import check_body
+from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
-from .policy import safe_params, tier_allowed, with_system_policy
+from .cachemap import CacheReporter
+from .policy import engine_stream_options, safe_params, tool_markup_guard, wants_usage
 from .receipts import ReceiptBuilder
+from .sealed import AnswerSeal, proof_commitment
 from .sse import DONE, iter_sse
 
 log = logging.getLogger("trishool_miner.agent.serve")
@@ -42,16 +59,27 @@ MAX_DRAIN_S = 900.0
 FINISH_OK = ("stop", "length", "tool_calls")
 MODEL_CACHE_S = 30.0
 _CONTEXT_MARKERS = ("context length", "context_length", "maximum context", "too many tokens")
+# A customer image the engine cannot decode. Checked only after the context markers.
+_IMAGE_MARKERS = ("cannot identify image file", "while loading image data")
 # What the box tells the platform for each reason it cannot answer (`failed.code`).
+# `policy_refused` stays in the list and is unused: the box does not send it.
 FAILED_CODES = {
     "not_serving": "overloaded",
     "draining": "overloaded",
+    "proving": "overloaded",
     "not_admitted": "overloaded",
     "overloaded": "overloaded",
     "engine_unavailable": "engine_error",
-    "bad_request": "engine_error",
+    # The engine refuses the request itself, the same on every box: the customer's to fix.
+    "bad_request": "invalid_request",
+    "invalid_input": "invalid_input",
     "context_length_exceeded": "context_too_long",
     "policy_refused": "policy_refused",
+    "e2e_replay": "e2e_replay",
+    "e2e_model_mismatch": "e2e_model_mismatch",
+    "e2e_header_mismatch": "e2e_header_mismatch",
+    "e2e_open_failed": "e2e_open_failed",
+    "e2e_not_confidential": "e2e_not_confidential",
 }
 
 
@@ -77,6 +105,43 @@ class _Req:
     stream_broken: bool = False
     line_down: bool = False
     first_token_mono: float | None = None
+    cache_armed: bool = False
+    hide_usage: bool = False  # the customer turned usage off: the engine still sends it
+    # Receipt v2's resp_sha256, added up as the engine's events arrive (no text is kept).
+    answer: AnswerHash = field(default_factory=AnswerHash)
+    model: str = ""
+    # TOPLOC: the hidden-state file vLLM writes for this request, and the proof's commitment.
+    toploc_name: str | None = None
+    # Receipt v2's `cache` block: set from the salt this request's engine payload carried.
+    cache: dict[str, Any] | None = None
+    toploc_commitment: str | None = None
+    # What the answer carried (counted once per request).
+    saw_tool_call: bool = False
+    saw_reasoning: bool = False
+    completed: bool = False
+    chunk_id: str | None = None
+    created: int | None = None
+
+
+def wants_proof(params: dict[str, Any]) -> bool:
+    """Engy's request field: `provider: {"require_proof": true}`."""
+    provider = params.get("provider")
+    return isinstance(provider, dict) and provider.get("require_proof") is True
+
+
+def toploc_url(engine_base: str) -> str:
+    parts = urlsplit(engine_base)
+    host = parts.hostname or "engine"
+    return f"{parts.scheme or 'http'}://{host}:{engine_cmd.TOPLOC_PORT}/proof"
+
+
+def _has_image(messages: Any) -> bool:
+    for message in messages if isinstance(messages, list | tuple) else []:
+        content = message.get("content") if isinstance(message, dict) else None
+        for part in content if isinstance(content, list) else []:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                return True
+    return False
 
 
 def _delta_has_token(choice: dict[str, Any]) -> bool:
@@ -102,11 +167,15 @@ class RequestServer:
         clock_ms: Callable[[], int] = _now_ms,
         max_in_flight: int = 64,
         chunk_interval_s: float = CHUNK_INTERVAL_S,
+        cache: CacheReporter | None = None,
+        kv_events_url: str = "tcp://engine:5557",
+        operator_attested: bool = False,
     ) -> None:
         self.base = engine_base_url.rstrip("/")
-        self._receipts = ReceiptBuilder(keys)
+        self._receipts = ReceiptBuilder(keys, operator_attested=operator_attested)
         self._ctx = receipt_context
         self._settings = engine_settings
+        self.features = FeatureCounts()
         self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=None))
         self.first_token_timeout_s = first_token_timeout_s
         self.request_timeout_s = request_timeout_s
@@ -115,11 +184,14 @@ class RequestServer:
         self._chunk_interval_s = chunk_interval_s
         self.in_flight = 0
         self.accepting = True
+        # Set while a full GPU proof runs in a quiet moment: new answers are turned away.
+        self._proving = False
         self._active: dict[int, _Req] = {}
         self._idle = asyncio.Event()
         self._idle.set()
         self._model: tuple[str, float] | None = None
         self._seq = 0
+        self.cache = cache or CacheReporter(self.base, self._http, events_url=kv_events_url)
 
     @classmethod
     def from_config(
@@ -136,6 +208,8 @@ class RequestServer:
             receipt_context,
             engine_settings,
             max_in_flight=config.max_in_flight,
+            kv_events_url=config.kv_events_url,
+            operator_attested=config.tee_mode == "operator",
             **kw,
         )
 
@@ -155,6 +229,28 @@ class RequestServer:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._idle.wait(), 10.0)
 
+    @property
+    def is_quiet(self) -> bool:
+        """No answer in flight right now."""
+        return self.in_flight == 0
+
+    @contextlib.asynccontextmanager
+    async def quiet_moment(self, wait_s: float) -> AsyncIterator[None]:
+        """Waits up to wait_s for no answer in flight, then turns new answers away
+        (`proving`) until the block ends. It never waits by refusing work: a box that is never
+        quiet in time raises NotQuietError and keeps serving."""
+        try:
+            await asyncio.wait_for(self._idle.wait(), wait_s)
+        except TimeoutError as error:
+            raise NotQuietError from error
+        if self._proving or not self.is_quiet:
+            raise NotQuietError
+        self._proving = True
+        try:
+            yield
+        finally:
+            self._proving = False
+
     def cancel(self, request_id: str) -> None:
         for rs in self._active.values():
             if rs.request_id == request_id:
@@ -166,6 +262,9 @@ class RequestServer:
         if not self.accepting:
             await self._error(send, rid, "draining")
             return
+        if self._proving:
+            await self._error(send, rid, "proving")
+            return
         if self.in_flight >= self.max_in_flight:
             await self._error(send, rid, "overloaded")
             return
@@ -173,6 +272,7 @@ class RequestServer:
         if ctx is None:
             await self._error(send, rid, "not_admitted")
             return
+        self.cache.bind(send)
         received_at = self._clock()
         t0 = time.monotonic()
         rs = _Req(rid)
@@ -183,6 +283,7 @@ class RequestServer:
         self._idle.clear()
         try:
             await self._handle(req, send, ctx, rs, received_at, t0)
+            self._count(req, rs)
         except LineDownError:
             log_event(log, "request_aborted", request_id=rid, reason="line_down")
         finally:
@@ -208,21 +309,31 @@ class RequestServer:
         t0: float,
     ) -> None:
         settings = self._settings() or {}
-        if not tier_allowed(settings, req.tier):
-            await self._error(send, req.request_id, "policy_refused")
-            return
-
         model = await self._model_name(settings)
+        rs.model = model or ""
         if model is None:
-            await self._error(send, req.request_id, "engine_unavailable")
+            code = "e2e_model_mismatch" if req.e2e_response_pk is not None else "engine_unavailable"
+            await self._error(send, req.request_id, code)
             return
         payload = {
             **safe_params(req.params),
+            **tool_markup_guard(req.params),
             "model": model,
-            "messages": with_system_policy(settings, req.tier, req.messages),
+            "messages": list(req.messages),
             "stream": True,
-            "stream_options": {"include_usage": True},
+            "n": 1,
+            "stream_options": engine_stream_options(req.params),
+            "cache_salt": req.cache_salt,
         }
+        rs.cache = cache_block(payload["cache_salt"], req.cache_scope)
+        # A sealed request asks inside its decrypted body (N24), so the hub never learns which
+        # requests want proofs. A sealed stream gets it in its sealed end piece (v1.1).
+        if engine_cmd.toploc_enabled(settings) and wants_proof(req.params):
+            rs.toploc_name = uuid4().hex + ".safetensors"
+            payload["kv_transfer_params"] = {
+                "hidden_states_path": f"{engine_cmd.TOPLOC_DIR}/{rs.toploc_name}",
+                "include_output_tokens": True,
+            }
 
         async def send_chunk(index: int, data: str) -> None:
             await send("chunk", {"request_id": req.request_id, "index": index, "data": data})
@@ -231,8 +342,16 @@ class RequestServer:
             rs.line_down = True
             rs.interrupt.set()
 
-        bundler = ChunkBundler(send_chunk, on_line_down, self._chunk_interval_s)
-        pump = asyncio.create_task(self._pump(payload, rs, bundler))
+        sealer: AnswerSeal | None = None
+        if req.e2e_response_pk is not None:
+            sealer = AnswerSeal(req.e2e_response_pk, req.e2e_stream, send_chunk)
+            bundler: ChunkBundler | AnswerSeal = sealer
+        else:
+            # A sealed answer keeps its usage beside the sealed pieces for billing; a plain one
+            # shows the customer the usage frame only when they asked for it.
+            bundler = ChunkBundler(send_chunk, on_line_down, self._chunk_interval_s)
+            rs.hide_usage = not wants_usage(req.params)
+        pump = asyncio.create_task(self._pump(req, payload, rs, bundler))
         intr = asyncio.create_task(rs.interrupt.wait())
         reason: str | None = None
         try:
@@ -264,54 +383,78 @@ class RequestServer:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await t
 
-        if rs.line_down or rs.cancelled:
-            bundler.discard()
+        try:
+            if rs.line_down or rs.cancelled:
+                bundler.discard()
+                log_event(
+                    log,
+                    "request_aborted",
+                    request_id=req.request_id,
+                    reason="cancelled" if rs.cancelled else "line_down",
+                )
+                return
+            code = rs.error_code
+            if code is not None and reason is None and rs.first_token_at is None:
+                bundler.discard()
+                await self._error(send, req.request_id, code)
+                return
+            usage = rs.usage or {}
+            details = usage.get("prompt_tokens_details") or {}
+            have_usage = isinstance(usage.get("prompt_tokens"), int) and isinstance(
+                usage.get("completion_tokens"), int
+            )
+            # Never signed `completed` without the engine's own counts (M2).
+            finished = (
+                reason is None
+                and rs.error_code is None
+                and rs.finish_reason in FINISH_OK
+                and have_usage
+            )
+            if sealer is not None:
+                sealer.seal_done = finished
+            if rs.toploc_name is not None and finished:
+                await self._add_proof(rs, bundler)
+            await bundler.close()
+            if reason is None and rs.error_code is not None:
+                reason = "engine_error"
+
+            tokens = (
+                (
+                    int(usage["prompt_tokens"]),
+                    int(details.get("cached_tokens") or 0),
+                    int(usage["completion_tokens"]),
+                )
+                if have_usage
+                else (0, 0, rs.deltas)
+            )
+            if finished:
+                outcome, finish = "completed", rs.finish_reason
+                rs.completed = True
+            else:
+                outcome, finish = "interrupted", None
+                if reason is None and rs.finish_reason in FINISH_OK:
+                    reason = "usage_missing"
+                reason = reason or ("stream_broken" if rs.stream_broken else "engine_finish")
+            await self._finish(send, req, ctx, rs, received_at, outcome, finish, tokens, reason)
+            t_end = time.monotonic()
             log_event(
                 log,
-                "request_aborted",
+                "request_done",
                 request_id=req.request_id,
-                reason="cancelled" if rs.cancelled else "line_down",
+                outcome=outcome,
+                finish_reason=finish,
+                reason=reason,
+                tokens_in=tokens[0],
+                tokens_cached=tokens[1],
+                tokens_out=tokens[2],
+                duration_ms=int((t_end - t0) * 1000),
+                ttft_ms=(
+                    None if rs.first_token_mono is None else int((rs.first_token_mono - t0) * 1000)
+                ),
             )
-            return
-        if reason is None and rs.error_code is not None and rs.first_token_at is None:
-            await self._error(send, req.request_id, rs.error_code)
-            return
-        await bundler.close()
-        if reason is None and rs.error_code is not None:
-            reason = "engine_error"
-
-        usage = rs.usage or {}
-        details = usage.get("prompt_tokens_details") or {}
-        have_usage = isinstance(usage.get("completion_tokens"), int)
-        tokens = (
-            (
-                int(usage.get("prompt_tokens") or 0),
-                int(details.get("cached_tokens") or 0),
-                int(usage["completion_tokens"]),
-            )
-            if have_usage
-            else (0, 0, rs.deltas)
-        )
-        if reason is None and rs.finish_reason in FINISH_OK:
-            outcome, finish = "completed", rs.finish_reason
-        else:
-            outcome, finish = "interrupted", None
-            reason = reason or ("stream_broken" if rs.stream_broken else "engine_finish")
-        await self._finish(send, req, ctx, rs, received_at, outcome, finish, tokens, reason)
-        t_end = time.monotonic()
-        log_event(
-            log,
-            "request_done",
-            request_id=req.request_id,
-            outcome=outcome,
-            finish_reason=finish,
-            reason=reason,
-            tokens_in=tokens[0],
-            tokens_cached=tokens[1],
-            tokens_out=tokens[2],
-            duration_ms=int((t_end - t0) * 1000),
-            ttft_ms=None if rs.first_token_mono is None else int((rs.first_token_mono - t0) * 1000),
-        )
+        finally:
+            if sealer is not None:
+                sealer.wipe()
 
     async def _finish(
         self,
@@ -329,6 +472,29 @@ class RequestServer:
         first = rs.first_token_at
         if first is not None:
             first = min(max(first, received_at), finished_at)
+        if req.receipt_context is not None:
+            receipt = self._receipts.build_v2(
+                ctx,
+                req,
+                model=rs.model,
+                answer_sha256=rs.answer.hexdigest(),
+                outcome=outcome,
+                finish_reason=finish_reason,
+                tokens=tokens,
+                toploc_commitment=rs.toploc_commitment,
+                cache=rs.cache or cache_block(None, req.cache_scope),
+                times={
+                    "received_at": received_at,
+                    "first_token_at": first,
+                    "finished_at": finished_at,
+                },
+            )
+            done: dict[str, Any] = {"request_id": req.request_id, "receipt": receipt}
+            aci = self._aci_receipt(ctx, req, receipt, rs.answer.hexdigest(), received_at)
+            if aci is not None:
+                done["aci_receipt"] = aci
+            await send("done", done)
+            return
         receipt = self._receipts.build(
             ctx,
             request_id=req.request_id,
@@ -343,6 +509,65 @@ class RequestServer:
             finished_at=finished_at,
         )
         await send("done", {"request_id": req.request_id, "receipt": receipt})
+
+    def _aci_receipt(
+        self,
+        ctx: ReceiptContext,
+        req: ChatRequest,
+        v2: dict[str, Any],
+        answer_sha256: str,
+        received_at: int,
+    ) -> dict[str, Any] | None:
+        """The ACI receipt, or None if it can't be built or isn't a valid done member. The request
+        has already been served: an extra receipt must never fail it."""
+        try:
+            aci = self._receipts.build_aci(
+                ctx, req, v2, answer_sha256=answer_sha256, received_at=received_at
+            )
+            if aci is not None:
+                check_body(
+                    "done", {"request_id": req.request_id, "receipt": v2, "aci_receipt": aci}
+                )
+        except Exception:
+            log.log(
+                logging.ERROR,
+                "aci_receipt_skipped",
+                exc_info=True,
+                extra=event_extra("aci_receipt_skipped", request_id=req.request_id),
+            )
+            return None
+        return aci
+
+    async def _add_proof(self, rs: _Req, bundler: ChunkBundler | AnswerSeal) -> None:
+        """Asks the engine container's TOPLOC server for this answer's proof and sends it as one
+        last chunk (`proof`, Engy's field); a sealed answer carries it inside the seal (a stream
+        in its end piece). The receipt commits to its SHA-256. Any failure sends no proof (the
+        commitment stays null)."""
+        prompt = (rs.usage or {}).get("prompt_tokens")
+        if not isinstance(prompt, int) or isinstance(prompt, bool) or prompt < 1:
+            return
+        try:
+            resp = await self._http.post(
+                toploc_url(self.base),
+                json={"name": rs.toploc_name, "prompt_tokens": prompt},
+                timeout=httpx.Timeout(60.0),
+            )
+            proof = resp.json() if resp.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            proof = None
+        if not isinstance(proof, dict) or not isinstance(proof.get("proofs"), list):
+            log_event(log, "toploc_failed", request_id=rs.request_id)
+            return
+        event = {
+            "id": rs.chunk_id or rs.request_id,
+            "object": "chat.completion.chunk",
+            "created": rs.created or 0,
+            "model": rs.model,
+            "choices": [],
+            "proof": {"toploc": proof},
+        }
+        rs.toploc_commitment = proof_commitment(event["proof"])
+        await bundler.add("data: " + json.dumps(event, separators=(",", ":")) + "\n\n")
 
     async def _model_name(self, settings: dict[str, Any]) -> str | None:
         named = settings.get("served_model_name")
@@ -360,7 +585,33 @@ class RequestServer:
         self._model = (name, time.monotonic())
         return name
 
-    async def _pump(self, payload: dict[str, Any], rs: _Req, bundler: ChunkBundler) -> None:
+    async def served_name(self) -> str | None:
+        """The loaded model name, or None when nothing is loaded."""
+        return await self._model_name(self._settings() or {})
+
+    def bind_line(self, send: SendFn) -> None:
+        self.cache.bind(send)
+
+    def note_engine(self, info: dict[str, Any]) -> None:
+        block = info.get("block_tokens")
+        self.cache.configure(
+            block_tokens=block if isinstance(block, int) else 0,
+            enabled=bool(info.get("cache_events")),
+        )
+
+    def cache_joined(self) -> None:
+        self.cache.joined()
+
+    def cache_reset(self) -> None:
+        self.cache.reset()
+
+    async def _pump(
+        self,
+        req: ChatRequest,
+        payload: dict[str, Any],
+        rs: _Req,
+        bundler: ChunkBundler | AnswerSeal,
+    ) -> None:
         """Stream from the engine, forwarding chunks. Records the outcome on `rs`."""
         try:
             async with self._http.stream(
@@ -388,7 +639,21 @@ class RequestServer:
                     if not isinstance(obj, dict):
                         rs.stream_broken = True
                         return
+                    if "error" in obj and not rs.cache_armed:
+                        # vLLM refuses some requests only after the stream has begun: HTTP 200,
+                        # one `{"error": {..., "code": 400}}` frame, then [DONE]. Nothing has gone
+                        # to the customer yet, so class it like the same error over HTTP.
+                        rs.error_code = self._classify_frame(obj["error"])
+                        return
                     self._note(obj, rs)
+                    if not rs.cache_armed:
+                        rs.cache_armed = True
+                        self.cache.spawn(req, payload["messages"], str(payload["model"]))
+                    if rs.hide_usage and "usage" in obj:
+                        obj = {key: value for key, value in obj.items() if key != "usage"}
+                        if not obj.get("choices"):
+                            continue
+                        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
                     if "\n" in data:  # an event is one `data:` line on the wire
                         data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
                     await bundler.add(f"data: {data}\n\n")
@@ -402,7 +667,23 @@ class RequestServer:
         except (ValueError, KeyError, TypeError):
             rs.stream_broken = True
 
+    def _count(self, req: ChatRequest, rs: _Req) -> None:
+        counts = self.features
+        if req.params.get("tools"):
+            counts.tool_requests += 1
+        counts.tool_calls_parsed += rs.saw_tool_call
+        counts.reasoning_replies += rs.saw_reasoning
+        if _has_image(req.messages):
+            counts.image_requests += 1
+            counts.image_failed += not rs.completed
+        counts.proofs_made += rs.toploc_commitment is not None
+
     def _note(self, obj: dict[str, Any], rs: _Req) -> None:
+        rs.answer.add(obj)
+        if isinstance(obj.get("id"), str):
+            rs.chunk_id = obj["id"]
+        if isinstance(obj.get("created"), int):
+            rs.created = obj["created"]
         usage = obj.get("usage")
         if isinstance(usage, dict):
             rs.usage = usage
@@ -410,6 +691,12 @@ class RequestServer:
         for choice in choices if isinstance(choices, list) else []:
             if not isinstance(choice, dict):
                 continue
+            step = choice.get("delta")
+            if isinstance(step, dict):
+                rs.saw_tool_call = rs.saw_tool_call or bool(step.get("tool_calls"))
+                rs.saw_reasoning = rs.saw_reasoning or bool(
+                    step.get("reasoning_content") or step.get("reasoning")
+                )
             if _delta_has_token(choice):
                 rs.deltas += 1
                 if rs.first_token_at is None:
@@ -420,9 +707,21 @@ class RequestServer:
                 rs.finish_reason = fr
 
     @staticmethod
+    def _classify_frame(error: Any) -> str:
+        """An error frame that opens the stream, classed as `_classify` would its HTTP status;
+        no usable status (5xx, missing, not a number) stays the engine's fault."""
+        if not isinstance(error, dict):
+            return "engine_unavailable"
+        code = error.get("code")
+        status = int(code) if isinstance(code, int | str) and str(code).isdigit() else 0
+        return RequestServer._classify(status, str(error.get("message") or "").lower())
+
+    @staticmethod
     def _classify(status: int, body: str) -> str:
         if 400 <= status < 500 and status not in (404, 408, 429):
             if any(m in body for m in _CONTEXT_MARKERS):
                 return "context_length_exceeded"
+            if any(m in body for m in _IMAGE_MARKERS):
+                return "invalid_input"
             return "bad_request"
         return "engine_unavailable"

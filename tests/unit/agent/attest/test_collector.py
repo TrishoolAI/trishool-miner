@@ -1,17 +1,26 @@
 """EvidenceCollector: the evidence object, its binding to the nonce and session key, the
 checks on the nonce, and the rule that evidence carries no floats."""
 
+import json
 import os
 import time
 from typing import Any
 
+import httpx
 import pytest
 
+from tests.unit.agent.attest.test_versioned import attestation
 from trishool_miner.agent.attest import AttestError, EvidenceCollector
+from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack, fake_quote_report_data
 from trishool_miner.agent.keys import BoxKeys
-from trishool_miner.protocol import binding, signing
-from trishool_miner.protocol.objects import EvidenceObject
+from trishool_miner.protocol import binding, messages, signing
+from trishool_miner.protocol.objects import (
+    CpuEvidence,
+    EvidenceObject,
+    Hardware,
+    WeightHashes,
+)
 
 
 def nonce() -> str:
@@ -50,9 +59,9 @@ async def test_binding_and_gpus() -> None:
     assert ev["report_data"] == rd.hex() and ev["model_release_id"] == "mr-1"
     obj = EvidenceObject.model_validate(ev)
     assert fake_quote_report_data(obj.cpu.quote) == binding.tdx_report_data(rd)
-    assert [g.index for g in obj.gpus] == [0, 1, 2]
-    assert all(g.evidence["nonce"] == binding.gpu_nonce(rd).hex() for g in obj.gpus)
-    assert obj.gpu_raw is not None and obj.cpu.raw is not None
+    assert obj.gpus == []  # no AttestGpu: the boot record proves the GPUs
+    assert json.loads(obj.boot_gpu_evidence or "") == [FakeDstack(n_gpus=3).boot_gpu_bundle()]
+    assert "gpu_raw" not in ev and obj.cpu.raw is not None
     assert obj.gpu_inventory[0].cc_mode == "on"
     assert not has_float(ev)
 
@@ -73,8 +82,12 @@ async def test_hardware_inventory() -> None:
 
 async def test_expired_and_bad() -> None:
     col, _, _ = setup()
+    await col.collect(nonce(), expires(-29_000), None)
     with pytest.raises(AttestError) as e:
-        await col.collect(nonce(), expires(-1000), None)
+        await col.collect(nonce(), expires(-31_000), None)
+    assert e.value.code == "challenge_expired"
+    with pytest.raises(AttestError) as e:
+        await col.collect(nonce(), expires(60_000 + 30_000 + 1), None)
     assert e.value.code == "challenge_expired"
     for bad in ("", "x" * (binding.MAX_NONCE_BYTES + 1)):
         with pytest.raises(AttestError) as e:
@@ -94,6 +107,45 @@ async def test_reuse_refused() -> None:
     assert e.value.code == "challenge_reused"
 
 
+async def test_join_attest_asks_for_boot_gpu_and_copies_the_raw_field() -> None:
+    raw = (
+        '{"event_log":"[]","quote":"aa","boottime_gpu_evidence":'
+        '[{"vendor":"nvidia", "z":1, "a":[true]}]}'
+    )
+    seen: list[dict[str, Any]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, content=raw.encode())
+
+    client = DstackClient(transport=httpx.MockTransport(handler))
+    col, _, _ = setup()
+    col._dstack = client
+    col._expect_gpus = False
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert seen[0]["include_boottime_gpu_evidence"] is True
+    assert "report_data" in seen[0]
+    assert ev["boot_gpu_evidence"] == '[{"vendor":"nvidia", "z":1, "a":[true]}]'
+
+
+@pytest.mark.parametrize("answer", [{}, {"boottime_gpu_evidence": []}])
+async def test_a_box_with_gpus_and_no_boot_record_refuses_to_prove(answer: dict[str, Any]) -> None:
+    class NoBootRecord(FakeDstack):
+        async def attest(self, report_data64: bytes) -> dict[str, Any]:
+            base = await super().attest(report_data64)
+            base.pop("boottime_gpu_evidence")
+            return base | answer
+
+    col, _, _ = setup()
+    col._dstack = NoBootRecord()
+
+    with pytest.raises(AttestError) as refused:
+        await col.collect(nonce(), expires(), None)
+
+    assert refused.value.code == "no_boot_gpu_evidence"
+
+
 async def test_no_gpus_and_optionals() -> None:
     async def wr() -> dict[str, Any]:
         return {"manifest_hash": "h", "files": {"a": "b"}}
@@ -101,7 +153,168 @@ async def test_no_gpus_and_optionals() -> None:
     async def sm() -> str | None:
         return "model-x"
 
-    col, _, fake = setup(expect_gpus=False, weight_report=wr, served_model=sm)
+    col, _, _ = setup(expect_gpus=False, weight_report=wr, served_model=sm)
     ev = EvidenceObject.model_validate(await col.collect(nonce(), expires(), None))
-    assert ev.gpus == [] and ev.gpu_raw is None and fake.gpu_calls == []
+    assert ev.gpus == []
     assert ev.weight_hashes.manifest_hash == "h" and ev.served_model == "model-x"
+
+
+# One claim in dstack's own H100 boot-record fixture (dstack-util/tests/fixtures) is 2,039
+# bytes of JSON; this stands in for it, padded to that size, one per GPU.
+_CLAIM = {"x-nvidia-device-type": "gpu", "measres": "success", "pad": "x" * 1950}
+
+
+def test_an_eight_gpu_boot_record_fits_in_one_frame() -> None:
+    record = {"result_code": 0, "claims": [_CLAIM] * 8, "detached_eat": ["y" * 3400]}
+    bundle = {
+        "vendor": "nvidia",
+        "format": "nvidia-nvattest-boottime-json-v1",
+        "evidence": json.dumps(record).encode().hex(),
+    }
+    evidence = EvidenceObject(
+        report_data="cd" * 32,
+        cpu=CpuEvidence(quote="00", event_log=[]),
+        boot_gpu_evidence=json.dumps([bundle]),
+        gpus=[],
+        gpu_inventory=[
+            Hardware(
+                index=i,
+                name="NVIDIA H200",
+                uuid=f"GPU-{i:08d}-0000-0000-0000-000000000000",
+                memory_mib=143771,
+                cc_mode="on",
+            )
+            for i in range(8)
+        ],
+        weight_hashes=WeightHashes(),
+    )
+    dumped = evidence.model_dump(mode="json")
+    message = {
+        "v": 1,
+        "type": "evidence",
+        "seq": 2,
+        "body": {"nonce": "bm9uY2Utb25l", "evidence": dumped},
+    }
+    # 1 MiB is the hub's limit on messages the box sends.
+    assert len(messages.canonical(message)) < 1024 * 1024
+
+
+class FakeGpuSetup:
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def read(self) -> dict[str, Any]:
+        self.reads += 1
+        return {"v": 1, "source": "nvml", "read_ms": 40, "gpu_count": 1}
+
+
+async def test_a_full_proof_carries_the_gpu_setup_self_report_beside_the_signed_evidence() -> None:
+    gpu_setup = FakeGpuSetup()
+    col, _, _ = setup(gpu_setup=gpu_setup)
+
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert ev["gpu_setup"]["gpu_count"] == 1
+    assert ev["boot_gpu_evidence"]  # the self-report sits beside the proof, never replaces it
+    assert EvidenceObject.model_validate(ev).gpu_setup == ev["gpu_setup"]
+
+
+async def test_a_tdx_only_proof_reads_no_gpu_setup() -> None:
+    gpu_setup = FakeGpuSetup()
+    col, _, _ = setup(gpu_setup=gpu_setup)
+
+    ev = await col.collect(nonce(), expires(), "mr-1", full_gpu=False)
+
+    assert "gpu_setup" not in ev
+    assert gpu_setup.reads == 0
+
+
+async def test_a_box_with_the_gpu_setup_switched_off_sends_no_gpu_setup_key() -> None:
+    col, _, _ = setup()
+
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert "gpu_setup" not in ev
+
+
+# served.tee (box_protocol_v1.md, Receipt v2): the label comes from the evidence the box just
+# proved with, never from a constant: `dstack-<platform.kind>`, plus `+nvidia-cc` only when the
+# evidence carries dstack's measured boot GPU record.
+
+
+class V1Dstack(FakeDstack):
+    """A dstack answering with a VersionedAttestation of `kind`, with or without a boot record."""
+
+    def __init__(self, kind: str, boot_gpu: bool) -> None:
+        super().__init__(n_gpus=1 if boot_gpu else 0)
+        self.kind = kind
+
+    async def attest(self, report_data64: bytes) -> dict[str, Any]:
+        answer = await super().attest(report_data64)
+        answer.pop("quote")
+        answer["attestation"] = attestation(self.kind, rd=report_data64).hex()
+        return answer
+
+
+@pytest.mark.parametrize(
+    ("kind", "boot_gpu", "label"),
+    [
+        ("tdx", False, "dstack-tdx"),
+        ("gcp-tdx", False, "dstack-gcp-tdx"),
+        ("tdx", True, "dstack-tdx+nvidia-cc"),
+        ("gcp-tdx", True, "dstack-gcp-tdx+nvidia-cc"),
+    ],
+)
+async def test_the_served_tee_label_is_what_the_evidence_proves(
+    kind: str, boot_gpu: bool, label: str
+) -> None:
+    col, _, _ = setup(expect_gpus=boot_gpu)
+    col._dstack = V1Dstack(kind, boot_gpu)
+
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert ev["cpu"]["raw"]["platform_kind"] == kind
+    assert ("boot_gpu_evidence" in ev) is boot_gpu
+    assert col.served_tee == label
+
+
+async def test_no_label_before_any_proof() -> None:
+    col, _, _ = setup()
+
+    assert col.served_tee is None
+
+
+async def test_a_legacy_dstack_answer_names_no_platform_so_no_label() -> None:
+    class Legacy(FakeDstack):
+        async def attest(self, report_data64: bytes) -> dict[str, Any]:
+            answer = await super().attest(report_data64)
+            answer["quote"] = "04" * 600  # a real-looking quote, no platform kind anywhere
+            return answer
+
+    col, _, _ = setup(expect_gpus=False)
+    col._dstack = Legacy(n_gpus=0)
+
+    await col.collect(nonce(), expires(), None)
+
+    assert col.served_tee is None
+
+
+async def test_a_fake_dstack_quote_is_labelled_fake() -> None:
+    col, _, _ = setup()
+
+    await col.collect(nonce(), expires(), None)
+
+    assert col.served_tee == "fake"
+
+
+async def test_a_failed_proof_keeps_the_last_proven_label() -> None:
+    col, _, _ = setup(expect_gpus=False)
+    col._dstack = V1Dstack("tdx", boot_gpu=False)
+    await col.collect(nonce(), expires(), None)
+    n = nonce()
+    await col.collect(n, expires(), None)
+
+    with pytest.raises(AttestError):
+        await col.collect(n, expires(), None)  # reused nonce
+
+    assert col.served_tee == "dstack-tdx"

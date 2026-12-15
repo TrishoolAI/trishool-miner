@@ -179,28 +179,46 @@ def derive_server_id(hotkey: str, ev: EvidenceObject) -> str:
     return "srv-" + hashlib.sha256(blob).hexdigest()[:16]
 
 
-def _gpu_nonces(evidence: dict[str, Any]) -> list[str]:
-    found = [evidence.get("nonce")]
-    parsed = evidence.get("evidence_json")
-    for item in parsed if isinstance(parsed, list) else [parsed]:
-        if isinstance(item, dict):
-            found.append(item.get("nonce"))
-    return [str(n) for n in found if n is not None]
+BOOT_GPU_FORMAT = "nvidia-nvattest-boottime-json-v1"
 
 
-def _gpu_nonce_check(ev: EvidenceObject, nonce_hex: str, require: bool) -> str | None:
-    """None when the GPU evidence is bound to the nonce, else "missing" or "mismatch"."""
-    expected = nonce_hex.lower()
-    missing = False
-    for g in ev.gpus:
-        nonces = _gpu_nonces(g.evidence)
-        if any(n.lower() != expected for n in nonces):
-            return "mismatch"
-        missing = missing or not nonces
-    raw_nonce = (ev.gpu_raw or {}).get("nonce")
-    if raw_nonce is not None and str(raw_nonce).lower() != expected:
-        return "mismatch"
-    return "missing" if require and missing else None
+def boot_gpu_record(ev: EvidenceObject) -> bytes | None:
+    """The exact bytes nvattest wrote at boot, from the box's boottime_gpu_evidence."""
+    if ev.boot_gpu_evidence is None:
+        return None
+    try:
+        bundles = json.loads(ev.boot_gpu_evidence)
+        (bundle,) = bundles
+        if bundle.get("vendor") != "nvidia" or bundle.get("format") != BOOT_GPU_FORMAT:
+            return None
+        return bytes.fromhex(bundle["evidence"])
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return None
+
+
+def _boot_gpu_check(ev: EvidenceObject, kind: str) -> str | None:
+    """None when the boot GPU record is there, every GPU passed, and (on a real TDX quote)
+    its sha256 is the measured `gpu-attestation` event; else why not."""
+    record = boot_gpu_record(ev)
+    if record is None:
+        return "missing"
+    try:
+        claims = json.loads(record)["claims"]
+    except (ValueError, TypeError, KeyError):
+        return "bad_record"
+    if not claims or any(c.get("measres") != "success" for c in claims):
+        return "gpu_failed"
+    if ev.gpu_inventory and len(claims) != len(ev.gpu_inventory):
+        return "count_mismatch"
+    if kind == "tdx" and isinstance(ev.cpu.event_log, list):
+        payload = tdx.runtime_measurements(ev.cpu.event_log).get("gpu-attestation")
+        try:
+            event = json.loads(bytes.fromhex(payload or ""))
+        except ValueError:
+            return "not_measured"
+        if event.get("evidence_sha256") != hashlib.sha256(record).hexdigest():
+            return "not_measured"
+    return None
 
 
 def check_challenge(ch: IssuedChallenge | None, session_pubkey: bytes) -> Verdict | None:
@@ -246,11 +264,10 @@ def verify_evidence(
     expected = binding.tdx_report_data(rd)
     if qrd != expected:
         return Verdict("cpu_report_data", "quote_does_not_contain_report_data", kind)
-    if require_gpus and not ev.gpus:
-        return Verdict("gpu_evidence", "missing", kind)
-    gpu_nonce = _gpu_nonce_check(ev, binding.gpu_nonce_hex(rd), require_gpus)
-    if gpu_nonce is not None:
-        return Verdict("gpu_nonce", gpu_nonce, kind)
+    if require_gpus:
+        gpu_refusal = _boot_gpu_check(ev, kind)
+        if gpu_refusal is not None:
+            return Verdict("gpu_evidence", gpu_refusal, kind)
     measurements = None
     if kind == "tdx" and isinstance(ev.cpu.event_log, list):
         measurements, refusal = check_measurements(

@@ -20,7 +20,10 @@ async def test_attest_ok() -> None:
     out = await client(httpx.MockTransport(h)).attest(bytes(64))
     assert out == {"quote": "aa", "event_log": "[]"}
     assert seen[0].url.path == "/v1/Attest"
-    assert json.loads(seen[0].content) == {"report_data": "00" * 64}
+    assert json.loads(seen[0].content) == {
+        "report_data": "00" * 64,
+        "include_boottime_gpu_evidence": True,
+    }
 
 
 async def test_fallback_getquote() -> None:
@@ -43,10 +46,10 @@ async def test_http_500() -> None:
     assert e.value.code == "dstack_http_500"
 
 
-async def test_bad_response_and_gpu() -> None:
+async def test_bad_response() -> None:
     c = client(httpx.MockTransport(lambda r: httpx.Response(200, text="nope")))
     with pytest.raises(AttestError) as e:
-        await c.attest_gpu(bytes(32))
+        await c.attest(bytes(64))
     assert e.value.code == "dstack_bad_response"
 
 
@@ -83,3 +86,19 @@ async def test_real_unix_socket(tmp_path: object) -> None:
     finally:
         server.close()
         await server.wait_closed()
+
+
+async def test_emit_event_extends_rtmr3_through_dstack() -> None:
+    seen: list[httpx.Request] = []
+
+    def h(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json={})
+
+    await client(httpx.MockTransport(h)).emit_event("trishool.model-weights", b"{}")
+    assert seen[0].url.path == "/EmitEvent"
+    assert json.loads(seen[0].content) == {"event": "trishool.model-weights", "payload": "7b7d"}
+
+    refusing = client(httpx.MockTransport(lambda r: httpx.Response(500)))
+    with pytest.raises(AttestError, match="dstack_http_500"):
+        await refusing.emit_event("e", b"")

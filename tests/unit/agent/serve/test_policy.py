@@ -5,7 +5,14 @@ from typing import Any
 
 import pytest
 
-from trishool_miner.agent.serve.policy import BadRequestError, parse_request
+from trishool_miner.agent.interfaces import PrefixCut
+from trishool_miner.agent.serve.policy import (
+    BadRequestError,
+    engine_stream_options,
+    parse_request,
+    safe_params,
+    tool_markup_guard,
+)
 
 
 def payload(**overrides: Any) -> str:
@@ -14,7 +21,7 @@ def payload(**overrides: Any) -> str:
         "messages": [{"role": "user", "content": "hi"}],
         "temperature": 0.7,
         "stream": False,
-        "trishool": {"tier": "red", "client_nonce": "n-1"},
+        "trishool": {"client_nonce": "n-1", "cache_salt": "salt-1"},
     }
     return json.dumps(body | overrides)
 
@@ -23,7 +30,8 @@ def test_reads_the_customer_body_and_the_platform_extension() -> None:
     request = parse_request("r-1", payload())
 
     assert request.request_id == "r-1"
-    assert request.tier == "red" and request.client_nonce == "n-1"
+    assert request.client_nonce == "n-1"
+    assert request.cache_salt == "salt-1"
     assert request.messages == [{"role": "user", "content": "hi"}]
     assert request.params == {"model": "m", "temperature": 0.7, "stream": False}
 
@@ -33,9 +41,38 @@ def test_the_extension_never_stays_in_the_params() -> None:
 
 
 def test_client_nonce_is_optional() -> None:
-    request = parse_request("r-1", payload(trishool={"tier": "blue"}))
+    request = parse_request("r-1", payload(trishool={"cache_salt": "salt-1"}))
 
     assert request.client_nonce is None
+
+
+def test_customer_cache_salt_stays_out_of_the_platform_salt() -> None:
+    request = parse_request("r-1", payload(cache_salt="from-the-customer"))
+
+    assert request.cache_salt == "salt-1"
+    assert "cache_salt" not in request.params
+
+
+def test_stream_options_keep_continuous_usage_and_add_include_usage() -> None:
+    request = parse_request("r-1", payload(stream_options={"continuous_usage_stats": True}))
+
+    assert engine_stream_options(request.params) == {
+        "continuous_usage_stats": True,
+        "include_usage": True,
+    }
+
+
+def test_the_engine_is_always_asked_for_usage_even_when_the_customer_turns_it_off() -> None:
+    """M2: the box signs token counts, so vLLM must always send them. A sealed body is never
+    rewritten by the platform, so the box forces it itself."""
+    request = parse_request(
+        "r-1", payload(stream_options={"include_usage": False, "continuous_usage_stats": True})
+    )
+
+    assert engine_stream_options(request.params) == {
+        "include_usage": True,
+        "continuous_usage_stats": True,
+    }
 
 
 @pytest.mark.parametrize(
@@ -44,12 +81,110 @@ def test_client_nonce_is_optional() -> None:
         "not json",
         "[]",
         json.dumps({"messages": []}),
-        payload(trishool={"tier": "gold"}),
-        payload(trishool={"tier": "blue", "extra": 1}),
+        payload(trishool={"tier": "blue", "cache_salt": "salt-1"}),
+        payload(trishool={"tier": "gold", "cache_salt": "salt-1"}),
+        payload(trishool={"extra": 1, "cache_salt": "salt-1"}),
+        payload(trishool={}),
+        payload(trishool={"cache_salt": ""}),
+        payload(
+            trishool={
+                "cache_salt": "salt-1",
+                "prefix": [{"fp": "ZZ", "msg": 0, "end": 1}],
+            }
+        ),
+        payload(
+            trishool={
+                "cache_salt": "salt-1",
+                "prefix": [{"fp": "ab" * 16, "msg": 0, "end": 1}] * 17,
+            }
+        ),
+        payload(stream_options="yes"),
         payload(messages="hi"),
         payload(messages=["hi"]),
     ],
 )
-def test_refuses_a_payload_that_is_not_a_chat_request_with_a_tier(bad: str) -> None:
+def test_refuses_a_payload_that_is_not_a_chat_request(bad: str) -> None:
     with pytest.raises(BadRequestError):
         parse_request("r-1", bad)
+
+
+def test_prefix_is_kept_for_the_cache_map() -> None:
+    fp = "ab" * 16
+    request = parse_request(
+        "r-1",
+        payload(
+            trishool={
+                "cache_salt": "salt-1",
+                "prefix": [{"fp": fp, "msg": 0, "end": 2}],
+            }
+        ),
+    )
+
+    assert request.prefix == (PrefixCut(fp, 0, 2),)
+    assert "prefix" not in request.params
+
+
+def test_customer_fields_are_forwarded_and_engine_internals_are_not() -> None:
+    request = parse_request(
+        "r-1",
+        payload(
+            user="bob",
+            chat_template_kwargs={"enable_thinking": False},
+            parallel_tool_calls=True,
+            reasoning_effort="low",
+            logit_bias={"1": 5},
+            chat_template="hidden.jinja",
+            kv_transfer_params={"from": "x"},
+            priority=3,
+            request_id="nope",
+            mm_processor_kwargs={"image": 1},
+            model="evil",
+        ),
+    )
+
+    forwarded = safe_params(request.params)
+    assert "user" not in forwarded  # checked (at most 256 characters), as at the gateway
+    assert forwarded["chat_template_kwargs"] == {"enable_thinking": False}
+    assert forwarded["parallel_tool_calls"] is True
+    assert forwarded["reasoning_effort"] == "low"
+    assert forwarded["logit_bias"] == {"1": 5}
+    for key in (
+        "chat_template",
+        "kv_transfer_params",
+        "priority",
+        "request_id",
+        "mm_processor_kwargs",
+        "n",
+        "model",
+        "cache_salt",
+    ):
+        assert key not in forwarded
+
+
+WEATHER = {"type": "function", "function": {"name": "get_weather", "parameters": {}}}
+
+
+# B5 (13 Dec): with no tools on offer, Qwen3.8 sometimes writes an invented <tool_call> after
+# </think>; vLLM's tool parser strips it and the customer gets an empty answer. The box bars the
+# marker, so the model writes its answer as text.
+@pytest.mark.parametrize(
+    "params",
+    [{}, {"tools": []}, {"tools": [WEATHER], "tool_choice": "none"}],
+    ids=["no tools", "empty tools", "tools with tool_choice none"],
+)
+def test_a_request_offering_no_tools_may_not_open_a_tool_call(params: dict[str, Any]) -> None:
+    assert tool_markup_guard(params) == {"bad_words": ["<tool_call>"]}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"tools": [WEATHER]},
+        {"tools": [WEATHER], "tool_choice": "auto"},
+        {"tools": [WEATHER], "tool_choice": "required"},
+        {"tools": [WEATHER], "tool_choice": {"type": "function", "function": {"name": "w"}}},
+    ],
+    ids=["absent", "auto", "required", "named"],
+)
+def test_a_request_offering_tools_is_left_free_to_call_them(params: dict[str, Any]) -> None:
+    assert tool_markup_guard(params) == {}

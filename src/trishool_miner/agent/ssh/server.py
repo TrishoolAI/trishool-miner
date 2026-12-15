@@ -93,6 +93,7 @@ def _classify(state: ConnState, key_data: bytes, signed: bool) -> str:
     try:
         cert: Any = decode_ssh_certificate(key_data)
     except Exception:
+        log.debug("ssh_key_not_a_certificate", exc_info=True)
         return "plain_key_refused"
     now = time.time()
     if not any(cert.signing_key == ca for ca in state.ca_keys):
@@ -110,6 +111,7 @@ def _cert_meta(key_data: bytes) -> dict[str, Any] | None:
     try:
         cert: Any = decode_ssh_certificate(key_data)
     except Exception:
+        log.debug("ssh_key_not_a_certificate", exc_info=True)
         return None
     return {
         "cert_key_id": cert._key_id,

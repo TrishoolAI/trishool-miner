@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
+
+from trishool_miner.protocol import signing
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -27,6 +31,8 @@ rel: Any = _load()
 
 D_AGENT = "registry.example/trishool-agent@sha256:" + "a" * 64
 D_ENGINE = "registry.example/trishool-engine@sha256:" + "b" * 64
+D_TRAINING = "registry.example/trishool-training@sha256:" + "f" * 64
+ORDER_KEY = signing.public_key_text(signing.private_key_from_bytes(bytes(range(32))))
 
 
 def values(**over: Any) -> dict[str, Any]:
@@ -38,7 +44,8 @@ def values(**over: Any) -> dict[str, Any]:
         "CONTROL_PUBKEY": "ctrlkey",
         "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAA ca1", "ssh-ed25519 BBBB ca2"],
         "BOX_RELEASE_ID": "box-1",
-        "HARDWARE_PROFILE": "dev-h100x1",
+        "TRAINING_IMAGE": D_TRAINING,
+        "LAUNCHER_ORDER_PUBKEY": ORDER_KEY,
     }
     v.update(over)
     return v
@@ -76,7 +83,7 @@ def test_tag_refused_without_allow_tags() -> None:
     with pytest.raises(rel.ReleaseError, match="digest"):
         rel.render(values(AGENT_IMAGE="trishool-agent:dev"))
     rel.render(
-        values(AGENT_IMAGE="trishool-agent:dev", ENGINE_IMAGE="e:dev", EXPECT_GPUS="true"),
+        values(AGENT_IMAGE="trishool-agent:dev", ENGINE_IMAGE="e:dev"),
         allow_tags=True,
     )
     with pytest.raises(rel.ReleaseError):
@@ -89,6 +96,14 @@ def test_dollar_in_value_is_escaped() -> None:
 
 def test_good_compose_lints() -> None:
     rel.lint_compose(good_compose())
+
+
+def test_release_refuses_insecure_line() -> None:
+    """A release box cannot accept `enc: none`. The dev flag is what allows that line."""
+    compose = good_compose()
+    compose["services"]["trishool-agent"]["environment"]["TRISHOOL_ALLOW_INSECURE_LINE"] = "true"
+    with pytest.raises(rel.ReleaseError, match="TRISHOOL_ALLOW_INSECURE_LINE"):
+        rel.lint_compose(compose)
 
 
 def _mutations() -> list[tuple[str, Any]]:
@@ -104,6 +119,13 @@ def _mutations() -> list[tuple[str, Any]]:
         ("pid", lambda c: svc(c).__setitem__("pid", "host")),
         ("ipc", lambda c: svc(c, "engine").__setitem__("ipc", "host")),
         ("devices", lambda c: svc(c).__setitem__("devices", ["/dev/kvm"])),
+        # The engine's kernel-log grant is exact: nothing more, nowhere else.
+        ("cap_add", lambda c: svc(c).__setitem__("cap_add", ["SYSLOG"])),
+        ("devices", lambda c: svc(c).__setitem__("devices", ["/dev/kmsg:/dev/kmsg:r"])),
+        ("cap_add", lambda c: svc(c, "engine").__setitem__("cap_add", ["SYSLOG", "SYS_ADMIN"])),
+        ("devices", lambda c: svc(c, "engine").__setitem__("devices", ["/dev/kmsg:/dev/kmsg:rw"])),
+        ("devices", lambda c: svc(c, "engine").__setitem__("devices", ["/dev/mem:/dev/kmsg:r"])),
+        ("privileged", lambda c: svc(c, "engine").__setitem__("privileged", None)),
         ("exactly", lambda c: c["services"].__setitem__("sshd", copy.deepcopy(svc(c)))),
         ("exactly", lambda c: c["services"].pop("engine")),
         ("digest", lambda c: svc(c).__setitem__("image", "agent:latest")),
@@ -137,27 +159,135 @@ def test_sealed_box_violation_caught(needle: str, mutate: Any) -> None:
         rel.lint_compose(c)
 
 
+def test_engine_weights_mount_is_read_only_subpath_of_data_volume() -> None:
+    engine = good_compose()["services"]["engine"]
+    assert engine["volumes"] == [
+        "trishool-data:/data",
+        {
+            "type": "volume",
+            "source": "trishool-data",
+            "target": "/weights",
+            "read_only": True,
+            "volume": {"subpath": "models"},
+        },
+    ]
+    assert "ports" not in engine and engine["networks"] == ["box"]
+
+
+@pytest.mark.parametrize(
+    ("needle", "mutate"),
+    [
+        ("weights read-only", lambda e: e["volumes"].pop()),
+        ("weights read-only", lambda e: e["volumes"][1].__setitem__("read_only", False)),
+        ("weights read-only", lambda e: e["volumes"][1]["volume"].__setitem__("subpath", ".")),
+        ("weights read-only", lambda e: e["volumes"][1].__setitem__("target", "/models")),
+        ("forbidden key 'ports'", lambda e: e.__setitem__("ports", ["8000:8000"])),
+    ],
+)
+def test_engine_weights_and_ports_lint(needle: str, mutate: Any) -> None:
+    c = good_compose()
+    mutate(c["services"]["engine"])
+    with pytest.raises(rel.ReleaseError, match=needle):
+        rel.lint_compose(c)
+
+
+def test_weights_mount_only_allowed_on_engine() -> None:
+    c = good_compose()
+    c["services"]["trishool-agent"]["volumes"].append(copy.deepcopy(rel.WEIGHTS_MOUNT))
+    with pytest.raises(rel.ReleaseError, match="volumes other"):
+        rel.lint_compose(c)
+
+
 def test_dstack_socket_not_on_engine_and_required_on_agent() -> None:
     c = good_compose()
     c["services"]["engine"]["volumes"].append("/var/run/dstack.sock:/var/run/dstack.sock")
     with pytest.raises(rel.ReleaseError, match="trishool-agent only"):
         rel.lint_compose(c)
     c = good_compose()
-    c["services"]["trishool-agent"]["volumes"].pop()
+    c["services"]["trishool-agent"]["volumes"].remove("/var/run/dstack.sock:/var/run/dstack.sock")
     with pytest.raises(rel.ReleaseError, match="dstack socket"):
         rel.lint_compose(c)
 
 
 def test_cpu_variant_has_no_gpu_reservation_and_is_dev_only() -> None:
-    v = values(GPU=False, EXPECT_GPUS="false")
+    v = values(GPU=False)
     c = rel.build_compose(v)
     assert not rel._devices(c["services"]["trishool-agent"])
     with pytest.raises(rel.ReleaseError, match="GPUs"):
         rel.render(v)
     rel.render(
-        values(AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev", GPU=False, EXPECT_GPUS="false"),
+        values(AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev", GPU=False),
         allow_tags=True,
     )
+
+
+def test_the_cpu_engine_may_load_the_kernels_it_compiles_in_tmp() -> None:
+    """On CPU, vLLM compiles its kernels into /tmp and loads them; a noexec /tmp (Docker's
+    default for tmpfs) makes the engine exit 1 right after the weights load."""
+    compose = rel.build_compose(values(GPU=False))
+
+    assert compose["services"]["engine"]["tmpfs"] == ["/tmp:exec"]  # noqa: S108
+
+
+def test_the_cpu_engine_sizes_its_kv_cache_instead_of_taking_most_of_the_ram() -> None:
+    """vLLM on CPU otherwise asks for 92% of the RAM, more than an 8 GB box has free once the
+    weights and the compile are in: the engine exits 1 at its memory check. A sealed 8 GB box had
+    1.87 GiB left for it, so the size stays under that."""
+    cpu = rel.build_compose(values(GPU=False))
+    gpu = rel.build_compose(values())
+
+    assert cpu["services"]["engine"]["environment"]["VLLM_CPU_KVCACHE_SPACE"] == "1"
+    assert "VLLM_CPU_KVCACHE_SPACE" not in gpu["services"]["engine"]["environment"]
+
+
+def test_the_cpu_engine_allows_a_slow_first_step_and_the_gpu_engine_keeps_vllm_s_limit() -> None:
+    """On a CPU box the first request carries ~150-170 s of warm-up; with TOPLOC on one step passed
+    vLLM's 300 s limit and the engine restarted for ever (13 Dec). GPU keeps vLLM's default."""
+    cpu = rel.build_compose(values(GPU=False))
+    gpu = rel.build_compose(values())
+
+    assert cpu["services"]["engine"]["environment"]["VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"] == "1800"
+    assert "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS" not in gpu["services"]["engine"]["environment"]
+    assert (
+        cpu["services"]["trishool-agent"]["environment"]["TRISHOOL_ENGINE_NO_PROGRESS_S"] == "1800"
+    )
+    assert "TRISHOOL_ENGINE_NO_PROGRESS_S" not in gpu["services"]["trishool-agent"]["environment"]
+
+
+def test_a_cpu_box_takes_a_small_in_flight_limit_and_a_gpu_box_keeps_the_default() -> None:
+    """The engine warm-up burst is `max_in_flight` wide. On a 4-vCPU Phala CPU box the default 64
+    held the engine ~7 min after Live: Serving but not routable (13 Dec, #171). CPU gets 4; GPU
+    keeps the code default (64)."""
+    cpu = rel.build_compose(values(GPU=False))
+    gpu = rel.build_compose(values())
+
+    assert cpu["services"]["trishool-agent"]["environment"]["TRISHOOL_MAX_IN_FLIGHT"] == "4"
+    assert "TRISHOOL_MAX_IN_FLIGHT" not in gpu["services"]["trishool-agent"]["environment"]
+
+
+def test_the_cpu_template_carries_the_small_in_flight_limit() -> None:
+    cpu = rel.render_template(False)
+    gpu = rel.render_template(True)
+
+    assert '"TRISHOOL_MAX_IN_FLIGHT": "4"' in cpu
+    assert "TRISHOOL_MAX_IN_FLIGHT" not in gpu
+
+
+def test_the_cpu_engine_runs_eager_and_the_gpu_engine_keeps_compile() -> None:
+    """vLLM's compile step stalled the CPU engine inside a sealed VM until its worker died
+    (12 Dec); eager served in under two minutes. GPU keeps compile."""
+    cpu = rel.build_compose(values(GPU=False))
+    gpu = rel.build_compose(values())
+
+    assert cpu["services"]["engine"]["environment"]["TRISHOOL_ENGINE_EAGER"] == "1"
+    assert "TRISHOOL_ENGINE_EAGER" not in gpu["services"]["engine"]["environment"]
+
+
+def test_the_gpu_engine_keeps_a_noexec_tmp() -> None:
+    compose = rel.build_compose(values())
+
+    assert compose["services"]["engine"]["tmpfs"] == ["/tmp"]  # noqa: S108
+    assert compose["services"]["trishool-agent"]["tmpfs"] == ["/tmp"]  # noqa: S108
 
 
 def test_compose_hash_deterministic_and_sensitive() -> None:
@@ -258,6 +388,8 @@ def test_pre_launch_script_always_has_reboot_helper() -> None:
     plain = rel.build_release(values())
     for r in (plain, rel.build_release(values(PRELOAD_IMAGES=PRELOAD), True)):
         script = json.loads(r["app_compose"])["pre_launch_script"]
+        assert 'mkdir -p "$wm/models"' in script
+        assert 'chown 10001:10001 "$wm" "$wm/models"' in script
         assert "systemd-run --unit=trishool-reboot-helper --collect" in script
         assert "dstack_trishool-data" in script
         assert ".trishool/reboot-request" in script
@@ -317,7 +449,186 @@ def test_committed_templates_in_sync() -> None:
     assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
 
 
+# SHA-256 of render(values()) and of its app-compose.json (since training got its own outbound
+# network, 15 Dec; before it: 324e51a2… / cddc43cb…, since the launcher and idle training
+# joined the sealed compose, 15 Dec; before it: 8b3da78f… / bbb4031b…, since the hardware lines
+# left the compose, 14 Dec; before it: 1bf6e4be… / 1548bc4b…, since core dumps off on both services,
+# 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU XIDs,
+# 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
+# r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
+CURRENT_COMPOSE_SHA256 = "121d8ca0056c2d6fedad682519e399988b298cf4895ba39b0b930f84c26043d8"
+CURRENT_APP_COMPOSE_HASH = "a16886794ce3d9f04dd7ea52e5c26831b1c6e7807aa95062bdd62afe1ab35db6"
+
+
+def test_non_confidential_render_is_byte_identical() -> None:
+    text = rel.render(values())
+    assert hashlib.sha256(text.encode()).hexdigest() == CURRENT_COMPOSE_SHA256
+    assert rel.build_release(values())["compose_hash"] == CURRENT_APP_COMPOSE_HASH
+    assert rel.render(values(CONFIDENTIAL=False)) == text
+    assert "TRISHOOL_CONFIDENTIAL" not in text and "TRISHOOL_ENGINE_LOG" not in text
+    assert "TRISHOOL_SSH_CA_PUBKEYS" in text
+
+
+def test_confidential_release_without_ssh_builds_and_lints() -> None:
+    cases: list[dict[str, Any]] = [
+        values(CONFIDENTIAL=True, SSH_CA_PUBKEYS=[]),
+        values(CONFIDENTIAL=True, SSH_CA_PUBKEYS=""),
+        values(CONFIDENTIAL=True, SSH_CA_PUBKEYS=None),
+    ]
+    omitted = values(CONFIDENTIAL=True)
+    del omitted["SSH_CA_PUBKEYS"]
+    cases.append(omitted)
+    for raw in cases:
+        compose = rel.build_compose(raw)
+        rel.lint_compose(compose)
+        text = rel.render(raw)
+        env = compose["services"]["trishool-agent"]["environment"]
+        assert env["TRISHOOL_CONFIDENTIAL"] == "true"
+        # Present and empty, as the platform's Phala recipe requires (#163): no keys either way.
+        assert env["TRISHOOL_SSH_CA_PUBKEYS"] == ""
+        assert '"TRISHOOL_SSH_CA_PUBKEYS": ""' in text
+        assert compose["services"]["engine"]["environment"]["TRISHOOL_ENGINE_LOG"] == "memory"
+        assert '"TRISHOOL_ENGINE_LOG": "memory"' in text
+
+
+def test_confidential_release_with_ssh_key_is_refused() -> None:
+    with pytest.raises(rel.ReleaseError, match="SSH CA"):
+        rel.render(values(CONFIDENTIAL=True))
+    one = rel.build_compose(values(CONFIDENTIAL=True, SSH_CA_PUBKEYS="ssh-ed25519 AAAA only"))
+    with pytest.raises(rel.ReleaseError, match="SSH CA"):
+        rel.lint_compose(one)
+    several = rel.build_compose(values(CONFIDENTIAL=True))
+    with pytest.raises(rel.ReleaseError, match="SSH CA"):
+        rel.lint_compose(several)
+
+
 def test_dev_values_render_with_tags() -> None:
     for name in ("values.dev.json", "values.dev-cpu.json"):
         v = json.loads((ROOT / "image" / name).read_text())
         rel.render(v, allow_tags=True)
+
+
+def test_the_engine_gets_the_cuda_driver_and_nvml() -> None:
+    """Without `compute` and `utility` the NVIDIA toolkit mounts neither libcuda nor NVML and
+    vLLM exits with "Failed to infer device type" (found on the 6 Dec H100 test)."""
+    compose = good_compose()
+
+    [engine_gpu] = compose["services"]["engine"]["deploy"]["resources"]["reservations"]["devices"]
+
+    assert set(engine_gpu["capabilities"]) >= {"gpu", "compute", "utility"}
+
+
+def test_the_agent_gets_time_to_drain_and_stops_before_the_engine() -> None:
+    """A stop (spot preemption gives about 30 s) drains answers for up to 25 s; Docker's
+    default 10 s would kill them, and an engine stopped first would end them."""
+    agent = good_compose()["services"]["trishool-agent"]
+
+    assert agent["stop_grace_period"] == "30s"
+    assert agent["depends_on"] == ["engine"]
+
+
+def test_the_engine_may_read_the_kernel_log_and_nothing_more() -> None:
+    """GPU XIDs: dstack's kernel restricts /dev/kmsg to CAP_SYSLOG; only the root engine gets it."""
+    engine = rel.compose_dict(gpu=True)["services"]["engine"]
+    agent = rel.compose_dict(gpu=True)["services"]["trishool-agent"]
+
+    assert (engine["cap_add"], engine["devices"]) == (["SYSLOG"], ["/dev/kmsg:/dev/kmsg:r"])
+    assert "cap_add" not in agent and "devices" not in agent
+    assert agent["cap_drop"] == ["ALL"]
+    rel.lint_compose(good_compose())
+
+
+@pytest.mark.parametrize("service", ["trishool-agent", "engine"])
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda s: s.pop("ulimits"),
+        lambda s: s.update(ulimits={"core": 1}),
+        lambda s: s.update(ulimits={"core": {"soft": 0, "hard": -1}}),
+    ],
+)
+def test_a_service_that_may_write_a_core_dump_is_refused(service: str, mutate: Any) -> None:
+    """Both processes hold prompts in memory (review of #78): no core file, soft and hard."""
+    c = good_compose()
+    mutate(c["services"][service])
+
+    with pytest.raises(rel.ReleaseError, match="core dumps"):
+        rel.lint_compose(c)
+
+
+# No hardware in a compose (DECIDED.md, 14 Dec 2026): the agent detects its GPUs, NVSwitches and
+# GPU proof, so one compose serves every machine and nothing in it names the hardware.
+HARDWARE_ENV = (
+    "TRISHOOL_DECLARED_PROFILE",
+    "TRISHOOL_EXPECT_GPUS",
+    "TRISHOOL_GPU_PROOF",
+    "TRISHOOL_GPU_COUNT",
+    "TRISHOOL_NVSWITCH_COUNT",
+)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"HARDWARE_PROFILE": "4xB300"},
+        {"EXPECT_GPUS": "true"},
+        {"GPU_PROOF": "ppcie"},
+        {"GPU_COUNT": 4},
+        {"NVSWITCH_COUNT": 0},
+    ],
+    ids=["profile", "expect-gpus", "gpu-proof", "gpu-count", "nvswitch-count"],
+)
+def test_a_values_file_naming_hardware_is_refused(value: dict[str, Any]) -> None:
+    with pytest.raises(rel.ReleaseError, match="the agent detects it"):
+        rel.build_compose(values(**value))
+
+
+@pytest.mark.parametrize("gpu", [True, False], ids=["gpu", "cpu"])
+def test_the_rendered_compose_has_no_hardware_line(gpu: bool) -> None:
+    rendered = rel.to_yaml(rel.build_compose(values(GPU=gpu)))
+
+    assert not [name for name in HARDWARE_ENV if name in rendered]
+
+
+def test_every_gpu_machine_gets_the_same_compose_hash() -> None:
+    assert (
+        rel.build_release(values())["compose_hash"] == rel.build_release(values())["compose_hash"]
+    )
+    assert "requirements" not in json.loads(rel.build_release(values())["app_compose"])
+
+
+@pytest.mark.parametrize("name", HARDWARE_ENV)
+def test_the_lint_refuses_a_hardware_line(name: str) -> None:
+    compose = good_compose()
+    compose["services"][rel.AGENT]["environment"][name] = "4"
+
+    with pytest.raises(rel.ReleaseError, match="hardware is detected"):
+        rel.lint_compose(compose)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c["services"][rel.AGENT].update(
+            devices=["/dev/nvidia-nvswitchctl:/dev/nvidia-nvswitchctl:rw"]
+        ),
+        lambda c: c["services"][rel.AGENT]["volumes"].append("/usr:/run/dstack-os/usr:ro"),
+    ],
+    ids=["devices", "os-mount"],
+)
+def test_no_device_or_host_os_borrow_is_allowed(mutate: Any) -> None:
+    compose = good_compose()
+    mutate(compose)
+
+    with pytest.raises(rel.ReleaseError):
+        rel.lint_compose(compose)
+
+
+def test_the_confidential_render_passes_the_platforms_phala_ssh_line_check() -> None:
+    # #163: the platform's Phala recipe check (admission/phala_recipe.py `_check_env`) wants
+    # every `TRISHOOL_SSH_CA_PUBKEYS:` line present and empty; dropping it was refused.
+    line = re.compile(r'^\s*"?TRISHOOL_SSH_CA_PUBKEYS"?\s*:\s*"?([^"\n]*)"?\s*$', re.MULTILINE)
+
+    found = line.findall(rel.render(values(CONFIDENTIAL=True, SSH_CA_PUBKEYS=[])))
+
+    assert found == [""]

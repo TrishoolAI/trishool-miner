@@ -1,0 +1,86 @@
+{
+  "about": "ACI receipt (Phala spec/aci.md section 7, aci/1) signed with the Ed25519 key whose private bytes are 00..1f. v2_receipt is the first receipt of receipt_v2.json; aci_receipt is its ACI twin. The platform's Go and Python tests and the @phala/aci-verifier script check this same file.",
+  "session_public_hex": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+  "v2_receipt": {
+    "box": {
+      "attestation_id": "7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+      "box_release_id": "r42",
+      "server_id": "s-1"
+    },
+    "caller": null,
+    "e2ee": null,
+    "endpoint": "/v1/chat/completions",
+    "finish_reason": "stop",
+    "key_id": "ed25519:0cb4aabadb245e6f31332175c33657f6",
+    "kind": "trishool-receipt",
+    "method": "POST",
+    "model": "m",
+    "model_release_id": "rel-1",
+    "outcome": "completed",
+    "receipt_id": "rcpt-01JF0000000000000000000000",
+    "req_sha256": "abababababababababababababababababababababababababababababababab",
+    "request_id": "chatcmpl-00000000000000000000000000000000",
+    "resp_sha256": "6c8e0cd5ebab111987520d695cb42ac183179d48a31a494f09e54de65e545c60",
+    "served": {
+      "sealed": false,
+      "tee": "dstack-gcp-tdx+nvidia-cc",
+      "trust": "hardware",
+      "zdr": true
+    },
+    "served_at": 1800000002000,
+    "session_id": "sha256:7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+    "signature": "FvLcHRYMIi4V5JQ0lYYF2ZYQbegc9-2zHddyBrymmZR3RZNPJwyiRmvJ0dLPpHfQ41mVRPXOjw5zqW_teNfnCA",
+    "status": 200,
+    "times": {
+      "finished_at": 1800000002000,
+      "first_token_at": 1800000000400,
+      "received_at": 1800000000000
+    },
+    "toploc_commitment": null,
+    "usage": {
+      "cached_tokens": 0,
+      "completion_tokens": 3,
+      "prompt_tokens": 12
+    },
+    "v": 2,
+    "weights_manifest_hash": "sha256:abababababababababababababababababababababababababababababababab",
+    "workload_keyset_digest": null
+  },
+  "aci_receipt": {
+    "api_version": "aci/1",
+    "receipt_id": "rcpt-01JF0000000000000000000000",
+    "chat_id": "chatcmpl-00000000000000000000000000000000",
+    "model": "m",
+    "workload_keyset_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "endpoint": "/v1/chat/completions",
+    "method": "POST",
+    "served_at": 1765000000,
+    "event_log": [
+      {
+        "type": "request.received",
+        "body_hash": "sha256:efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+      },
+      {
+        "type": "trishool.gateway_request",
+        "body_hash": "sha256:abababababababababababababababababababababababababababababababab",
+        "asserted_by": "gateway"
+      },
+      {
+        "type": "trishool.answer",
+        "answer_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      {
+        "type": "trishool.box",
+        "server_id": "s-1",
+        "attestation_id": "7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d"
+      },
+      {
+        "type": "trishool.receipt_v2",
+        "receipt_id": "rcpt-01JF0000000000000000000000",
+        "receipt_sha256": "58c90f3378622ee945e45e26fa72d36986c901db1ef26c1ade271ec7bf8c3f4f"
+      }
+    ],
+    "key_id": "ed25519:56475aa75463474c0285df5dbf2bcab7",
+    "signature": "7f88c86dd5b476770e4d0f3298cbded40734e5091d3ccb21544ad33da539a4e80386bde45b01e43c8f889cd502e219ff4ac14218fa97b176b479fe0bf2097c0d"
+  }
+}

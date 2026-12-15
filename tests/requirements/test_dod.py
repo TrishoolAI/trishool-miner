@@ -59,7 +59,7 @@ async def test_1_admission_to_active_and_receipt(world: World) -> None:
     tr = _receipt(events)
     assert tr["verify"] == {"ok": True, "failed_step": None}
     receipt = tr["receipt"]
-    assert receipt["outcome"] == "completed" and receipt["tokens"]["output"] == 4
+    assert receipt["outcome"] == "completed" and receipt["tokens"]["output"] == 9
     assert receipt["attestation_id"] == rec.attestation_id
     # independent re-verification, including the attestation step
     res = verify_receipt(
@@ -140,7 +140,8 @@ async def test_2b_box_side_reused_and_expired_nonce(world: World) -> None:
     assert len(rec.rechecks) == 1  # still only one answer to that nonce
 
     fresh = plat.issue_challenge(conn, "recheck", model_release_id="tiny-1")
-    await plat.order(conn, "recheck", {"nonce": fresh.nonce}, expires_in_ms=-1000)  # expired order
+    # 31 s late: past the 30 s clock allowance, so the box refuses and sends no evidence
+    await plat.order(conn, "recheck", {"nonce": fresh.nonce}, expires_in_ms=-31_000)
     await plat.wait_for(lambda: rec.errors.count("refused") == 2)
     assert not fresh.used  # no evidence came back for it
 
@@ -313,7 +314,7 @@ async def test_4a_network_cut_redial_backup_same_session_no_engine_reload(world:
     assert _receipt(events)["verify"]["ok"] is True
 
 
-async def test_4b_long_cut_reboot_and_return_to_active(world: World) -> None:
+async def test_4b_long_cut_restarts_process_without_reboot(world: World) -> None:
     runner = world.launch_agent(TRISHOOL_RESTART_AFTER_S="3", TRISHOOL_REBOOT_AFTER_S="6")
     rec = await world.wait_active()
     server_id, session, gets = rec.server_id, rec.session_pubkey, world.plat.weights_gets
@@ -321,23 +322,23 @@ async def test_4b_long_cut_reboot_and_return_to_active(world: World) -> None:
 
     await world.main_proxy.cut()
     await world.backup_proxy.cut()
-    await runner.wait_reboot(60)
-    assert world.reboot_marker.exists()
-    assert runner.starts >= 2  # restarted at ~3 s down, rebooted at ~6 s
+    await world.plat.wait_for(lambda: runner.starts >= 2, 30)
+    await asyncio.sleep(8)  # past the old 6 s outage-reboot timer
+    assert not world.reboot_marker.exists()
+    assert runner.starts >= 2  # process restarted; the box stayed up
     assert [e for e in _agent_events(world, "watchdog_restart")]
-    assert [e for e in _agent_events(world, "reboot")]
+    assert not [e for e in _agent_events(world, "reboot")]
+    assert world.boot_id_file.read_text() == boot1
 
     await world.main_proxy.start()
     await world.backup_proxy.start()
-    await runner.complete_reboot()
-    assert world.boot_id_file.read_text() != boot1
     await world.plat.wait_for(lambda: rec.admissions >= 2 and rec.session_pubkey != session, 30)
-    assert world.server().server_id == server_id  # same box after the reboot
+    assert world.server().server_id == server_id  # same box, process restarted, no reboot
     await world.wait_active(40)
     reasons = [e["reason"] for e in world.plat.timeline.entries if e["kind"] == "state"]
     assert "new_session" in reasons  # full admission again, state restarted from hardware_verified
     assert world.plat.weights_gets == gets  # weights came from the disk cache
-    events = await world.chat("after the reboot")
+    events = await world.chat("after the restart")
     assert _receipt(events)["verify"]["ok"] is True
 
 
@@ -406,3 +407,20 @@ async def test_6_no_prompt_or_answer_text_in_any_log(marker_world: World) -> Non
         if path.is_file():
             data = path.read_bytes()
             assert PROMPT_MARKER.encode() not in data and ANSWER_MARKER.encode() not in data, path
+
+
+async def test_7_container_stop_closes_the_line_with_shutdown_at_once(world: World) -> None:
+    """GPU-3: a container stop (SIGTERM to the agent and the engine together) ends the line with
+    a clean close, 1001 "shutdown", in seconds: the platform shows Offline at once instead of
+    waiting for a ping timeout."""
+    agent = world.launch_agent(auto_restart=False)
+    rec = await world.wait_active()
+    assert agent.proc is not None
+    started = time.monotonic()
+    agent._stopping = True
+    agent.proc.send_signal(signal.SIGTERM)
+    await asyncio.to_thread(world.engine.stop)
+    await world.plat.wait_for(lambda: rec.connection == "offline", timeout=10)
+    took = time.monotonic() - started
+    assert rec.line_end == (1001, "shutdown")
+    assert took < 5, took

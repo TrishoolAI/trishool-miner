@@ -11,31 +11,40 @@
       - "ALL"
     "security_opt":
       - "no-new-privileges:true"
+    "ulimits":
+      "core": 0
     "environment":
       "TRISHOOL_LINE_URL": "{{LINE_URL}}"
       "TRISHOOL_LINE_BACKUP_URL": "{{LINE_BACKUP_URL}}"
       "TRISHOOL_CONTROL_PUBKEY": "{{CONTROL_PUBKEY}}"
       "TRISHOOL_SSH_CA_PUBKEYS": "{{SSH_CA_PUBKEYS}}"
       "TRISHOOL_BOX_RELEASE_ID": "{{BOX_RELEASE_ID}}"
-      "TRISHOOL_DECLARED_PROFILE": "{{HARDWARE_PROFILE}}"
-      "TRISHOOL_EXPECT_GPUS": "{{EXPECT_GPUS}}"
       "TRISHOOL_ALLOW_INSECURE_LINE": "{{ALLOW_INSECURE_LINE}}"
       "TRISHOOL_TEE_MODE": "{{TEE_MODE}}"
       "TRISHOOL_DATA_DIR": "/data"
       "TRISHOOL_DSTACK_SOCKET": "/var/run/dstack.sock"
       "TRISHOOL_ENGINE_URL": "http://engine:8000"
       "TRISHOOL_MINER_KEY": "${TRISHOOL_MINER_KEY}"
+      "TRISHOOL_LAUNCHER_URL": "http://launcher:8080"
+      "TRISHOOL_TRAINING_SSHD": "training:2222"
     "volumes":
       - "trishool-data:/data"
       - "/var/run/dstack.sock:/var/run/dstack.sock"
+      - "training-access:/run/trishool-training"
+      - "training-sshd-log:/run/trishool-training-log:ro"
     "networks":
       - "egress"
       - "box"
+      - "launcher_net"
+      - "training_net"
     "logging":
       "driver": "json-file"
       "options":
         "max-size": "10m"
         "max-file": "2"
+    "stop_grace_period": "30s"
+    "depends_on":
+      - "engine"
     "deploy":
       "resources":
         "reservations":
@@ -52,11 +61,19 @@
       - "/tmp"
     "security_opt":
       - "no-new-privileges:true"
+    "ulimits":
+      "core": 0
     "environment":
       "TRISHOOL_DATA_DIR": "/data"
       "TRISHOOL_ENGINE_HEALTH_URL": "http://127.0.0.1:8000/health"
     "volumes":
       - "trishool-data:/data"
+      - "type": "volume"
+        "source": "trishool-data"
+        "target": "/weights"
+        "read_only": true
+        "volume":
+          "subpath": "models"
     "networks":
       - "box"
     "shm_size": "16gb"
@@ -73,11 +90,102 @@
               "count": "all"
               "capabilities":
                 - "gpu"
+                - "compute"
+                - "utility"
+    "cap_add":
+      - "SYSLOG"
+    "devices":
+      - "/dev/kmsg:/dev/kmsg:r"
+  "launcher":
+    "image": "{{AGENT_IMAGE}}"
+    "user": "0:0"
+    "entrypoint":
+      - "python"
+      - "-m"
+      - "trishool_miner.launcher"
+    "restart": "always"
+    "ulimits":
+      "core": 0
+    "environment":
+      "TRISHOOL_LAUNCHER_ORDER_PUBKEY": "{{LAUNCHER_ORDER_PUBKEY}}"
+    "volumes":
+      - "/var/run/docker.sock:/var/run/docker.sock"
+    "networks":
+      - "launcher_net"
+    "logging":
+      "driver": "json-file"
+      "options":
+        "max-size": "10m"
+        "max-file": "2"
+    "read_only": true
+    "tmpfs": []
+    "cap_drop":
+      - "ALL"
+    "security_opt":
+      - "no-new-privileges:true"
+  "training":
+    "image": "{{TRAINING_IMAGE}}"
+    "user": "20001:20001"
+    "init": true
+    "restart": "always"
+    "tmpfs":
+      - "/tmp:mode=1777"
+    "ulimits":
+      "core": 0
+    "volumes":
+      - "training-scratch:/scratch"
+      - "training-access:/run/trishool-training:ro"
+      - "training-sshd-log:/run/trishool-training-log"
+    "networks":
+      - "training_net"
+      - "training_egress"
+    "shm_size": "1gb"
+    "logging":
+      "driver": "json-file"
+      "options":
+        "max-size": "10m"
+        "max-file": "2"
+    "deploy":
+      "resources":
+        "reservations":
+          "devices":
+            - "driver": "nvidia"
+              "count": "all"
+              "capabilities":
+                - "gpu"
+                - "compute"
+                - "utility"
+    "read_only": true
+    "cap_drop":
+      - "ALL"
+    "security_opt":
+      - "no-new-privileges:true"
 "networks":
   "egress":
     "driver": "bridge"
   "box":
     "driver": "bridge"
     "internal": true
+  "launcher_net":
+    "driver": "bridge"
+    "internal": true
+  "training_net":
+    "driver": "bridge"
+    "internal": true
+  "training_egress":
+    "driver": "bridge"
 "volumes":
   "trishool-data": {}
+  "training-scratch": {}
+  "training-access":
+    "driver": "local"
+    "driver_opts":
+      "type": "tmpfs"
+      "device": "tmpfs"
+      "o": "size=1m,uid=10001,gid=10001,mode=0755"
+  "training-sshd-log":
+    "driver": "local"
+    "driver_opts":
+      "type": "tmpfs"
+      "device": "tmpfs"
+      "o": "size=16m,uid=20001,gid=20001,mode=0755"

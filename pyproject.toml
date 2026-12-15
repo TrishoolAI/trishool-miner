@@ -6,12 +6,14 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 # Every dependency has an upper bound (docs/CODING_STANDARDS.md §2). Ask before adding one.
 dependencies = [
-    "cryptography>=46,<51",
+    "cryptography>=48,<51",
     "websockets>=17,<18",
     "httpx>=0.28,<1",
     "asyncssh>=2.22,<3",
     "pydantic>=2.13,<3",
     "msgpack>=1.2.4,<2",
+    "pyzmq>=26,<28",
+    "nvidia-ml-py>=12,<14",
 ]
 
 [project.scripts]
@@ -38,7 +40,7 @@ target-version = "py312"
 src = ["src", "tests", "tests/support"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "S", "ASYNC", "RUF"]
+select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "S", "ASYNC", "RUF", "BLE"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]

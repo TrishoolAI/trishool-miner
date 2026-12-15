@@ -1,7 +1,13 @@
+"""GPU inventory and health from nvidia-smi. Every run is bounded by a timeout, and GpuTools
+is the box's one owner of it: one run at a time, results kept, so a GPU busy serving never
+makes a proof or a heartbeat wait on the driver."""
+
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -26,15 +32,81 @@ _THROTTLE_BITS = (
 )
 
 
-async def default_runner(argv: list[str]) -> tuple[int, str]:
+NVIDIA_SMI_TIMEOUT_S = 15.0
+EXIT_TIMED_OUT = 124
+# GpuTools: each run is killed after 20 s (NVML init can stall for that long on a busy GPU);
+# a health sample younger than 10 s is reused. Inventory and CC mode are fixed for the VM's
+# life (GPUs are assigned when it starts), so one good answer is kept for good.
+GPU_TOOL_TIMEOUT_S = 20.0
+HEALTH_FRESH_S = 10.0
+
+
+async def default_runner(
+    argv: list[str], timeout_s: float = NVIDIA_SMI_TIMEOUT_S
+) -> tuple[int, str]:
+    """Run nvidia-smi. A run past timeout_s is killed and fails (124): a wedged GPU driver can
+    hang it for minutes, and the heartbeat and watchdog both wait on it."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
         )
-        out, _ = await proc.communicate()
     except OSError:
         return 127, ""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout_s)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(proc.wait(), 5.0)
+        return EXIT_TIMED_OUT, ""
     return proc.returncode or 0, out.decode(errors="replace")
+
+
+class GpuTools:
+    """A Runner that owns nvidia-smi for the whole box: at most one run in flight, each killed
+    after GPU_TOOL_TIMEOUT_S. A good answer is kept: inventory and CC mode for good, anything
+    else for HEALTH_FRESH_S. While a run is in flight, a caller that has an older answer gets
+    it at once instead of queueing; only a caller with nothing yet waits. A failed run is
+    returned as it is (never hidden behind an older good answer), so the watchdog still sees a
+    GPU that stopped answering."""
+
+    def __init__(
+        self,
+        runner: Runner | None = None,
+        *,
+        timeout_s: float = GPU_TOOL_TIMEOUT_S,
+        fresh_s: float = HEALTH_FRESH_S,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._run = runner or (lambda argv: default_runner(argv, timeout_s))
+        self._fresh_s = fresh_s
+        self._monotonic = monotonic
+        self._lock = asyncio.Lock()
+        self._kept: dict[tuple[str, ...], tuple[float, tuple[int, str]]] = {}
+
+    async def __call__(self, argv: list[str]) -> tuple[int, str]:
+        key = tuple(argv)
+        kept = self._kept.get(key)
+        if kept is not None and (self._fresh(key, kept[0]) or self._lock.locked()):
+            return kept[1]
+        async with self._lock:
+            kept = self._kept.get(key)
+            if kept is not None and self._fresh(key, kept[0]):
+                return kept[1]
+            result = await self._run(argv)
+            # Only nvidia-smi answers are kept: anything else (nvattest) is bound to one
+            # challenge's nonce, so keeping it would grow without end and replay a one-shot proof.
+            if result[0] == 0 and key[:1] == ("nvidia-smi",):
+                self._kept[key] = (self._monotonic(), result)
+            return result
+
+    def _fresh(self, key: tuple[str, ...], at: float) -> bool:
+        return _is_fixed(key) or self._monotonic() - at < self._fresh_s
+
+
+def _is_fixed(argv: tuple[str, ...]) -> bool:
+    return f"--query-gpu={INVENTORY_QUERY}" in argv or "conf-compute" in argv
 
 
 def _na(value: str) -> bool:
@@ -64,6 +136,18 @@ def parse_cc_mode(output: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
+MULTI_GPU_MODE_LIMIT = 64
+
+
+def parse_multi_gpu_mode(output: str) -> str | None:
+    """`nvidia-smi conf-compute -q`'s "Multi-GPU Mode" line (e.g. "Protected PCIe"), as printed.
+    NVIDIA documents only some of its values, so the text is kept, cut to a bounded length."""
+    m = re.search(r"Multi-GPU\s+Mode\s*:[ \t]*([^\n]*)", output, re.IGNORECASE)
+    if m is None or _na(m.group(1)):
+        return None
+    return m.group(1).strip()[:MULTI_GPU_MODE_LIMIT]
+
+
 async def gpu_inventory(runner: Runner | None = None) -> list[dict[str, Any]]:
     run = runner or default_runner
     code, out = await run(
@@ -73,6 +157,9 @@ async def gpu_inventory(runner: Runner | None = None) -> list[dict[str, Any]]:
         return []
     cc_code, cc_out = await run(["nvidia-smi", "conf-compute", "-f"])
     cc_mode = parse_cc_mode(cc_out) if cc_code == 0 else None
+    # Multi-GPU mode (Hopper PPCIe, Blackwell multi-GPU) is only in -q (nvidia-smi 570 on).
+    query_code, query_out = await run(["nvidia-smi", "conf-compute", "-q"])
+    multi_gpu_mode = parse_multi_gpu_mode(query_out) if query_code == 0 else None
     items: list[dict[str, Any]] = []
     for line in out.splitlines():
         parts = [p.strip() for p in line.split(",")]
@@ -88,6 +175,7 @@ async def gpu_inventory(runner: Runner | None = None) -> list[dict[str, Any]]:
                 "uuid": parts[-2],
                 "memory_mib": mem or 0,
                 "cc_mode": cc_mode,
+                "multi_gpu_mode": multi_gpu_mode,
             }
         )
     return items

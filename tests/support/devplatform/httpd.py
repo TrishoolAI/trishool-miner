@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -15,10 +16,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import logs
-
 MAX_HEAD = 64 * 1024
-MAX_BODY = 16 * 1024 * 1024
+# A 27 MiB customer body must fit; this stays within the box's 64 MiB receive limit.
+MAX_BODY = 64 * 1024 * 1024
 REASONS = {
     200: "OK",
     206: "Partial Content",
@@ -32,6 +32,8 @@ REASONS = {
     500: "Internal Server Error",
     503: "Service Unavailable",
 }
+
+log = logging.getLogger("devplatform")  # the same logger as logs.log
 
 
 @dataclass
@@ -158,7 +160,11 @@ class HttpServer:
         except (asyncio.CancelledError, ConnectionError, asyncio.IncompleteReadError):
             pass
         except Exception as exc:
-            logs.event("http_error", error_type=type(exc).__name__)
+            log.info(
+                "http_error",
+                exc_info=True,
+                extra={"dp_event": "http_error", "dp_fields": {"error_type": type(exc).__name__}},
+            )
         finally:
             self._tasks.discard(task)
             with contextlib.suppress(Exception):
