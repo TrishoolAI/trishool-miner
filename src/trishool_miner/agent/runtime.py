@@ -438,9 +438,11 @@ class AgentRuntime:
                 self._send,
             )
         self.training = TrainingAccess(signing.to_text(self.keys.session_pubkey))
+        # The training container is its own sshd, apart from the engineer shell: a confidential
+        # box (no shell) still trains (TEE training, 15 Dec).
         self.training_pipe = (
             TrainingPipe(self._send, tcp_connect(config.training_sshd), windowed=True)
-            if config.training_sshd and self.gateway is not None
+            if config.training_sshd
             else None
         )
         self.training_files = TrainingFiles(config.training_access_dir)
@@ -773,12 +775,12 @@ class AgentRuntime:
             else:
                 log_event(log, f"{type}_unexpected", release_id=body["model_release_id"])
         elif type == "ssh_open":
-            if self.gateway is None:
+            if TrainingAccess.wants_training(body):
+                await self._open_training(body["session_id"])
+            elif self.gateway is None:
                 await self._send(
                     "ssh_close", {"session_id": body["session_id"], "reason": "ssh_disabled"}
                 )
-            elif TrainingAccess.wants_training(body):
-                await self._open_training(body["session_id"])
             else:
                 await self.gateway.on_open(body["session_id"])
         elif type == "training_keys":
@@ -902,7 +904,7 @@ class AgentRuntime:
             return relay_code(await self.launcher_watch.link.send_order(args.order))
         if isinstance(args, TrainingArgs):
             if self.training_pipe is None or self.launcher_watch is None:
-                return "training_unavailable"  # no training container (a TEE box: until P2)
+                return "training_unavailable"  # no training container or no launcher
             return await self.training_orders.run(args)
         await self._observe()
         refused_for = self._gpu_fault_code() if _model_action(args) else None

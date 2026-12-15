@@ -254,3 +254,44 @@ async def test_a_box_without_a_training_container_refuses_the_training_order(
     result = await hub.order_wait(conn, "training", {"target_gen": 3, "step": "claim"})
 
     assert result["code"] == "training_unavailable"
+
+
+@pytest.mark.frames("ssh_data", "ssh_window")
+async def test_a_confidential_box_declares_training_and_opens_only_training_sessions(
+    hub: StrictHub, make_real_box: MakeBox, tmp_path: Path
+) -> None:
+    """TEE training (15 Dec): a confidential box has no engineer shell, but its training container
+    is its own sshd, reached through the same pipe as on any box. An ops session is still
+    refused; a training session reaches the sshd."""
+    received = bytearray()
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while chunk := await reader.read(65536):
+            received.extend(chunk)
+
+    sshd = await asyncio.start_server(serve, "127.0.0.1", 0)
+    box = make_real_box(
+        hub,
+        confidential=True,
+        ssh_ca_pubkeys=[],
+        training_sshd=f"127.0.0.1:{sshd.sockets[0].getsockname()[1]}",
+        training_access_dir=tmp_path,
+    )
+    conn = await hub.wait_admitted()
+    me = signing.to_text(box.keys.session_pubkey)
+    box.runtime.training.set_job(7, "access_open")
+    await hub.send(conn, "training_keys", {"target_gen": 7, "list_seq": 1, "keys": {}, "to": me})
+    await hub.wait_for(lambda: (tmp_path / "authorized_keys").exists())
+
+    await hub.send(conn, "ssh_open", {"session_id": "ops-1"})
+    await hub.send(conn, "ssh_open", {"session_id": "t-1", "to": "training"})
+    await hub.send(conn, "ssh_data", {"session_id": "t-1", "data": signing.to_text(b"hi")})
+    await hub.send(conn, "ssh_window", {"session_id": "t-1", "bytes": 1 << 20})
+    await hub.wait_for(lambda: bytes(received) == b"hi")
+
+    assert conn.declared["training"] == 3
+    assert conn.of("ssh_close") == [{"session_id": "ops-1", "reason": "ssh_disabled"}]
+    assert box.runtime.gateway is None
+    assert box.runtime.training_pipe is not None
+    assert box.runtime.training_pipe.session_ids() == ["t-1"]
+    sshd.close()
