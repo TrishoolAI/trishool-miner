@@ -138,6 +138,7 @@ class Launcher:
         self.counter = counter
         self.project = project
         self.self_image = self_image
+        self.engine_service = engine_service
         self.engine_name = f"{project}-{engine_service}-1"
         self.training_name = f"{project}-{training_service}-1"
         self.scratch_volume = f"{project}_{scratch_volume}"
@@ -151,6 +152,7 @@ class Launcher:
         self.boot = secrets.token_hex(4)
         self.events: list[dict[str, Any]] = []
         self._event_n = 0
+        self._holds = 0  # engines stopped because training is open, since this launcher started
 
     # ---- state ----------------------------------------------------------------------------
 
@@ -456,11 +458,22 @@ class Launcher:
             self.docker.start(engine["Id"])
             self.docker.set_restart(engine["Id"], "always")
             self.log("engine_container_started", release_id=_release(engine), reused=True)
-        if engine and self.training_open and status == "running":
-            # dstack runs `docker compose up` at every boot, which starts a stopped engine.
-            self.docker.set_restart(engine["Id"], "no")
-            self.docker.stop(engine["Id"], STOP_TIMEOUT_S)
-            self.log("engine_held_for_training", release_id=_release(engine))
+        self.hold_engine_for_training()
+
+    def hold_engine_for_training(self) -> bool:
+        """While training is open the engine stays stopped (D23), whoever started it: dstack's
+        boot `docker compose up` may run after recover() and start it again. Called at start-up,
+        on every engine start event and on a short re-check. True when it stopped the engine."""
+        if not self.training_open:
+            return False
+        engine = self._find_engine()
+        if engine is None or engine["State"]["Status"] != "running":
+            return False
+        self.docker.set_restart(engine["Id"], "no")
+        self.docker.stop(engine["Id"], STOP_TIMEOUT_S)
+        self._holds += 1
+        self.log("engine_held_for_training", release_id=_release(engine), count=self._holds)
+        return True
 
     def _undo_cut_off_swap(self) -> None:
         """A swap stopped mid-way by a launcher or host restart leaves the old engine parked as

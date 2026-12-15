@@ -2,6 +2,7 @@
 config`, the name it records in /run/dstack/app-compose-runtime.json), and Compose labels every
 container it creates with it, so the launcher reads its own container's label instead."""
 
+import threading
 from typing import Any
 
 import pytest
@@ -56,13 +57,16 @@ def start(monkeypatch: pytest.MonkeyPatch, environ: dict[str, str]) -> list[Any]
         labels={PROJECT_LABEL: "dstack", "com.docker.compose.service": "engine"},
     )
     served: list[Any] = []
+    watched = threading.Event()
     monkeypatch.delenv("TRISHOOL_LAUNCHER_PROJECT", raising=False)
     for name, value in environ.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(launcher_main, "DockerApi", lambda: docker)
     monkeypatch.setattr(launcher_main.socket, "gethostname", lambda: "me")
     monkeypatch.setattr(launcher_main, "serve", lambda api, port: served.append(api))
+    monkeypatch.setattr(launcher_main, "watch_hold", lambda box, events: watched.set())
     launcher_main.main()
+    assert watched.wait(2.0), "the engine hold watch did not start"
     return served
 
 

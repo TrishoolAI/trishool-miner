@@ -11,13 +11,16 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from tests.integration.test_launcher_docker import api, docker, images, inspect, order
+from tests.integration.test_launcher_docker import BASE, api, docker, images, inspect, order
+from trishool_miner.launcher.hold_watch import watch_hold
 
 __all__ = ["images"]  # the module's registry and engine images, shared with this file
 pytestmark = [
@@ -136,3 +139,55 @@ def test_after_two_swaps_a_boot_still_has_the_composes_engine_and_needs_no_downl
     engine = inspect(f"{project}-engine-1")
     assert (engine["Config"]["Image"], engine["State"]["Status"]) == (images["v3"], "running")
     assert (has_image(images["v1"]), has_image(images["v2"])) == (True, True)
+
+
+@pytest.fixture
+def idle_box(tmp_path: Path) -> Iterator[tuple[str, Path]]:
+    """A box whose engine is any local image that keeps running: the hold needs no registry."""
+    project = f"ldh{uuid.uuid4().hex[:8]}"
+    file = tmp_path / "docker-compose.yaml"
+    # init: a bare `sleep` as PID 1 ignores SIGTERM, so a stop would wait out its full timeout.
+    idle = COMPOSE.format(image=BASE).replace(
+        "read_only: true", 'command: ["sleep", "3600"]\n    init: true'
+    )
+    file.write_text(idle)
+    compose(project, file, "up", "-d")
+    yield project, file
+    markers = docker("ps", "-aq", "--filter", f"label=trishool.launcher.state={project}")
+    for cid in markers.split():
+        subprocess.run(["docker", "rm", "-f", cid], capture_output=True)  # noqa: S603, S607
+    compose(project, file, "down", "--remove-orphans")
+
+
+def test_an_engine_the_boot_starts_after_the_launcher_recovered_is_held_for_training(
+    idle_box: tuple[str, Path],
+) -> None:
+    """Rehearsal E: with training open, the launcher comes up and recovers before dstack's
+    `compose up`, which then starts the stopped engine. The hold watch stops it again."""
+    project, file = idle_box
+    a = api(project)
+    a.launcher.counter.set_training(True)
+    engine_id = inspect(f"{project}-engine-1")["Id"]
+    docker("update", "--restart", "no", engine_id)
+    docker("stop", "-t", "5", engine_id)
+    a.launcher.recover()  # the launcher is up first, training open: nothing to hold yet
+    running = threading.Event()
+    watch = threading.Thread(
+        target=watch_hold,
+        args=(a.launcher, a.launcher.docker),
+        kwargs={"recheck_s": 2.0, "keep_going": lambda: not running.is_set()},
+        daemon=True,
+    )
+    watch.start()
+
+    compose(project, file, "up", "--remove-orphans", "-d")  # dstack's boot, after recover
+    deadline = time.monotonic() + 15
+    while inspect(f"{project}-engine-1")["State"]["Status"] == "running":
+        assert time.monotonic() < deadline, "the engine kept running beside an open training"
+        time.sleep(0.2)
+    running.set()
+    watch.join(10)
+
+    held = [e for e in a.launcher.events if e["event"] == "engine_held_for_training"]
+    assert [e["count"] for e in held] == [1]
+    assert inspect(f"{project}-engine-1")["HostConfig"]["RestartPolicy"]["Name"] == "no"
