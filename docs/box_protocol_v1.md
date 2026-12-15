@@ -1127,7 +1127,9 @@ model. `stream` is `true`. `n` is 1. `cache_salt` comes from `trishool.cache_sal
 `continuous_usage_stats` kept. These fields are always removed and never forwarded:
 `chat_template`, `kv_transfer_params`, `priority`, `request_id`, `mm_processor_kwargs`. A field
 such as `chat_template_kwargs`, `parallel_tool_calls`, `user`, `reasoning_effort`, or
-`logit_bias` is forwarded. The box does not prepend a system message.
+`logit_bias` is forwarded. The box does not prepend a system message. A request that offers no
+tools (none listed, or `tool_choice` `"none"`) also gets `bad_words: ["<tool_call>"]`, so the
+model writes its answer as text instead of an invented tool call the engine would strip (B5).
 
 ### Sealed requests†
 

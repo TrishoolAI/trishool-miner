@@ -32,6 +32,20 @@ def safe_params(params: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
+# The tool-call opener of the Qwen/Hermes family (Qwen3.x). With no tools on offer, Qwen3.8 at
+# times writes an invented call after </think> anyway; vLLM's tool parser strips it, leaving an
+# empty answer (B5, 13 Dec). Barring the marker makes the model answer in text. Models without it
+# as one token are only barred from writing it literally, which they have no reason to do.
+TOOL_CALL_MARKER = "<tool_call>"
+
+
+def tool_markup_guard(params: dict[str, Any]) -> dict[str, Any]:
+    """Engine fields that keep a request offering no tools from opening a tool call."""
+    if params.get("tools") and params.get("tool_choice") != "none":
+        return {}
+    return {"bad_words": [TOOL_CALL_MARKER]}
+
+
 def engine_stream_options(params: dict[str, Any]) -> dict[str, Any]:
     """The engine's `stream_options`: the customer's, with `include_usage` always true. The
     box signs the engine's token counts, so it asks for them even when the customer turned

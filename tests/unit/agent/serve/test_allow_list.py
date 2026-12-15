@@ -78,7 +78,8 @@ async def test_a_sealed_request_never_carries_another_engine_field(
 ) -> None:
     engine = await sealed_engine_body(rig, {name: value})
 
-    assert name not in engine
+    # The customer's value never arrives; the box may set the field itself (bad_words, B5).
+    assert engine.get(name) != value
 
 
 @pytest.mark.parametrize(

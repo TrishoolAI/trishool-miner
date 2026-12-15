@@ -48,7 +48,7 @@ from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
-from .policy import engine_stream_options, safe_params, wants_usage
+from .policy import engine_stream_options, safe_params, tool_markup_guard, wants_usage
 from .receipts import ReceiptBuilder
 from .sealed import AnswerSeal, proof_commitment
 from .sse import DONE, iter_sse
@@ -317,6 +317,7 @@ class RequestServer:
             return
         payload = {
             **safe_params(req.params),
+            **tool_markup_guard(req.params),
             "model": model,
             "messages": list(req.messages),
             "stream": True,

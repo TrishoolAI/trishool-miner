@@ -11,6 +11,7 @@ from trishool_miner.agent.serve.policy import (
     engine_stream_options,
     parse_request,
     safe_params,
+    tool_markup_guard,
 )
 
 
@@ -158,3 +159,32 @@ def test_customer_fields_are_forwarded_and_engine_internals_are_not() -> None:
         "cache_salt",
     ):
         assert key not in forwarded
+
+
+WEATHER = {"type": "function", "function": {"name": "get_weather", "parameters": {}}}
+
+
+# B5 (13 Dec): with no tools on offer, Qwen3.8 sometimes writes an invented <tool_call> after
+# </think>; vLLM's tool parser strips it and the customer gets an empty answer. The box bars the
+# marker, so the model writes its answer as text.
+@pytest.mark.parametrize(
+    "params",
+    [{}, {"tools": []}, {"tools": [WEATHER], "tool_choice": "none"}],
+    ids=["no tools", "empty tools", "tools with tool_choice none"],
+)
+def test_a_request_offering_no_tools_may_not_open_a_tool_call(params: dict[str, Any]) -> None:
+    assert tool_markup_guard(params) == {"bad_words": ["<tool_call>"]}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"tools": [WEATHER]},
+        {"tools": [WEATHER], "tool_choice": "auto"},
+        {"tools": [WEATHER], "tool_choice": "required"},
+        {"tools": [WEATHER], "tool_choice": {"type": "function", "function": {"name": "w"}}},
+    ],
+    ids=["absent", "auto", "required", "named"],
+)
+def test_a_request_offering_tools_is_left_free_to_call_them(params: dict[str, Any]) -> None:
+    assert tool_markup_guard(params) == {}

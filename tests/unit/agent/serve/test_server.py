@@ -46,6 +46,25 @@ async def test_completed_receipt_verifies(rig: RigFactory) -> None:
     assert body["model"] == "served-m" and body["n"] == 1
 
 
+async def test_the_engine_is_told_to_write_no_tool_call_when_none_are_offered(
+    rig: RigFactory,
+) -> None:
+    r = rig(Engine(parts=GOOD))
+
+    await r.server.handle(make_req(params={"temperature": 0.2}), Sink())
+
+    assert r.engine.seen[0]["bad_words"] == ["<tool_call>"]
+
+
+async def test_the_engine_may_call_tools_that_are_offered(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD))
+    tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {}}}]
+
+    await r.server.handle(make_req(params={"tools": tools}), Sink())
+
+    assert "bad_words" not in r.engine.seen[0]
+
+
 async def test_tool_calls_finish(rig: RigFactory) -> None:
     tool = {
         "choices": [
