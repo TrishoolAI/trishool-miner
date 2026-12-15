@@ -463,3 +463,25 @@ def test_the_hold_leaves_alone_an_engine_it_must_not_stop(
     assert not held
     assert engine(docker) == before
     assert "engine_held_for_training" not in events(box)
+
+
+def test_the_training_hold_gives_the_engine_a_short_grace_before_it_is_killed(
+    docker: FakeDocker,
+) -> None:
+    """An engine compose started beside open training runs at most this long more."""
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+    engine(docker)["State"]["Status"] = "running"
+    docker.stop_grace_s.clear()
+
+    box.hold_engine_for_training()
+
+    assert docker.stop_grace_s == [5]
+
+
+def test_opening_training_still_stops_the_engine_gracefully(docker: FakeDocker) -> None:
+    box = launcher(docker)
+
+    box.run({"kind": "training_open", "seq": 1})
+
+    assert docker.stop_grace_s == [30]

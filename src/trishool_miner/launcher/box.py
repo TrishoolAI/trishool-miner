@@ -29,6 +29,9 @@ from trishool_miner.launcher.orders import (
 
 RELEASE_LABEL = "trishool.release"
 STOP_TIMEOUT_S = 30
+# An engine started beside open training (dstack's boot) gets this long to exit, then Docker
+# kills it: it must not share the box (and its GPU) with training any longer than that.
+HOLD_STOP_TIMEOUT_S = 5
 PROBE_TIMEOUT_S = 150.0
 PROBE_EVERY_S = 3.0
 SCRATCH_CHECK_TIMEOUT_S = 60.0
@@ -470,7 +473,7 @@ class Launcher:
         if engine is None or engine["State"]["Status"] != "running":
             return False
         self.docker.set_restart(engine["Id"], "no")
-        self.docker.stop(engine["Id"], STOP_TIMEOUT_S)
+        self.docker.stop(engine["Id"], HOLD_STOP_TIMEOUT_S)
         self._holds += 1
         self.log("engine_held_for_training", release_id=_release(engine), count=self._holds)
         return True
