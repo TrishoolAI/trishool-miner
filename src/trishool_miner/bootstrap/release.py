@@ -86,6 +86,13 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # after this long; later tries wait to the start deadline. A test aid to see a cut try in the
     # box's steps and log, then the next try succeed (Phala CPU retest, 13 Dec). "" = no cut.
     "WARM_UP_FIRST_TRY_S": "",
+    # Dev only (needs allow_tags): seconds the agent waits on an engine whose token counters do not
+    # move before it counts the engine as stuck. A large model's first steps move none for
+    # minutes. "" = the agent's default (CPU boxes set their own, below).
+    "ENGINE_NO_PROGRESS_S": "",
+    # Dev only (needs allow_tags): the data-init step (DATA_INIT_SERVICE), for a box deployed
+    # without the measured pre_launch_script, which otherwise creates /data/models.
+    "DATA_INIT": False,
     # True only on a release with no engineer shell. False leaves the compose unchanged.
     "CONFIDENTIAL": False,
 }
@@ -93,6 +100,7 @@ DEV_TIMER_ENV = {
     "RESTART_AFTER_S": "TRISHOOL_RESTART_AFTER_S",
     "REBOOT_AFTER_S": "TRISHOOL_REBOOT_AFTER_S",
     "WARM_UP_FIRST_TRY_S": "TRISHOOL_WARM_UP_FIRST_TRY_S",
+    "ENGINE_NO_PROGRESS_S": "TRISHOOL_ENGINE_NO_PROGRESS_S",
 }
 KEY_PROVIDERS = ("kms", "local", "tpm")
 STOP_GRACE_PERIOD = "30s"
@@ -343,6 +351,7 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
     if isinstance(merged.get("ALLOW_INSECURE_LINE"), bool):
         merged["ALLOW_INSECURE_LINE"] = "true" if merged["ALLOW_INSECURE_LINE"] else "false"
     merged["CONFIDENTIAL"] = _option_bool(merged.get("CONFIDENTIAL", False))
+    merged["DATA_INIT"] = _option_bool(merged.get("DATA_INIT", False))
     if merged["CONFIDENTIAL"] and not str(merged.get("SSH_CA_PUBKEYS") or "").strip():
         merged["SSH_CA_PUBKEYS"] = ""
     required = [
@@ -511,6 +520,10 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
             if not allow_tags:
                 raise ReleaseError(f"{key} is dev only (needs --allow-tags)")
             compose["services"][AGENT]["environment"][env_name] = options[key]
+    if options["DATA_INIT"]:
+        if not allow_tags:
+            raise ReleaseError("DATA_INIT is dev only (needs --allow-tags)")
+        _add_data_init(compose)
     if options["CONFIDENTIAL"]:
         _make_confidential(compose)
     return compose  # type: ignore[no-any-return]
@@ -525,11 +538,21 @@ def _launcher_values(values: Mapping[str, Any], allow_tags: bool) -> dict[str, s
     return {"TRAINING_IMAGE": training_image, "LAUNCHER_ORDER_PUBKEY": _order_keys(values)}
 
 
+def _add_data_init(compose: dict[str, Any]) -> None:
+    services = compose["services"]
+    services[DATA_INIT] = _data_init_service(services[AGENT]["image"])
+    services[ENGINE]["depends_on"] = {DATA_INIT: dict(PREPARE_DONE)}
+    services[AGENT]["depends_on"] = copy.deepcopy(DATA_INIT_AGENT_WAIT)
+
+
+def _data_init_service(agent_image: str) -> dict[str, Any]:
+    return {"image": agent_image, **copy.deepcopy(DATA_INIT_SERVICE)}
+
+
 def _make_confidential(compose: dict[str, Any]) -> None:
     agent_env = compose["services"][AGENT]["environment"]
     agent_env["TRISHOOL_CONFIDENTIAL"] = "true"
-    # No keys, written out empty: the platform's Phala recipe wants the line present and empty
-    # (#163). A key here is refused by lint_compose.
+    # No keys: the line is written out empty; a key here is refused by lint_compose.
     if not str(agent_env.get("TRISHOOL_SSH_CA_PUBKEYS", "")).strip():
         agent_env["TRISHOOL_SSH_CA_PUBKEYS"] = ""
     compose["services"][ENGINE]["environment"]["TRISHOOL_ENGINE_LOG"] = "memory"
@@ -570,11 +593,30 @@ def lint_compose(
     )
     errors += _launcher_box_violations(compose, sealed=True, allow_tags=allow_tags)
     errors += _dstack_violations(compose, allow_tags, dev_miner_key)
+    errors += _data_init_violations(compose, allow_tags)
     if errors:
         raise ReleaseError("sealed-box violations:\n  - " + "\n  - ".join(errors))
 
 
 SEALED_TOP_KEYS = frozenset({"services", "networks", "volumes"})
+
+
+def _data_init_violations(compose: Mapping[str, Any], allow_tags: bool) -> list[str]:
+    """The data-init step is dev only and has exactly one shape; both services wait for it."""
+    services = compose.get("services") or {}
+    if DATA_INIT not in services:
+        return []
+    errors: list[str] = []
+    if not allow_tags:
+        errors.append(f"{DATA_INIT} is dev only")
+    agent_image = str((services.get(AGENT) or {}).get("image", ""))
+    if services[DATA_INIT] != _data_init_service(agent_image):
+        errors.append(f"{DATA_INIT}: must be exactly the one-shot /data/models step")
+    if (services.get(ENGINE) or {}).get("depends_on") != {DATA_INIT: PREPARE_DONE}:
+        errors.append(f"{ENGINE}: depends_on must wait for {DATA_INIT} to complete")
+    if (services.get(AGENT) or {}).get("depends_on") != DATA_INIT_AGENT_WAIT:
+        errors.append(f"{AGENT}: depends_on must wait for {DATA_INIT} to complete")
+    return errors
 
 
 def _hardware_env_violations(agent: Mapping[str, Any]) -> list[str]:
@@ -748,6 +790,30 @@ ENGINE_RUN_DIR = "/run/trishool"
 PREPARE = "prepare"
 PREPARE_ENTRYPOINT = ["mkdir", "-p", "/data/models"]
 PREPARE_DONE = {"condition": "service_completed_successfully"}
+# The sealed box's version of that step, for a dstack deploy without the pre_launch_script (dev
+# only). Docker creates a fresh volume and copies the image's /data into it, but /data/models must
+# exist and belong to the box user before the engine's /weights mount; root with only the two
+# capabilities chown needs, no network, read-only root, run once.
+DATA_INIT = "data-init"
+DATA_INIT_SERVICE: dict[str, Any] = {
+    "user": "0:0",
+    "entrypoint": [
+        "/bin/sh",
+        "-c",
+        "mkdir -p /data/models && chown 10001:10001 /data /data/models",
+    ],
+    "restart": "no",
+    "network_mode": "none",
+    "read_only": True,
+    "cap_drop": ["ALL"],
+    "cap_add": ["CHOWN", "DAC_OVERRIDE"],
+    "security_opt": ["no-new-privileges:true"],
+    "volumes": [f"{DATA_VOLUME}:/data"],
+}
+DATA_INIT_AGENT_WAIT = {
+    DATA_INIT: dict(PREPARE_DONE),
+    ENGINE: {"condition": "service_started"},
+}
 # v1 box (D24, launcher decided on Brewhall #155): agent, launcher, engine, training in this one
 # compose. The launcher runs the agent image as root with no capabilities: the Docker socket is
 # root's. Training idles until a claim opens it; the real training image comes with the training
@@ -1034,7 +1100,7 @@ def _core_view(compose: Mapping[str, Any]) -> dict[str, Any]:
     their networks and the scratch volume have their own rules (_launcher_box_violations)."""
     view = copy.deepcopy(dict(compose))
     services = view.get("services") or {}
-    for name in (LAUNCHER, TRAINING):
+    for name in (LAUNCHER, TRAINING, DATA_INIT):
         services.pop(name, None)
     for name in LAUNCHER_NETWORKS:
         (view.get("networks") or {}).pop(name, None)
@@ -1291,6 +1357,7 @@ def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         "restart_after_s": options["RESTART_AFTER_S"],
         "reboot_after_s": options["REBOOT_AFTER_S"],
         "warm_up_first_try_s": options["WARM_UP_FIRST_TRY_S"],
+        "engine_no_progress_s": options["ENGINE_NO_PROGRESS_S"],
         "manifest_version": MANIFEST_VERSION,
     }
     return {

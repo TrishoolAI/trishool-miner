@@ -166,6 +166,15 @@ unit). Every 5 s it looks for `.trishool/reboot-request` in the host path of the
 Dev only: `RESTART_AFTER_S` shortens the offline process restart (needs `--allow-tags`).
 `REBOOT_AFTER_S` is still written into the agent environment; it does not reboot an outage.
 
+## Deploying without the pre_launch_script (dev only)
+Both need `--allow-tags`.
+- `DATA_INIT: true` adds `data-init`, a one-shot root step that does the script's volume job: it
+  creates `/data/models` and gives it to the box user. Without the script or this step, Docker
+  refuses the engine's read-only `/weights` mount on a fresh volume. The agent and the engine wait
+  for it to complete. The lint accepts only its exact shape.
+- `ENGINE_NO_PROGRESS_S` sets the agent's stuck-engine window in seconds. A large model's first
+  steps move no token counter for minutes. CPU boxes already render 1800.
+
 ## Compose hash
 `compose_hash = SHA-256(bytes of app-compose.json)` — dstack-util hashes the file as deployed
 (`sha256_file(app-compose.json)`, event `compose-hash` in RTMR3). Bytes are produced the way the dstack
