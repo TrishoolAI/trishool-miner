@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from trishool_miner.launcher.orders import OrderError, check_order, make_order
+from trishool_miner.launcher.orders import MAX_TTL_MS, OrderError, check_order, make_order
 from trishool_miner.protocol import signing
 
 NOW_MS = 1_797_000_000_000
@@ -152,3 +152,23 @@ def test_the_tool_signs_an_order_the_launcher_accepts(
 
     assert checked["kind"] == "training_open"
     assert oct(key_file.stat().st_mode & 0o777) == "0o600"
+
+
+@pytest.mark.parametrize("ttl_s", [0, MAX_TTL_MS // 1000 + 1, 1800])
+def test_the_tool_refuses_a_ttl_the_launcher_would_refuse(
+    ttl_s: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from trishool_miner.launcher import tool
+
+    key_file = tmp_path / "order.key"
+    tool.main(["keygen", "--out", str(key_file)])
+    capsys.readouterr()
+    sign = ["sign", "--key", str(key_file), "--kind", "training_open", "--seq", "1"]
+
+    with pytest.raises(SystemExit) as stopped:
+        tool.main([*sign, "--to", LAUNCHER_ID, "--ttl-s", str(ttl_s)])
+
+    assert stopped.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "--ttl-s must be 1 to 900 seconds" in captured.err
