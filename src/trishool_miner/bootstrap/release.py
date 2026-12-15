@@ -517,19 +517,12 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
 
 
 def _launcher_values(values: Mapping[str, Any], allow_tags: bool) -> dict[str, str]:
-    """The training image and the admin order key the launcher obeys, both checked."""
+    """The training image and the admin order keys the launcher obeys, both checked."""
     training_image = str(values.get("TRAINING_IMAGE") or "").strip()
     if not training_image:
         raise ReleaseError("missing required values: TRAINING_IMAGE")
     check_image_ref("TRAINING_IMAGE", training_image, allow_tags)
-    order_key = str(values.get("LAUNCHER_ORDER_PUBKEY") or "").strip()
-    try:
-        signing.load_public_key(order_key)
-    except ProtocolError:
-        raise ReleaseError(
-            "LAUNCHER_ORDER_PUBKEY must be the admin order key (Ed25519 public key, base64url)"
-        ) from None
-    return {"TRAINING_IMAGE": training_image, "LAUNCHER_ORDER_PUBKEY": order_key}
+    return {"TRAINING_IMAGE": training_image, "LAUNCHER_ORDER_PUBKEY": _order_keys(values)}
 
 
 def _make_confidential(compose: dict[str, Any]) -> None:
