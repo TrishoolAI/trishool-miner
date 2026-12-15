@@ -817,9 +817,13 @@ async def test_download_progress_goes_out_at_least_every_30_seconds(
     clock = [1000.0]
     rt._monotonic = lambda: clock[0]
     sent: list[dict[str, Any]] = []
+    speeds: list[int | None] = []
 
     async def status(state: Any = None, step: str = "", error_code: str = "", detail: Any = None):
-        sent.append({"step": step, **(detail or {})})
+        detail = dict(detail or {})
+        speeds.append(detail.pop("bytes_per_s"))
+        detail.pop("download_started_at")
+        sent.append({"step": step, **detail})
 
     rt._status = status  # type: ignore[method-assign]
     await rt._on_progress(ProgressEvent("downloading", 10, 100, "a", 0, 2))
@@ -846,6 +850,63 @@ async def test_download_progress_goes_out_at_least_every_30_seconds(
         for n in (10, 20)
     )
     assert sent == [first, latest, latest]  # at once, then every 30 s with the latest numbers
+    assert speeds == [None, 0, 0]  # no new bytes since: the speed says so
+
+
+async def test_a_download_says_its_speed_and_when_it_began_and_a_later_step_does_not(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """#216: while downloading, the status detail adds bytes_per_s (over the last ~30 s) and
+    download_started_at (unix seconds); the next step's status carries neither."""
+    box, _ = await start_box(plat, make_box, release)
+    rt = box.runtime
+    clock = [1000.0]
+    rt._monotonic = lambda: clock[0]
+    rt._clock_ms = lambda: 1_700_000_000_000 + int(clock[0] * 1000)
+    sent: list[dict[str, Any]] = []
+
+    async def status(state: Any = None, step: str = "", error_code: str = "", detail: Any = None):
+        sent.append({"step": step, **(detail or {})})
+
+    rt._status = status  # type: ignore[method-assign]
+
+    await rt._on_progress(ProgressEvent("downloading", 0, 9_000, "a", 0, 2))
+    clock[0] += 30
+    await rt._on_progress(ProgressEvent("downloading", 3_000, 9_000, "a", 0, 2))
+    await rt._on_progress(ProgressEvent("weights_verified", 9_000, 9_000, None, 2, 2))
+
+    first, second, done = sent
+    assert first["bytes_per_s"] is None and first["download_started_at"] == 1_700_001_000
+    assert second["bytes_per_s"] == 100 and second["download_started_at"] == 1_700_001_000
+    assert "bytes_per_s" not in done and "download_started_at" not in done
+
+
+async def test_a_new_load_starts_its_download_numbers_afresh(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """#216: the speed and start time end with the load, so the next one never inherits them."""
+    box, _ = await start_box(plat, make_box, release)
+    rt = box.runtime
+    clock = [1000.0]
+    rt._monotonic = lambda: clock[0]
+    rt._clock_ms = lambda: int(clock[0] * 1000)
+    sent: list[dict[str, Any]] = []
+
+    async def status(state: Any = None, step: str = "", error_code: str = "", detail: Any = None):
+        sent.append({"step": step, **(detail or {})})
+
+    async def load() -> None:
+        await rt._on_progress(ProgressEvent("downloading", 0, 100, "a", 0, 1))
+        clock[0] += 10
+        await rt._on_progress(ProgressEvent("download_resuming", 50, 100, "a", 0, 1))
+
+    rt._status = status  # type: ignore[method-assign]
+    await rt._with_progress(load())
+    clock[0] += 100
+    await rt._with_progress(load())
+
+    assert [s["download_started_at"] for s in sent] == [1000, 1000, 1110, 1110]
+    assert [s["bytes_per_s"] for s in sent] == [None, 5, None, 5]
 
 
 async def test_a_rehash_sends_its_hashed_bytes_in_the_status_and_the_heartbeat(

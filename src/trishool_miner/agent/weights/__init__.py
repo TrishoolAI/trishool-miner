@@ -1,6 +1,6 @@
 """Weights pipeline. wenc v1: format.py (file format), keywrap.py (key and ticket unwrap),
 manifest.py (signed manifest), loader.py (resumable verified loader), links.py (public or
-signed ciphertext links). Hugging Face:
+signed ciphertext links), rate.py (download speed over ~30 s). Hugging Face:
 merkle.py (weights manifest v1 and its root), hf.py (download, verify, reuse, token exchange)."""
 
 from .errors import WeightsError

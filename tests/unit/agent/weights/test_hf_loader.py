@@ -86,6 +86,21 @@ async def test_downloads_every_file_at_the_commit_and_checks_the_root(
     assert last.bytes_done == last.bytes_total == sum(len(v) for v in hf.files.values())
 
 
+async def test_the_total_comes_from_the_file_list_before_the_first_byte(
+    tmp_path: Path, hf: FakeHf
+) -> None:
+    """#216: the first download report already says how many bytes the release has in all
+    (the pinned revision's file sizes), so progress shows from the start."""
+    rec = Recorder()
+    spec = hf.spec()
+
+    await make_loader(tmp_path, hf, progress=rec).load(spec)
+
+    first = next(e for e in rec.events if e.step == "downloading")
+    assert first.bytes_total == sum(f.size for f in spec.manifest)
+    assert first.files_total == len(spec.manifest)
+
+
 async def test_a_tampered_file_is_downloaded_once_more(tmp_path: Path, hf: FakeHf) -> None:
     hf.tamper["config.json"] = b'{"model_type": "evil"}'
     hf.tamper_times = 1

@@ -86,6 +86,7 @@ from trishool_miner.agent.weights import (
 )
 from trishool_miner.agent.weights.cache import ModelCache, room_needed
 from trishool_miner.agent.weights.links import SignedLinks
+from trishool_miner.agent.weights.rate import DownloadRate
 from trishool_miner.agent.xid import first_fault_since_boot, latch_fault
 from trishool_miner.protocol import keyset, signing
 from trishool_miner.protocol.e2e import E2EError, open_request
@@ -122,6 +123,8 @@ DEFAULT_ENGINE_READY_S = 3600.0
 # Download progress: a step change goes out at once; the same step at most every 30 s, and at
 # least every 30 s while a load runs (even when no byte moved).
 PROGRESS_REPORT_S = 30.0
+# Load steps that move bytes from the model repo: their status adds speed and start time.
+DOWNLOAD_STEPS = frozenset({"downloading", "download_resuming"})
 # While the engine starts: how often GPU memory and the supervisor's progress are read.
 ENGINE_PROGRESS_S = 5.0
 # An exit is noticed on the next poll, so this stays well under the 30 s bound.
@@ -349,6 +352,9 @@ class AgentRuntime:
         self._last_step: str | None = None
         self._last_event: ProgressEvent | None = None
         self._monotonic: Callable[[], float] = time.monotonic
+        # The running load's download speed and start (unix s), sent while it downloads (#216).
+        self._download_rate = DownloadRate()
+        self._download_started_at: int | None = None
         # Per release being loaded: a grant challenge or refusal for a pending re-ask.
         self._grant_events: dict[str, asyncio.Queue[tuple[str, dict[str, Any]]]] = {}
         self._last_ask: dict[str, float] = {}
@@ -1195,13 +1201,21 @@ class AgentRuntime:
     async def _on_progress(self, ev: ProgressEvent) -> None:
         self._last_event = ev
         now = self._monotonic()
+        if ev.step in DOWNLOAD_STEPS:
+            self._download_rate.note(now, ev.bytes_done)
+            if self._download_started_at is None:
+                self._download_started_at = self._clock_ms() // 1000
         if ev.step == self._last_step and now - self._last_progress < PROGRESS_REPORT_S:
             return
         await self._send_progress(ev, now)
 
     async def _send_progress(self, ev: ProgressEvent, now: float) -> None:
         self._last_step, self._last_progress = ev.step, now
-        detail = {"bytes_done": ev.bytes_done, "bytes_total": ev.bytes_total}
+        detail: dict[str, Any] = {"bytes_done": ev.bytes_done, "bytes_total": ev.bytes_total}
+        if ev.step in DOWNLOAD_STEPS:
+            self._download_rate.note(now, ev.bytes_done)  # a resend with no new bytes: slower
+            detail["bytes_per_s"] = self._download_rate.bytes_per_s()
+            detail["download_started_at"] = self._download_started_at
         if ev.files_total is not None:
             detail["files_done"] = ev.files_done or 0
             detail["files_total"] = ev.files_total
@@ -1232,10 +1246,14 @@ class AgentRuntime:
 
     async def _with_progress(self, work: Awaitable[T]) -> T:
         self._last_step, self._last_event = None, None
+        self._download_rate.reset()
+        self._download_started_at = None
         ticker = asyncio.create_task(self._progress_ticker())
         try:
             return await work
         finally:
+            self._download_rate.reset()
+            self._download_started_at = None
             ticker.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await ticker

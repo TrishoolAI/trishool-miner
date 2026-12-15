@@ -841,6 +841,10 @@ download may need many. Same rules for both:
   order resumes from them.
 - **Progress:** while downloading, `status` `starting` carries `bytes_done`, `bytes_total`,
   `files_done` and `files_total` in `detail`, at every step change and at least every 30 s.
+  `bytes_total` is the sum of the release's file sizes, known before the first byte. Steps
+  `downloading` and `download_resuming` also carry `bytes_per_s` (whole bytes a second over the
+  last ~30 s; `null` until two readings) and `download_started_at` (unix seconds the load's
+  download began). Later steps carry neither. Readers ignore detail keys they don't know.
 
 ### Settings-only wenc release†
 
