@@ -573,3 +573,21 @@ def test_engine_keeps_its_metrics_page() -> None:
     assert "--disable-log-stats" not in engine_cmd.REQUEST_LOG_FLAGS
     assert "--no-enable-log-requests" in engine_cmd.REQUEST_LOG_FLAGS
     assert "--disable-uvicorn-access-log" in engine_cmd.REQUEST_LOG_FLAGS
+
+
+def test_glm53_on_blackwell_may_store_its_kv_cache_in_nvfp4() -> None:
+    """vLLM 0.35.0's FlashMLA sparse backend serves `nvfp4_ds_mla` on SM100 (B200/B300) for the
+    DeepSeek-V3.2 attention shape GLM-5.3 shares (512 latent + 64 RoPE): half the KV bytes of fp8
+    (352 B a token, not 656), so more chats fit."""
+    argv = engine_cmd.build_argv("/w", {"served_model_name": "m", "kv_cache_dtype": "nvfp4_ds_mla"})
+
+    assert _flag(argv, "--kv-cache-dtype") == "nvfp4_ds_mla"
+
+
+@pytest.mark.parametrize(
+    "bad", ["nvfp4", "nvfp4_4over6", "mxfp4_mla", "NVFP4_DS_MLA", "turboquant_4bit_nc"]
+)
+def test_kv_cache_dtypes_outside_the_allow_list_are_refused(bad: str) -> None:
+    """Plain `nvfp4` is not a sparse-MLA cache in vLLM 0.35.0, so GLM-5.3 could not start on it."""
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/w", {"served_model_name": "m", "kv_cache_dtype": bad})
