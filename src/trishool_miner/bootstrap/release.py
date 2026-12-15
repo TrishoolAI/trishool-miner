@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from trishool_miner.bootstrap import hardening
-from trishool_miner.protocol import signing
+from trishool_miner.launcher.orders import order_keys
 from trishool_miner.protocol.errors import ProtocolError
 
 AGENT = "trishool-agent"
@@ -877,6 +877,19 @@ def _image_digest(ref: str) -> str:
     return ref.split("@", 1)[1] if "@" in ref else ""
 
 
+def _order_keys(values: Mapping[str, Any]) -> str:
+    """The admin order keys the launcher obeys, as the compose pins them: comma-separated, so a
+    second admin, or a new key, is one more entry in a release."""
+    try:
+        keys = order_keys(str(values.get("LAUNCHER_ORDER_PUBKEY") or ""))
+    except (ValueError, ProtocolError):
+        raise ReleaseError(
+            "LAUNCHER_ORDER_PUBKEY must list the admin order keys (distinct Ed25519 public keys,"
+            " base64url, comma-separated)"
+        ) from None
+    return ",".join(keys)
+
+
 def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     placeholders, options = normalize_values(values)
     for key in ("AGENT_IMAGE", "ENGINE_IMAGE"):
@@ -896,13 +909,7 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
         raise ReleaseError(
             f"TRAINING_IMAGE={training_image!r} must be a digest reference name@sha256:<64 hex>"
         )
-    order_key = str(values.get("LAUNCHER_ORDER_PUBKEY") or "").strip()
-    try:
-        signing.load_public_key(order_key)
-    except ProtocolError:
-        raise ReleaseError(
-            "LAUNCHER_ORDER_PUBKEY must be the admin order key (Ed25519 public key, base64url)"
-        ) from None
+    order_key = _order_keys(values)
     filled = {
         **placeholders,
         "NAME": str(options["NAME"]),

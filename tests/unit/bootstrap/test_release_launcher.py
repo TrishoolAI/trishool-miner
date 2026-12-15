@@ -167,3 +167,24 @@ def test_the_lint_refuses(needle: str, mutate: Any) -> None:
 
 def test_the_agent_image_digest_still_pins_the_launcher() -> None:
     assert launcher(good())["image"].endswith(D_AGENT)
+
+
+SECOND_KEY = signing.public_key_text(signing.private_key_from_bytes(bytes(range(1, 33))))
+
+
+def test_the_compose_pins_every_admin_order_key() -> None:
+    compose = rel.build_operator_compose(
+        operator_values(LAUNCHER_ORDER_PUBKEY=f"{ORDER_KEY}, {SECOND_KEY}")
+    )
+
+    assert launcher(compose)["environment"]["TRISHOOL_LAUNCHER_ORDER_PUBKEY"] == (
+        f"{ORDER_KEY},{SECOND_KEY}"
+    )
+
+
+@pytest.mark.parametrize(
+    "keys", [f"{ORDER_KEY},", f"{ORDER_KEY},{ORDER_KEY}", f"{ORDER_KEY},not-a-key"]
+)
+def test_every_listed_order_key_must_be_a_distinct_ed25519_key(keys: str) -> None:
+    with pytest.raises(rel.ReleaseError, match="LAUNCHER_ORDER_PUBKEY"):
+        rel.build_operator_compose(operator_values(LAUNCHER_ORDER_PUBKEY=keys))

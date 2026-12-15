@@ -32,7 +32,7 @@ def order(**fields: Any) -> dict[str, Any]:
 
 
 def check(signed: dict[str, Any], last_seq: int = 4) -> dict[str, Any]:
-    return check_order(signed, ADMIN_PUBLIC, LAUNCHER_ID, last_seq=last_seq, now_ms=NOW_MS)
+    return check_order(signed, (ADMIN_PUBLIC,), LAUNCHER_ID, last_seq=last_seq, now_ms=NOW_MS)
 
 
 def refusal(signed: dict[str, Any], last_seq: int = 4) -> str:
@@ -148,7 +148,9 @@ def test_the_tool_signs_an_order_the_launcher_accepts(
     )
     signed = json.loads(capsys.readouterr().out)
 
-    checked = check_order(signed, public, LAUNCHER_ID, last_seq=0, now_ms=signed["expires_at"] - 1)
+    checked = check_order(
+        signed, (public,), LAUNCHER_ID, last_seq=0, now_ms=signed["expires_at"] - 1
+    )
 
     assert checked["kind"] == "training_open"
     assert oct(key_file.stat().st_mode & 0o777) == "0o600"

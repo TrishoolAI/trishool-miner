@@ -1,9 +1,11 @@
 """Signed launcher orders (box launcher, Brewhall #200). An order is a JSON object signed with the
 admin order key (Ed25519 over its canonical bytes, `sig` left out). The launcher obeys one only
-when it is signed by the key pinned in its compose, names this launcher, is fresh, has a seq
-higher than any obeyed before, and carries exactly the fields its kind allows. Fail closed."""
+when it is signed by one of the keys pinned in its compose (a comma-separated list), names this
+launcher, is fresh, has a seq higher than any obeyed before, and carries exactly the fields its
+kind allows. Fail closed."""
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -35,20 +37,29 @@ class OrderError(ValueError):
         self.code = code
 
 
+def order_keys(text: str) -> tuple[str, ...]:
+    """The admin order public keys pinned in the compose. Any doubt: ValueError, so the launcher
+    stops at start rather than obeying the wrong keys."""
+    keys = tuple(part.strip() for part in text.split(","))
+    if not keys or any(not key for key in keys) or len(set(keys)) != len(keys):
+        raise ValueError("order keys: a comma-separated list of distinct keys")
+    for key in keys:
+        signing.load_public_key(key)
+    return keys
+
+
 def make_order(key: Ed25519PrivateKey, body: dict[str, Any]) -> dict[str, Any]:
     return signing.sign(key, body)
 
 
 def check_order(
-    signed: Any, public_key: str, launcher_id: str, *, last_seq: int, now_ms: int
+    signed: Any, public_keys: Sequence[str], launcher_id: str, *, last_seq: int, now_ms: int
 ) -> dict[str, Any]:
     """The order without its `sig`, if the launcher may obey it; else OrderError."""
     if not isinstance(signed, dict):
         raise OrderError("bad_order")
-    try:
-        signing.verify(public_key, signed)
-    except ProtocolError:
-        raise OrderError("bad_signature") from None
+    if not any(_signed_by(key, signed) for key in public_keys):
+        raise OrderError("bad_signature")
     order = {key: value for key, value in signed.items() if key != "sig"}
     _check_shape(order)
     if order["to"] != launcher_id:
@@ -58,6 +69,14 @@ def check_order(
     if order["seq"] <= last_seq:
         raise OrderError("replay")
     return order
+
+
+def _signed_by(public_key: str, signed: dict[str, Any]) -> bool:
+    try:
+        signing.verify(public_key, signed)
+    except ProtocolError:
+        return False
+    return True
 
 
 def _check_shape(order: dict[str, Any]) -> None:
