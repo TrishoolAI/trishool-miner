@@ -54,3 +54,8 @@ def test_one_key_alone_is_still_a_list() -> None:
 def test_a_key_list_that_does_not_parse_is_refused(text: str) -> None:
     with pytest.raises(ValueError):
         order_keys(text)
+
+
+def test_one_key_passed_as_text_instead_of_a_list_is_a_programming_error() -> None:
+    with pytest.raises(TypeError):
+        check_order(signed_by(FIRST), KEYS[0], LAUNCHER_ID, last_seq=4, now_ms=NOW_MS)

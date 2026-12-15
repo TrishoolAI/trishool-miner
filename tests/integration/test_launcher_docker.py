@@ -152,7 +152,7 @@ def box(images: dict[str, str]) -> Iterator[str]:
 def api(project: str) -> Api:
     dock = DockerApi()
     launcher = Launcher(dock, Counter(dock, project, BASE), project, BASE, ready_timeout_s=60)
-    return Api(launcher, signing.public_key_text(ADMIN), spawn=lambda work: work())
+    return Api(launcher, (signing.public_key_text(ADMIN),), spawn=lambda work: work())
 
 
 def order(a: Api, kind: str, seq: int, **extra: Any) -> bytes:

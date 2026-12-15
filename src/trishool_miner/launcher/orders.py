@@ -56,6 +56,9 @@ def check_order(
     signed: Any, public_keys: Sequence[str], launcher_id: str, *, last_seq: int, now_ms: int
 ) -> dict[str, Any]:
     """The order without its `sig`, if the launcher may obey it; else OrderError."""
+    if isinstance(public_keys, str):
+        # A lone key would be read letter by letter and silently refuse every order.
+        raise TypeError("public_keys must be a list of keys, not one key as text")
     if not isinstance(signed, dict):
         raise OrderError("bad_order")
     if not any(_signed_by(key, signed) for key in public_keys):

@@ -50,6 +50,8 @@ class Api:
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.launcher = launcher
+        if isinstance(admin_public_keys, str):
+            raise TypeError("admin_public_keys must be a list of keys, not one key as text")
         self.admin_public_keys = tuple(admin_public_keys)
         self._spawn = spawn
         self._now_ms = now_ms
