@@ -1,17 +1,20 @@
 """Start the launcher: read its settings from the environment, remember where it left off, bring
-a stopped engine back if training is closed, then serve the API on launcher_net. On a sealed
+a stopped engine back if training is closed, keep it stopped while training is open, then serve
+the API on launcher_net. On a sealed
 (dstack) box the compose names no project: dstack picks it (and records it in
 /run/dstack/app-compose-runtime.json), and Compose labels every container it creates with it, so
 the launcher reads its own container's label."""
 
 import os
 import socket
+import threading
 from collections.abc import Mapping
 from typing import Any
 
 from trishool_miner.launcher.box import Launcher
 from trishool_miner.launcher.counter import Counter
 from trishool_miner.launcher.docker_api import DockerApi
+from trishool_miner.launcher.hold_watch import watch_hold
 from trishool_miner.launcher.orders import order_keys
 from trishool_miner.launcher.server import Api, serve
 
@@ -39,6 +42,8 @@ def main() -> None:
     self_image = me["Config"]["Image"]
     launcher = Launcher(docker, Counter(docker, project, self_image), project, self_image)
     launcher.recover()
+    # recover() holds the engine once; dstack's boot `compose up` may start it later (D23).
+    threading.Thread(target=watch_hold, args=(launcher, docker), daemon=True).start()
     serve(Api(launcher, public_keys), PORT)
 
 

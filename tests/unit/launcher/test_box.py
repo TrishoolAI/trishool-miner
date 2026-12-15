@@ -1,6 +1,7 @@
 """The launcher's container work against an in-memory Docker: swap, rollback, engine-only
 restart, training open/close, D27, the durable counter (F3) and recovery after a restart."""
 
+import copy
 from typing import Any
 
 import pytest
@@ -418,3 +419,69 @@ def test_recover_stops_an_engine_the_boot_started_while_training_is_open(
     assert engine(docker)["State"]["Status"] == "exited"
     assert engine(docker)["HostConfig"]["RestartPolicy"]["Name"] == "no"
     assert "engine_held_for_training" in events(box)
+
+
+def test_an_engine_the_boot_starts_after_recover_is_held_again(docker: FakeDocker) -> None:
+    """Rehearsal E: the launcher's recover() runs before dstack's `compose up`, which then starts
+    the stopped engine beside an open training. The hold stops it again, every time."""
+    launcher(docker).run({"kind": "training_open", "seq": 1})
+    box = launcher(docker)
+    box.recover()
+    engine(docker)["State"]["Status"] = "running"  # compose up, after recover
+
+    held = box.hold_engine_for_training()
+
+    assert held
+    assert engine(docker)["State"]["Status"] == "exited"
+    assert engine(docker)["HostConfig"]["RestartPolicy"]["Name"] == "no"
+    assert [e["count"] for e in box.events if e["event"] == "engine_held_for_training"] == [1]
+
+
+def test_each_hold_is_counted(docker: FakeDocker) -> None:
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+    engine(docker)["State"]["Status"] = "running"
+    box.hold_engine_for_training()
+    engine(docker)["State"]["Status"] = "running"
+
+    box.hold_engine_for_training()
+
+    assert [e["count"] for e in box.events if e["event"] == "engine_held_for_training"] == [1, 2]
+
+
+@pytest.mark.parametrize("training", [False, True])
+def test_the_hold_leaves_alone_an_engine_it_must_not_stop(
+    docker: FakeDocker, training: bool
+) -> None:
+    box = launcher(docker)
+    if training:
+        box.run({"kind": "training_open", "seq": 1})  # engine stopped: nothing to hold
+    before = copy.deepcopy(engine(docker))
+
+    held = box.hold_engine_for_training()
+
+    assert not held
+    assert engine(docker) == before
+    assert "engine_held_for_training" not in events(box)
+
+
+def test_the_training_hold_gives_the_engine_a_short_grace_before_it_is_killed(
+    docker: FakeDocker,
+) -> None:
+    """An engine compose started beside open training runs at most this long more."""
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+    engine(docker)["State"]["Status"] = "running"
+    docker.stop_grace_s.clear()
+
+    box.hold_engine_for_training()
+
+    assert docker.stop_grace_s == [5]
+
+
+def test_opening_training_still_stops_the_engine_gracefully(docker: FakeDocker) -> None:
+    box = launcher(docker)
+
+    box.run({"kind": "training_open", "seq": 1})
+
+    assert docker.stop_grace_s == [30]

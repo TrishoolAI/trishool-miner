@@ -4,6 +4,7 @@ Docker SDK). Every call has a timeout; a failed call raises DockerError with a s
 import json
 import re
 import struct
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -134,6 +135,28 @@ class DockerApi:
         ).content
         code = self._call("GET", f"/exec/{exec_id}/json").json()["ExitCode"]
         return int(code if code is not None else -1), demux(raw)
+
+    def engine_started(self, project: str, service: str, wait_s: float) -> bool:
+        """Whether a container of this compose service started within the next `wait_s`. Docker
+        ends the event stream at `until`, so the call never outlasts the wait."""
+        since = int(time.time())
+        filters = {
+            "type": ["container"],
+            "event": ["start"],
+            "label": [
+                f"com.docker.compose.project={project}",
+                f"com.docker.compose.service={service}",
+            ],
+        }
+        params = {"since": since, "until": since + int(wait_s), "filters": json.dumps(filters)}
+        url = self._base() + "/events"
+        try:
+            with self._http.stream("GET", url, params=params, timeout=CALL_TIMEOUT_S + wait_s) as r:
+                if r.status_code != 200:
+                    raise DockerError(f"GET /events: {r.status_code}")
+                return any(line.strip() for line in r.iter_lines())
+        except httpx.HTTPError as error:
+            raise DockerError(f"GET /events: {type(error).__name__}") from error
 
     def containers(self, label: str) -> list[dict[str, Any]]:
         filters = json.dumps({"label": [label]})
