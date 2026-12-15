@@ -12,6 +12,7 @@ from trishool_miner.launcher.counter import Counter
 P = "box"
 OLD = "reg/engine@sha256:" + "1" * 64
 NEW = "reg/engine@sha256:" + "2" * 64
+THIRD = "reg/engine@sha256:" + "4" * 64
 SELF = "reg/agent@sha256:" + "3" * 64
 
 
@@ -150,7 +151,7 @@ def test_a_swap_serves_the_new_digest_and_keeps_the_old_engine_stopped(
     assert engine(docker)["HostConfig"]["RestartPolicy"] == {"Name": "always"}
     kept = docker.by_name(f"{P}-engine-1-prev")
     assert kept is not None
-    assert (kept["Config"]["Image"], kept["State"]["Status"]) == (OLD, "exited")
+    assert (kept["Config"]["Image"], kept["State"]["Status"]) == (OLD, "created")
     assert docker.pulled == [NEW]
     assert box.state()["engine"]["digest"] == "sha256:" + "2" * 64
     assert box.state()["kept_release"] == "compose"
@@ -203,20 +204,47 @@ def test_the_new_engine_has_no_restart_policy_until_it_answered(docker: FakeDock
     assert body["HostConfig"]["RestartPolicy"] == {"Name": "no"}
 
 
-def test_swapping_back_reuses_the_kept_engine_without_a_download(docker: FakeDocker) -> None:
-    box = launcher(docker)
-    box.run(release(1))
-    engine(docker)["Config"]["Labels"]["trishool.release"] = "c14s"
+def test_the_kept_engine_is_outside_the_compose_so_a_dstack_boot_keeps_the_new_one(
+    docker: FakeDocker,
+) -> None:
+    """dstack runs `docker compose up` at every boot: a kept engine with the compose's labels is
+    a second `engine` container, and Compose keeps the older one (measured, 15 Dec)."""
+    launcher(docker).run(release())
+
     kept = docker.by_name(f"{P}-engine-1-prev")
     assert kept is not None
-    kept["Config"]["Labels"]["trishool.release"] = "c13b"
-    kept_id = kept["Id"]
+    assert not [k for k in kept["Config"]["Labels"] if k.startswith("com.docker.compose.")]
+    assert kept["HostConfig"]["RestartPolicy"] == {"Name": "no"}
+    assert engine(docker)["Config"]["Labels"]["com.docker.compose.project"] == P
 
-    box.run(release(2, image=OLD, release_id="c13b"))
 
-    assert engine(docker)["Id"] == kept_id
+def test_swapping_back_needs_no_download(docker: FakeDocker) -> None:
+    box = launcher(docker)
+    box.run(release(1))
+
+    box.run(release(2, image=OLD, release_id="compose"))
+
+    assert engine(docker)["Config"]["Image"] == OLD
+    assert engine(docker)["Config"]["Labels"]["com.docker.compose.project"] == P
     assert docker.pulled == [NEW]
+    assert box.state()["kept_release"] == "c14s"
     assert box.events[-1]["event"] == "swap_serving"
+
+
+def test_the_composes_own_engine_stays_kept_so_a_boot_never_downloads_it(
+    docker: FakeDocker,
+) -> None:
+    """Compose pulls a missing service image at boot, before anything serves."""
+    box = launcher(docker)
+    box.run(release(1))
+
+    box.run(release(2, image=THIRD, release_id="c15a"))
+
+    kept = docker.by_name(f"{P}-engine-1-prev")
+    base = docker.by_name(f"{P}-engine-1-base")
+    assert kept is not None and base is not None
+    assert (kept["Config"]["Image"], base["Config"]["Image"]) == (NEW, OLD)
+    assert base["State"]["Status"] == "created"
 
 
 def test_recreate_keeps_compose_settings_and_takes_the_new_images_env() -> None:
@@ -372,3 +400,21 @@ def marker_names(docker: FakeDocker) -> list[str]:
 )
 def test_docker_start_times_become_unix_seconds(text: str, epoch: float | None) -> None:
     assert started_epoch(text) == epoch
+
+
+# ---- a dstack boot -------------------------------------------------------------------------
+
+
+def test_recover_stops_an_engine_the_boot_started_while_training_is_open(
+    docker: FakeDocker,
+) -> None:
+    # dstack runs `docker compose up` at every boot, which starts the stopped engine again.
+    launcher(docker).run({"kind": "training_open", "seq": 1})
+    engine(docker)["State"]["Status"] = "running"
+
+    box = launcher(docker)
+    box.recover()
+
+    assert engine(docker)["State"]["Status"] == "exited"
+    assert engine(docker)["HostConfig"]["RestartPolicy"]["Name"] == "no"
+    assert "engine_held_for_training" in events(box)

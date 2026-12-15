@@ -1,6 +1,9 @@
 """The launcher's container work (rebuilt from the 14 Dec v1-box research launcher). It owns:
-- engine swap by digest, keeping the previous engine container stopped for a fast rollback, and
-  rolling back when the new one fails its first real request (no `restart: always` until then);
+- engine swap by digest, rolling back when the new one fails its first real request (no
+  `restart: always` until then). The previous engine's image, and the compose's own, stay on the
+  box in never-started containers outside the compose project: dstack's boot (`compose up
+  --remove-orphans`, then `image prune -af`) then keeps the swapped engine serving and both
+  images, so a rollback or a boot downloads nothing;
 - engine-only restart (auto-fix);
 - training open (engine stopped) and close (training container recreated, scratch deleted and
   checked empty, engine started again).
@@ -30,6 +33,7 @@ PROBE_TIMEOUT_S = 150.0
 PROBE_EVERY_S = 3.0
 SCRATCH_CHECK_TIMEOUT_S = 60.0
 HISTORY = 50
+COMPOSE_LABEL_PREFIX = "com.docker.compose."
 # Image-level settings a recreate leaves to the new image when the compose did not set them.
 IMAGE_KEYS = ("Cmd", "Entrypoint", "WorkingDir", "User", "Healthcheck", "ExposedPorts", "Volumes")
 
@@ -200,9 +204,9 @@ class Launcher:
     # ---- engine -----------------------------------------------------------------------------
 
     def _find_engine(self) -> dict[str, Any] | None:
-        """The engine container. `docker compose up` after a swap removes the launcher's engine
-        and starts the kept one (it still has the compose labels) under its `-prev` name: a
-        running `-prev` with no engine beside it is the engine, so it gets the name back."""
+        """The engine container. A box whose kept engine an older launcher parked with the
+        compose's labels can have `compose up` remove the serving engine and start the kept one
+        under its `-prev` name: a running `-prev` with no engine beside it is the engine."""
         engine = self.docker.inspect(self.engine_name)
         if engine is not None:
             return engine
@@ -248,12 +252,14 @@ class Launcher:
                 return False, "ready_timeout"
             self._sleep(PROBE_EVERY_S)
 
-    def _prefetch(self, image_ref: str) -> None:
+    def _prefetch(self, image_ref: str) -> bool:
+        """True when the image had to be downloaded."""
         if self.docker.image(image_ref) is not None:
-            return
+            return False
         started = self._monotonic()
         self.docker.pull(image_ref)
         self.log("image_pulled", digest=digest_of(image_ref), seconds=self._took(started))
+        return True
 
     def _took(self, started: float) -> float:
         return round(self._monotonic() - started, 1)
@@ -261,35 +267,26 @@ class Launcher:
     def engine_release(self, order: dict[str, Any]) -> None:
         release_id, image_ref = order["release_id"], order["image"]
         timeout = float(order.get("ready_timeout_s", self.ready_timeout_s))
-        self._prefetch(image_ref)  # before the old engine stops: no download in the downtime
+        pulled = self._prefetch(
+            image_ref
+        )  # before the old engine stops: no download in the downtime
         current = self._engine()
         old_release = _release(current)
-        kept_name, swap_name = self.engine_name + "-prev", self.engine_name + "-swap"
-        kept = self.docker.inspect(kept_name)
-        reuse = (
-            kept is not None
-            and _release(kept) == release_id
-            and kept["Config"]["Image"] == image_ref
-        )
+        swap_name = self.engine_name + "-swap"
         started = self._monotonic()
         self.log("swap_started", release_id=release_id, digest=digest_of(image_ref))
         self.docker.set_restart(current["Id"], "no")
         self.docker.stop(current["Id"], STOP_TIMEOUT_S)
         self.docker.remove(swap_name)
         self.docker.rename(current["Id"], swap_name)
-        if reuse and kept is not None:
-            new_id = kept["Id"]
-            self.docker.rename(new_id, self.engine_name)
-        else:
-            new_id = self._create_like(current, image_ref, self.engine_name, release_id)
+        new_id = self._create_like(current, image_ref, self.engine_name, release_id)
         self.docker.start(new_id)
-        self.log("engine_container_started", release_id=release_id, reused=reuse)
+        self.log("engine_container_started", release_id=release_id, reused=not pulled)
         ok, why = self.wait_ready(new_id, timeout)
         if ok:
             self.docker.set_restart(new_id, "always")
-            if not reuse:
-                self.docker.remove(kept_name)
-            self.docker.rename(current["Id"], kept_name)
+            self._keep(current)
+            self.docker.remove(current["Id"])
             self.log(
                 "swap_serving",
                 release_id=release_id,
@@ -315,6 +312,31 @@ class Launcher:
             )
         else:
             self.log("rollback_failed", release_id=release_id, why=why_back)
+
+    def _keep(self, engine: dict[str, Any]) -> None:
+        """Hold the replaced engine's image as `-prev`; the compose's own engine, when it leaves
+        `-prev`, moves to `-base`. Neither is ever started nor carries a compose label, so
+        `compose up` sees one engine (the serving one) and `image prune` keeps both images."""
+        kept_name, base_name = self.engine_name + "-prev", self.engine_name + "-base"
+        kept = self.docker.inspect(kept_name)
+        if kept is not None:
+            if _release(kept) == "compose" and self.docker.inspect(base_name) is None:
+                self.docker.rename(kept["Id"], base_name)
+            else:
+                self.docker.remove(kept["Id"])
+        labels = {
+            key: value
+            for key, value in (engine["Config"].get("Labels") or {}).items()
+            if not key.startswith(COMPOSE_LABEL_PREFIX)
+        }
+        self.docker.create(
+            kept_name,
+            {
+                "Image": engine["Config"]["Image"],
+                "Labels": labels,
+                "HostConfig": {"NetworkMode": "none", "RestartPolicy": {"Name": "no"}},
+            },
+        )
 
     def _create_like(
         self, current: dict[str, Any], image_ref: str, name: str, release_id: str
@@ -419,8 +441,8 @@ class Launcher:
 
     def recover(self) -> None:
         """After the launcher (or the host) restarted: a closed box's engine runs again, an open
-        training keeps it stopped (fix C: the agent then re-sends start and the platform's ready
-        check sees a real answer)."""
+        training keeps it stopped, and stops it if the boot started it (fix C: the agent then
+        re-sends start and the platform's ready check sees a real answer)."""
         self._undo_cut_off_swap()
         engine = self._find_engine()
         status = (engine or {}).get("State", {}).get("Status")
@@ -434,6 +456,11 @@ class Launcher:
             self.docker.start(engine["Id"])
             self.docker.set_restart(engine["Id"], "always")
             self.log("engine_container_started", release_id=_release(engine), reused=True)
+        if engine and self.training_open and status == "running":
+            # dstack runs `docker compose up` at every boot, which starts a stopped engine.
+            self.docker.set_restart(engine["Id"], "no")
+            self.docker.stop(engine["Id"], STOP_TIMEOUT_S)
+            self.log("engine_held_for_training", release_id=_release(engine))
 
     def _undo_cut_off_swap(self) -> None:
         """A swap stopped mid-way by a launcher or host restart leaves the old engine parked as
