@@ -10,6 +10,7 @@ from trishool_miner.launcher import __main__ as launcher_main
 from trishool_miner.launcher.__main__ import project_name
 from trishool_miner.protocol import signing
 
+from ..bootstrap.test_release import ORDER_KEY, rel, values
 from .fake_docker import FakeDocker
 
 PROJECT_LABEL = "com.docker.compose.project"
@@ -72,3 +73,16 @@ def test_the_launcher_starts_with_only_what_the_sealed_compose_gives_it(
     [api] = start(monkeypatch, SEALED_ENV)
 
     assert api.launcher.project == "dstack"
+
+
+def test_the_launcher_starts_from_the_rendered_sealed_compose_with_two_admin_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    second = signing.public_key_text(signing.private_key_from_bytes(bytes(range(1, 33))))
+    keys = f"{ORDER_KEY},{second}"
+    compose = rel.build_compose(values(LAUNCHER_ORDER_PUBKEY=keys))
+
+    [api] = start(monkeypatch, compose["services"]["launcher"]["environment"])
+
+    assert api.launcher.project == "dstack"
+    assert api.admin_public_keys == (ORDER_KEY, second)
