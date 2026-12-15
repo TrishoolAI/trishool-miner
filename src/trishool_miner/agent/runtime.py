@@ -575,6 +575,8 @@ class AgentRuntime:
             body["job_gen"] = self._running_gen
         body["serving_release"] = self.serving_release
         body["proof_kind"] = self.proof_kind
+        if self.launcher_watch is not None and self.launcher_watch.info is not None:
+            body["detail"] = {**body["detail"], "launcher": dict(self.launcher_watch.info)}
         if body["state"] == ACTIVE and self.weights_root:
             body["detail"] = {**body["detail"], "weights_root": self.weights_root}
         if body["state"] == STARTING and step:
@@ -736,6 +738,14 @@ class AgentRuntime:
         code = self._failure if self.state == FAILED else ""
         await self._status(step=step, error_code=code, detail=detail, inventory=True)
         await self._say_last_restart_again()
+
+    async def report_launcher(self) -> None:
+        """The launcher's id, seq or phase changed: say the box's status again with them, its
+        state, step and failure unchanged."""
+        step = self._step if self.state == STARTING else ""
+        code = self._failure if self.state == FAILED else ""
+        detail = await self._engine_detail() if self.state == ACTIVE else None
+        await self._status(step=step, error_code=code, detail=detail, observe=False)
 
     async def on_line_down(self) -> None:
         close_all = getattr(self.gateway, "close_all", None)
