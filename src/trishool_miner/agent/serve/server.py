@@ -176,7 +176,12 @@ class RequestServer:
         self._ctx = receipt_context
         self._settings = engine_settings
         self.features = FeatureCounts()
-        self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=None))
+        # No connection cap of the client's own: max_in_flight is the box's one limit. httpx's
+        # default of 100 failed every answer past 100 as engine_error after its 10 s pool wait.
+        self._http = http or httpx.AsyncClient(
+            timeout=httpx.Timeout(10.0, read=None),
+            limits=httpx.Limits(max_connections=None, max_keepalive_connections=max_in_flight),
+        )
         self.first_token_timeout_s = first_token_timeout_s
         self.request_timeout_s = request_timeout_s
         self._clock = clock_ms
