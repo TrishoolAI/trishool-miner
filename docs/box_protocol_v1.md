@@ -1708,6 +1708,12 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
   `training_wipe_failed`, `key_rotation_failed`, `training_network_open` (box),
   `key_rotation_refused` (platform). They join
   the platform's `failure_causes` table with the training build's own migration.
+  - `training_network_open` (redefined 15 Dec, when training gained an outbound network): the
+    training container has a way out other than `training_egress`, `training_egress` is shared
+    with the agent, engine or launcher, or training can reach cloud metadata or the host. The
+    compose lint refuses the first two at release time with this code in its message, so a
+    released compose never has them; the third is the host firewall's to close. A box emits the
+    code only if it detects one of these at run time.
 
 ### Training access (`box_state.training.rev2`, training_rev 2)
 

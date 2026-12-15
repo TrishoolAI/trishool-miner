@@ -6070,7 +6070,7 @@
             "class": "trust",
             "emitted_by": "box",
             "label": "Training network open",
-            "meaning": "The training container can reach cloud metadata or the host; the host firewall must close it"
+            "meaning": "The training container has a way out other than training_egress, training_egress is shared with the agent, engine or launcher, or training can reach cloud metadata or the host"
           }
         ],
         "ssh_principal": {
