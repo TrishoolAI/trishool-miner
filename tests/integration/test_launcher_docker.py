@@ -81,6 +81,7 @@ def images(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]
     recipes = {
         "v1": f"{SERVES}ENV RELEASE=v1\n",
         "v2": f"{SERVES}ENV RELEASE=v2\n",
+        "v3": f"{SERVES}ENV RELEASE=v3\n",
         "broken": f'FROM {BASE}\nCMD ["python3", "-c", "raise SystemExit(1)"]\n',
     }
     try:
@@ -151,7 +152,7 @@ def box(images: dict[str, str]) -> Iterator[str]:
 def api(project: str) -> Api:
     dock = DockerApi()
     launcher = Launcher(dock, Counter(dock, project, BASE), project, BASE, ready_timeout_s=60)
-    return Api(launcher, signing.public_key_text(ADMIN), spawn=lambda work: work())
+    return Api(launcher, (signing.public_key_text(ADMIN),), spawn=lambda work: work())
 
 
 def order(a: Api, kind: str, seq: int, **extra: Any) -> bytes:
@@ -184,7 +185,7 @@ def test_swap_keeps_the_old_engine_and_rolls_back_a_broken_release(
     assert engine["Config"]["Image"] == images["v2"]
     assert engine["HostConfig"]["RestartPolicy"]["Name"] == "always"
     assert engine["HostConfig"]["ReadonlyRootfs"] is True  # the compose's hardening carried over
-    assert inspect(f"{box}-engine-1-prev")["State"]["Status"] == "exited"
+    assert inspect(f"{box}-engine-1-prev")["State"]["Status"] == "created"  # never started
 
     a.handle(
         "POST", "/order", order(a, "engine_release", 2, release_id="broken", image=images["broken"])

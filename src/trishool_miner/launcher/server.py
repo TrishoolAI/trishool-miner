@@ -10,7 +10,7 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -43,14 +43,16 @@ class Api:
     def __init__(
         self,
         launcher: Launcher,
-        admin_public_key: str,
+        admin_public_keys: Sequence[str],
         *,
         spawn: Callable[[Callable[[], None]], None] = _thread,
         now_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.launcher = launcher
-        self.admin_public_key = admin_public_key
+        if isinstance(admin_public_keys, str):
+            raise TypeError("admin_public_keys must be a list of keys, not one key as text")
+        self.admin_public_keys = tuple(admin_public_keys)
         self._spawn = spawn
         self._now_ms = now_ms
         self._monotonic = monotonic
@@ -78,7 +80,7 @@ class Api:
         memory = self.launcher.counter.memory
         order = check_order(
             signed,
-            self.admin_public_key,
+            self.admin_public_keys,
             memory.launcher_id,
             last_seq=memory.seq,
             now_ms=self._now_ms(),

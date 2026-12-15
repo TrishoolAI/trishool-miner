@@ -1,6 +1,7 @@
 """The launcher's container work against an in-memory Docker: swap, rollback, engine-only
 restart, training open/close, D27, the durable counter (F3) and recovery after a restart."""
 
+import copy
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from trishool_miner.launcher.counter import Counter
 P = "box"
 OLD = "reg/engine@sha256:" + "1" * 64
 NEW = "reg/engine@sha256:" + "2" * 64
+THIRD = "reg/engine@sha256:" + "4" * 64
 SELF = "reg/agent@sha256:" + "3" * 64
 
 
@@ -150,7 +152,7 @@ def test_a_swap_serves_the_new_digest_and_keeps_the_old_engine_stopped(
     assert engine(docker)["HostConfig"]["RestartPolicy"] == {"Name": "always"}
     kept = docker.by_name(f"{P}-engine-1-prev")
     assert kept is not None
-    assert (kept["Config"]["Image"], kept["State"]["Status"]) == (OLD, "exited")
+    assert (kept["Config"]["Image"], kept["State"]["Status"]) == (OLD, "created")
     assert docker.pulled == [NEW]
     assert box.state()["engine"]["digest"] == "sha256:" + "2" * 64
     assert box.state()["kept_release"] == "compose"
@@ -203,20 +205,47 @@ def test_the_new_engine_has_no_restart_policy_until_it_answered(docker: FakeDock
     assert body["HostConfig"]["RestartPolicy"] == {"Name": "no"}
 
 
-def test_swapping_back_reuses_the_kept_engine_without_a_download(docker: FakeDocker) -> None:
-    box = launcher(docker)
-    box.run(release(1))
-    engine(docker)["Config"]["Labels"]["trishool.release"] = "c14s"
+def test_the_kept_engine_is_outside_the_compose_so_a_dstack_boot_keeps_the_new_one(
+    docker: FakeDocker,
+) -> None:
+    """dstack runs `docker compose up` at every boot: a kept engine with the compose's labels is
+    a second `engine` container, and Compose keeps the older one (measured, 15 Dec)."""
+    launcher(docker).run(release())
+
     kept = docker.by_name(f"{P}-engine-1-prev")
     assert kept is not None
-    kept["Config"]["Labels"]["trishool.release"] = "c13b"
-    kept_id = kept["Id"]
+    assert not [k for k in kept["Config"]["Labels"] if k.startswith("com.docker.compose.")]
+    assert kept["HostConfig"]["RestartPolicy"] == {"Name": "no"}
+    assert engine(docker)["Config"]["Labels"]["com.docker.compose.project"] == P
 
-    box.run(release(2, image=OLD, release_id="c13b"))
 
-    assert engine(docker)["Id"] == kept_id
+def test_swapping_back_needs_no_download(docker: FakeDocker) -> None:
+    box = launcher(docker)
+    box.run(release(1))
+
+    box.run(release(2, image=OLD, release_id="compose"))
+
+    assert engine(docker)["Config"]["Image"] == OLD
+    assert engine(docker)["Config"]["Labels"]["com.docker.compose.project"] == P
     assert docker.pulled == [NEW]
+    assert box.state()["kept_release"] == "c14s"
     assert box.events[-1]["event"] == "swap_serving"
+
+
+def test_the_composes_own_engine_stays_kept_so_a_boot_never_downloads_it(
+    docker: FakeDocker,
+) -> None:
+    """Compose pulls a missing service image at boot, before anything serves."""
+    box = launcher(docker)
+    box.run(release(1))
+
+    box.run(release(2, image=THIRD, release_id="c15a"))
+
+    kept = docker.by_name(f"{P}-engine-1-prev")
+    base = docker.by_name(f"{P}-engine-1-base")
+    assert kept is not None and base is not None
+    assert (kept["Config"]["Image"], base["Config"]["Image"]) == (NEW, OLD)
+    assert base["State"]["Status"] == "created"
 
 
 def test_recreate_keeps_compose_settings_and_takes_the_new_images_env() -> None:
@@ -372,3 +401,132 @@ def marker_names(docker: FakeDocker) -> list[str]:
 )
 def test_docker_start_times_become_unix_seconds(text: str, epoch: float | None) -> None:
     assert started_epoch(text) == epoch
+
+
+# ---- a dstack boot -------------------------------------------------------------------------
+
+
+def test_recover_stops_an_engine_the_boot_started_while_training_is_open(
+    docker: FakeDocker,
+) -> None:
+    # dstack runs `docker compose up` at every boot, which starts the stopped engine again.
+    launcher(docker).run({"kind": "training_open", "seq": 1})
+    engine(docker)["State"]["Status"] = "running"
+
+    box = launcher(docker)
+    box.recover()
+
+    assert engine(docker)["State"]["Status"] == "exited"
+    assert engine(docker)["HostConfig"]["RestartPolicy"]["Name"] == "no"
+    assert "engine_held_for_training" in events(box)
+
+
+def test_an_engine_the_boot_starts_after_recover_is_held_again(docker: FakeDocker) -> None:
+    """Rehearsal E: the launcher's recover() runs before dstack's `compose up`, which then starts
+    the stopped engine beside an open training. The hold stops it again, every time."""
+    launcher(docker).run({"kind": "training_open", "seq": 1})
+    box = launcher(docker)
+    box.recover()
+    engine(docker)["State"]["Status"] = "running"  # compose up, after recover
+
+    held = box.hold_engine_for_training()
+
+    assert held
+    assert engine(docker)["State"]["Status"] == "exited"
+    assert engine(docker)["HostConfig"]["RestartPolicy"]["Name"] == "no"
+    assert [e["count"] for e in box.events if e["event"] == "engine_held_for_training"] == [1]
+
+
+def test_each_hold_is_counted(docker: FakeDocker) -> None:
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+    engine(docker)["State"]["Status"] = "running"
+    box.hold_engine_for_training()
+    engine(docker)["State"]["Status"] = "running"
+
+    box.hold_engine_for_training()
+
+    assert [e["count"] for e in box.events if e["event"] == "engine_held_for_training"] == [1, 2]
+
+
+@pytest.mark.parametrize("training", [False, True])
+def test_the_hold_leaves_alone_an_engine_it_must_not_stop(
+    docker: FakeDocker, training: bool
+) -> None:
+    box = launcher(docker)
+    if training:
+        box.run({"kind": "training_open", "seq": 1})  # engine stopped: nothing to hold
+    before = copy.deepcopy(engine(docker))
+
+    held = box.hold_engine_for_training()
+
+    assert not held
+    assert engine(docker) == before
+    assert "engine_held_for_training" not in events(box)
+
+
+def test_the_training_hold_gives_the_engine_a_short_grace_before_it_is_killed(
+    docker: FakeDocker,
+) -> None:
+    """An engine compose started beside open training runs at most this long more."""
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+    engine(docker)["State"]["Status"] = "running"
+    docker.stop_grace_s.clear()
+
+    box.hold_engine_for_training()
+
+    assert docker.stop_grace_s == [5]
+
+
+def test_opening_training_still_stops_the_engine_gracefully(docker: FakeDocker) -> None:
+    box = launcher(docker)
+
+    box.run({"kind": "training_open", "seq": 1})
+
+    assert docker.stop_grace_s == [30]
+
+
+def closed_after_training(docker: FakeDocker, engine_model: str | None) -> Launcher:
+    """A training window on a box whose engine never answers a request (no model loaded)."""
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+    docker.engine_health[OLD] = False
+    docker.engine_model = engine_model
+    box.run({"kind": "training_close", "seq": 2})
+    return box
+
+
+def test_close_on_an_emptied_box_does_not_wait_for_an_engine_with_no_model(
+    docker: FakeDocker,
+) -> None:
+    """F10: the next job's training_open was refused launcher_busy for ~30 min."""
+    box = closed_after_training(docker, "none")
+
+    back = next(e for e in box.events if e["event"].startswith("engine_back"))
+    assert back["event"] == "engine_back" and back["model"] == "none"
+    assert box.phase == "idle"
+    assert engine(docker)["State"]["Status"] == "running"
+    assert engine(docker)["HostConfig"]["RestartPolicy"] == {"Name": "always"}
+    box.run({"kind": "training_open", "seq": 3})  # the next job's window opens
+    assert box.state()["training"] == "open"
+
+
+@pytest.mark.parametrize("engine_model", ["model", None], ids=["model-assigned", "unreadable"])
+def test_close_waits_for_the_engine_when_a_model_is_assigned_or_unknown(
+    docker: FakeDocker, engine_model: str | None
+) -> None:
+    box = closed_after_training(docker, engine_model)
+
+    assert events(box)[-1] == "engine_back_failed"
+    assert box.events[-1]["why"] == "ready_timeout"
+
+
+def test_launcher_up_names_the_launcher_and_its_last_seq(docker: FakeDocker) -> None:
+    """Staff read the id and seq they address an order with from the start-up line, too."""
+    box = launcher(docker)
+
+    box.recover()
+
+    up = next(e for e in box.events if e["event"] == "launcher_up")
+    assert (up["launcher_id"], up["seq"]) == (box.counter.memory.launcher_id, 0)

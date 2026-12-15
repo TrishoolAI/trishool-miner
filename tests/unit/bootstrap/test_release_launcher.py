@@ -80,8 +80,10 @@ def test_training_runs_its_own_image_as_the_training_user_isolated_and_hardened(
         f"{rel.ACCESS_VOLUME}:/run/trishool-training:ro",
         f"{rel.SSHD_LOG_VOLUME}:/run/trishool-training-log",
     ]
-    assert service["networks"] == [rel.TRAINING_NET]
+    assert service["networks"] == [rel.TRAINING_NET, rel.TRAINING_EGRESS_NET]
     assert compose["networks"][rel.TRAINING_NET]["internal"] is True
+    assert compose["networks"][rel.TRAINING_EGRESS_NET] == {"driver": "bridge"}
+    assert "ports" not in service
     assert rel.SCRATCH_VOLUME in compose["volumes"]
     assert hardening.violations(rel.TRAINING, service) == []
 
@@ -139,6 +141,20 @@ def test_the_order_key_must_be_an_ed25519_public_key() -> None:
             ),
         ),
         ("internal", lambda c: c["networks"][rel.TRAINING_NET].pop("internal")),
+        ("training: key 'ports'", lambda c: training(c).update(ports=["2222:2222"])),
+        ("training: networks", lambda c: training(c)["networks"].remove(rel.TRAINING_EGRESS_NET)),
+        (
+            "exactly one network with a way out",
+            lambda c: c["networks"][rel.TRAINING_EGRESS_NET].update(internal=True),
+        ),
+        (
+            "network 'training_egress' is the training container's alone",
+            lambda c: services(c)[rel.AGENT]["networks"].append(rel.TRAINING_EGRESS_NET),
+        ),
+        (
+            "network 'training_egress' is the training container's alone",
+            lambda c: services(c)[rel.ENGINE]["networks"].append(rel.TRAINING_EGRESS_NET),
+        ),
         (
             "launcher: must use the agent image",
             lambda c: launcher(c).update(image="x/y@sha256:" + "f" * 64),
@@ -167,3 +183,24 @@ def test_the_lint_refuses(needle: str, mutate: Any) -> None:
 
 def test_the_agent_image_digest_still_pins_the_launcher() -> None:
     assert launcher(good())["image"].endswith(D_AGENT)
+
+
+SECOND_KEY = signing.public_key_text(signing.private_key_from_bytes(bytes(range(1, 33))))
+
+
+def test_the_compose_pins_every_admin_order_key() -> None:
+    compose = rel.build_operator_compose(
+        operator_values(LAUNCHER_ORDER_PUBKEY=f"{ORDER_KEY}, {SECOND_KEY}")
+    )
+
+    assert launcher(compose)["environment"]["TRISHOOL_LAUNCHER_ORDER_PUBKEY"] == (
+        f"{ORDER_KEY},{SECOND_KEY}"
+    )
+
+
+@pytest.mark.parametrize(
+    "keys", [f"{ORDER_KEY},", f"{ORDER_KEY},{ORDER_KEY}", f"{ORDER_KEY},not-a-key"]
+)
+def test_every_listed_order_key_must_be_a_distinct_ed25519_key(keys: str) -> None:
+    with pytest.raises(rel.ReleaseError, match="LAUNCHER_ORDER_PUBKEY"):
+        rel.build_operator_compose(operator_values(LAUNCHER_ORDER_PUBKEY=keys))

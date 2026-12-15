@@ -16,10 +16,14 @@ class FakeDocker:
         self.images: dict[str, dict[str, Any]] = {}
         self.volumes: dict[str, dict[str, Any]] = {}
         self.pulled: list[str] = []
+        self.stop_grace_s: list[int] = []  # each stop's grace before Docker kills, in order
         self.calls: list[tuple[str, str]] = []
         # image ref -> True (probe answers), False (probe fails), "exit" (container exits)
         self.engine_health: dict[str, Any] = {}
         self.scratch_files = 0
+        # What the engine's control file says: "model" (a start file names one), "none" (stop
+        # file or no file: an emptied box), or None (the check cannot run).
+        self.engine_model: str | None = "model"
         self.fail_pull = False
         self.created: list[dict[str, Any]] = []
 
@@ -117,6 +121,7 @@ class FakeDocker:
 
     def stop(self, container: str, timeout_s: int) -> None:
         self.calls.append(("stop", self._get(container)["Name"][1:]))
+        self.stop_grace_s.append(timeout_s)
         self._get(container)["State"]["Status"] = "exited"
 
     def restart(self, container: str, timeout_s: int) -> None:
@@ -140,6 +145,8 @@ class FakeDocker:
         c = self._get(container)
         if c["State"]["Status"] != "running":
             raise DockerError("not running")
+        if "start.json" in cmd[-1]:
+            return (0, self.engine_model + "\n") if self.engine_model else (1, "no control dir")
         ok = self.engine_health.get(c["Config"]["Image"], True) is True
         return (0, '{"model": "m", "ms": 5, "answer": " Paris"}') if ok else (1, "refused")
 
