@@ -64,7 +64,9 @@ TOPLOC_PORT = 8001
 
 DTYPES = ("auto", "bfloat16", "float16")
 QUANTIZATIONS = ("awq", "gptq", "fp8", "compressed-tensors", "bitsandbytes", "modelopt")
-KV_CACHE_DTYPES = ("auto", "fp8", "fp8_e4m3", "fp8_e5m2")
+# nvfp4_ds_mla: NVFP4 KV for DeepSeek-V3.2-shaped sparse MLA (GLM-5.3) on SM100 only; vLLM 0.35.0
+# refuses it at start on other GPUs or attention. Plain "nvfp4" has no sparse-MLA backend.
+KV_CACHE_DTYPES = ("auto", "fp8", "fp8_e4m3", "fp8_e5m2", "nvfp4_ds_mla")
 TOOL_CALL_PARSERS = (
     "hermes",
     "llama3_json",
