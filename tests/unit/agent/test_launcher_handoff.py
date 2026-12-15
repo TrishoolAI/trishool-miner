@@ -132,7 +132,11 @@ async def test_a_rollback_says_engine_release_failed_and_keeps_serving_the_kept_
     last = rolled_back(conn)
     assert last is not None
     assert (last["state"], last["error_code"]) == ("active", "engine_release_failed")
-    assert last["detail"] == {"release_id": "bad", "engine_digest": "sha256:" + "1" * 64}
+    assert last["detail"] == {
+        "release_id": "bad",
+        "engine_digest": "sha256:" + "1" * 64,
+        "launcher": {"id": "launcher-test", "seq": 0, "phase": "idle"},
+    }
 
 
 async def test_training_holds_the_engine_checks_and_the_self_heal(
@@ -322,3 +326,55 @@ async def test_a_launcher_that_does_not_answer_does_not_end_a_heal_try() -> None
     await asyncio.wait_for(watch._gone(5.0), timeout=1)
 
     assert link.polls == 4
+
+
+def launcher_views(conn: Any) -> list[dict[str, Any]]:
+    return [s["detail"]["launcher"] for s in statuses(conn) if "launcher" in s["detail"]]
+
+
+async def test_every_status_says_the_launcher_id_seq_and_phase(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Staff address a signed order with the launcher's id and the next seq; on a sealed box
+    only the box's own status can tell them."""
+    launcher = StubLauncher()
+    _, conn = await loaded(plat, make_box, release, launcher)
+
+    want = {"id": "launcher-test", "seq": 0, "phase": "idle"}
+    await plat.wait_for(lambda: want in launcher_views(conn), timeout=2)
+
+    assert statuses(conn)[-1]["detail"]["launcher"] == want
+
+
+async def test_a_new_seq_or_phase_sends_a_status_at_once(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    _, conn = await loaded(plat, make_box, release, launcher)
+    before = len(statuses(conn))
+
+    launcher.value["seq"] = 7
+    launcher.value["phase"] = "swapping"
+    await plat.wait_for(
+        lambda: {"id": "launcher-test", "seq": 7, "phase": "swapping"} in launcher_views(conn),
+        timeout=2,
+    )
+
+    assert len(statuses(conn)) > before
+    assert statuses(conn)[-1]["state"] == "active"
+
+
+async def test_the_launcher_status_keeps_a_failed_box_failed(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+    box.runtime.state, box.runtime._failure = "failed", "engine_error"
+
+    launcher.value["seq"] = 3
+    await plat.wait_for(lambda: launcher_views(conn)[-1]["seq"] == 3, timeout=2)
+
+    assert (statuses(conn)[-1]["state"], statuses(conn)[-1]["error_code"]) == (
+        "failed",
+        "engine_error",
+    )

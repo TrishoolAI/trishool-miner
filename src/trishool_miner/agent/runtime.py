@@ -451,9 +451,11 @@ class AgentRuntime:
                 self._send,
             )
         self.training = TrainingAccess(signing.to_text(self.keys.session_pubkey))
+        # The training container is its own sshd, apart from the engineer shell: a confidential
+        # box (no shell) still trains (TEE training, 15 Dec).
         self.training_pipe = (
             TrainingPipe(self._send, tcp_connect(config.training_sshd), windowed=True)
-            if config.training_sshd and self.gateway is not None
+            if config.training_sshd
             else None
         )
         self.training_files = TrainingFiles(config.training_access_dir)
@@ -598,6 +600,8 @@ class AgentRuntime:
         body["engine_digest"] = (
             self.launcher_watch.running_digest() if self.launcher_watch is not None else ""
         )
+        if self.launcher_watch is not None and self.launcher_watch.info is not None:
+            body["detail"] = {**body["detail"], "launcher": dict(self.launcher_watch.info)}
         if body["state"] == ACTIVE and self.weights_root:
             body["detail"] = {**body["detail"], "weights_root": self.weights_root}
         if body["state"] == STARTING and step:
@@ -760,6 +764,14 @@ class AgentRuntime:
         await self._status(step=step, error_code=code, detail=detail, inventory=True)
         await self._say_last_restart_again()
 
+    async def report_launcher(self) -> None:
+        """The launcher's id, seq or phase changed: say the box's status again with them, its
+        state, step and failure unchanged."""
+        step = self._step if self.state == STARTING else ""
+        code = self._failure if self.state == FAILED else ""
+        detail = await self._engine_detail() if self.state == ACTIVE else None
+        await self._status(step=step, error_code=code, detail=detail, observe=False)
+
     async def on_line_down(self) -> None:
         close_all = getattr(self.gateway, "close_all", None)
         if close_all is not None:
@@ -798,12 +810,12 @@ class AgentRuntime:
             else:
                 log_event(log, f"{type}_unexpected", release_id=body["model_release_id"])
         elif type == "ssh_open":
-            if self.gateway is None:
+            if TrainingAccess.wants_training(body):
+                await self._open_training(body["session_id"])
+            elif self.gateway is None:
                 await self._send(
                     "ssh_close", {"session_id": body["session_id"], "reason": "ssh_disabled"}
                 )
-            elif TrainingAccess.wants_training(body):
-                await self._open_training(body["session_id"])
             else:
                 await self.gateway.on_open(body["session_id"])
         elif type == "training_keys":
@@ -927,7 +939,7 @@ class AgentRuntime:
             return relay_code(await self.launcher_watch.link.send_order(args.order))
         if isinstance(args, TrainingArgs):
             if self.training_pipe is None or self.launcher_watch is None:
-                return "training_unavailable"  # no training container (a TEE box: until P2)
+                return "training_unavailable"  # no training container or no launcher
             return await self.training_orders.run(args)
         await self._observe()
         refused_for = self._gpu_fault_code() if _model_action(args) else None

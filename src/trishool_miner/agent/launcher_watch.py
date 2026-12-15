@@ -4,7 +4,9 @@ second, the launcher's state drives the agent:
   the engine's supervisor has booted, the agent re-sends its start at once (F4; the supervisor
   ignores a start written before it booted) and reports ready with the running digest (F5);
 - swap, rollback and training events become the box's status steps;
-- while training is open the box is `training`: no engine checks, no self-heal (D27).
+- while training is open the box is `training`: no engine checks, no self-heal (D27);
+- the launcher's id, last order seq and phase go out in every status, and a change sends one:
+  staff need them to address a signed order, and a sealed box has no other way to say them.
 The agent's own self-heal restarts the engine container through the launcher (one owner)."""
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ class LauncherWatch:
         self._phase = "idle"
         self._own_restart = False  # the self-heal asked for this restart and re-sends itself
         self._resend: asyncio.Task[None] | None = None
+        self.info: dict[str, Any] | None = None  # {id, seq, phase}, as the launcher last said
 
     # ---- what the rest of the agent asks ------------------------------------------------------
 
@@ -119,6 +122,14 @@ class LauncherWatch:
 
     async def _look(self, state: dict[str, Any], first: bool) -> None:
         self._phase = str(state.get("phase") or "idle")
+        info = {
+            "id": str(state.get("launcher_id") or ""),
+            "seq": int(state.get("seq") or 0),
+            "phase": self._phase,
+        }
+        if info != self.info:
+            self.info = info
+            await self.rt.report_launcher()
         engine = state.get("engine") or {}
         self._engine_running = engine.get("status") == "running"
         self._release_id = str(engine.get("release_id") or "")
