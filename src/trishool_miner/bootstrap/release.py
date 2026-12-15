@@ -766,6 +766,9 @@ LAUNCHER_PROJECT_ENV = "TRISHOOL_LAUNCHER_PROJECT"
 # volume the training container mounts read-only; sshd's log comes back the other way.
 TRAINING = "training"
 TRAINING_NET = "training_net"
+# Training downloads models, datasets and packages, so it has one network with a way out. Nothing
+# else joins it and nothing is published on it: the only way in stays the agent's SSH relay.
+TRAINING_EGRESS_NET = "training_egress"
 TRAINING_USER = "20001:20001"
 TRAINING_SSHD = "training:2222"
 SCRATCH_VOLUME = "training-scratch"
@@ -801,6 +804,7 @@ TRAINING_SSHD_ENV = "TRISHOOL_TRAINING_SSHD"
 LAUNCHER_NETWORKS = {
     hardening.LAUNCHER_NET: {"driver": "bridge", "internal": True},
     TRAINING_NET: {"driver": "bridge", "internal": True},
+    TRAINING_EGRESS_NET: {"driver": "bridge"},
 }
 
 
@@ -861,7 +865,7 @@ def _add_launcher_and_training(
         "tmpfs": ["/tmp"],  # noqa: S108
         "ulimits": dict(NO_CORE_DUMPS),
         "volumes": list(TRAINING_VOLUMES),
-        "networks": [TRAINING_NET],
+        "networks": [TRAINING_NET, TRAINING_EGRESS_NET],
         "shm_size": "1gb",
         "logging": copy.deepcopy(agent["logging"]),
     }
@@ -1124,10 +1128,19 @@ def _launcher_box_violations(
     for name, want in TRAINING_MEMORY_VOLUMES.items():
         if (compose.get("volumes") or {}).get(name) != want:
             errors.append(f"top-level volume {name} must be exactly {want}")
-    if training.get("networks") != [TRAINING_NET]:
-        errors.append(f"{TRAINING}: networks must be exactly [{TRAINING_NET}]")
+    training_networks = list(training.get("networks") or [])
+    if training_networks != [TRAINING_NET, TRAINING_EGRESS_NET]:
+        errors.append(
+            f"{TRAINING}: networks must be exactly [{TRAINING_NET}, {TRAINING_EGRESS_NET}]"
+        )
     if not (networks.get(TRAINING_NET) or {}).get("internal"):
         errors.append(f"network '{TRAINING_NET}' must be internal: true")
+    ways_out = [n for n in training_networks if not (networks.get(n) or {}).get("internal")]
+    if ways_out != [TRAINING_EGRESS_NET]:
+        errors.append(f"{TRAINING}: exactly one network with a way out ({TRAINING_EGRESS_NET})")
+    for name, service in services.items():
+        if name != TRAINING and TRAINING_EGRESS_NET in (service.get("networks") or []):
+            errors.append(f"network '{TRAINING_EGRESS_NET}' is the training container's alone")
     if SCRATCH_VOLUME not in (compose.get("volumes") or {}):
         errors.append(f"top-level volumes must include {SCRATCH_VOLUME}")
     for device in _devices(training):

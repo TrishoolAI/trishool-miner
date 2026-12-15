@@ -72,7 +72,7 @@ Hardening per container (non-TEE; the sealed TEE compose's own rules are under "
 | prepare (compose, runs once) | read-only | 10001 | none | strict | box only | data volume: makes `/data/models` before the engine is created |
 | engine (compose) | read-only, tmpfs /tmp (1777), home + /run/trishool (10001, 0700) | 10001 | none | strict | box only | data volume, weights read-only |
 | one-container box | read-only, tmpfs /tmp, /root, /run/trishool | root starter → agent 10001 | CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL | strict | host's default bridge | /data, /data/models |
-| training (`training.Dockerfile`: the engine image + OpenSSH) | `hardening.harden()`, `init` | 20001 (`trishool-train`) | none | strict | `training_net` (internal; the agent is its only peer) | scratch volume; `training-access` read-only (in memory: the allow-list as `authorized_keys`, this job's host key and certificate, written by the agent); `training-sshd-log` (in memory: sshd's log, which the agent reads to cut a key's sessions) |
+| training (`training.Dockerfile`: the engine image + OpenSSH) | `hardening.harden()`, `init` | 20001 (`trishool-train`) | none | strict | `training_net` (internal; the agent is its only peer, for the SSH relay) + `training_egress` (outbound only for downloads: no published ports, no other service on it) | scratch volume; `training-access` read-only (in memory: the allow-list as `authorized_keys`, this job's host key and certificate, written by the agent); `training-sshd-log` (in memory: sshd's log, which the agent reads to cut a key's sessions) |
 | launcher (added by TS4) | `hardening.harden()` | as TS4 sets | none | strict | `launcher_net` only (internal, shared with the agent alone) | **only** the Docker socket; the only service allowed it; no privileged, no host network/pid/ipc/userns (`hardening.launcher_violations`) |
 
 The supervisor runs as root and the agent as uid 10001; the Miner Key is only in the agent's
@@ -109,7 +109,9 @@ The launcher and training follow the v1 box rules below the core ones (`_launche
 the launcher alone mounts `/var/run/docker.sock`, runs the agent image as root with no
 capabilities on `launcher_net` only, and is given only the order key (it has no project name: it
 reads its own compose label);
-training runs its pinned image as uid 20001 with `init`, on `training_net` only, with only its
+training runs its pinned image as uid 20001 with `init`, on exactly `training_net` (internal,
+shared with the agent for the SSH relay) and `training_egress` (its one network with a way out, for
+model, dataset and package downloads; no `ports`, and no other service may join it), with only its
 scratch and in-memory access volumes, and is the one service whose image may name `ssh`. Both are
 read-only, drop every capability and set `no-new-privileges`. dstack writes only the compose, so
 no seccomp file can sit beside it: both keep Docker's default profile, and any `seccomp=` option is

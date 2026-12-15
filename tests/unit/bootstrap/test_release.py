@@ -449,14 +449,15 @@ def test_committed_templates_in_sync() -> None:
     assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
 
 
-# SHA-256 of render(values()) and of its app-compose.json (since the launcher and idle training
+# SHA-256 of render(values()) and of its app-compose.json (since training got its own outbound
+# network, 15 Dec; before it: 324e51a2… / cddc43cb…, since the launcher and idle training
 # joined the sealed compose, 15 Dec; before it: 8b3da78f… / bbb4031b…, since the hardware lines
 # left the compose, 14 Dec; before it: 1bf6e4be… / 1548bc4b…, since core dumps off on both services,
 # 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU XIDs,
 # 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
 # r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
-CURRENT_COMPOSE_SHA256 = "324e51a2d6593f5cf3663fb4a5001c634f8d229262c2bce7b57bb118e30554f6"
-CURRENT_APP_COMPOSE_HASH = "cddc43cbc35c6de39bb1b80969dd09c275d3423571c0b3b0527e06e7f1802945"
+CURRENT_COMPOSE_SHA256 = "121d8ca0056c2d6fedad682519e399988b298cf4895ba39b0b930f84c26043d8"
+CURRENT_APP_COMPOSE_HASH = "a16886794ce3d9f04dd7ea52e5c26831b1c6e7807aa95062bdd62afe1ab35db6"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
