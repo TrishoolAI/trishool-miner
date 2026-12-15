@@ -1,6 +1,8 @@
 """The launcher's Docker client speaks the API version the daemon reports: Docker 29 refuses
 any client older than 1.44, so a pinned version breaks on new hosts (#202, 14 Dec)."""
 
+import json
+
 import httpx
 import pytest
 
@@ -37,3 +39,36 @@ def test_refuses_a_version_that_is_not_a_number(bad: str) -> None:
 
     with pytest.raises(DockerError):
         docker.inspect("box-engine-1")
+
+
+def events_daemon(lines: list[str], seen: list[httpx.Request]) -> httpx.MockTransport:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/_ping":
+            return httpx.Response(200, text="OK", headers={"Api-Version": "1.52"})
+        seen.append(request)
+        return httpx.Response(200, content="".join(line + "\n" for line in lines).encode())
+
+    return httpx.MockTransport(answer)
+
+
+def test_an_engine_start_event_is_reported() -> None:
+    seen: list[httpx.Request] = []
+    docker = DockerApi(transport=events_daemon(['{"Type":"container","Action":"start"}'], seen))
+
+    started = docker.engine_started("dstack", "engine", wait_s=2.0)
+
+    assert started
+    [request] = seen
+    filters = json.loads(request.url.params["filters"])
+    assert filters == {
+        "type": ["container"],
+        "event": ["start"],
+        "label": ["com.docker.compose.project=dstack", "com.docker.compose.service=engine"],
+    }
+    assert int(request.url.params["until"]) - int(request.url.params["since"]) == 2
+
+
+def test_no_event_before_the_wait_ends_is_no_start() -> None:
+    docker = DockerApi(transport=events_daemon([], []))
+
+    assert not docker.engine_started("dstack", "engine", wait_s=2.0)
