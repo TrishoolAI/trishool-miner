@@ -1787,6 +1787,30 @@ and the two orders those frames carry).
   `launcher_unavailable` when the box has no launcher or it did not answer. A box from before this
   relay answers `refused` (an unknown action).
 
+### Launcher view in status (`box_state.launcher_view`)
+
+Added 15 Dec 2026 (Phala test). A signed launcher order names the launcher it is for (`to`, the
+launcher's id, made at random the first time it starts) and carries a `seq` above the last one it
+accepted. Neither was visible outside the box, so on a sealed box (no shell) staff could not build
+an order. The box now says both.
+
+- **Where:** `status.detail.launcher`, an object `{id, seq, phase}`, on every status of a box with
+  a launcher, from its first look at the launcher on. A box without a launcher (or before its
+  first look) leaves the key out. No new message field: `detail` is already a free object, so a
+  platform from before this section accepts it unchanged.
+  - `id` (string): the launcher's id, the `to` of an order for it, e.g. `launcher-1a2b3c4d5e6f7a8b`.
+  - `seq` (int >= 0): the last order seq the launcher accepted; a new order must carry a larger one.
+  - `phase` (string): what the launcher is doing: `idle`, or the order it is running.
+- **When:** with every status the box sends anyway (after joining, after each step), and at once
+  in a status of its own when any of the three changes (an accepted order, a phase change, a new
+  launcher after a reset). That status repeats the box's current `state`, `step` and `error_code`
+  unchanged.
+- **Trust:** the values are the box's report of its own launcher, for addressing orders only. The
+  launcher still checks the admin signature, `to`, freshness and `seq` itself, so a wrong or stale
+  value only gets an order refused (`launcher_not_this_launcher`, `launcher_replay`), never run.
+- **Platform:** keep the latest `detail.launcher` per box (a newer status replaces it) and show
+  `id` and `seq + 1` where staff build a launcher order.
+
 ## Changes from the tested draft
 
 The vectors of the tested draft are unchanged and every one of them still passes. What the

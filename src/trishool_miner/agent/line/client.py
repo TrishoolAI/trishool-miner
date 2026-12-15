@@ -520,7 +520,7 @@ class LineClient:
             box_state=messages.BOX_STATE_LEVEL,
             gpu_fault_xid=self._gpu_fault_xid(),
             switch_evidence=1,
-            training=WINDOW_LEVEL if c.training_sshd and not c.confidential else None,
+            training=WINDOW_LEVEL if c.training_sshd else None,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:
