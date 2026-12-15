@@ -820,3 +820,48 @@ async def test_a_customer_who_turns_usage_off_still_gets_a_counted_receipt_and_n
     assert rc["outcome"] == "completed"
     assert rc["tokens"] == {"input": 7, "cached_input": 3, "output": 2}
     assert all("usage" not in event for event in sink.events)
+
+
+async def test_every_answer_the_box_takes_reaches_the_engine_at_once() -> None:
+    """A box under load held 100 answers on its engine and failed every one past that with
+    engine_error after 10 s: its engine client kept at most 100 connections (httpx's default)
+    under a box limit above 100, so the rest waited for a connection until the 10 s pool
+    timeout. The box's own in-flight limit is the only cap."""
+    from trishool_miner.agent.config import MAX_IN_FLIGHT_LIMIT
+    from trishool_miner.agent.keys import BoxKeys
+    from trishool_miner.agent.serve import RequestServer
+
+    opened = 0
+    all_open = asyncio.Event()
+
+    async def hold(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal opened
+        opened += 1
+        if opened == MAX_IN_FLIGHT_LIMIT:
+            all_open.set()
+        await reader.read()
+        writer.close()
+
+    engine = await asyncio.start_server(hold, "127.0.0.1", 0)
+    port = engine.sockets[0].getsockname()[1]
+    server = RequestServer(
+        f"http://127.0.0.1:{port}",
+        BoxKeys.generate(),
+        lambda: CTX,
+        lambda: {"served_model_name": "served-m"},
+        max_in_flight=MAX_IN_FLIGHT_LIMIT,
+    )
+    answers = [
+        asyncio.create_task(server.handle(make_req(f"r{n}"), Sink()))
+        for n in range(MAX_IN_FLIGHT_LIMIT)
+    ]
+
+    try:
+        await asyncio.wait_for(all_open.wait(), 5)
+    finally:
+        for answer in answers:
+            answer.cancel()
+        await asyncio.gather(*answers, return_exceptions=True)
+        engine.close()
+
+    assert opened == MAX_IN_FLIGHT_LIMIT
