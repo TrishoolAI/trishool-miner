@@ -12,6 +12,10 @@ container read-only and keep only the capabilities its starter needs to hand the
 the agent. Docker makes the two data folders if they are missing. Each `--tmpfs` names its mode:
 without one, Docker 29 brings it back owned by root after a restart and the agent cannot write it.
 
+**Box minimums:** a CPU-only box (no GPU; dev test boxes only, production refuses them) needs at
+least **16 GB RAM**. On 8 GB the CPU engine ran out of memory while loading and the box stalled;
+on 16 GB the same box loaded, served and healed itself.
+
 **Non-TEE server** (one container):
 
 ```bash
