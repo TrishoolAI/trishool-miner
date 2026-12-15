@@ -175,6 +175,11 @@ Both need `--allow-tags`.
 - `ENGINE_NO_PROGRESS_S` sets the agent's stuck-engine window in seconds. A large model's first
   steps move no token counter for minutes. CPU boxes already render 1800.
 
+## Agent concurrency (dev only)
+`MAX_IN_FLIGHT` (1 to 256, needs `--allow-tags`) is the number of chats the agent declares and
+takes at once; the agent's default is 64, and a CPU box renders 4. A large GPU box can serve more
+than 64, so a test box may declare up to 256 and let the engine's own limit decide.
+
 ## Compose hash
 `compose_hash = SHA-256(bytes of app-compose.json)` — dstack-util hashes the file as deployed
 (`sha256_file(app-compose.json)`, event `compose-hash` in RTMR3). Bytes are produced the way the dstack

@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from trishool_miner.agent.config import MAX_IN_FLIGHT_LIMIT
 from trishool_miner.bootstrap import hardening
 from trishool_miner.launcher.orders import order_keys
 from trishool_miner.protocol.errors import ProtocolError
@@ -90,6 +91,10 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # move before it counts the engine as stuck. A large model's first steps move none for
     # minutes. "" = the agent's default (CPU boxes set their own, below).
     "ENGINE_NO_PROGRESS_S": "",
+    # Dev only (needs allow_tags): the chats the agent declares and takes at once (agent default
+    # 64, at most 256). A 4-GPU dev box still scaled at 64; declaring more leaves the engine's own
+    # limit as the knob. Replaces a CPU box's 4. "" = the agent's default.
+    "MAX_IN_FLIGHT": "",
     # Dev only (needs allow_tags): the data-init step (DATA_INIT_SERVICE), for a box deployed
     # without the measured pre_launch_script, which otherwise creates /data/models.
     "DATA_INIT": False,
@@ -102,6 +107,7 @@ DEV_TIMER_ENV = {
     "WARM_UP_FIRST_TRY_S": "TRISHOOL_WARM_UP_FIRST_TRY_S",
     "ENGINE_NO_PROGRESS_S": "TRISHOOL_ENGINE_NO_PROGRESS_S",
 }
+MAX_IN_FLIGHT_ENV = "TRISHOOL_MAX_IN_FLIGHT"
 KEY_PROVIDERS = ("kms", "local", "tpm")
 STOP_GRACE_PERIOD = "30s"
 
@@ -370,6 +376,10 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
         options[key] = str(options[key] or "").strip()
         if options[key] and not re.fullmatch(r"[0-9]+(\.[0-9]+)?", options[key]):
             raise ReleaseError(f"{key} must be a number of seconds")
+    options["MAX_IN_FLIGHT"] = str(options["MAX_IN_FLIGHT"] or "").strip()
+    given = options["MAX_IN_FLIGHT"]
+    if given and not (given.isdigit() and 1 <= int(given) <= MAX_IN_FLIGHT_LIMIT):
+        raise ReleaseError(f"MAX_IN_FLIGHT must be a whole number from 1 to {MAX_IN_FLIGHT_LIMIT}")
     return placeholders, options
 
 
@@ -520,6 +530,10 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
             if not allow_tags:
                 raise ReleaseError(f"{key} is dev only (needs --allow-tags)")
             compose["services"][AGENT]["environment"][env_name] = options[key]
+    if options["MAX_IN_FLIGHT"]:
+        if not allow_tags:
+            raise ReleaseError("MAX_IN_FLIGHT is dev only (needs --allow-tags)")
+        compose["services"][AGENT]["environment"][MAX_IN_FLIGHT_ENV] = options["MAX_IN_FLIGHT"]
     if options["DATA_INIT"]:
         if not allow_tags:
             raise ReleaseError("DATA_INIT is dev only (needs --allow-tags)")
@@ -1358,6 +1372,7 @@ def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         "reboot_after_s": options["REBOOT_AFTER_S"],
         "warm_up_first_try_s": options["WARM_UP_FIRST_TRY_S"],
         "engine_no_progress_s": options["ENGINE_NO_PROGRESS_S"],
+        "max_in_flight": options["MAX_IN_FLIGHT"],
         "manifest_version": MANIFEST_VERSION,
     }
     return {
