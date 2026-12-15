@@ -776,6 +776,7 @@ TRAINING_NET = "training_net"
 # Training downloads models, datasets and packages, so it has one network with a way out. Nothing
 # else joins it and nothing is published on it: the only way in stays the agent's SSH relay.
 TRAINING_EGRESS_NET = "training_egress"
+TRAINING_NETWORK_OPEN = "training_network_open"  # the failure code these refusals carry
 TRAINING_USER = "20001:20001"
 TRAINING_SSHD = "training:2222"
 SCRATCH_VOLUME = "training-scratch"
@@ -1137,10 +1138,16 @@ def _launcher_box_violations(
         errors.append(f"network '{TRAINING_NET}' must be internal: true")
     ways_out = [n for n in training_networks if not (networks.get(n) or {}).get("internal")]
     if ways_out != [TRAINING_EGRESS_NET]:
-        errors.append(f"{TRAINING}: exactly one network with a way out ({TRAINING_EGRESS_NET})")
+        errors.append(
+            f"{TRAINING_NETWORK_OPEN}: {TRAINING}: exactly one network with a way out "
+            f"({TRAINING_EGRESS_NET})"
+        )
     for name, service in services.items():
         if name != TRAINING and TRAINING_EGRESS_NET in (service.get("networks") or []):
-            errors.append(f"network '{TRAINING_EGRESS_NET}' is the training container's alone")
+            errors.append(
+                f"{TRAINING_NETWORK_OPEN}: network '{TRAINING_EGRESS_NET}' is the training "
+                "container's alone"
+            )
     if SCRATCH_VOLUME not in (compose.get("volumes") or {}):
         errors.append(f"top-level volumes must include {SCRATCH_VOLUME}")
     for device in _devices(training):

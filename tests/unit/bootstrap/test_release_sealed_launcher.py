@@ -251,3 +251,20 @@ def test_the_ssh_rule_is_relaxed_for_the_training_service_only() -> None:
     agent(compose)["image"] = "registry.example/openssh@sha256:" + "e" * 64
     with pytest.raises(rel.ReleaseError, match="'ssh'"):
         rel.lint_compose(compose)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c["networks"][rel.TRAINING_NET].pop("internal"),
+        lambda c: agent(c)["networks"].append(rel.TRAINING_EGRESS_NET),
+    ],
+)
+def test_a_training_network_with_a_wrong_way_out_is_refused_as_training_network_open(
+    mutate: Any,
+) -> None:
+    compose = copy.deepcopy(good_compose())
+    mutate(compose)
+
+    with pytest.raises(rel.ReleaseError, match="training_network_open"):
+        rel.lint_compose(compose)
