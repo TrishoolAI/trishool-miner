@@ -7,9 +7,9 @@ from typing import Any
 
 import pytest
 
+from trishool_miner.bootstrap.release import PRODUCTION_ORDER_KEYS
 from trishool_miner.launcher import __main__ as launcher_main
 from trishool_miner.launcher.__main__ import project_name
-from trishool_miner.protocol import signing
 
 from ..bootstrap.test_release import ORDER_KEY, rel, values
 from .fake_docker import FakeDocker
@@ -39,11 +39,7 @@ def test_a_launcher_with_no_project_does_not_start() -> None:
 
 
 # What the sealed compose gives the launcher: its lint allows exactly this environment.
-SEALED_ENV = {
-    "TRISHOOL_LAUNCHER_ORDER_PUBKEY": signing.public_key_text(
-        signing.private_key_from_bytes(bytes(range(32)))
-    )
-}
+SEALED_ENV = {"TRISHOOL_LAUNCHER_ORDER_PUBKEY": PRODUCTION_ORDER_KEYS[0]}
 
 
 def start(monkeypatch: pytest.MonkeyPatch, environ: dict[str, str]) -> list[Any]:
@@ -82,11 +78,22 @@ def test_the_launcher_starts_with_only_what_the_sealed_compose_gives_it(
 def test_the_launcher_starts_from_the_rendered_sealed_compose_with_two_admin_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    second = signing.public_key_text(signing.private_key_from_bytes(bytes(range(1, 33))))
-    keys = f"{ORDER_KEY},{second}"
-    compose = rel.build_compose(values(LAUNCHER_ORDER_PUBKEY=keys))
+    first, second = PRODUCTION_ORDER_KEYS[:2]
+    compose = rel.build_compose(values(LAUNCHER_ORDER_PUBKEY=f"{first},{second}"))
 
     [api] = start(monkeypatch, compose["services"]["launcher"]["environment"])
 
     assert api.launcher.project == "dstack"
-    assert api.admin_public_keys == (ORDER_KEY, second)
+    assert api.admin_public_keys == (first, second)
+
+
+def test_a_launcher_whose_compose_trusts_the_tests_key_does_not_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run 1 of a dev box trusted the tests' key, whose private half anyone can read."""
+    compose = rel.build_compose(
+        values(LAUNCHER_ORDER_PUBKEY=f"{PRODUCTION_ORDER_KEYS[0]},{ORDER_KEY}")
+    )
+
+    with pytest.raises(ValueError, match="known test key"):
+        start(monkeypatch, compose["services"]["launcher"]["environment"])

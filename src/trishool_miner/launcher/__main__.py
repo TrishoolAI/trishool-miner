@@ -15,7 +15,7 @@ from trishool_miner.launcher.box import Launcher
 from trishool_miner.launcher.counter import Counter
 from trishool_miner.launcher.docker_api import DockerApi
 from trishool_miner.launcher.hold_watch import watch_hold
-from trishool_miner.launcher.orders import order_keys
+from trishool_miner.launcher.known_test_keys import trusted_order_keys
 from trishool_miner.launcher.server import Api, serve
 
 PORT = 8080
@@ -32,8 +32,8 @@ def project_name(environ: Mapping[str, str], me: Mapping[str, Any]) -> str:
 
 
 def main() -> None:
-    # Fail at start, not at the first order.
-    public_keys = order_keys(os.environ["TRISHOOL_LAUNCHER_ORDER_PUBKEY"])
+    # Fail at start, not at the first order: a bad list, or one with a key anyone can sign with.
+    public_keys = trusted_order_keys(os.environ["TRISHOOL_LAUNCHER_ORDER_PUBKEY"])
     docker = DockerApi()
     me = docker.inspect(socket.gethostname())
     if me is None:
