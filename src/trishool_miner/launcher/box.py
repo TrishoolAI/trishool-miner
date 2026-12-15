@@ -52,6 +52,18 @@ h={"Content-Type":"application/json"}
 r=json.load(u.urlopen(u.Request("http://127.0.0.1:8000/v1/completions",b,h),timeout=120))
 print(json.dumps({"model":m,"ms":round((time.time()-t)*1000)}))
 """
+# Whether the agent's start file (engine control dir, controlfile.py) names a model: "none" for a
+# stop file or no file (an emptied box), "model" otherwise. Unreadable: exit 1.
+MODEL_CHECK = r"""
+import json,os
+d=os.environ.get("TRISHOOL_CONTROL_DIR") or os.path.join(
+    os.environ.get("TRISHOOL_DATA_DIR","/data"),"engine","control")
+try:
+    s=json.load(open(os.path.join(d,"start.json")))
+except FileNotFoundError:
+    s={}
+print("none" if s.get("stop") or not s.get("model_dir") else "model")
+"""
 SCRATCH_COUNT = "import os;print(len(os.listdir('/scratch')))"
 
 
@@ -242,6 +254,15 @@ class Launcher:
         except (ValueError, IndexError):
             return None
 
+    def _engine_model(self, container: str) -> str:
+        """ "model", "none" or "unknown" (the check could not run: treat as a model, and wait)."""
+        try:
+            code, out = self.docker.exec(container, ["python3", "-c", MODEL_CHECK], PROBE_TIMEOUT_S)
+        except DockerError:
+            return "unknown"
+        answer = out.strip().splitlines()[-1] if code == 0 and out.strip() else ""
+        return answer if answer in ("model", "none") else "unknown"
+
     def wait_ready(self, container: str, timeout_s: float) -> tuple[bool, str]:
         """Until the engine answers a real request (the agent re-sends its start file), it
         exits, or the time is up."""
@@ -411,6 +432,11 @@ class Launcher:
         started = self._monotonic()
         self.docker.start(engine["Id"])
         self.log("engine_container_started", release_id=_release(engine), reused=True)
+        if self._engine_model(engine["Id"]) == "none":
+            # F10: an emptied box's engine never answers; the next window must not wait for it.
+            self.docker.set_restart(engine["Id"], "always")
+            self.log("engine_back", seconds=self._took(started), why="", model="none")
+            return
         ok, why = self.wait_ready(engine["Id"], self.ready_timeout_s)
         if ok:
             self.docker.set_restart(engine["Id"], "always")
