@@ -64,7 +64,7 @@ CHOWN, DAC_OVERRIDE, FOWNER (hand `/data` and the control folder to the agent), 
 `userns-remap` so root in the box is not root on the host; the box reports it before a training
 claim and refuses a claim on a host kernel older than 5.15 (`agent/host_check.py`).
 
-Hardening per container (non-TEE; the sealed TEE compose is unchanged):
+Hardening per container (non-TEE; the sealed TEE compose's own rules are under "Rules enforced"):
 
 | Container | Root | User | Capabilities | Seccomp | Network | Mounts |
 |---|---|---|---|---|---|---|
@@ -103,7 +103,18 @@ training user, so this second lock holds against outsiders, not against someone 
 the door's own cut never relies on it.
 
 ## Rules enforced
-Exactly two services `trishool-agent` + `engine`; images by digest only; no `ports`/`expose`,
+The sealed (dstack) compose: exactly `trishool-agent`, `engine`, `launcher` and `training`
+(release values `TRAINING_IMAGE`, by digest, and `LAUNCHER_ORDER_PUBKEY`, the admin order key).
+The launcher and training follow the v1 box rules below the core ones (`_launcher_box_violations`):
+the launcher alone mounts `/var/run/docker.sock`, runs the agent image as root with no
+capabilities on `launcher_net` only, and is given only the order key (it has no project name: it
+reads its own compose label);
+training runs its pinned image as uid 20001 with `init`, on `training_net` only, with only its
+scratch and in-memory access volumes, and is the one service whose image may name `ssh`. Both are
+read-only, drop every capability and set `no-new-privileges`. dstack writes only the compose, so
+no seccomp file can sit beside it: both keep Docker's default profile, and any `seccomp=` option is
+refused. A confidential release still carries no SSH CA key (training SSH does not use it).
+The core rules, for agent and engine: images by digest only; no `ports`/`expose`,
 `privileged`, `cap_add`, `devices`, `network_mode`/`pid`/`ipc` (host), `command`/`entrypoint`,
 `env_file`; any key outside an allow-list is rejected; no `ssh` in image/command; volumes only the
 named data volume at `/data` (+ `/var/run/dstack.sock` on **trishool-agent only**), never docker.sock;

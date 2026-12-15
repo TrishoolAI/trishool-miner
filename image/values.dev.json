@@ -5,6 +5,8 @@
   "LINE_BACKUP_URL": "",
   "CONTROL_PUBKEY": "REPLACE_WITH_B64URL_ED25519_CONTROL_PUBKEY",
   "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAAREPLACE_WITH_SSH_CA_PUBKEY trishool-ssh-ca-dev"],
+  "TRAINING_IMAGE": "trishool-training:dev",
+  "LAUNCHER_ORDER_PUBKEY": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
   "BOX_RELEASE_ID": "box-dev-0",
   "ALLOW_INSECURE_LINE": "false",
   "TEE_MODE": "dstack",
