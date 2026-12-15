@@ -479,6 +479,8 @@ class Launcher:
         status = (engine or {}).get("State", {}).get("Status")
         self.log(
             "launcher_up",
+            launcher_id=self.counter.memory.launcher_id,
+            seq=self.counter.memory.seq,
             training="open" if self.training_open else "closed",
             engine=status,
             release_id=_release(engine) if engine else None,
