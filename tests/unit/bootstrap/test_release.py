@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from trishool_miner.protocol import signing
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -29,6 +31,8 @@ rel: Any = _load()
 
 D_AGENT = "registry.example/trishool-agent@sha256:" + "a" * 64
 D_ENGINE = "registry.example/trishool-engine@sha256:" + "b" * 64
+D_TRAINING = "registry.example/trishool-training@sha256:" + "f" * 64
+ORDER_KEY = signing.public_key_text(signing.private_key_from_bytes(bytes(range(32))))
 
 
 def values(**over: Any) -> dict[str, Any]:
@@ -40,6 +44,8 @@ def values(**over: Any) -> dict[str, Any]:
         "CONTROL_PUBKEY": "ctrlkey",
         "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAA ca1", "ssh-ed25519 BBBB ca2"],
         "BOX_RELEASE_ID": "box-1",
+        "TRAINING_IMAGE": D_TRAINING,
+        "LAUNCHER_ORDER_PUBKEY": ORDER_KEY,
     }
     v.update(over)
     return v
@@ -198,7 +204,7 @@ def test_dstack_socket_not_on_engine_and_required_on_agent() -> None:
     with pytest.raises(rel.ReleaseError, match="trishool-agent only"):
         rel.lint_compose(c)
     c = good_compose()
-    c["services"]["trishool-agent"]["volumes"].pop()
+    c["services"]["trishool-agent"]["volumes"].remove("/var/run/dstack.sock:/var/run/dstack.sock")
     with pytest.raises(rel.ReleaseError, match="dstack socket"):
         rel.lint_compose(c)
 
@@ -443,13 +449,15 @@ def test_committed_templates_in_sync() -> None:
     assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
 
 
-# SHA-256 of render(values()) and of its app-compose.json (since the hardware lines left the
-# compose, 14 Dec; before it: 1bf6e4be… / 1548bc4b…, since core dumps off on both services,
+# SHA-256 of render(values()) and of its app-compose.json (since training got its own outbound
+# network, 15 Dec; before it: 324e51a2… / cddc43cb…, since the launcher and idle training
+# joined the sealed compose, 15 Dec; before it: 8b3da78f… / bbb4031b…, since the hardware lines
+# left the compose, 14 Dec; before it: 1bf6e4be… / 1548bc4b…, since core dumps off on both services,
 # 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU XIDs,
 # 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
 # r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
-CURRENT_COMPOSE_SHA256 = "8b3da78fbccff2582c3e1edc23e87e7dcc34810624c068f04cbc324c4df4761e"
-CURRENT_APP_COMPOSE_HASH = "bbb4031bb8458b3291fde1b3e8ec890f85c92cda9ad458086c00685c1103d0d8"
+CURRENT_COMPOSE_SHA256 = "121d8ca0056c2d6fedad682519e399988b298cf4895ba39b0b930f84c26043d8"
+CURRENT_APP_COMPOSE_HASH = "a16886794ce3d9f04dd7ea52e5c26831b1c6e7807aa95062bdd62afe1ab35db6"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
