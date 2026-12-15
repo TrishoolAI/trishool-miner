@@ -2,9 +2,15 @@
 config`, the name it records in /run/dstack/app-compose-runtime.json), and Compose labels every
 container it creates with it, so the launcher reads its own container's label instead."""
 
+from typing import Any
+
 import pytest
 
+from trishool_miner.launcher import __main__ as launcher_main
 from trishool_miner.launcher.__main__ import project_name
+from trishool_miner.protocol import signing
+
+from .fake_docker import FakeDocker
 
 PROJECT_LABEL = "com.docker.compose.project"
 
@@ -28,3 +34,41 @@ def test_a_sealed_box_reads_its_project_from_its_own_compose_label() -> None:
 def test_a_launcher_with_no_project_does_not_start() -> None:
     with pytest.raises(SystemExit, match="project"):
         project_name({}, me({}))
+
+
+# What the sealed compose gives the launcher: its lint allows exactly this environment.
+SEALED_ENV = {
+    "TRISHOOL_LAUNCHER_ORDER_PUBKEY": signing.public_key_text(
+        signing.private_key_from_bytes(bytes(range(32)))
+    )
+}
+
+
+def start(monkeypatch: pytest.MonkeyPatch, environ: dict[str, str]) -> list[Any]:
+    """Run the launcher's start-up against a fake Docker; return what it serves."""
+    docker = FakeDocker()
+    docker.add_image("reg/agent:1")
+    docker.add_image("reg/engine:1")
+    docker.add_container("me", "reg/agent:1", labels={PROJECT_LABEL: "dstack"})
+    docker.add_container(
+        "dstack-engine-1",
+        "reg/engine:1",
+        labels={PROJECT_LABEL: "dstack", "com.docker.compose.service": "engine"},
+    )
+    served: list[Any] = []
+    monkeypatch.delenv("TRISHOOL_LAUNCHER_PROJECT", raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(launcher_main, "DockerApi", lambda: docker)
+    monkeypatch.setattr(launcher_main.socket, "gethostname", lambda: "me")
+    monkeypatch.setattr(launcher_main, "serve", lambda api, port: served.append(api))
+    launcher_main.main()
+    return served
+
+
+def test_the_launcher_starts_with_only_what_the_sealed_compose_gives_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    [api] = start(monkeypatch, SEALED_ENV)
+
+    assert api.launcher.project == "dstack"
