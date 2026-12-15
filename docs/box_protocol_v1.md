@@ -1632,6 +1632,15 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
 > users reach OpenSSH in the training container through the door, checked against
 > `training_keys`, not `trishool-train` certificates; and there is no box-key swap and no reboot
 > after a job, so `key_rotated`, the `reboot` step and automatic re-approval are not built.
+>
+> **Staff order (15 Dec, TS7).** The launcher alone starts and stops the training container, on
+> admin-signed orders (Launcher order relay), so a job runs in this order: `claim` (the box takes
+> it whatever the launcher says, and reports `claimed`), the launcher's `training_open` (the box
+> reports `training_open`), `open` (needs the launcher open: otherwise `training_unavailable`, and
+> the job stays where it was), `close`, the launcher's `training_close`, then `end` (`in_progress`
+> until the launcher has closed training). An agent restart forgets the job but not the launcher's
+> state: on the box's rejoin the platform binds the job to the new session key and sends the job's
+> current step again, then its allow-list; a box with no job in memory takes that step as its own.
 
 - **Declared:** `hello.declared.training: 1` (optional int). Only an operator-attested box with the
   training container declares it. The platform claims only such boxes; the hub sends the
