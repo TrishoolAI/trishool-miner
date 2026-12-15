@@ -104,7 +104,8 @@ the door's own cut never relies on it.
 
 ## Rules enforced
 The sealed (dstack) compose: exactly `trishool-agent`, `engine`, `launcher` and `training`
-(release values `TRAINING_IMAGE`, by digest, and `LAUNCHER_ORDER_PUBKEY`, the admin order key).
+(release values `TRAINING_IMAGE`, by digest, and `LAUNCHER_ORDER_PUBKEY`, the admin order keys,
+comma-separated; left out, a release pins the production admin keys, `PRODUCTION_ORDER_KEYS`).
 The launcher and training follow the v1 box rules below the core ones (`_launcher_box_violations`):
 the launcher alone mounts `/var/run/docker.sock`, runs the agent image as root with no
 capabilities on `launcher_net` only, and is given only the order key (it has no project name: it
