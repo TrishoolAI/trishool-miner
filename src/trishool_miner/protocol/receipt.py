@@ -49,6 +49,8 @@ class AttestationRecord:
     verdict: str  # 'pass' when every platform check passed
     admitted_at: int  # unix ms
     revoked_at: int | None = None
+    # Binding 2: the engine the attestation's report_data binds; None for binding 1.
+    engine: binding.Engine | None = None
 
 
 @dataclass(frozen=True)
@@ -152,7 +154,9 @@ def _attestation_ok(
     if rec.revoked_at is not None and rec.revoked_at < finished_at:
         return False
     try:
-        expected = binding.report_data(rec.nonce, rec.session_pubkey, rec.model_release_id)
+        expected = binding.report_data(
+            rec.nonce, rec.session_pubkey, rec.model_release_id, rec.engine
+        )
     except ValueError:
         return False
     return expected == rec.report_data

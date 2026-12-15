@@ -73,6 +73,11 @@ class Declared(Shape):
     # The training revision this box keeps (box_protocol_v1.md "Training"): 3 = training access
     # with flow control. Optional: absent on a box with no training container.
     training: Annotated[int, Field(ge=1, strict=True)] | None = None
+    # 2: this box's report_data also binds the engine its launcher runs, and its evidence names
+    # it (box_protocol_v1.md "Evidence binding"). Left out by a binding-1 box.
+    binding: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
@@ -108,6 +113,14 @@ class WeightHashes(Shape):
     files: dict[str, str] = Field(default_factory=dict)
 
 
+class EngineIdentity(Shape):
+    """The engine container a binding-2 box runs: its release ("compose" for the compose's own
+    engine) and image digest, as bound into report_data."""
+
+    release_id: Annotated[str, Field(min_length=1)]
+    digest: Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
+
+
 class EvidenceObject(Shape):
     report_data: str  # hex, see binding
     model_release_id: str | None = None  # the release the report_data is bound to
@@ -130,6 +143,8 @@ class EvidenceObject(Shape):
     gpu_setup: dict[str, Any] | None = None
     # Learn mode only (switch_evidence "learn"): what the switch try did, as learning data.
     switch_learning: dict[str, Any] | None = None
+    # Binding 2 only: the engine the report_data binds. Absent on a binding-1 box.
+    engine: EngineIdentity | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_serializer(mode="wrap")
     def _omit_absent_boot_gpu(self, handler: Any, _info: SerializationInfo) -> dict[str, Any]:

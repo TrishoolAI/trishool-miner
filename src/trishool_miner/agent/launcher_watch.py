@@ -15,8 +15,10 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.launcher_link import ACCEPTED, LauncherLink
 from trishool_miner.agent.logs import log_event
+from trishool_miner.protocol import binding
 
 if TYPE_CHECKING:
     from trishool_miner.agent.runtime import AgentRuntime
@@ -40,6 +42,8 @@ class LauncherWatch:
         self.link = link
         self.poll_s = poll_s
         self.digest = ""  # the running engine's digest, as the launcher reads it (F5)
+        self._engine_running = False  # at the last look; training or an emptied box: False
+        self._release_id = ""  # the engine container's release at the last look
         self._boot = ""
         self._event_n = 0
         self._started: float | None = None  # the engine container start already acted on
@@ -54,6 +58,30 @@ class LauncherWatch:
         """The launcher is working on the engine (swap, restart, training): an engine exit now is
         its work, not a crash for the agent to fail and heal."""
         return self._phase != "idle"
+
+    def running_digest(self) -> str:
+        """The digest every status names: the engine's when it runs, "" when none does."""
+        return self.digest if self._engine_running else ""
+
+    def last_engine(self) -> dict[str, str] | None:
+        """The engine at the last look, for the customer card (proof data, not a label)."""
+        if not self._release_id or binding.ENGINE_DIGEST.fullmatch(self.digest) is None:
+            return None
+        return {"release_id": self._release_id, "digest": self.digest}
+
+    async def bound_engine(self) -> binding.Engine:
+        """Binding 2: the engine container the launcher holds, read afresh for each proof so the
+        quote names the engine of that moment. A launcher that cannot name one: no proof."""
+        engine = ((await self.link.state()) or {}).get("engine") or {}
+        release_id, digest = engine.get("release_id"), engine.get("digest")
+        if (
+            not isinstance(release_id, str)
+            or not release_id
+            or not isinstance(digest, str)
+            or binding.ENGINE_DIGEST.fullmatch(digest) is None
+        ):
+            raise AttestError("engine_unknown")
+        return binding.Engine(release_id=release_id, digest=digest)
 
     async def heal_restart(self, reason: str) -> str:
         """Self-heal: restart the engine container through the launcher, then re-send the start.
@@ -92,6 +120,8 @@ class LauncherWatch:
     async def _look(self, state: dict[str, Any], first: bool) -> None:
         self._phase = str(state.get("phase") or "idle")
         engine = state.get("engine") or {}
+        self._engine_running = engine.get("status") == "running"
+        self._release_id = str(engine.get("release_id") or "")
         self._note_digest(str(engine.get("digest") or ""))
         if state.get("boot") != self._boot:
             self._boot, self._event_n = str(state.get("boot") or ""), 0

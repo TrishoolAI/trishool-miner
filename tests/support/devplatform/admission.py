@@ -243,16 +243,26 @@ def verify_evidence(
     require_gpus: bool = True,
     manifest: dict[str, Any] | None = None,
     expected_compose_hashes: list[str] | None = None,
+    binding_level: int = 1,
 ) -> Verdict:
-    """Platform-side checks on one evidence object. The caller marks the challenge used."""
+    """Platform-side checks on one evidence object. The caller marks the challenge used.
+    `binding_level` is what the box declared at join: binding 2 needs `engine`, binding 1
+    refuses one."""
     refusal = check_challenge(ch, session_pubkey)
     if refusal is not None:
         return refusal
     assert ch is not None
     if ch.model_release_id is not None and ev.model_release_id != ch.model_release_id:
         return Verdict("model_release_id", "not_the_requested_release")
+    if (binding_level >= 2) != (ev.engine is not None):
+        return Verdict("report_data", "engine_not_as_declared")
+    engine = (
+        binding.Engine(release_id=ev.engine.release_id, digest=ev.engine.digest)
+        if ev.engine is not None
+        else None
+    )
     try:
-        rd = binding.report_data(ch.nonce, session_pubkey, ev.model_release_id)
+        rd = binding.report_data(ch.nonce, session_pubkey, ev.model_release_id, engine)
     except ValueError:
         return Verdict("report_data", "bad_inputs")
     if ev.report_data != rd.hex():

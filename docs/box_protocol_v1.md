@@ -115,6 +115,7 @@ all listed fields are always present unless a default is given.
 | `hardware` | list of `{index: int, name: str, uuid: str, memory_mib: int, cc_mode?: str, multi_gpu_mode?: str}`. `multi_gpu_mode` is `nvidia-smi conf-compute -q`'s "Multi-GPU Mode" as printed (e.g. `Protected PCIe`), at most 64 characters; sent only when known (a hub from before 12 Dec 2026 refuses it) |
 | `patch_id?` | str |
 | `agent_version` | str |
+| `binding?` | int; `2` = the box's `report_data` is [binding 2](#evidence-binding): it also binds the engine its launcher runs, and its evidence carries `engine`. Absent = binding 1. A TEE (dstack) box with a launcher declares 2 |
 | `switch_evidence?` | int; `1` = the box takes `switch_evidence` (`required` or `learn`) in challenge, attest, recheck and load_model (see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)). A hub from before 13 Dec 2026 refuses it |
 
 **`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
@@ -132,6 +133,7 @@ same-session reconnect, see Joining)
 | `served_model?` | str, what the engine says it serves |
 | `break_glass` | bool |
 | `gpu_setup?` | object, the box's [GPU setup](#gpu-setup) self-report; only with a full GPU proof (the join, a recheck with `full_gpu`), never with a TDX-only one. Absent when the box's `TRISHOOL_GPU_SETUP` is off, and from boxes built before it |
+| `engine?` | `{release_id: str, digest: str}`, binding 2 only (absent otherwise): the engine container the launcher holds, `release_id` `compose` for the compose's own engine, `digest` `sha256:<64 lowercase hex>`, both bound into `report_data`. A box whose launcher cannot name its engine does not prove (`engine_unknown`) |
 | `switch_learning?` | object, only on a full GPU proof of a box with NVSwitches when `switch_evidence` is `learn`: `{tried, collected, error?, stopped, took_ms}` (see "PPCIe proof"). Learning data, never a reason to refuse |
 
 Numbers from tools that print decimals are rounded to integers by the box, so no float ever
@@ -599,7 +601,9 @@ that is JSON Canonicalization Scheme. No floats.
 `subject` always has `replica` (the admitted `server_id`) and `release` (`box_release_id`). It
 also has `model_release_id` and `manifest_hash` when a model is loaded and every weight file has
 passed its check. While the box is loading, or when no model is loaded, those two keys are
-absent.
+absent. A [binding 2](#evidence-binding) box also puts `engine` (`{release_id, digest}`, as in
+`evidence.engine`) in `subject`, as the launcher last read it; the card, and so its digest, changes
+when the engine does. It is proof data for machines only; nothing shows it as a label.
 
 | Field | Rule |
 |---|---|
@@ -988,6 +992,22 @@ is that order's `model_release_id`; for a `recheck` it is the release the box ha
 `none`. The platform recomputes `report_data` and compares it with `evidence.report_data`, with
 the report data inside the TDX quote and with the GPU nonce.
 
+**Binding 2 (15 Dec 2026).** A box that declares `binding: 2` binds the engine its launcher runs
+too, so a quote taken after an engine update names the updated engine:
+
+```
+report_data   = SHA-256( field("trishool-report-data-v2") || field(nonce, UTF-8 text)
+                || field(session key, 32 raw bytes) || field(model_release_id or "none")
+                || field(engine release_id, UTF-8 text) || field(engine digest, UTF-8 text) )
+```
+
+TDX report data and the GPU nonce are made from it exactly as above. The engine is
+`evidence.engine`: read from the launcher afresh for every proof (an engine the compose itself
+runs is release `compose` with the compose's digest). The platform recomputes by the binding the
+box declared at join: binding 2 without `engine`, or binding 1 with one, is refused. It accepts
+the engine digest when it is the measured compose's engine or the digest of an admin-signed engine
+release for that box. Binding 1 is unchanged.
+
 ### Status†
 
 `status.state` is one of `booted`, `hardware_verified`, `starting`, `active`, `draining`,
@@ -1306,7 +1326,7 @@ types; a `completed` receipt has a `finish_reason` and a first token), **signatu
 matches the session key admitted for `attestation_id`, and the signature verifies),
 **attestation** (a record exists for `attestation_id` with that session key and verdict `pass`,
 admitted before `received_at`, not revoked before `finished_at`, and its stored `report_data`
-equals the recomputed [binding](#evidence-binding)), **release** (the box and model releases are
+equals the recomputed [binding](#evidence-binding), binding 2 with the engine the record keeps), **release** (the box and model releases are
 on the approved list), **sanity** (`received_at ≤ first_token_at ≤ finished_at`, no negative
 counts).
 
@@ -1488,6 +1508,7 @@ fine).
 | `serving_release` | str | the model folder name the engine serves, read from the engine (`state.json` + `/v1/models`), never from memory; `""` when nothing serves |
 | `inventory` | object | `{folders: {name: int}, partials: [{name: str, bytes: int, active: bool}], free_bytes: int}`, strict |
 | `proof_kind` | str | `nras` (TEE) or `self_report` (operator-attested) |
+| `engine_digest` | str | the running engine container's image digest, `sha256:<64 lowercase hex>`, as the launcher reads it; `""` when no engine runs (training, an emptied box) or the box has no launcher. Sent in every status (15 Dec 2026). A self-report between proofs: what a box is trusted to run is decided by its attested binding-2 evidence |
 
 Folder names follow the `disk_models` rule (`box_state.model_folder_pattern`), at most 64.
 A partial's `name` is its path under `models/`, plain segments, no `.` or `..`, ending
@@ -1765,8 +1786,9 @@ numbers and the box's sending rule as `cases`).
 ### Launcher order relay (`box_state.launcher_order`)
 
 Added 15 Dec 2026 (Brewhall #159, after TS4). A v1 box's launcher starts and stops the training
-container, and swaps or restarts the engine, only on an order an admin signed with the launcher
-order key pinned in the box's compose. Until now that order reached the launcher only through
+container, and swaps or restarts the engine, only on an order an admin signed with one of the
+launcher order keys pinned in the box's compose (a comma-separated list, so more than one admin
+can sign and a new key is a new release). Until now that order reached the launcher only through
 `docker exec` into the agent, which only the miner can run. This relay carries it over the line.
 Vectors: `box_state.launcher_order` (its order frames in `valid` / `invalid`, a test admin key
 and the two orders those frames carry).
@@ -1971,6 +1993,11 @@ which release it names. The platform must recompute it.
 - Training flow control (15 Dec 2026, training_rev 3): new platform message `ssh_window` (line
   key): credit for a training session's box-to-laptop bytes. See
   [Training flow control](#training-flow-control-box_statetrainingrev3-training_rev-3).
+- Binding 2 and the running engine (15 Dec 2026): `hello.declared.binding`, `evidence.engine`, the
+  v2 report_data, the card's `subject.engine`, and status `engine_digest` (in every status). See
+  [Evidence binding](#evidence-binding). Vectors: `report_data_binding2`, `box_state` status
+  frames `bs_status_engine_digest*`, `declared_added.binding?`. A hub that refuses unknown status
+  fields must take `engine_digest` before boxes that send it join.
 - Engine log (13 Dec 2026): new box message `engine_log` (session key): the engine's whole
   guarded log, start-up and serving. See [Engine log](#engine-log). Vectors: `engine_log`,
   `contract_engine_log_*` and the `engine_log_*` refusals after the earlier frames.
@@ -1992,6 +2019,8 @@ which release it names. The platform must recompute it.
   `order_result` refusing), and frames signed by the wrong key for their type. The cases of the
   tested draft come first and are unchanged.
 - `report_data`: inputs and the expected digest, TDX report data and GPU nonce.
+- `report_data_binding2`: one set of inputs bound three ways: binding 1, binding 2 with the
+  compose's own engine, and binding 2 after a swap (`binding`, `engine`, then the same outputs).
 - `receipt`: a signed receipt, its canonical bytes and signing input.
 - `manifest`: a manifest, its signature and signing input.
 - `weights_key`: a wrapped key with the box's X25519 test key, to unwrap.
