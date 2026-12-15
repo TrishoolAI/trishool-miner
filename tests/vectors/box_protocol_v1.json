@@ -4818,6 +4818,14 @@
           "meaning": "dstack answered the proof request wrongly"
         },
         {
+          "code": "engine_unknown",
+          "class": "trust",
+          "source": "binding 2, 15 Dec",
+          "emitted_by": "box",
+          "label": "Engine not named",
+          "meaning": "A binding-2 box's launcher could not name the engine it runs, so the box gave no proof (fail closed)"
+        },
+        {
           "code": "report_data_mismatch",
           "class": "trust",
           "source": "fail_closed_default",
