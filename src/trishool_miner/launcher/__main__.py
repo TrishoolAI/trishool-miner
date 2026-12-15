@@ -15,8 +15,8 @@ from trishool_miner.launcher.box import Launcher
 from trishool_miner.launcher.counter import Counter
 from trishool_miner.launcher.docker_api import DockerApi
 from trishool_miner.launcher.hold_watch import watch_hold
+from trishool_miner.launcher.orders import order_keys
 from trishool_miner.launcher.server import Api, serve
-from trishool_miner.protocol import signing
 
 PORT = 8080
 PROJECT_LABEL = "com.docker.compose.project"
@@ -32,8 +32,8 @@ def project_name(environ: Mapping[str, str], me: Mapping[str, Any]) -> str:
 
 
 def main() -> None:
-    public_key = os.environ["TRISHOOL_LAUNCHER_ORDER_PUBKEY"]
-    signing.load_public_key(public_key)  # fail at start, not at the first order
+    # Fail at start, not at the first order.
+    public_keys = order_keys(os.environ["TRISHOOL_LAUNCHER_ORDER_PUBKEY"])
     docker = DockerApi()
     me = docker.inspect(socket.gethostname())
     if me is None:
@@ -44,7 +44,7 @@ def main() -> None:
     launcher.recover()
     # recover() holds the engine once; dstack's boot `compose up` may start it later (D23).
     threading.Thread(target=watch_hold, args=(launcher, docker), daemon=True).start()
-    serve(Api(launcher, public_key), PORT)
+    serve(Api(launcher, public_keys), PORT)
 
 
 if __name__ == "__main__":

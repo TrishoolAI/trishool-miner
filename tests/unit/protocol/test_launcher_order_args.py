@@ -23,7 +23,11 @@ def _args(frame: dict[str, Any]) -> dict[str, Any]:
 
 def _check(text: str) -> dict[str, Any]:
     return check_order(
-        json.loads(text), RELAY["admin_public_key"], RELAY["launcher_id"], last_seq=0, now_ms=NOW_MS
+        json.loads(text),
+        (RELAY["admin_public_key"],),
+        RELAY["launcher_id"],
+        last_seq=0,
+        now_ms=NOW_MS,
     )
 
 

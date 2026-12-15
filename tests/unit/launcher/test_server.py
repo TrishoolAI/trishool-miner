@@ -44,7 +44,7 @@ def api(
     t = clock if clock is not None else [0.0]
     return Api(
         launcher(docker),
-        signing.public_key_text(ADMIN),
+        (signing.public_key_text(ADMIN),),
         spawn=spawner or Spawner(),
         now_ms=lambda: NOW_MS,
         monotonic=lambda: t[0],

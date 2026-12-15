@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from trishool_miner.bootstrap import hardening
+from trishool_miner.protocol import signing
 
 from .test_release import D_TRAINING, ORDER_KEY, good_compose, rel, values
 
@@ -114,8 +115,10 @@ def test_the_training_image_must_be_pinned_by_digest_in_a_release() -> None:
     )
 
 
-@pytest.mark.parametrize("key", ["", "not-a-key"])
-def test_the_order_key_must_be_an_ed25519_public_key(key: str) -> None:
+@pytest.mark.parametrize(
+    "key", ["", "not-a-key", f"{ORDER_KEY},", f"{ORDER_KEY},{ORDER_KEY}", f"{ORDER_KEY},bad"]
+)
+def test_every_order_key_must_be_a_distinct_ed25519_public_key(key: str) -> None:
     with pytest.raises(rel.ReleaseError, match="LAUNCHER_ORDER_PUBKEY"):
         rel.build_compose(values(LAUNCHER_ORDER_PUBKEY=key))
 
@@ -251,6 +254,15 @@ def test_the_ssh_rule_is_relaxed_for_the_training_service_only() -> None:
     agent(compose)["image"] = "registry.example/openssh@sha256:" + "e" * 64
     with pytest.raises(rel.ReleaseError, match="'ssh'"):
         rel.lint_compose(compose)
+
+
+def test_the_sealed_compose_pins_every_admin_order_key() -> None:
+    second = signing.public_key_text(signing.private_key_from_bytes(bytes(range(1, 33))))
+
+    compose = rel.build_compose(values(LAUNCHER_ORDER_PUBKEY=f"{ORDER_KEY} , {second}"))
+
+    environment = compose["services"]["launcher"]["environment"]
+    assert environment == {"TRISHOOL_LAUNCHER_ORDER_PUBKEY": f"{ORDER_KEY},{second}"}
 
 
 @pytest.mark.parametrize(
