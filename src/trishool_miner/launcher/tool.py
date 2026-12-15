@@ -1,7 +1,8 @@
 """Operator tool for launcher orders.
 - `keygen --out FILE`: a new order key (file mode 0600); prints its public key for the compose.
 - `sign --key FILE --kind K --seq N --to ID [--release-id R --image REF] [--ttl-s S]`: a signed
-  order on stdout. Run on the admin's machine; the private key never goes to the box.
+  order on stdout (`--ttl-s` 1 to 900, the launcher's limit). Run on the admin's machine; the
+  private key never goes to the box.
 - `send` (stdin: a signed order) and `state`: run inside the agent container, the launcher's
   only peer (`docker exec <agent> python -m trishool_miner.launcher.tool send < order.json`)."""
 
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import httpx
 
-from trishool_miner.launcher.orders import make_order
+from trishool_miner.launcher.orders import MAX_TTL_MS, make_order
 from trishool_miner.protocol import signing
 
 LAUNCHER_URL = "http://launcher:8080"
@@ -66,6 +67,10 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("send")
     sub.add_parser("state")
     args = parser.parse_args(argv)
+    max_ttl_s = MAX_TTL_MS // 1000
+    if args.command == "sign" and not 1 <= args.ttl_s <= max_ttl_s:
+        # The launcher refuses an order that expires further ahead (`expired`), so say it here.
+        parser.error(f"--ttl-s must be 1 to {max_ttl_s} seconds (the launcher's limit)")
     if args.command == "keygen":
         _keygen(Path(args.out))
     elif args.command == "sign":
