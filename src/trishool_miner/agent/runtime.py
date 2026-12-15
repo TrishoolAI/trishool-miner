@@ -165,7 +165,8 @@ GIVES_UP_MISMATCH = "gives_up_mismatch"
 ENGINE_START_STALLED = "engine_start_stalled"
 GPU_FAULT = "gpu_fault"
 # The step a status says when nothing is in progress.
-RESTING_STEPS = {"active": "serving", "hardware_verified": "idle"}
+# While training is open the box keeps saying so (TS7): the platform opens access only after it.
+RESTING_STEPS = {"active": "serving", "hardware_verified": "idle", "training": "training_open"}
 
 
 # Why a hub ticket re-ask that could not be sent is tried again after this long.

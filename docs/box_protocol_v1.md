@@ -747,8 +747,8 @@ into `TRISHOOL_AGENT_IMAGE_DIGEST` / `TRISHOOL_ENGINE_IMAGE_DIGEST`, no dstack s
 key on the data volume, and the Miner Key as a Docker secret file (`MINER_KEY_FILE` on the host,
 read through `TRISHOOL_MINER_KEY_FILE`), never an environment value. Its lint refuses a dstack
 socket, a missing or mismatched digest, a tag-only image and a Miner Key in the environment.
-`CONFIDENTIAL=true` on an operator-attested box is hardening only (no SSH, in-memory engine log):
-it does **not** make the box sealed or a TEE; its trust stays `operator_attested`.
+`CONFIDENTIAL=true` is refused when rendering an operator-attested box: a confidential agent
+never declares training, and the operator compose always carries the training service.
 
 Vectors: `tests/vectors/operator_attested_v1.json` (fixed test seeds) holds a statement, its
 canonical bytes and signature, and a customer `operator_attested` signature.
@@ -1632,6 +1632,15 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
 > users reach OpenSSH in the training container through the door, checked against
 > `training_keys`, not `trishool-train` certificates; and there is no box-key swap and no reboot
 > after a job, so `key_rotated`, the `reboot` step and automatic re-approval are not built.
+>
+> **Staff order (15 Dec, TS7).** The launcher alone starts and stops the training container, on
+> admin-signed orders (Launcher order relay), so a job runs in this order: `claim` (the box takes
+> it whatever the launcher says, and reports `claimed`), the launcher's `training_open` (the box
+> reports `training_open`), `open` (needs the launcher open: otherwise `training_unavailable`, and
+> the job stays where it was), `close`, the launcher's `training_close`, then `end` (`in_progress`
+> until the launcher has closed training). An agent restart forgets the job but not the launcher's
+> state: on the box's rejoin the platform binds the job to the new session key and sends the job's
+> current step again, then its allow-list; a box with no job in memory takes that step as its own.
 
 - **Declared:** `hello.declared.training: 1` (optional int). Only an operator-attested box with the
   training container declares it. The platform claims only such boxes; the hub sends the

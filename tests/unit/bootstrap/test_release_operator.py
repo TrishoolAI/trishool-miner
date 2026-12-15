@@ -136,6 +136,13 @@ def test_rendering_refuses_tag_only_images(image: str) -> None:
         rel.render_operator(operator_values(AGENT_IMAGE=image))
 
 
+def test_rendering_refuses_confidential_because_it_would_switch_training_off() -> None:
+    # A confidential agent never declares training, so the training service the operator
+    # compose always carries would sit unusable with no error (TS7 dev run, F5).
+    with pytest.raises(rel.ReleaseError, match=r"CONFIDENTIAL.*training"):
+        rel.build_operator_compose(operator_values(CONFIDENTIAL=True))
+
+
 def test_rendering_refuses_without_a_miner_key_file() -> None:
     with pytest.raises(rel.ReleaseError, match="MINER_KEY_FILE"):
         rel.render_operator(values())
@@ -336,11 +343,11 @@ def test_the_cli_refuses_values_that_are_not_an_object(
     assert "must be a JSON object" in capsys.readouterr().err
 
 
-def test_the_render_operator_help_says_confidential_is_not_a_tee(
+def test_the_render_operator_help_says_confidential_is_refused(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with pytest.raises(SystemExit):
         rel.main(["render-operator", "--help"])
 
     out = " ".join(capsys.readouterr().out.split())
-    assert "does NOT make the box sealed or a TEE" in out
+    assert "CONFIDENTIAL=true is refused here" in out

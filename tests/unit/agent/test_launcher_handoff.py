@@ -158,6 +158,24 @@ async def test_training_holds_the_engine_checks_and_the_self_heal(
     assert box.engine.restarts == [] and launcher.restarts == 0
 
 
+async def test_a_status_while_training_is_open_keeps_saying_training_open(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """TS7: the platform opens access only after the box said `training_open` since the claim, so
+    a later plain status (the heartbeat's GPU status) must not wipe that step."""
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+    launcher.event("training_opened")
+    launcher.value["training"] = "open"
+    await plat.wait_for(lambda: box.runtime.state == "training", timeout=2)
+
+    before = len(statuses(conn))
+    await box.runtime._status(observe=False)
+    await plat.wait_for(lambda: len(statuses(conn)) > before, timeout=2)
+
+    assert steps(conn)[-1] == ("training", "training_open", "")
+
+
 async def test_training_close_brings_the_engine_back_with_a_ready_status(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

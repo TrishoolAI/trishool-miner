@@ -1,6 +1,7 @@
 """The box's `training` order (box_protocol_v1.md "Training", training_rev 1; TS4): it records the
 job's gen and step, opens and closes the session gate, and checks claim and end against the
-launcher, which alone starts and stops the training container. No wipe and no reboot here."""
+launcher, which alone starts and stops the training container. No wipe and no reboot here.
+TS7 (15 Dec): a claim never waits for the launcher; open does. A restarted agent carries on."""
 
 from __future__ import annotations
 
@@ -45,19 +46,16 @@ class Box:
         return await self.orders.run(TrainingArgs(target_gen=target_gen, step=step))  # type: ignore[arg-type]
 
 
-async def test_a_claim_is_refused_when_the_launcher_says_training_is_not_open() -> None:
-    box = Box(training="closed")
+@pytest.mark.parametrize("training", ["closed", None])
+async def test_a_claim_is_taken_before_the_launcher_opens_training(training: str | None) -> None:
+    """TS7 F1: staff claim first, then the launcher opens training; a claim never waits for it."""
+    box = Box(training=training)
 
     answer = await box.order(5, "claim")
 
-    assert answer == "training_unavailable"
-    assert (box.jobs, box.steps) == ([], [])
-
-
-async def test_a_claim_is_refused_when_the_launcher_does_not_answer() -> None:
-    box = Box(training=None)
-
-    assert await box.order(5, "claim") == "training_unavailable"
+    assert answer == "ok"
+    assert box.jobs == [(5, "claimed")]
+    assert box.steps == ["claimed"]
 
 
 async def test_a_claim_with_training_open_records_the_job() -> None:
@@ -82,12 +80,17 @@ async def test_open_lets_sessions_in_and_close_shuts_them() -> None:
     assert box.steps == ["claimed", "access_open", "access_closed"]
 
 
-async def test_open_is_refused_when_the_launcher_has_closed_training() -> None:
-    box = Box()
+async def test_open_is_refused_cleanly_until_the_launcher_opens_training() -> None:
+    box = Box(training="closed")
     await box.order(5, "claim")
-    box.launcher = {"training": "closed", "events": []}
 
-    assert await box.order(6, "open") == "training_unavailable"
+    refused = await box.order(6, "open")
+    box.launcher = {"training": "open", "events": []}
+    opened = await box.order(6, "open")
+
+    assert (refused, opened) == ("training_unavailable", "ok")
+    assert box.jobs == [(5, "claimed"), (6, "access_open")]
+    assert box.steps == ["claimed", "access_open"]
 
 
 async def test_access_can_open_again_after_a_close() -> None:
@@ -99,11 +102,38 @@ async def test_access_can_open_again_after_a_close() -> None:
     assert await box.order(8, "open") == "ok"
 
 
-@pytest.mark.parametrize("step", ["open", "close", "end"])
-async def test_a_step_without_a_claimed_job_is_refused(step: str) -> None:
+@pytest.mark.parametrize(
+    ("step", "box_step"), [("open", "access_open"), ("close", "access_closed")]
+)
+async def test_a_restarted_agent_takes_its_live_job_back_from_the_next_step(
+    step: str, box_step: str
+) -> None:
+    """TS7 F3: an agent restart forgets the job; the platform's next step (re-sent on rejoin)
+    carries on with it, as a box back from a restart carries on as usual."""
     box = Box()
 
-    assert await box.order(5, step) == "refused"
+    answer = await box.order(6, step)
+
+    assert answer == "ok"
+    assert box.jobs == [(6, box_step)]
+    assert box.steps == [box_step]
+
+
+async def test_a_restarted_agent_can_end_its_live_job() -> None:
+    box = Box()
+
+    waiting = await box.order(7, "end")
+    box.launcher = {"training": "closed", "events": [{"n": 3, "event": "training_closed"}]}
+    done = await box.order(7, "end")
+
+    assert (waiting, done) == ("in_progress", "ok")
+    assert box.ended == 1
+
+
+async def test_a_restarted_agent_still_needs_the_launcher_open_to_open_access() -> None:
+    box = Box(training="closed")
+
+    assert await box.order(6, "open") == "training_unavailable"
     assert box.jobs == []
 
 

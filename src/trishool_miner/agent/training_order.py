@@ -1,8 +1,10 @@
 """The box's `training` order (box_protocol_v1.md "Training", training_rev 1). It records the
 job's gen and step and opens or closes the session gate. It never starts or stops a container:
-the launcher alone does that, on an admin-signed order, so claim and open need the launcher to say
-training is open, and end is done only once the launcher says it closed (container recreated,
-scratch erased and checked). No reboot: a job ends with the box keeping its key (D14, D26)."""
+the launcher alone does that, on an admin-signed order. Staff order (TS7, 15 Dec): claim (never
+waits for the launcher), the launcher opens training, open (needs the launcher open), close, the
+launcher closes training, end (done once the launcher says it closed: container recreated, scratch
+erased and checked). The job lives in this process only: a restarted agent takes it back from the
+platform's next step, which it re-sends on rejoin. No reboot (D14, D26)."""
 
 from __future__ import annotations
 
@@ -47,7 +49,7 @@ class TrainingOrders:
             return await self._claim(gen)
         if step == "end" and self._step == "ending" and gen == self._gen:
             return await self._ended()
-        if self._step not in JOB_STEPS:
+        if self._step not in JOB_STEPS and not self._is_fresh():
             return "refused"
         if step == "open" and not await self._training_open():
             return "training_unavailable"
@@ -57,10 +59,13 @@ class TrainingOrders:
         return "ok"
 
     async def _claim(self, gen: int) -> str:
-        if not await self._training_open():
-            return "training_unavailable"
         await self._enter(gen, "claim")
         return "ok"
+
+    def _is_fresh(self) -> bool:
+        """This process has seen no job: a restarted agent, whose live job the platform's
+        orders carry on (a job that ended here stays ended until a new claim)."""
+        return self._gen == 0 and self._step == ""
 
     async def _enter(self, gen: int, step: str) -> None:
         await self._set_job(gen, BOX_STEP[step])
