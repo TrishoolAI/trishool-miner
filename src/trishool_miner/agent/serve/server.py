@@ -147,11 +147,14 @@ def _has_image(messages: Any) -> bool:
 def _generated_token(choice: dict[str, Any]) -> bool:
     """The engine generated a token for this choice, visible or not: a reasoning parser hides
     a model's opening think marker and leaves an empty delta, and that marker is still the
-    first token (spec §Receipts). The opening role-only delta is not a token."""
+    first token (spec §Receipts). The opening role announcement (vLLM's
+    `{"role": "assistant", "content": ""}`) is not a token."""
     if choice.get("finish_reason") is not None:
         return True
     delta = choice.get("delta")
-    return isinstance(delta, dict) and set(delta) != {"role"}
+    if not isinstance(delta, dict):
+        return False
+    return "role" not in delta or _delta_has_token(choice)
 
 
 def _delta_has_token(choice: dict[str, Any]) -> bool:

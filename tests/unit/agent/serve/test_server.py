@@ -943,3 +943,23 @@ async def test_hidden_tokens_keep_the_first_token_timeout_from_firing(rig: RigFa
 
     rc = sink.of("done")[0]["receipt"]
     assert rc["outcome"] == "completed" and rc["finish_reason"] == "stop"
+
+
+async def test_vllms_opening_role_chunk_is_not_a_token_so_a_stall_after_it_times_out(
+    rig: RigFactory,
+) -> None:
+    """PL-102: vLLM opens with `{"role": "assistant", "content": ""}`; an engine that stalls after
+    it has generated nothing yet, so the first-token wait still applies."""
+    vllm_role = {
+        "choices": [
+            {"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}
+        ]
+    }
+    eng = Engine(parts=[*sse(vllm_role, done=False), 10.0])
+    r = rig(eng, first_token_timeout_s=0.2)
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert rc["outcome"] == "interrupted" and rc["times"]["first_token_at"] is None
