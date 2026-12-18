@@ -215,3 +215,12 @@ def test_a_operator_attested_receipt_says_no_tee_and_operator_attested_trust() -
         "trust": "operator_attested",
         "sealed": False,
     }
+
+
+def test_the_shared_format_cases_are_signed_by_the_vector_session_key() -> None:
+    """PL-102: the format cases the hub judges (a one-token answer with its first token, and one
+    without) are the platform's signed bytes, unchanged in this copy."""
+    session = signing.from_text(VECTOR["session_key"])
+
+    for case in VECTOR["format_cases"]:
+        assert signature_ok(case["receipt"], session)
