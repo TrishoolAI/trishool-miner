@@ -1307,6 +1307,10 @@ diagnostics only: it never changes routing or scoring, and an older platform ign
 platform keeps `{attestation_id, session key, nonce, model_release_id, report_data, verdict,
 admitted_at, revoked_at}` for it. A reconnect with the same session key keeps that id.
 
+`first_token_at` is when the engine generated the answer's first token, visible or not: a
+reasoning marker the engine's parser hides (so its chunk carries no text) is still the first
+token. A one-token answer of only that marker is `completed` with a first token.
+
 A verifier checks, in order, and reports the first failure: **format** (exact field set and
 types; a `completed` receipt has a `finish_reason` and a first token), **signature** (the key id
 matches the session key admitted for `attestation_id`, and the signature verifies),

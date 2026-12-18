@@ -144,6 +144,16 @@ def _has_image(messages: Any) -> bool:
     return False
 
 
+def _generated_token(choice: dict[str, Any]) -> bool:
+    """The engine generated a token for this choice, visible or not: a reasoning parser hides
+    a model's opening think marker and leaves an empty delta, and that marker is still the
+    first token (spec §Receipts). The opening role-only delta is not a token."""
+    if choice.get("finish_reason") is not None:
+        return True
+    delta = choice.get("delta")
+    return isinstance(delta, dict) and set(delta) != {"role"}
+
+
 def _delta_has_token(choice: dict[str, Any]) -> bool:
     delta = choice.get("delta") or {}
     return bool(
@@ -704,9 +714,9 @@ class RequestServer:
                 )
             if _delta_has_token(choice):
                 rs.deltas += 1
-                if rs.first_token_at is None:
-                    rs.first_token_at = self._clock()
-                    rs.first_token_mono = time.monotonic()
+            if rs.first_token_at is None and _generated_token(choice):
+                rs.first_token_at = self._clock()
+                rs.first_token_mono = time.monotonic()
             fr = choice.get("finish_reason")
             if isinstance(fr, str):
                 rs.finish_reason = fr
