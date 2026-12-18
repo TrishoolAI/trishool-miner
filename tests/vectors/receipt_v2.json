@@ -26,13 +26,13 @@
       "resp_sha256": "6c8e0cd5ebab111987520d695cb42ac183179d48a31a494f09e54de65e545c60",
       "served": {
         "sealed": false,
-        "tee": "tdx+h100-cc",
+        "tee": "dstack-gcp-tdx+nvidia-cc",
         "trust": "hardware",
         "zdr": true
       },
       "served_at": 1800000002000,
       "session_id": "sha256:7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
-      "signature": "2MvaYq1XWehVXGM3nb2byKTXJWYC6AHcGWM5ZbvosezsjZGneQt3gHodZdejjU6muhkxixZTxyuKjBtviff7CA",
+      "signature": "FvLcHRYMIi4V5JQ0lYYF2ZYQbegc9-2zHddyBrymmZR3RZNPJwyiRmvJ0dLPpHfQ41mVRPXOjw5zqW_teNfnCA",
       "status": 200,
       "times": {
         "finished_at": 1800000002000,
@@ -78,13 +78,13 @@
       "resp_sha256": "6c8e0cd5ebab111987520d695cb42ac183179d48a31a494f09e54de65e545c60",
       "served": {
         "sealed": true,
-        "tee": "tdx+h100-cc",
+        "tee": "dstack-gcp-tdx+nvidia-cc",
         "trust": "hardware",
         "zdr": true
       },
       "served_at": 1800000002000,
       "session_id": "sha256:7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
-      "signature": "isrgUCRzJ-AqT4nDmBJuApyCr03ylLPBK5_k46o7yH0ZF_NGsJ42T6jag9FUst00ZjW4SSIZ7sQUi8TtspMTDw",
+      "signature": "jH-MOA2z_N24PCB7BNLV-x0MqOtyjNLXY1ALMTCQLZjjXb07XifAjf10JNRp1ROpTpqWkk7XxkErLaMfIcWiCQ",
       "status": 200,
       "times": {
         "finished_at": 1800000002000,
@@ -129,13 +129,13 @@
         "resp_sha256": "abababababababababababababababababababababababababababababababab",
         "served": {
           "sealed": false,
-          "tee": "tdx+h100-cc",
+          "tee": "dstack-gcp-tdx+nvidia-cc",
           "trust": "hardware",
           "zdr": true
         },
         "served_at": 1800000002000,
         "session_id": "sha256:7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
-        "signature": "bglt6FK2vErp1XBeHXE7x6L13R32BAvPx0kunKOMSgqu6W27-issjb-FUIQTJvpN6-UhY2ooQNmmrSOGfSbWAA",
+        "signature": "gkcA0DCyQHSvte9s63e4khB7_mDUSbB9p6-ad-Oi_FyLNdYWpOwmdvMvEvWQGgMCeM5Fnu-wiuLxN1rekqhTDQ",
         "status": 200,
         "times": {
           "finished_at": 1800000002000,
@@ -179,13 +179,13 @@
         "resp_sha256": "abababababababababababababababababababababababababababababababab",
         "served": {
           "sealed": false,
-          "tee": "tdx+h100-cc",
+          "tee": "dstack-gcp-tdx+nvidia-cc",
           "trust": "hardware",
           "zdr": true
         },
         "served_at": 1800000002000,
         "session_id": "sha256:7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
-        "signature": "-Ks4WisIHTdo4A6dG784sdYTXS3U0d8yO5SdO_Y4lhud3Iy6L1hxxMQyv4QRuCxXdvVT1sYsidc4f0uIGAgHAw",
+        "signature": "cbul2m1bG7i4JPwP4BUmJdC-w5CrctMZI5VO-cZxjaGN8nPMWsuPl7wYoqJv9goqrudPsF7P9TP_ZG3umlQMBg",
         "status": 200,
         "times": {
           "finished_at": 1800000002000,
