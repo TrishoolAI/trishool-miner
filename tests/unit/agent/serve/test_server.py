@@ -865,3 +865,81 @@ async def test_every_answer_the_box_takes_reaches_the_engine_at_once() -> None:
         engine.close()
 
     assert opened == MAX_IN_FLIGHT_LIMIT
+
+
+# A reasoning model opens every answer with a think marker the engine's parser hides, so the
+# engine's chunk for that token is empty. It is still the first generated token (spec §Receipts).
+HIDDEN = {"choices": [{"index": 0, "delta": {}, "finish_reason": None}]}
+
+
+async def test_a_one_token_answer_the_parser_hid_is_signed_completed_with_a_first_token(
+    rig: RigFactory,
+) -> None:
+    """PL-102: `max_tokens: 1` on a reasoning model: the only token is the hidden think marker."""
+    only = {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
+    r = rig(Engine(parts=sse(ROLE, only, usage(7, 1, 0))))
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert verify_receipt(rc, r.keys.session_pubkey).ok
+    assert rc["outcome"] == "completed" and rc["finish_reason"] == "length"
+    assert rc["tokens"]["output"] == 1
+    t = rc["times"]
+    assert t["first_token_at"] is not None
+    assert t["received_at"] <= t["first_token_at"] <= t["finished_at"]
+
+
+async def test_a_one_token_v2_receipt_passes_the_receipt_check(rig: RigFactory) -> None:
+    """PL-102: on receipt v2 too, a completed one-token answer carries its first token, as the
+    hub's format check requires (shared vector receipt_v2.json, `format_cases`)."""
+    from trishool_miner.protocol.receipt_v2 import signature_ok
+
+    only = {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
+    r = rig(Engine(parts=sse(ROLE, only, usage(7, 1, 0))))
+    sink = Sink()
+    req = make_req()
+    req.receipt_context = {
+        "receipt_id": "rcpt-06H4RJS6RT593FK4QV8XV6TBB4",
+        "request_id": "chatcmpl-" + "0" * 32,
+        "endpoint": "/v1/chat/completions",
+        "req_sha256": "ab" * 32,
+    }
+
+    await r.server.handle(req, sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert signature_ok(rc, r.keys.session_pubkey)
+    assert rc["outcome"] == "completed" and rc["usage"]["completion_tokens"] == 1
+    t = rc["times"]
+    assert t["first_token_at"] is not None
+    assert t["received_at"] <= t["first_token_at"] <= t["finished_at"]
+
+
+async def test_first_token_time_is_the_first_hidden_token_not_the_first_visible_one(
+    rig: RigFactory,
+) -> None:
+    """PL-102: two parser-empty chunks, then text: the first token is the first empty chunk."""
+    eng = Engine(parts=sse(ROLE, HIDDEN, HIDDEN, delta("hi"), finish("stop"), usage(7, 3, 0)))
+    r = rig(eng, clock_ms=lambda: 1_000_000 + 1_000 * eng.sent)
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert rc["outcome"] == "completed"
+    assert rc["times"]["first_token_at"] == 1_000_000 + 1_000 * 2  # ROLE, then the first HIDDEN
+
+
+async def test_hidden_tokens_keep_the_first_token_timeout_from_firing(rig: RigFactory) -> None:
+    """PL-102: an answer that opens with hidden tokens past the first-token wait still finishes."""
+    later = sse(delta("hi"), finish("stop"), usage(7, 2, 0))
+    eng = Engine(parts=[*sse(ROLE, HIDDEN, done=False), 0.4, *later])
+    r = rig(eng, first_token_timeout_s=0.2)
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert rc["outcome"] == "completed" and rc["finish_reason"] == "stop"
