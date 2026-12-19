@@ -49,7 +49,7 @@ def record(**over: Any) -> AttestationRecord:
     kw.update(over)
     if "report_data" not in kw:
         kw["report_data"] = binding.report_data(
-            kw["nonce"], kw["session_pubkey"], kw["model_release_id"]
+            kw["nonce"], kw["session_pubkey"], kw["model_release_id"], kw.get("engine")
         )
     return AttestationRecord(**kw)
 
@@ -168,6 +168,23 @@ def test_attestation_failures() -> None:
     assert check(record(verdict="fail")) == "attestation"
     assert check(record(admitted_at=1001)) == "attestation"
     assert check(record(admitted_at=1000)) is None
+
+
+SWAPPED = binding.Engine(release_id="c15a", digest="sha256:" + "2" * 64)
+
+
+def test_a_binding_2_attestation_is_checked_with_its_engine() -> None:
+    r = make()
+
+    def check(rec: AttestationRecord) -> str | None:
+        return verify_receipt(r, PUB, lambda _id: rec).failed_step
+
+    assert check(record(engine=SWAPPED)) is None
+    other = binding.Engine(release_id="compose", digest="sha256:" + "1" * 64)
+    assert check(record(engine=other, report_data=record(engine=SWAPPED).report_data)) == (
+        "attestation"
+    )
+    assert check(record(report_data=record(engine=SWAPPED).report_data)) == "attestation"
 
 
 def test_attestation_lookup_receives_id() -> None:

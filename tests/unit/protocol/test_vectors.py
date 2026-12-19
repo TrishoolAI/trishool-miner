@@ -109,6 +109,21 @@ def test_report_data_binding_matches_the_vector(case: dict) -> None:
     assert binding.gpu_nonce_hex(digest) == case["gpu_nonce"]
 
 
+@pytest.mark.parametrize("case", VECTORS["report_data_binding2"], ids=lambda case: case["name"])
+def test_binding_2_matches_the_vector(case: dict) -> None:
+    """One request, bound three ways: binding 1, binding 2 with the compose's own engine, and
+    binding 2 after a swap."""
+    engine = case["engine"] and binding.Engine(**case["engine"])
+
+    digest = binding.report_data(
+        case["nonce"], signing.from_text(case["session_key"]), case["model_release_id"], engine
+    )
+
+    assert digest.hex() == case["report_data"]
+    assert binding.tdx_report_data(digest).hex() == case["tdx_report_data"]
+    assert binding.gpu_nonce_hex(digest) == case["gpu_nonce"]
+
+
 def test_receipt_vector_is_signed_and_verifies() -> None:
     case = VECTORS["receipt"]
     unsigned = {key: value for key, value in case["receipt"].items() if key != "sig"}
