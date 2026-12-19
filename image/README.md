@@ -191,6 +191,14 @@ ASCII escaping. `release.py` writes exactly those bytes; **deploy that file unmo
 `no_instance_id false`, `secure_time true`. Note: with GPUs attached dstack 0.6 attests them by
 default (`requirements.gpu_policy`, also measured as `gpu-policy-hash`); we leave it at the default.
 
+## Phala Cloud: gateway ports
+`release.py render` also writes `phala.toml`: a `[port_policy]` that lets Phala's gateway forward
+only 8090 (dstack's guest agent), never 22 and never a port of ours. Run `phala deploy` from the
+render folder so the CLI sends it, on create and on update; without it a new CVM set up for SSH
+opens 22, and an update keeps whatever the CVM had. The policy is measured into Phala's
+app-compose, so predict that compose hash with it. Our own dstack hosts run no gateway; their
+`app-compose.json` is unchanged.
+
 ## Build images
 From the repo root (linux/amd64):
 

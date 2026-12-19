@@ -1383,6 +1383,31 @@ def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
     }
 
 
+# ---- Phala Cloud gateway port policy (BX-29) ------------------------------------------------
+#
+# On Phala Cloud the gateway's `port_policy` is part of the measured app-compose. Left out, a new
+# CVM gets Phala's default (the published ports, 8090, and 22 when the CVM is set up for SSH) and
+# an update keeps the CVM's policy. Nothing of ours listens on 22: training SSH reaches the box
+# through its own outbound line, never an inbound port. 8090 is dstack's guest agent, which Phala
+# Cloud reads status and attestation through (logs stay off: `public_logs` is false); none of our
+# containers serve on it. `phala deploy` reads `phala.toml` from the folder it runs in and sends
+# this table on create and on update.
+PHALA_GATEWAY_PORTS = (8090,)
+PHALA_PORT_POLICY: dict[str, Any] = {
+    "restrict_mode": True,
+    "ports": [{"port": port, "pp": False} for port in PHALA_GATEWAY_PORTS],
+}
+PHALA_TOML = (
+    "# Written by `release.py render` (BX-29). Run `phala deploy` from this folder so the gateway\n"
+    "# forwards only dstack's guest agent (8090): never 22, never a port of ours.\n"
+    "[port_policy]\n"
+    "restrict_mode = true\n"
+    "ports = ["
+    + ", ".join(f"{{ port = {port}, pp = false }}" for port in PHALA_GATEWAY_PORTS)
+    + "]\n"
+)
+
+
 def write_release(values: Mapping[str, Any], out: Path, allow_tags: bool = False) -> str:
     rel = build_release(values, allow_tags)
     out.mkdir(parents=True, exist_ok=True)
@@ -1390,6 +1415,7 @@ def write_release(values: Mapping[str, Any], out: Path, allow_tags: bool = False
     (out / "app-compose.json").write_bytes(rel["app_compose"])  # exact bytes: hashed as-is
     (out / "compose-hash.txt").write_text(rel["compose_hash"] + "\n")
     (out / "release.json").write_text(json.dumps(rel["record"], indent=2, sort_keys=True) + "\n")
+    (out / "phala.toml").write_text(PHALA_TOML)
     return str(rel["compose_hash"])
 
 
