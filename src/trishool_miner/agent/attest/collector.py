@@ -24,6 +24,7 @@ from trishool_miner.protocol import binding, orders
 from trishool_miner.protocol.messages import without_floats
 from trishool_miner.protocol.objects import (
     CpuEvidence,
+    EngineIdentity,
     EvidenceObject,
     GpuEvidence,
     Hardware,
@@ -326,6 +327,7 @@ class EvidenceCollector:
         quiet: QuietMoment | None = None,
         gpu_setup: GpuSetupSource | None = None,
         dev_dir: Path = Path("/dev"),
+        engine: Callable[[], Awaitable[binding.Engine]] | None = None,
     ) -> None:
         if gpu_proof not in GPU_PROOFS:
             raise ValueError(f"gpu_proof must be one of {GPU_PROOFS}")
@@ -338,6 +340,8 @@ class EvidenceCollector:
         self._quiet = quiet
         self._gpu_setup = gpu_setup
         self._dev_dir = Path(dev_dir)
+        # Binding 2: asked afresh for every proof, so the quote names the engine that runs now.
+        self._engine = engine
         self._plan: GpuPlan | None = None
         # Learn mode: a failed switch try is not repeated for the rest of this boot.
         self._switch_learning_stopped = False
@@ -380,7 +384,8 @@ class EvidenceCollector:
         `switch_learning` (box_protocol_v1.md "PPCIe proof"). The GPU setup
         self-report goes with a full proof only, on every box kind."""
         self.check_nonce(nonce, expires_at)
-        digest = binding.report_data(nonce, self._keys.session_pubkey, model_release_id)
+        engine = await self._engine() if self._engine is not None else None
+        digest = binding.report_data(nonce, self._keys.session_pubkey, model_release_id, engine)
         tdx_digest = binding.tdx_report_data(digest)
         cpu_resp, attest_text = await self._attest(tdx_digest)
         cpu = _cpu_evidence(cpu_resp, tdx_digest)
@@ -414,6 +419,9 @@ class EvidenceCollector:
             app_compose=await self._app_compose(),
             gpu_setup=await self._gpu_setup.read() if full_gpu and self._gpu_setup else None,
             switch_learning=learning,
+            engine=EngineIdentity(release_id=engine.release_id, digest=engine.digest)
+            if engine is not None
+            else None,
         )
         dumped = without_floats(evidence.model_dump(mode="json"))
         if boot_gpu is None:

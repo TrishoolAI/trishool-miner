@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from trishool_miner.protocol import training
+from trishool_miner.protocol.binding import ENGINE_DIGEST
 from trishool_miner.protocol.errors import ProtocolError
 
 VERSION = 1
@@ -244,9 +245,20 @@ MESSAGES: dict[str, MessageSpec] = {
             "proof_kind": "str",
             # The gen the running job works on (rev 14); left out when no job runs.
             "job_gen": "int",
+            # The running engine container's image digest as the launcher reads it; "" when no
+            # engine runs (training, emptied) or the box has no launcher. A self-report between
+            # proofs: the attested binding-2 evidence is what proves it.
+            "engine_digest": "str",
         },
         optional=frozenset(
-            {"observed_gen", "serving_release", "inventory", "proof_kind", "job_gen"}
+            {
+                "observed_gen",
+                "serving_release",
+                "inventory",
+                "proof_kind",
+                "job_gen",
+                "engine_digest",
+            }
         ),
     ),
     # `urls` / `urls_expires_at`: short-lived signed links to the release's ciphertext, wrapped to
@@ -494,7 +506,7 @@ def _check_declared_box_state(declared: dict[str, Any]) -> None:
     """The box-state keys of `hello.declared`, when present: whole numbers >= 0. `box_state` is a
     level (vectors rev 16): 0 means no box state, a newer box may declare more; this box sends
     BOX_STATE_LEVEL. The rest of `declared` is checked by its own shape on each side."""
-    for name in ("box_state", "gpu_fault_xid", "switch_evidence"):
+    for name in ("box_state", "gpu_fault_xid", "switch_evidence", "binding"):
         if name in declared and not _has_type(declared[name], "int"):
             raise ProtocolError("bad_field", f"declared.{name}")
 
@@ -555,6 +567,9 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", "proof_kind")
         if body.get("job_gen", 0) < 0:
             raise ProtocolError("bad_field", "job_gen")
+        engine_digest = body.get("engine_digest", "")
+        if engine_digest and not ENGINE_DIGEST.fullmatch(engine_digest):
+            raise ProtocolError("bad_field", "engine_digest")
     if message_type == "admitted":
         _check_admitted(body)
     if message_type == "attest_result":

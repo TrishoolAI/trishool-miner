@@ -521,6 +521,7 @@ class LineClient:
             gpu_fault_xid=self._gpu_fault_xid(),
             switch_evidence=1,
             training=WINDOW_LEVEL if c.training_sshd else None,
+            binding=2 if getattr(self._handler, "binds_engine", False) else None,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:

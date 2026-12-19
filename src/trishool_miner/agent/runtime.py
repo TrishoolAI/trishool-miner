@@ -304,6 +304,13 @@ class AgentRuntime:
         self.launcher_watch = (
             LauncherWatch(self, launcher, launcher_poll_s) if launcher is not None else None
         )
+        # Binding 2: a TEE box whose launcher can swap the engine binds that engine into every
+        # quote, so "Update measured and signed" names the engine that runs.
+        self.binds_engine = (
+            config.confidential
+            and self.launcher_watch is not None
+            and config.tee_mode != "operator"
+        )
         # What the engine really serves, read from it (never from memory) at start-up, before
         # every order and in every status that is not a download tick. `loaded_release` below
         # is this process's own note, checked against it.
@@ -413,6 +420,11 @@ class AgentRuntime:
                 gpu_proof=config.gpu_proof,
                 quiet=self._quiet_moment,
                 gpu_setup=GpuSetupReader() if config.gpu_setup and config.expect_gpus else None,
+                engine=(
+                    self.launcher_watch.bound_engine
+                    if self.binds_engine and self.launcher_watch is not None
+                    else None
+                ),
             )
         self.dstack = dstack
         self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)
@@ -506,8 +518,17 @@ class AgentRuntime:
         counts = getattr(self.server, "features", None)
         return counts.fields() if isinstance(counts, FeatureCounts) else {}
 
-    def _attest_subject(self) -> dict[str, str]:
-        """Card subject. Model fields are absent while loading or until every weight file passed."""
+    def _attest_subject(self) -> dict[str, Any]:
+        """Card subject; a binding-2 box adds the engine its launcher runs, as the launcher
+        last said (machine-readable proof data; the card changes with it)."""
+        subject: dict[str, Any] = self._model_subject()
+        engine = self.launcher_watch.last_engine() if self.launcher_watch is not None else None
+        if self.binds_engine and engine is not None:
+            subject["engine"] = engine
+        return subject
+
+    def _model_subject(self) -> dict[str, str]:
+        """Model fields are absent while loading or until every weight file passed."""
         replica = self.client.server_id or ""
         if self.state == STARTING or self.loaded_release is None:
             return keyset.subject(replica, self.config.box_release_id)
@@ -582,6 +603,9 @@ class AgentRuntime:
             body["job_gen"] = self._running_gen
         body["serving_release"] = self.serving_release
         body["proof_kind"] = self.proof_kind
+        body["engine_digest"] = (
+            self.launcher_watch.running_digest() if self.launcher_watch is not None else ""
+        )
         if self.launcher_watch is not None and self.launcher_watch.info is not None:
             body["detail"] = {**body["detail"], "launcher": dict(self.launcher_watch.info)}
         if body["state"] == ACTIVE and self.weights_root:
