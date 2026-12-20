@@ -289,6 +289,21 @@ ruleset here only stops new builds of that vLLM; do it once no pool needs a rebu
     make compose-hash VALUES=my.json OUT=image/out ALLOW_TAGS=--allow-tags   # dev; releases: no flag
     # -> out/docker-compose.yml, app-compose.json, compose-hash.txt, release.json
 
+**Register it in one approval.** Give `render` a `--sources` file naming where each pinned image
+was built from (full 40-hex commit and tag; `dockerfile`, `build_args` and `repo_url` are
+optional), plus the host (`own` or `phala`, default `own`) and any builds this release replaces:
+
+    {"host": "own",
+     "images": {"trishool-agent":    {"repo_commit": "<40 hex>", "tag": "<tag>"},
+                "trishool-engine":   {"repo_commit": "<40 hex>", "tag": "<tag>"},
+                "trishool-training": {"repo_commit": "<40 hex>", "tag": "<tag>"}},
+     "retire": [{"name": "<old release>", "agent_digest": "sha256:…", "engine_digest": "sha256:…"}]}
+
+release.json then carries a `register` object (compose hash, exact app-compose text, every
+pinned image with its source, the agent + engine pair), and `render` prints the one command that
+files it. Without `--sources` (or with `--allow-tags`) `register` is null and
+`register_missing` says why. Nothing in it is measured: the compose hash is the same either way.
+
 Gate: `make check`.
 
 ## Dev box on a confidential cloud VM
