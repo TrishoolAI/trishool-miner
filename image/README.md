@@ -210,10 +210,12 @@ Two things the Phala CLI (1.3.1) does with this file:
 ## Phala Cloud: register and deploy (one command, one approval)
 Phala measures its own app-compose, not the render's: it adds its fields (gateway, its KMS as
 `key_provider_id`, storage, the port policy), so the render's compose hash is never the hash a Phala
-box boots with. Three steps, all from the render folder (`host: phala` in `--sources`):
+box boots with. `phala-provision --values` renders for the phala host too, so there is no separate
+`render` and no sources file (image refs as `name:tag@sha256:…`, a committed checkout: see below):
 
-    python -m trishool_miner.bootstrap.release phala-provision --out OUT --name NAME \
-        --instance-type tdx.xlarge --os-image dstack-0.6.7 --phala-key-file KEY   # creates nothing
+    python -m trishool_miner.bootstrap.release phala-provision --values my.json --out OUT \
+        --name NAME --instance-type tdx.xlarge --os-image dstack-0.6.7 \
+        --phala-key-file KEY                                                      # creates nothing
     trishool-admin register-release OUT/release.json ...                          # the one approval
     python -m trishool_miner.bootstrap.release phala-commit --out OUT \
         --phala-key-file KEY --miner-key-file MINER_KEY                            # after approval
@@ -242,6 +244,13 @@ fails unless the installed vLLM is 0.35.0 with an audited log ruleset (see "Upgr
 
     docker buildx build --platform linux/amd64 -f image/engine.Dockerfile \
         -t REGISTRY/trishool-engine:<ver> --push .
+
+CPU engine (dev CPU boxes): the same, on vLLM's CPU image, pinned in `CPU_ENGINE_BUILD_ARGS`
+(`src/trishool_miner/bootstrap/release_register.py`), which the register then records:
+
+    docker buildx build --platform linux/amd64 -f image/engine.Dockerfile \
+        --build-arg VLLM_IMAGE=vllm/vllm-openai-cpu:v0.35.0-x86_64@sha256:5af55dea0e78377c16e1c54d328e6a39134d62ea6c88374fd6bebe2918977a35 \
+        -t REGISTRY/trishool-engine:<ver>-cpu --push .
 
 Training: it starts from the engine image, so pass the engine you just pushed, by digest (the default
 `trishool-engine:dev` is a local tag).
@@ -306,8 +315,13 @@ ruleset here only stops new builds of that vLLM; do it once no pool needs a rebu
     make compose-hash VALUES=my.json OUT=image/out ALLOW_TAGS=--allow-tags   # dev; releases: no flag
     # -> out/docker-compose.yml, app-compose.json, compose-hash.txt, release.json
 
-**Register it in one approval.** Give `render` a `--sources` file naming where each pinned image
-was built from (full 40-hex commit and tag; `dockerfile`, `build_args` and `repo_url` are
+**Register it in one approval.** No extra file is needed when the values give each image as
+`name:tag@sha256:…` (the line `docker buildx build --push` prints) and the checkout has no
+uncommitted changes: the tag comes from the ref (it never reaches the compose, so the hash is the
+same), the commit is the checkout's, and the build arguments follow from the release (the CPU
+engine's base, the training image's engine). The host is `own` (`phala-provision` sets `phala`).
+To override, or to retire older builds, give `render` a `--sources` file naming where each pinned
+image was built from (full 40-hex commit and tag; `dockerfile`, `build_args` and `repo_url` are
 optional), plus the host (`own` or `phala`, default `own`) and any builds this release replaces:
 
     {"host": "own",
@@ -318,8 +332,8 @@ optional), plus the host (`own` or `phala`, default `own`) and any builds this r
 
 release.json then carries a `register` object (compose hash, exact app-compose text, every
 pinned image with its source, the agent + engine pair), and `render` prints the one command that
-files it. Without `--sources` (or with `--allow-tags`) `register` is null and
-`register_missing` says why. Nothing in it is measured: the compose hash is the same either way.
+files it. Without either (or with tag-only refs) `register` is null and `register_missing` says
+why. Nothing in it is measured: the compose hash is the same either way.
 
 Gate: `make check`.
 
