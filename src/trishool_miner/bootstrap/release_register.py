@@ -1,9 +1,11 @@
 """release.json's `register` object: what the platform needs to admit a new box image in one
 approval. It holds the compose hash and the exact app-compose text, every image the compose pins
-with the commit, tag and Dockerfile it was built from, the agent + engine pair and the builds it
-replaces. With no `--sources` file it is filled in: each image ref carries the tag it was pushed as
-(`name:tag@sha256:…`, as `docker buildx build --push` prints it; the tag is cut before the compose),
-the commit is the miner checkout's (only with no changes), build arguments follow from the release.
+with the commit, tag and Dockerfile it was built from, the agent + engine pair, the builds it
+replaces and, on our own KMS, the dstack OS image hash it boots (from DSTACK_OS_IMAGE). With no
+`--sources` file it is filled in: each image ref carries the tag it was pushed as
+(`name:tag@sha256:…`, as `docker buildx build --push` prints it; the tag is cut before the
+compose), the commit is the miner checkout's (only with no changes), build arguments follow from
+the release.
 Without any of that, or for a tag-only dev render, `register` is null and `register_missing` says
 why. Nothing here is measured: the compose hash does not change."""
 
@@ -26,6 +28,13 @@ DIGEST_REF = re.compile(r"^([a-z0-9][a-z0-9./_-]*)@(sha256:[0-9a-f]{64})$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 BUILD_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+OS_IMAGE_HASH = re.compile(r"^(0x)?[0-9a-f]{64}$")
+# Each dstack OS release's image hash: the hex in its digest.txt (GitHub releases
+# mkosi-os-v0.6.6 and mkosi-os-v0.6.7 of Dstack-TEE/dstack). A new OS release adds its line here.
+DSTACK_OS_IMAGES = {
+    "dstack-0.6.6": "5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec",
+    "dstack-0.6.7": "e6cd2f2dad00b90830f6e4b647d98056e580590adbf70b3449830c6e69de7ca5",
+}
 TAGGED_REF = re.compile(
     r"^([a-z0-9][a-z0-9./_-]*):([A-Za-z0-9_][A-Za-z0-9._-]{0,127})@(sha256:[0-9a-f]{64})$"
 )
@@ -159,8 +168,10 @@ def register_object(
     compose_hash: str,
     app_compose: bytes,
     sources: Mapping[str, Any] | None,
+    dstack_os_image: str = "",
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """(the `register` object or None, the reasons it is None)."""
+    """(the `register` object or None, the reasons it is None). On our own KMS it names the OS
+    image hash DSTACK_OS_IMAGE stands for, so the one approval also admits a new OS."""
     if sources is None:
         return None, ["no --sources file: give each image's repo_commit and tag"]
     missing: list[str] = []
@@ -171,9 +182,10 @@ def register_object(
         missing.append("BOX_RELEASE_ID must be lower-case letters, digits, . _ - (a build name)")
     given = sources.get("images", {})
     images = [_image_source(ref, given, missing) for ref in pinned_images(compose)]
+    os_image = _os_image(dstack_os_image, missing) if host == "own" else None
     if missing:
         return None, missing
-    return {
+    register = {
         "host": host,
         "name": release_id,
         "compose_hash": compose_hash,
@@ -184,4 +196,22 @@ def register_object(
             "engine_digest": engine_ref.split("@")[1],
         },
         "retire": list(sources.get("retire", [])),
-    }, []
+    }
+    if os_image:
+        register["os_image"] = os_image
+    return register, []
+
+
+def _os_image(named: str, missing: list[str]) -> str | None:
+    """DSTACK_OS_IMAGE as a hash: a known OS release name, or the hash itself."""
+    if not named:
+        return None
+    if named in DSTACK_OS_IMAGES:
+        return DSTACK_OS_IMAGES[named]
+    if OS_IMAGE_HASH.match(named.lower()):
+        return named.lower().removeprefix("0x")
+    missing.append(
+        f"DSTACK_OS_IMAGE {named!r} is not a known dstack OS release ("
+        f"{', '.join(DSTACK_OS_IMAGES)}) or a 64-hex OS image hash (its digest.txt)"
+    )
+    return None
