@@ -18,6 +18,7 @@ from trishool_miner.agent.attest import ppcie, versioned
 from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.attest.fake import fake_quote_report_data
 from trishool_miner.agent.attest.gpu import Runner, gpu_inventory
+from trishool_miner.agent.attest.gpu_gate import GpuGate
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
 from trishool_miner.protocol import binding, orders
@@ -328,6 +329,7 @@ class EvidenceCollector:
         gpu_setup: GpuSetupSource | None = None,
         dev_dir: Path = Path("/dev"),
         engine: Callable[[], Awaitable[binding.Engine]] | None = None,
+        gpu_gate: GpuGate | None = None,
     ) -> None:
         if gpu_proof not in GPU_PROOFS:
             raise ValueError(f"gpu_proof must be one of {GPU_PROOFS}")
@@ -338,6 +340,8 @@ class EvidenceCollector:
         self._gpu_count = gpu_count
         self._nvswitch_count = nvswitch_count
         self._quiet = quiet
+        # Shared with customer attests' fresh GPU evidence: one AttestGpu at a time on the box.
+        self._gpu_gate = gpu_gate or GpuGate()
         self._gpu_setup = gpu_setup
         self._dev_dir = Path(dev_dir)
         # Binding 2: asked afresh for every proof, so the quote names the engine that runs now.
@@ -477,12 +481,13 @@ class EvidenceCollector:
     ) -> tuple[list[GpuEvidence], dict[str, Any] | None]:
         """GPU evidence from AttestGpu and NVSwitch evidence from nvattest, for one nonce, only
         inside a quiet moment: AttestGpu stalls when the GPUs are busy, so it never runs while an
-        answer is in flight. dstack sent no boot record (attest_gpu false), and AttestGpu is
-        called only here."""
+        answer is in flight. dstack sent no boot record (attest_gpu false). AttestGpu runs here
+        and for a customer's fresh GPU evidence, one at a time through the GPU gate: a running
+        customer collection or its back-off raises GpuBusyError (a recheck answers busy)."""
         attest_gpu = getattr(self._dstack, "attest_gpu_body", None)
         if attest_gpu is None or self._quiet is None:
             raise AttestError("attest_gpu_unavailable")
-        async with self._quiet():
+        async with self._gpu_gate.hold(), self._quiet():
             found, learning = await ppcie.collect(
                 attest_gpu,
                 gpu_nonce,

@@ -78,6 +78,11 @@ class Declared(Shape):
     binding: Annotated[int, Field(ge=1, strict=True)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # 1: this box takes `gpu_evidence: "fresh"` on a customer attest and may answer `gpu_error`
+    # (box_protocol_v1.md "Fresh GPU evidence on request"). Left out by a box that can't.
+    customer_gpu: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
