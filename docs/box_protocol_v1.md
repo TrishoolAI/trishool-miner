@@ -90,8 +90,8 @@ other key.
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `engine_log`† | box | `run: str` (8 lowercase hex), `seq: int` (1 or more), `lines: list of str` (1 to 200, each `<unix ms, 13 digits> <text>`, at most 2 100 characters). See [Engine log](#engine-log) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
-| `attest`† | platform | `nonce: str`, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
-| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `operator_attested?: object` (an operator-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Operator-attested boxes](#operator-attested-boxes)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
+| `attest`† | platform | `nonce: str`, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`), `gpu_evidence?: "fresh"` (only to a box that declared `customer_gpu`; see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
+| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `operator_attested?: object` (an operator-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Operator-attested boxes](#operator-attested-boxes)), `gpu_error?: str` (`gpu_busy` or `gpu_unavailable`, only with `gpu` `""`, only to an attest that carried `gpu_evidence`; see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
 by the line key, as is `ssh_window`. Everything else follows the key table above.
@@ -117,6 +117,7 @@ all listed fields are always present unless a default is given.
 | `agent_version` | str |
 | `binding?` | int; `2` = the box's `report_data` is [binding 2](#evidence-binding): it also binds the engine its launcher runs, and its evidence carries `engine`. Absent = binding 1. A TEE (dstack) box with a launcher declares 2 |
 | `switch_evidence?` | int; `1` = the box takes `switch_evidence` (`required` or `learn`) in challenge, attest, recheck and load_model (see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)). A hub from before 13 Dec 2026 refuses it |
+| `customer_gpu?` | int; `1` = the box takes `gpu_evidence: "fresh"` in `attest` and may answer `gpu_error` (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)). A hub from before 20 Dec 2026 refuses it |
 
 **`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
 same-session reconnect, see Joining)
@@ -466,9 +467,12 @@ only, and the GPUs are proven by what dstack's measured boot recorded.
 - The platform checks: the quote and its event log (RTMR3 replay) as for any proof; the
   `gpu-attestation` event's `evidence_sha256` equals SHA-256 of the record's bytes (hex-decoded
   `evidence`); the event's flags; and one passing claim per GPU in the record.
-- The box never calls `AttestGpu`: it serialises every caller in dstack, stalls under load, and
-  dstack documents that its evidence is not bound to the TD. The one exception is a box on
-  Protected PCIe, which has no boot record to send (see [PPCIe proof](#ppcie-proof)).
+- No joining, `recheck` or `load_model` proof calls `AttestGpu`: it stalled under load on 7 Dec
+  (cause never found), and dstack documents that its evidence is not bound to the TD. dstack
+  runs one GPU collection at a time; that lock covers `AttestGpu` only, never `Attest`. Two
+  exceptions: a box on Protected PCIe, which has no boot record to send (see
+  [PPCIe proof](#ppcie-proof)), and a customer `attest` that asks for it (see
+  [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)).
 
 What this proves, and what it does not: these GPUs passed NVIDIA's check, under a GPU policy
 that is measured too, when this VM booted, and the VM is the one quoting now. It is not a fresh
@@ -623,8 +627,9 @@ JSON encoding:
 `report_data` is SHA-256 of the statement bytes followed by 32 zero bytes (64 bytes). The GPU
 nonce is SHA-256 of the statement bytes (32 bytes). dstack `Attest` is sent
 `{"report_data":"<hex>","include_boottime_gpu_evidence":true}` for this proof and for the joining
-proof. `Info` is the existing info call. The box does not call `AttestGpu`: `gpu` is `""`, and
-the GPU proof is the boot record inside the `attestation` body (`boottime_gpu_evidence`).
+proof. `Info` is the existing info call. Unless the attest asks for fresh GPU evidence (below),
+the box does not call `AttestGpu`: `gpu` is `""`, and the GPU proof is the boot record inside
+the `attestation` body (`boottime_gpu_evidence`).
 
 `attest_result` returns the three HTTP bodies unchanged, the exact UTF-8 response strings:
 
@@ -667,6 +672,57 @@ Card the hub copies:
 After a rotation the box sends `keys` with the new `e2e_key` and `not_after` exactly 24 hours
 ahead. The receipt key does not change. The previous end-to-end private key still opens a
 request sealed to it until one hour after the rotation.
+
+### Fresh GPU evidence on request
+
+A customer may ask for NVIDIA evidence signed over its own nonce: Phala ACI's
+`nvidia.attest_gpu`, asked for at the platform with `gpu=fresh`. It is opt-in and the platform
+rate-limits it. The boot record above stays the GPU proof of every other attest.
+
+- **Only to a box that says it understands it.** A box declares `hello.declared.customer_gpu: 1`.
+  Only to such a box, and only when the customer asked, the platform adds
+  `gpu_evidence: "fresh"` to `attest`. A box that declared nothing never gets the field (it
+  refuses unknown fields). `"fresh"` is the only value; anything else is `bad_field`.
+- **Order.** The box first proves exactly as above (`Attest` with the same `report_data`, then
+  `Info`). Then it calls dstack `AttestGpu` with `{"nonce": "<hex of the GPU nonce>"}`. The GPU
+  nonce is SHA-256 of the statement bytes (the `aci` vector's `gpu_nonce`), the value the
+  platform reports as `nvidia.nonce`. `gpu` is AttestGpu's HTTP body unchanged, the exact UTF-8
+  string; NVIDIA's signed `eat_nonce` in it equals the GPU nonce. The customer quote's
+  `report_data` is unchanged.
+- **One GPU collection at a time on the box**, across customer attests and [PPCIe](#ppcie-proof)
+  `full_gpu` rechecks. No quiet moment is waited for: a customer must not be able to pause
+  serving. (AttestGpu on a serving 1×H100 took about 50 ms, 286 ms at worst, and did not slow
+  serving; PL-109, 19 Dec.)
+- **Budgets.** AttestGpu gets at most 5 s. An attest that carries `gpu_evidence` is answered
+  within 17 s of arriving (the 12 s above plus 5 s), waiting included; the queue rules above are
+  unchanged.
+- **When the box cannot**, the quote is still returned, with `gpu` `""` and `gpu_error` saying
+  why:
+
+| Situation | `gpu` | `gpu_error` |
+|---|---|---|
+| AttestGpu answered 200 within 5 s | its body | absent |
+| A GPU collection is running (a recheck's), or the box is in the back-off below | `""` | `gpu_busy`, at once; AttestGpu is not called |
+| AttestGpu took more than 5 s: the box hangs up | `""` | `gpu_busy` |
+| The box expects no GPUs, dstack has no AttestGpu, or AttestGpu answered an error | `""` | `gpu_unavailable` |
+
+- **Back-off.** After the box hangs up on an AttestGpu (over its 5 s, or the attest ran out of
+  time while it ran), it calls AttestGpu for no one for 300 s, dstack's own limit for one
+  collection: hanging up may not stop dstack's run. In that time an attest with `gpu_evidence`
+  gets `gpu_busy` at once, and a `full_gpu` recheck answers `busy`.
+- **A `full_gpu` recheck that meets a running customer collection** answers `busy` too. The
+  platform retries `busy` and never fails a box for it.
+- `gpu_error` comes only with a proof whose `gpu` is `""`, and only to an attest that carried
+  `gpu_evidence`: never with `error`, never with a non-empty `gpu`. Its codes are `gpu_busy` and
+  `gpu_unavailable`. An operator-attested box does not declare `customer_gpu`.
+- **What it proves, and what it does not.** These GPUs signed the customer's nonce just now.
+  dstack documents that AttestGpu does not by itself bind the GPU to this TD, so the customer
+  also checks that the fresh evidence's GPU identities (UEIDs) are the ones in the boot record
+  that RTMR3 measures.
+- Vectors: `contract_attest_gpu_fresh`, `contract_attest_gpu_fresh_switch_learn`,
+  `contract_attest_result_fresh_gpu`, `contract_attest_result_gpu_busy`,
+  `contract_attest_result_gpu_unavailable`, and the `contract_attest_gpu_evidence_*` and
+  `contract_attest_result_gpu_error_*` refusals.
 
 ## Operator-attested boxes
 
@@ -789,7 +845,7 @@ after the next `admitted` says where the box is (`starting` with the current `st
 |---|---|---|---|
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
-| `recheck` | `nonce: str`, `full_gpu?: bool`† (default false), `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s (no `evidence` is sent for either) |
+| `recheck` | `nonce: str`, `full_gpu?: bool`† (default false), `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s, or met a customer's fresh GPU collection or its back-off (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)) (no `evidence` is sent for either) |
 | `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
 | `launcher_order`† | `order: str` (1 to 8192 characters: a launcher order an admin signed) | hands the order's bytes to its launcher unchanged and answers with what the launcher said. See [Launcher order relay](#launcher-order-relay-box_statelauncher_order) | `ok`, `launcher_unavailable`, `launcher_error`, `launcher_<code>` |
 
@@ -1919,7 +1975,8 @@ which release it names. The platform must recompute it.
   and no per-tier system message. Customer payload fields are forwarded except the denylist in
   [Request payload](#request-payload).
 - The GPU proof is dstack's boot record (`boot_gpu_evidence`), never AttestGpu evidence. The box
-  does not send `evidence_hex` or `gpu_raw`.
+  does not send `evidence_hex` or `gpu_raw`. A customer may ask for fresh AttestGpu evidence on
+  top ([Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)).
 - SSH allows 2 sessions. The principal is `trishool-ops`.
 - A receipt's `worker_id` is that box's `server_id`.
 - If the engine exits while the box is `active`, `status` reports state `failed` and
@@ -2038,6 +2095,10 @@ which release it names. The platform must recompute it.
   [Evidence binding](#evidence-binding). Vectors: `report_data_binding2`, `box_state` status
   frames `bs_status_engine_digest*`, `declared_added.binding?`. A hub that refuses unknown status
   fields must take `engine_digest` before boxes that send it join.
+- Fresh GPU evidence on request (20 Dec 2026, BX-27): `hello.declared.customer_gpu`,
+  `attest.gpu_evidence` and `attest_result.gpu_error`. See [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request).
+  A hub that refuses unknown declared fields must take `customer_gpu` before boxes that send
+  it join.
 - Engine log (13 Dec 2026): new box message `engine_log` (session key): the engine's whole
   guarded log, start-up and serving. See [Engine log](#engine-log). Vectors: `engine_log`,
   `contract_engine_log_*` and the `engine_log_*` refusals after the earlier frames.

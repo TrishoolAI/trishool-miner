@@ -156,6 +156,8 @@ def doc_violations(mtype: str, body: Any, sender: str, *, legacy: bool = False) 
     # An operator-attested box adds `operator_attested` to the proof (9 Dec).
     shapes = [{"error"}, set(_ATTEST_OK), set(_ATTEST_OK) | {"operator_attested"}]
     shapes += [set(_ATTEST_OK - {"card"})] if legacy else []
+    # A fresh GPU request the box could not meet adds `gpu_error` to the proof (20 Dec).
+    shapes += [set(_ATTEST_OK) | {"gpu_error"}]
     # Either shape may carry the echoed `nonce` (8 Dec).
     if mtype == "attest_result" and keys - {"nonce"} not in shapes:
         problems.append(f"attest_result: neither the proof nor `error` alone: {sorted(keys)}")

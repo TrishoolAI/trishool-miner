@@ -763,6 +763,41 @@
       "signed_by": "line",
       "frame": "{\"v\":1,\"type\":\"ssh_window\",\"seq\":31003,\"body\":{\"session_id\":\"t-1\",\"bytes\":67108864},\"sig\":\"2mYKYCGH1hK-bCxhrCQLKWOkmZG92FrAgIH5ju-yheVOKaUSTy9I1aeY1m3m26q7gJdkyXQfAa37sFx6McELAA\"}",
       "canonical": "{\"body\":{\"bytes\":67108864,\"session_id\":\"t-1\"},\"seq\":31003,\"type\":\"ssh_window\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_gpu_fresh",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":31100,\"body\":{\"gpu_evidence\":\"fresh\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"yISc-F5uJcF2UIsxtMc08mr552SQrZrGEZ5Q2f_qI4N_dp5dezp9iuBA6CCZ72HR4KbAzAYmwafAAReGA8gRDA\"}",
+      "canonical": "{\"body\":{\"gpu_evidence\":\"fresh\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":31100,\"type\":\"attest\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_gpu_fresh_switch_learn",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":31101,\"body\":{\"gpu_evidence\":\"fresh\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"switch_evidence\":\"learn\"},\"sig\":\"rkgACM2h8emqj1eYNQVLkVmpr702nkS1EEp60EjJKXVukDg6QyE4ZveTN5-s_6ES9_P2WqJgXfrfUKvZjk-dAg\"}",
+      "canonical": "{\"body\":{\"gpu_evidence\":\"fresh\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"switch_evidence\":\"learn\"},\"seq\":31101,\"type\":\"attest\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_fresh_gpu",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31102,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"{\\\"bundles\\\":[]}\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"Nro84AqfLQyG6GnVrRYhyNTJfM25Dak9f8jV8Qdw9dimgx4QA_KVROBtUmTyJsmsZqpJ54H3vNSmoeet6QR9CA\"}",
+      "canonical": "{\"body\":{\"attestation\":\"{}\",\"card\":\"{}\",\"gpu\":\"{\\\"bundles\\\":[]}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":31102,\"type\":\"attest_result\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_gpu_busy",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31103,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":\"gpu_busy\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"D2c-g9vk_91mCnJoJscw7fK2afXS5H4b27wUzDZQy1ThVyx4s7OrNlbbjmgbgj-nN6dPINAE3vuJmwMVzBehAg\"}",
+      "canonical": "{\"body\":{\"attestation\":\"{}\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":\"gpu_busy\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":31103,\"type\":\"attest_result\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_gpu_unavailable",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31104,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":\"gpu_unavailable\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"WnDCtubRCus_Dbu7h5rns2BZLEz0ecee8hzuguwWoesQTr5S5KX2_ldwQvjwpP5p1pP1YTWSvuffFludz04vBA\"}",
+      "canonical": "{\"body\":{\"attestation\":\"{}\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":\"gpu_unavailable\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":31104,\"type\":\"attest_result\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -2865,6 +2900,48 @@
       "signed_by": "line",
       "frame": "{\"v\":1,\"type\":\"ssh_window\",\"seq\":31012,\"body\":{\"session_id\":\"t-1\",\"bytes\":1048576},\"sig\":\"idgBqp_qwqX0a6eFl07qTEMT-5w1BZDgEHHV9M8w9rHefmJLvrTL4SynUEopZeZsCylH0tE46j9LF_wzuQKHAw\"}",
       "code": "bad_signature"
+    },
+    {
+      "name": "contract_attest_gpu_evidence_wrong_type",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":31105,\"body\":{\"gpu_evidence\":1,\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"Zf4THtaL_cMsnKK-znIPsLu2T9jHCdMeQWnHDxJNl_Uby0tj7bFGO-qa1ETnSqguflYDg9C8a9D3E73c8OBMDQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_gpu_evidence_unknown",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":31106,\"body\":{\"gpu_evidence\":\"boot\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"XbPhDV6-aS0udYX5qzigmn1dbJPCtFS095qsjiZSUbAKax1vxGYn4acmGXDhjgsGpRQWtsoF4lCcdxQlkcJgAA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_gpu_error_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31107,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":1,\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"9_gpcAvp0bt_rPY2CZkR4zWO9NpjUuIaIm_HfOU4noHyLxypnQNmBvWbdLwXAmxdEe2bLcNFzXRdc3idvtRVDA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_gpu_error_unknown",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31108,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":\"gpu_on_fire\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"EUgbWAEyjw2-kCDtnOlvXolDlcs2ltUus1qaYLG00EvdZ-FnT34MT5SRpHgwF2GzcmMJSsbxa8LbMnrY_YG0Dw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_gpu_error_with_gpu",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31109,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"{\\\"bundles\\\":[]}\",\"gpu_error\":\"gpu_busy\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"WOBVN_uBT3J1vG9SdxGWBOqt84E7Ji7xQXU6v8p6Qeh2gw8ZNKjqWv4e3jGGVRamUASLgtd0Acayqc0UZFoBCg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_gpu_error_with_error",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31110,\"body\":{\"error\":\"busy\",\"gpu_error\":\"gpu_busy\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"Co_ZaKHvTvicpIacoVi8SRMBhMpaCpYxrNlASXL7VCFb6cpz0qNrQSe8k_AEnuxWPBkAFChzqdAk9NJzwJAnBg\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -3539,9 +3616,11 @@
       "from": "platform",
       "fields": {
         "nonce": "str",
-        "switch_evidence": "str"
+        "switch_evidence": "str",
+        "gpu_evidence": "str"
       },
       "optional": [
+        "gpu_evidence",
         "switch_evidence"
       ]
     },
@@ -3555,13 +3634,15 @@
         "card": "str",
         "error": "str",
         "nonce": "str",
-        "operator_attested": "object"
+        "operator_attested": "object",
+        "gpu_error": "str"
       },
       "optional": [
         "attestation",
         "card",
         "error",
         "gpu",
+        "gpu_error",
         "info",
         "keyset_digest",
         "nonce",
@@ -3828,9 +3909,11 @@
         "from": "platform",
         "fields": {
           "nonce": "str",
-          "switch_evidence": "str"
+          "switch_evidence": "str",
+          "gpu_evidence": "str"
         },
         "optional": [
+          "gpu_evidence",
           "switch_evidence"
         ]
       }
