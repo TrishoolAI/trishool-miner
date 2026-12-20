@@ -1271,7 +1271,8 @@ def _prepare_violations(services: Mapping[str, Any]) -> list[str]:
 
 
 # Release tooling runs from the repository: the profile is generated next to Docker's default.
-SECCOMP_DIR = Path(__file__).resolve().parents[3] / "image" / "seccomp"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SECCOMP_DIR = REPO_ROOT / "image" / "seccomp"
 STRICT_SECCOMP = SECCOMP_DIR / hardening.SECCOMP_FILE_NAME
 
 
@@ -1357,22 +1358,35 @@ def build_release(
     values: Mapping[str, Any],
     allow_tags: bool = False,
     sources: Mapping[str, Any] | None = None,
+    *,
+    host: str = "own",
+    source_commit: str | None = None,
+    source_commit_missing: str = "the miner checkout's commit is not known",
 ) -> dict[str, Any]:
     """Return {'docker_compose', 'app_compose' (bytes), 'compose_hash', 'record'}. `sources`
-    (each image's commit and tag) fills the record's `register` object."""
+    (each image's commit and tag) fills the record's `register` object; without it, the tags in
+    the image refs and `source_commit` do."""
+    values, tags = release_register.split_image_tags(values)
     placeholders, options = normalize_values(values)
     compose_yaml = render(values, allow_tags)
     app_bytes = canonical_json(app_compose_dict(compose_yaml, options))
     chash = compose_hash(app_bytes)
-    register, register_missing = release_register.register_object(
-        build_compose(values, allow_tags),
-        placeholders["BOX_RELEASE_ID"],
-        placeholders["AGENT_IMAGE"],
-        placeholders["ENGINE_IMAGE"],
-        chash,
-        app_bytes,
-        sources,
-    )
+    register_missing: list[str] = []
+    if sources is None:
+        sources, register_missing = release_register.auto_sources(
+            values, tags, source_commit, source_commit_missing, host, bool(options["GPU"])
+        )
+    register = None
+    if sources is not None:
+        register, register_missing = release_register.register_object(
+            build_compose(values, allow_tags),
+            placeholders["BOX_RELEASE_ID"],
+            placeholders["AGENT_IMAGE"],
+            placeholders["ENGINE_IMAGE"],
+            chash,
+            app_bytes,
+            sources,
+        )
     record = {
         "box_release_id": placeholders["BOX_RELEASE_ID"],
         "compose_hash": chash,
@@ -1429,8 +1443,20 @@ def write_release(
     out: Path,
     allow_tags: bool = False,
     sources: Mapping[str, Any] | None = None,
+    host: str = "own",
 ) -> str:
-    rel = build_release(values, allow_tags, sources)
+    """Without `sources`, the image refs' tags and this checkout's commit fill `register`."""
+    _, tags = release_register.split_image_tags(values)
+    needs_commit = sources is None and bool(tags)
+    commit, why = release_register.source_commit(REPO_ROOT) if needs_commit else (None, "")
+    rel = build_release(
+        values,
+        allow_tags,
+        sources,
+        host=host,
+        source_commit=commit,
+        source_commit_missing=why,
+    )
     out.mkdir(parents=True, exist_ok=True)
     (out / "docker-compose.yml").write_text(rel["docker_compose"])
     (out / "app-compose.json").write_bytes(rel["app_compose"])  # exact bytes: hashed as-is
@@ -1469,6 +1495,8 @@ def _read_values(path: Path) -> dict[str, Any]:
 def _phala_provision(args: argparse.Namespace) -> str:
     from trishool_miner.bootstrap import release_phala  # it imports this module
 
+    if args.values:
+        write_release(_read_values(args.values), args.out, args.allow_tags, host="phala")
     body = release_phala.create_body(
         args.out, args.name, args.instance_type, args.os_image, args.disk_gb
     )
@@ -1509,7 +1537,13 @@ def main(argv: list[str] | None = None) -> int:
         "phala-provision",
         help="Phala host: provision the render and register Phala's measured app-compose",
     )
-    pp.add_argument("--out", required=True, type=Path, help="the folder `render` wrote")
+    pp.add_argument(
+        "--values",
+        type=Path,
+        help="render these values for the phala host first (no separate `render`)",
+    )
+    pp.add_argument("--allow-tags", action="store_true", help="dev only: as for render")
+    pp.add_argument("--out", required=True, type=Path, help="the render folder")
     pp.add_argument("--name", required=True)
     pp.add_argument("--instance-type", required=True)
     pp.add_argument("--os-image", required=True, help="e.g. dstack-0.6.7")
