@@ -208,20 +208,38 @@ Two things the Phala CLI (1.3.1) does with this file:
   `phala port-policy show --cvm-id <vm_uuid>` reads a CVM's policy.
 
 ## Build images
-From the repo root (linux/amd64):
+From the repo root (linux/amd64). Each Dockerfile pins its base image by digest in an `ARG` default, so
+no base needs passing:
 
-    make images        # trishool-agent:dev, trishool-engine:dev (local tags)
+    make images        # trishool-agent:dev, trishool-engine:dev (local tags, for testing only)
+
+Agent (the release command in `agent.Dockerfile`'s header): file times are fixed to
+`SOURCE_DATE_EPOCH`, and `rewrite-timestamp` applies it to the layer tar headers too.
+
     docker buildx build --platform linux/amd64 -f image/agent.Dockerfile \
-        --build-arg PYTHON_BASE=python:3.12-slim@sha256:<digest> --build-arg SOURCE_DATE_EPOCH=0 \
-        -t REGISTRY/trishool-agent:<ver> --push .
+        --build-arg SOURCE_DATE_EPOCH=0 --provenance=false --sbom=false \
+        --output type=registry,rewrite-timestamp=true,push=true,unpack=false,name=REGISTRY/trishool-agent:<ver> .
+
+Engine: the base defaults to vLLM v0.35.0 by digest (`VLLM_IMAGE` in `engine.Dockerfile`); the build
+fails unless the installed vLLM is 0.35.0 with an audited log ruleset (see "Upgrading vLLM").
+
     docker buildx build --platform linux/amd64 -f image/engine.Dockerfile \
-        --build-arg VLLM_IMAGE=vllm/vllm-openai@sha256:<digest-of-v0.34.0> \
         -t REGISTRY/trishool-engine:<ver> --push .
+
+Training: it starts from the engine image, so pass the engine you just pushed, by digest (the default
+`trishool-engine:dev` is a local tag).
+
+    docker buildx build --platform linux/amd64 -f image/training.Dockerfile \
+        --build-arg ENGINE_IMAGE=REGISTRY/trishool-engine@sha256:<engine digest> \
+        -t REGISTRY/trishool-training:<ver> --push .
+
+Reproducibility: the agent build is set up for it (pinned base and uv, no apt upgrade, fixed file
+times), but a bit-for-bit match between two independent builds is not yet verified. The engine and
+training builds do not fix file times yet, so rebuilding them gives a different digest.
 
 Then use `REGISTRY/trishool-agent@sha256:<pushed digest>` in the values. The agent image has no
 `nvidia-smi`; the GPU reservation with capabilities `gpu, utility` makes the NVIDIA container toolkit
-inject it. The agent has `/bin/sh` (python:3.12-slim) for the ops shell. Pinned uv, no apt upgrade,
-`SOURCE_DATE_EPOCH` set (bit-for-bit reproducibility is not yet verified).
+inject it. The agent has `/bin/sh` (python:3.12-slim) for the ops shell.
 The data volume is a named docker volume (on dstack's encrypted disk). The agent image owns `/data`
 as uid 10001, and the measured pre-launch script chowns the volume the same way after it creates
 `models/` (that early directory would otherwise leave the volume root-owned). The engine runs as
