@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from trishool_miner.agent.config import MAX_IN_FLIGHT_LIMIT
-from trishool_miner.bootstrap import hardening
+from trishool_miner.bootstrap import hardening, release_register
 from trishool_miner.launcher.orders import order_keys
 from trishool_miner.protocol.errors import ProtocolError
 
@@ -1353,12 +1353,26 @@ def compose_hash(app_compose_bytes: bytes) -> str:
     return hashlib.sha256(app_compose_bytes).hexdigest()
 
 
-def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[str, Any]:
-    """Return {'docker_compose', 'app_compose' (bytes), 'compose_hash', 'record'}."""
+def build_release(
+    values: Mapping[str, Any],
+    allow_tags: bool = False,
+    sources: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return {'docker_compose', 'app_compose' (bytes), 'compose_hash', 'record'}. `sources`
+    (each image's commit and tag) fills the record's `register` object."""
     placeholders, options = normalize_values(values)
     compose_yaml = render(values, allow_tags)
     app_bytes = canonical_json(app_compose_dict(compose_yaml, options))
     chash = compose_hash(app_bytes)
+    register, register_missing = release_register.register_object(
+        build_compose(values, allow_tags),
+        placeholders["BOX_RELEASE_ID"],
+        placeholders["AGENT_IMAGE"],
+        placeholders["ENGINE_IMAGE"],
+        chash,
+        app_bytes,
+        sources,
+    )
     record = {
         "box_release_id": placeholders["BOX_RELEASE_ID"],
         "compose_hash": chash,
@@ -1374,6 +1388,8 @@ def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         "engine_no_progress_s": options["ENGINE_NO_PROGRESS_S"],
         "max_in_flight": options["MAX_IN_FLIGHT"],
         "manifest_version": MANIFEST_VERSION,
+        "register": register,
+        "register_missing": register_missing,
     }
     return {
         "docker_compose": compose_yaml,
@@ -1408,15 +1424,36 @@ PHALA_TOML = (
 )
 
 
-def write_release(values: Mapping[str, Any], out: Path, allow_tags: bool = False) -> str:
-    rel = build_release(values, allow_tags)
+def write_release(
+    values: Mapping[str, Any],
+    out: Path,
+    allow_tags: bool = False,
+    sources: Mapping[str, Any] | None = None,
+) -> str:
+    rel = build_release(values, allow_tags, sources)
     out.mkdir(parents=True, exist_ok=True)
     (out / "docker-compose.yml").write_text(rel["docker_compose"])
     (out / "app-compose.json").write_bytes(rel["app_compose"])  # exact bytes: hashed as-is
     (out / "compose-hash.txt").write_text(rel["compose_hash"] + "\n")
     (out / "release.json").write_text(json.dumps(rel["record"], indent=2, sort_keys=True) + "\n")
     (out / "phala.toml").write_text(PHALA_TOML)
+    _say_how_to_register(out / "release.json", rel["record"]["register_missing"])
     return str(rel["compose_hash"])
+
+
+def _say_how_to_register(release_json: Path, missing: list[str]) -> None:
+    """On stderr, so stdout stays the compose hash alone."""
+    if missing:
+        lines = [f"release.json has no `register` object ({len(missing)} to fix):"]
+        lines += [f"  - {reason}" for reason in missing]
+        lines.append("Render again with --sources to register it in one approval.")
+    else:
+        lines = [
+            "Register this release in one approval (allow-list, build, image sources):",
+            f"  trishool-admin register-release {release_json} --api <admin API> "
+            "--key-file <your staff key file>",
+        ]
+    print("\n".join(lines), file=sys.stderr)
 
 
 # ---- CLI ---------------------------------------------------------------------------------------
@@ -1436,6 +1473,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--values", required=True, type=Path)
     r.add_argument("--out", required=True, type=Path)
     r.add_argument("--allow-tags", action="store_true", help="dev only: accept image tags")
+    r.add_argument(
+        "--sources",
+        type=Path,
+        help="JSON: each image's repo_commit and tag (+ host, retire) for release.json's register",
+    )
     rs = sub.add_parser(
         "render-operator",
         help="render an operator-attested box's plain compose file",
@@ -1448,7 +1490,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         if args.cmd == "render":
-            print(write_release(_read_values(args.values), args.out, args.allow_tags))
+            sources = _read_values(args.sources) if args.sources else None
+            print(write_release(_read_values(args.values), args.out, args.allow_tags, sources))
         elif args.cmd == "render-operator":
             text = render_operator(_read_values(args.values))
             args.out.mkdir(parents=True, exist_ok=True)
