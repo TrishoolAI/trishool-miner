@@ -207,6 +207,23 @@ Two things the Phala CLI (1.3.1) does with this file:
   confirm. In a script or with `--json` it stops instead, so pass `--confirm-close 22`.
   `phala port-policy show --cvm-id <vm_uuid>` reads a CVM's policy.
 
+## Phala Cloud: register and deploy (one command, one approval)
+Phala measures its own app-compose, not the render's: it adds its fields (gateway, its KMS as
+`key_provider_id`, storage, the port policy), so the render's compose hash is never the hash a Phala
+box boots with. Three steps, all from the render folder (`host: phala` in `--sources`):
+
+    python -m trishool_miner.bootstrap.release phala-provision --out OUT --name NAME \
+        --instance-type tdx.xlarge --os-image dstack-0.6.7 --phala-key-file KEY   # creates nothing
+    trishool-admin register-release OUT/release.json ...                          # the one approval
+    python -m trishool_miner.bootstrap.release phala-commit --out OUT \
+        --phala-key-file KEY --miner-key-file MINER_KEY                            # after approval
+
+`phala-provision` asks Phala for the app-compose it would measure, refuses if Phala changed any
+field of ours (compose file, pre-launch script, envs, logs, KMS, port policy) and writes Phala's exact
+text and hash into `release.json`'s `register`. `phala-commit` creates the CVM from that same
+provision, with the Miner Key sealed to the app's env key, so the box boots the registered hash.
+Don't `phala deploy` a registered release: a fresh provision is a new app, and may be a new hash.
+
 ## Build images
 From the repo root (linux/amd64). Each Dockerfile pins its base image by digest in an `ARG` default, so
 no base needs passing:

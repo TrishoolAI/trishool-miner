@@ -1466,6 +1466,26 @@ def _read_values(path: Path) -> dict[str, Any]:
     return values
 
 
+def _phala_provision(args: argparse.Namespace) -> str:
+    from trishool_miner.bootstrap import release_phala  # it imports this module
+
+    body = release_phala.create_body(
+        args.out, args.name, args.instance_type, args.os_image, args.disk_gb
+    )
+    answer = release_phala.provision(body, args.phala_key_file.read_text().strip())
+    chash = release_phala.adopt(args.out, answer)
+    _say_how_to_register(args.out / "release.json", [])
+    return chash
+
+
+def _phala_commit(args: argparse.Namespace) -> str:
+    from trishool_miner.bootstrap import release_phala  # it imports this module
+
+    env = {MINER_KEY_ENV: args.miner_key_file.read_text().strip()}
+    created = release_phala.commit(args.out, env, args.phala_key_file.read_text().strip())
+    return str(created.get("id") or created.get("vm_uuid"))
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="release.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1485,6 +1505,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     rs.add_argument("--values", required=True, type=Path)
     rs.add_argument("--out", required=True, type=Path)
+    pp = sub.add_parser(
+        "phala-provision",
+        help="Phala host: provision the render and register Phala's measured app-compose",
+    )
+    pp.add_argument("--out", required=True, type=Path, help="the folder `render` wrote")
+    pp.add_argument("--name", required=True)
+    pp.add_argument("--instance-type", required=True)
+    pp.add_argument("--os-image", required=True, help="e.g. dstack-0.6.7")
+    pp.add_argument("--disk-gb", type=int, default=60)
+    pp.add_argument("--phala-key-file", required=True, type=Path)
+    pc = sub.add_parser(
+        "phala-commit",
+        help="Phala host: create the CVM from the provision that was registered",
+    )
+    pc.add_argument("--out", required=True, type=Path, help="the folder `phala-provision` wrote")
+    pc.add_argument("--phala-key-file", required=True, type=Path)
+    pc.add_argument("--miner-key-file", required=True, type=Path)
     t = sub.add_parser("template", help="(re)generate the committed compose templates")
     t.add_argument("--dir", required=True, type=Path)
     args = p.parse_args(argv)
@@ -1492,6 +1529,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "render":
             sources = _read_values(args.sources) if args.sources else None
             print(write_release(_read_values(args.values), args.out, args.allow_tags, sources))
+        elif args.cmd == "phala-provision":
+            print(_phala_provision(args))
+        elif args.cmd == "phala-commit":
+            print(_phala_commit(args))
         elif args.cmd == "render-operator":
             text = render_operator(_read_values(args.values))
             args.out.mkdir(parents=True, exist_ok=True)
