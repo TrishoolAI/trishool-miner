@@ -199,6 +199,14 @@ opens 22, and an update keeps whatever the CVM had. The policy is measured into 
 app-compose, so predict that compose hash with it. Our own dstack hosts run no gateway; their
 `app-compose.json` is unchanged.
 
+Two things the Phala CLI (1.3.1) does with this file:
+- Deploy with `--compose docker-compose.yml`, never `--app-compose`. From a folder whose
+  `phala.toml` has `[port_policy]`, `--app-compose` is refused before anything is created ("Do not
+  combine [port_policy] in phala.toml with --app-compose").
+- Updating a CVM in place whose current policy forwards 22 closes 22, which the CLI asks you to
+  confirm. In a script or with `--json` it stops instead, so pass `--confirm-close 22`.
+  `phala port-policy show --cvm-id <vm_uuid>` reads a CVM's policy.
+
 ## Build images
 From the repo root (linux/amd64):
 
