@@ -1386,6 +1386,7 @@ def build_release(
             chash,
             app_bytes,
             sources,
+            str(options["DSTACK_OS_IMAGE"]),
         )
     record = {
         "box_release_id": placeholders["BOX_RELEASE_ID"],
