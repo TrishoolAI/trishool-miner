@@ -1,4 +1,4 @@
-.PHONY: hooks fmt check test test-integration compose-template compose-hash images
+.PHONY: hooks fmt check test test-integration compose-template compose-hash images verify-tool-test
 
 hooks: ## install git hooks (once per clone)
 	uv run pre-commit install
@@ -32,3 +32,6 @@ compose-hash: ## render the release compose + app-compose.json and print its has
 images: ## local builds of the agent and engine images
 	docker buildx build --platform linux/amd64 -f image/agent.Dockerfile -t trishool-agent:dev --load .
 	docker buildx build --platform linux/amd64 -f image/engine.Dockerfile -t trishool-engine:dev --load .
+
+verify-tool-test: ## tests of tools/trishool-verify (Node 22.15+)
+	cd tools/trishool-verify && npm ci --ignore-scripts && npm test

@@ -1,0 +1,16 @@
+{
+  "name": "@trishool/verify",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "trishool-verify: check a Trishool box yourself. Phala's ACI checks, our ML-KEM channel, fresh GPU evidence and the images against this repo, in one verdict.",
+  "type": "module",
+  "bin": { "trishool-verify": "./bin/trishool-verify.mjs" },
+  "engines": { "node": ">=22.15.0" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/post-quantum": "0.8.0",
+    "@phala/aci-verifier": "0.12.0"
+  }
+}
