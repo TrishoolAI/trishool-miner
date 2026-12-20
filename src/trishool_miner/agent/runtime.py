@@ -20,6 +20,7 @@ from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
+from trishool_miner.agent.attest.gpu_gate import GpuGate
 from trishool_miner.agent.attest.gpu_report import GpuReportReader
 from trishool_miner.agent.attest.gpu_setup import GpuSetupReader
 from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
@@ -385,6 +386,8 @@ class AgentRuntime:
         self.gpu_tools = GpuTools(gpu_runner)
         # Operator mode (a Trishool-run box with no TEE) never opens the dstack socket.
         self.box_key: BoxKey | None = None
+        # One AttestGpu at a time: PPCIe rechecks and customers' fresh GPU evidence share it.
+        self.gpu_gate = GpuGate()
         self.collector: Collector
         if config.tee_mode == "operator":
             self.box_key = box_key or BoxKey.load_or_create(config.data_dir)
@@ -420,6 +423,7 @@ class AgentRuntime:
                 gpu_proof=config.gpu_proof,
                 quiet=self._quiet_moment,
                 gpu_setup=GpuSetupReader() if config.gpu_setup and config.expect_gpus else None,
+                gpu_gate=self.gpu_gate,
                 engine=(
                     self.launcher_watch.bound_engine
                     if self.binds_engine and self.launcher_watch is not None
@@ -474,7 +478,13 @@ class AgentRuntime:
         )
         self.watchdog.set_report(self._on_watchdog_fault)
         self.attestor = CustomerAttestor(
-            dstack, self.keys, self._clock_ms, self._attest_subject, box_key=self.box_key
+            dstack,
+            self.keys,
+            self._clock_ms,
+            self._attest_subject,
+            box_key=self.box_key,
+            gpu_gate=self.gpu_gate,
+            expect_gpus=config.expect_gpus,
         )
         self.client = LineClient(
             config,
@@ -787,7 +797,7 @@ class AgentRuntime:
 
     async def handle(self, type: str, body: dict[str, Any]) -> None:
         if type == "attest":
-            result = await self.attestor.run(body["nonce"])
+            result = await self.attestor.run(body["nonce"], body.get("gpu_evidence"))
             with contextlib.suppress(LineDownError):
                 await self._send("attest_result", {**result, **_echo(body["nonce"])})
         elif type == "request":
