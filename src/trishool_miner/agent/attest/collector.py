@@ -18,12 +18,14 @@ from trishool_miner.agent.attest import ppcie, versioned
 from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.attest.fake import fake_quote_report_data
 from trishool_miner.agent.attest.gpu import Runner, gpu_inventory
+from trishool_miner.agent.attest.gpu_gate import GpuGate
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import log_event
 from trishool_miner.protocol import binding, orders
 from trishool_miner.protocol.messages import without_floats
 from trishool_miner.protocol.objects import (
     CpuEvidence,
+    EngineIdentity,
     EvidenceObject,
     GpuEvidence,
     Hardware,
@@ -326,6 +328,8 @@ class EvidenceCollector:
         quiet: QuietMoment | None = None,
         gpu_setup: GpuSetupSource | None = None,
         dev_dir: Path = Path("/dev"),
+        engine: Callable[[], Awaitable[binding.Engine]] | None = None,
+        gpu_gate: GpuGate | None = None,
     ) -> None:
         if gpu_proof not in GPU_PROOFS:
             raise ValueError(f"gpu_proof must be one of {GPU_PROOFS}")
@@ -336,8 +340,12 @@ class EvidenceCollector:
         self._gpu_count = gpu_count
         self._nvswitch_count = nvswitch_count
         self._quiet = quiet
+        # Shared with customer attests' fresh GPU evidence: one AttestGpu at a time on the box.
+        self._gpu_gate = gpu_gate or GpuGate()
         self._gpu_setup = gpu_setup
         self._dev_dir = Path(dev_dir)
+        # Binding 2: asked afresh for every proof, so the quote names the engine that runs now.
+        self._engine = engine
         self._plan: GpuPlan | None = None
         # Learn mode: a failed switch try is not repeated for the rest of this boot.
         self._switch_learning_stopped = False
@@ -380,7 +388,8 @@ class EvidenceCollector:
         `switch_learning` (box_protocol_v1.md "PPCIe proof"). The GPU setup
         self-report goes with a full proof only, on every box kind."""
         self.check_nonce(nonce, expires_at)
-        digest = binding.report_data(nonce, self._keys.session_pubkey, model_release_id)
+        engine = await self._engine() if self._engine is not None else None
+        digest = binding.report_data(nonce, self._keys.session_pubkey, model_release_id, engine)
         tdx_digest = binding.tdx_report_data(digest)
         cpu_resp, attest_text = await self._attest(tdx_digest)
         cpu = _cpu_evidence(cpu_resp, tdx_digest)
@@ -414,6 +423,9 @@ class EvidenceCollector:
             app_compose=await self._app_compose(),
             gpu_setup=await self._gpu_setup.read() if full_gpu and self._gpu_setup else None,
             switch_learning=learning,
+            engine=EngineIdentity(release_id=engine.release_id, digest=engine.digest)
+            if engine is not None
+            else None,
         )
         dumped = without_floats(evidence.model_dump(mode="json"))
         if boot_gpu is None:
@@ -469,12 +481,13 @@ class EvidenceCollector:
     ) -> tuple[list[GpuEvidence], dict[str, Any] | None]:
         """GPU evidence from AttestGpu and NVSwitch evidence from nvattest, for one nonce, only
         inside a quiet moment: AttestGpu stalls when the GPUs are busy, so it never runs while an
-        answer is in flight. dstack sent no boot record (attest_gpu false), and AttestGpu is
-        called only here."""
+        answer is in flight. dstack sent no boot record (attest_gpu false). AttestGpu runs here
+        and for a customer's fresh GPU evidence, one at a time through the GPU gate: a running
+        customer collection or its back-off raises GpuBusyError (a recheck answers busy)."""
         attest_gpu = getattr(self._dstack, "attest_gpu_body", None)
         if attest_gpu is None or self._quiet is None:
             raise AttestError("attest_gpu_unavailable")
-        async with self._quiet():
+        async with self._gpu_gate.hold(), self._quiet():
             found, learning = await ppcie.collect(
                 attest_gpu,
                 gpu_nonce,

@@ -191,21 +191,81 @@ ASCII escaping. `release.py` writes exactly those bytes; **deploy that file unmo
 `no_instance_id false`, `secure_time true`. Note: with GPUs attached dstack 0.6 attests them by
 default (`requirements.gpu_policy`, also measured as `gpu-policy-hash`); we leave it at the default.
 
-## Build images
-From the repo root (linux/amd64):
+## Phala Cloud: gateway ports
+`release.py render` also writes `phala.toml`: a `[port_policy]` that lets Phala's gateway forward
+only 8090 (dstack's guest agent), never 22 and never a port of ours. Run `phala deploy` from the
+render folder so the CLI sends it, on create and on update; without it a new CVM set up for SSH
+opens 22, and an update keeps whatever the CVM had. The policy is measured into Phala's
+app-compose, so predict that compose hash with it. Our own dstack hosts run no gateway; their
+`app-compose.json` is unchanged.
 
-    make images        # trishool-agent:dev, trishool-engine:dev (local tags)
+Two things the Phala CLI (1.3.1) does with this file:
+- Deploy with `--compose docker-compose.yml`, never `--app-compose`. From a folder whose
+  `phala.toml` has `[port_policy]`, `--app-compose` is refused before anything is created ("Do not
+  combine [port_policy] in phala.toml with --app-compose").
+- Updating a CVM in place whose current policy forwards 22 closes 22, which the CLI asks you to
+  confirm. In a script or with `--json` it stops instead, so pass `--confirm-close 22`.
+  `phala port-policy show --cvm-id <vm_uuid>` reads a CVM's policy.
+
+## Phala Cloud: register and deploy (one command, one approval)
+Phala measures its own app-compose, not the render's: it adds its fields (gateway, its KMS as
+`key_provider_id`, storage, the port policy), so the render's compose hash is never the hash a Phala
+box boots with. `phala-provision --values` renders for the phala host too, so there is no separate
+`render` and no sources file (image refs as `name:tag@sha256:…`, a committed checkout: see below):
+
+    python -m trishool_miner.bootstrap.release phala-provision --values my.json --out OUT \
+        --name NAME --instance-type tdx.xlarge --os-image dstack-0.6.7 \
+        --phala-key-file KEY                                                      # creates nothing
+    trishool-admin register-release OUT/release.json ...                          # the one approval
+    python -m trishool_miner.bootstrap.release phala-commit --out OUT \
+        --phala-key-file KEY --miner-key-file MINER_KEY                            # after approval
+
+`phala-provision` asks Phala for the app-compose it would measure, refuses if Phala changed any
+field of ours (compose file, pre-launch script, envs, logs, KMS, port policy) and writes Phala's exact
+text and hash into `release.json`'s `register`. `phala-commit` creates the CVM from that same
+provision, with the Miner Key sealed to the app's env key, so the box boots the registered hash.
+Don't `phala deploy` a registered release: a fresh provision is a new app, and may be a new hash.
+
+## Build images
+From the repo root (linux/amd64). Each Dockerfile pins its base image by digest in an `ARG` default, so
+no base needs passing:
+
+    make images        # trishool-agent:dev, trishool-engine:dev (local tags, for testing only)
+
+Agent (the release command in `agent.Dockerfile`'s header): file times are fixed to
+`SOURCE_DATE_EPOCH`, and `rewrite-timestamp` applies it to the layer tar headers too.
+
     docker buildx build --platform linux/amd64 -f image/agent.Dockerfile \
-        --build-arg PYTHON_BASE=python:3.12-slim@sha256:<digest> --build-arg SOURCE_DATE_EPOCH=0 \
-        -t REGISTRY/trishool-agent:<ver> --push .
+        --build-arg SOURCE_DATE_EPOCH=0 --provenance=false --sbom=false \
+        --output type=registry,rewrite-timestamp=true,push=true,unpack=false,name=REGISTRY/trishool-agent:<ver> .
+
+Engine: the base defaults to vLLM v0.35.0 by digest (`VLLM_IMAGE` in `engine.Dockerfile`); the build
+fails unless the installed vLLM is 0.35.0 with an audited log ruleset (see "Upgrading vLLM").
+
     docker buildx build --platform linux/amd64 -f image/engine.Dockerfile \
-        --build-arg VLLM_IMAGE=vllm/vllm-openai@sha256:<digest-of-v0.34.0> \
         -t REGISTRY/trishool-engine:<ver> --push .
+
+CPU engine (dev CPU boxes): the same, on vLLM's CPU image, pinned in `CPU_ENGINE_BUILD_ARGS`
+(`src/trishool_miner/bootstrap/release_register.py`), which the register then records:
+
+    docker buildx build --platform linux/amd64 -f image/engine.Dockerfile \
+        --build-arg VLLM_IMAGE=vllm/vllm-openai-cpu:v0.35.0-x86_64@sha256:5af55dea0e78377c16e1c54d328e6a39134d62ea6c88374fd6bebe2918977a35 \
+        -t REGISTRY/trishool-engine:<ver>-cpu --push .
+
+Training: it starts from the engine image, so pass the engine you just pushed, by digest (the default
+`trishool-engine:dev` is a local tag).
+
+    docker buildx build --platform linux/amd64 -f image/training.Dockerfile \
+        --build-arg ENGINE_IMAGE=REGISTRY/trishool-engine@sha256:<engine digest> \
+        -t REGISTRY/trishool-training:<ver> --push .
+
+Reproducibility: the agent build is set up for it (pinned base and uv, no apt upgrade, fixed file
+times), but a bit-for-bit match between two independent builds is not yet verified. The engine and
+training builds do not fix file times yet, so rebuilding them gives a different digest.
 
 Then use `REGISTRY/trishool-agent@sha256:<pushed digest>` in the values. The agent image has no
 `nvidia-smi`; the GPU reservation with capabilities `gpu, utility` makes the NVIDIA container toolkit
-inject it. The agent has `/bin/sh` (python:3.12-slim) for the ops shell. Pinned uv, no apt upgrade,
-`SOURCE_DATE_EPOCH` set (bit-for-bit reproducibility is not yet verified).
+inject it. The agent has `/bin/sh` (python:3.12-slim) for the ops shell.
 The data volume is a named docker volume (on dstack's encrypted disk). The agent image owns `/data`
 as uid 10001, and the measured pre-launch script chowns the volume the same way after it creates
 `models/` (that early directory would otherwise leave the volume root-owned). The engine runs as
@@ -254,6 +314,26 @@ ruleset here only stops new builds of that vLLM; do it once no pool needs a rebu
     cp image/values.dev.json my.json   # fill CONTROL_PUBKEY, SSH_CA_PUBKEYS, LINE_URL, ...
     make compose-hash VALUES=my.json OUT=image/out ALLOW_TAGS=--allow-tags   # dev; releases: no flag
     # -> out/docker-compose.yml, app-compose.json, compose-hash.txt, release.json
+
+**Register it in one approval.** No extra file is needed when the values give each image as
+`name:tag@sha256:…` (the line `docker buildx build --push` prints) and the checkout has no
+uncommitted changes: the tag comes from the ref (it never reaches the compose, so the hash is the
+same), the commit is the checkout's, and the build arguments follow from the release (the CPU
+engine's base, the training image's engine). The host is `own` (`phala-provision` sets `phala`).
+To override, or to retire older builds, give `render` a `--sources` file naming where each pinned
+image was built from (full 40-hex commit and tag; `dockerfile`, `build_args` and `repo_url` are
+optional), plus the host (`own` or `phala`, default `own`) and any builds this release replaces:
+
+    {"host": "own",
+     "images": {"trishool-agent":    {"repo_commit": "<40 hex>", "tag": "<tag>"},
+                "trishool-engine":   {"repo_commit": "<40 hex>", "tag": "<tag>"},
+                "trishool-training": {"repo_commit": "<40 hex>", "tag": "<tag>"}},
+     "retire": [{"name": "<old release>", "agent_digest": "sha256:…", "engine_digest": "sha256:…"}]}
+
+release.json then carries a `register` object (compose hash, exact app-compose text, every
+pinned image with its source, the agent + engine pair), and `render` prints the one command that
+files it. Without either (or with tag-only refs) `register` is null and `register_missing` says
+why. Nothing in it is measured: the compose hash is the same either way.
 
 Gate: `make check`.
 

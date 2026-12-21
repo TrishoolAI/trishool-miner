@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from trishool_miner.agent.config import MAX_IN_FLIGHT_LIMIT
-from trishool_miner.bootstrap import hardening
+from trishool_miner.bootstrap import hardening, release_register
 from trishool_miner.launcher.orders import order_keys
 from trishool_miner.protocol.errors import ProtocolError
 
@@ -1271,7 +1271,8 @@ def _prepare_violations(services: Mapping[str, Any]) -> list[str]:
 
 
 # Release tooling runs from the repository: the profile is generated next to Docker's default.
-SECCOMP_DIR = Path(__file__).resolve().parents[3] / "image" / "seccomp"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SECCOMP_DIR = REPO_ROOT / "image" / "seccomp"
 STRICT_SECCOMP = SECCOMP_DIR / hardening.SECCOMP_FILE_NAME
 
 
@@ -1353,12 +1354,40 @@ def compose_hash(app_compose_bytes: bytes) -> str:
     return hashlib.sha256(app_compose_bytes).hexdigest()
 
 
-def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[str, Any]:
-    """Return {'docker_compose', 'app_compose' (bytes), 'compose_hash', 'record'}."""
+def build_release(
+    values: Mapping[str, Any],
+    allow_tags: bool = False,
+    sources: Mapping[str, Any] | None = None,
+    *,
+    host: str = "own",
+    source_commit: str | None = None,
+    source_commit_missing: str = "the miner checkout's commit is not known",
+) -> dict[str, Any]:
+    """Return {'docker_compose', 'app_compose' (bytes), 'compose_hash', 'record'}. `sources`
+    (each image's commit and tag) fills the record's `register` object; without it, the tags in
+    the image refs and `source_commit` do."""
+    values, tags = release_register.split_image_tags(values)
     placeholders, options = normalize_values(values)
     compose_yaml = render(values, allow_tags)
     app_bytes = canonical_json(app_compose_dict(compose_yaml, options))
     chash = compose_hash(app_bytes)
+    register_missing: list[str] = []
+    if sources is None:
+        sources, register_missing = release_register.auto_sources(
+            values, tags, source_commit, source_commit_missing, host, bool(options["GPU"])
+        )
+    register = None
+    if sources is not None:
+        register, register_missing = release_register.register_object(
+            build_compose(values, allow_tags),
+            placeholders["BOX_RELEASE_ID"],
+            placeholders["AGENT_IMAGE"],
+            placeholders["ENGINE_IMAGE"],
+            chash,
+            app_bytes,
+            sources,
+            str(options["DSTACK_OS_IMAGE"]),
+        )
     record = {
         "box_release_id": placeholders["BOX_RELEASE_ID"],
         "compose_hash": chash,
@@ -1374,6 +1403,8 @@ def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         "engine_no_progress_s": options["ENGINE_NO_PROGRESS_S"],
         "max_in_flight": options["MAX_IN_FLIGHT"],
         "manifest_version": MANIFEST_VERSION,
+        "register": register,
+        "register_missing": register_missing,
     }
     return {
         "docker_compose": compose_yaml,
@@ -1383,14 +1414,73 @@ def build_release(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
     }
 
 
-def write_release(values: Mapping[str, Any], out: Path, allow_tags: bool = False) -> str:
-    rel = build_release(values, allow_tags)
+# ---- Phala Cloud gateway port policy (BX-29) ------------------------------------------------
+#
+# On Phala Cloud the gateway's `port_policy` is part of the measured app-compose. Left out, a new
+# CVM gets Phala's default (the published ports, 8090, and 22 when the CVM is set up for SSH) and
+# an update keeps the CVM's policy. Nothing of ours listens on 22: training SSH reaches the box
+# through its own outbound line, never an inbound port. 8090 is dstack's guest agent, which Phala
+# Cloud reads status and attestation through (logs stay off: `public_logs` is false); none of our
+# containers serve on it. `phala deploy` reads `phala.toml` from the folder it runs in and sends
+# this table on create and on update.
+PHALA_GATEWAY_PORTS = (8090,)
+PHALA_PORT_POLICY: dict[str, Any] = {
+    "restrict_mode": True,
+    "ports": [{"port": port, "pp": False} for port in PHALA_GATEWAY_PORTS],
+}
+PHALA_TOML = (
+    "# Written by `release.py render` (BX-29). Run `phala deploy` from this folder so the gateway\n"
+    "# forwards only dstack's guest agent (8090): never 22, never a port of ours.\n"
+    "[port_policy]\n"
+    "restrict_mode = true\n"
+    "ports = ["
+    + ", ".join(f"{{ port = {port}, pp = false }}" for port in PHALA_GATEWAY_PORTS)
+    + "]\n"
+)
+
+
+def write_release(
+    values: Mapping[str, Any],
+    out: Path,
+    allow_tags: bool = False,
+    sources: Mapping[str, Any] | None = None,
+    host: str = "own",
+) -> str:
+    """Without `sources`, the image refs' tags and this checkout's commit fill `register`."""
+    _, tags = release_register.split_image_tags(values)
+    needs_commit = sources is None and bool(tags)
+    commit, why = release_register.source_commit(REPO_ROOT) if needs_commit else (None, "")
+    rel = build_release(
+        values,
+        allow_tags,
+        sources,
+        host=host,
+        source_commit=commit,
+        source_commit_missing=why,
+    )
     out.mkdir(parents=True, exist_ok=True)
     (out / "docker-compose.yml").write_text(rel["docker_compose"])
     (out / "app-compose.json").write_bytes(rel["app_compose"])  # exact bytes: hashed as-is
     (out / "compose-hash.txt").write_text(rel["compose_hash"] + "\n")
     (out / "release.json").write_text(json.dumps(rel["record"], indent=2, sort_keys=True) + "\n")
+    (out / "phala.toml").write_text(PHALA_TOML)
+    _say_how_to_register(out / "release.json", rel["record"]["register_missing"])
     return str(rel["compose_hash"])
+
+
+def _say_how_to_register(release_json: Path, missing: list[str]) -> None:
+    """On stderr, so stdout stays the compose hash alone."""
+    if missing:
+        lines = [f"release.json has no `register` object ({len(missing)} to fix):"]
+        lines += [f"  - {reason}" for reason in missing]
+        lines.append("Render again with --sources to register it in one approval.")
+    else:
+        lines = [
+            "Register this release in one approval (allow-list, build, image sources):",
+            f"  trishool-admin register-release {release_json} --api <admin API> "
+            "--key-file <your staff key file>",
+        ]
+    print("\n".join(lines), file=sys.stderr)
 
 
 # ---- CLI ---------------------------------------------------------------------------------------
@@ -1403,6 +1493,28 @@ def _read_values(path: Path) -> dict[str, Any]:
     return values
 
 
+def _phala_provision(args: argparse.Namespace) -> str:
+    from trishool_miner.bootstrap import release_phala  # it imports this module
+
+    if args.values:
+        write_release(_read_values(args.values), args.out, args.allow_tags, host="phala")
+    body = release_phala.create_body(
+        args.out, args.name, args.instance_type, args.os_image, args.disk_gb
+    )
+    answer = release_phala.provision(body, args.phala_key_file.read_text().strip())
+    chash = release_phala.adopt(args.out, answer)
+    _say_how_to_register(args.out / "release.json", [])
+    return chash
+
+
+def _phala_commit(args: argparse.Namespace) -> str:
+    from trishool_miner.bootstrap import release_phala  # it imports this module
+
+    env = {MINER_KEY_ENV: args.miner_key_file.read_text().strip()}
+    created = release_phala.commit(args.out, env, args.phala_key_file.read_text().strip())
+    return str(created.get("id") or created.get("vm_uuid"))
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="release.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1410,6 +1522,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--values", required=True, type=Path)
     r.add_argument("--out", required=True, type=Path)
     r.add_argument("--allow-tags", action="store_true", help="dev only: accept image tags")
+    r.add_argument(
+        "--sources",
+        type=Path,
+        help="JSON: each image's repo_commit and tag (+ host, retire) for release.json's register",
+    )
     rs = sub.add_parser(
         "render-operator",
         help="render an operator-attested box's plain compose file",
@@ -1417,12 +1534,40 @@ def main(argv: list[str] | None = None) -> int:
     )
     rs.add_argument("--values", required=True, type=Path)
     rs.add_argument("--out", required=True, type=Path)
+    pp = sub.add_parser(
+        "phala-provision",
+        help="Phala host: provision the render and register Phala's measured app-compose",
+    )
+    pp.add_argument(
+        "--values",
+        type=Path,
+        help="render these values for the phala host first (no separate `render`)",
+    )
+    pp.add_argument("--allow-tags", action="store_true", help="dev only: as for render")
+    pp.add_argument("--out", required=True, type=Path, help="the render folder")
+    pp.add_argument("--name", required=True)
+    pp.add_argument("--instance-type", required=True)
+    pp.add_argument("--os-image", required=True, help="e.g. dstack-0.6.7")
+    pp.add_argument("--disk-gb", type=int, default=60)
+    pp.add_argument("--phala-key-file", required=True, type=Path)
+    pc = sub.add_parser(
+        "phala-commit",
+        help="Phala host: create the CVM from the provision that was registered",
+    )
+    pc.add_argument("--out", required=True, type=Path, help="the folder `phala-provision` wrote")
+    pc.add_argument("--phala-key-file", required=True, type=Path)
+    pc.add_argument("--miner-key-file", required=True, type=Path)
     t = sub.add_parser("template", help="(re)generate the committed compose templates")
     t.add_argument("--dir", required=True, type=Path)
     args = p.parse_args(argv)
     try:
         if args.cmd == "render":
-            print(write_release(_read_values(args.values), args.out, args.allow_tags))
+            sources = _read_values(args.sources) if args.sources else None
+            print(write_release(_read_values(args.values), args.out, args.allow_tags, sources))
+        elif args.cmd == "phala-provision":
+            print(_phala_provision(args))
+        elif args.cmd == "phala-commit":
+            print(_phala_commit(args))
         elif args.cmd == "render-operator":
             text = render_operator(_read_values(args.values))
             args.out.mkdir(parents=True, exist_ok=True)

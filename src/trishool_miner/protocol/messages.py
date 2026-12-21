@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from trishool_miner.protocol import training
+from trishool_miner.protocol.binding import ENGINE_DIGEST
 from trishool_miner.protocol.errors import ProtocolError
 
 VERSION = 1
@@ -244,9 +245,20 @@ MESSAGES: dict[str, MessageSpec] = {
             "proof_kind": "str",
             # The gen the running job works on (rev 14); left out when no job runs.
             "job_gen": "int",
+            # The running engine container's image digest as the launcher reads it; "" when no
+            # engine runs (training, emptied) or the box has no launcher. A self-report between
+            # proofs: the attested binding-2 evidence is what proves it.
+            "engine_digest": "str",
         },
         optional=frozenset(
-            {"observed_gen", "serving_release", "inventory", "proof_kind", "job_gen"}
+            {
+                "observed_gen",
+                "serving_release",
+                "inventory",
+                "proof_kind",
+                "job_gen",
+                "engine_digest",
+            }
         ),
     ),
     # `urls` / `urls_expires_at`: short-lived signed links to the release's ciphertext, wrapped to
@@ -311,11 +323,12 @@ MESSAGES: dict[str, MessageSpec] = {
     # signed like `request` (on an encrypted line the sig is empty and is not checked).
     "keys": MessageSpec("box", {"e2e_key": "str", "not_after": "int"}),
     # switch_evidence is accepted and has no effect: a customer proof carries no GPU evidence
-    # (the GPUs were proven at the join).
+    # (the GPUs were proven at the join) unless `gpu_evidence` is "fresh" (BX-27, spec "Fresh GPU
+    # evidence on request"), sent only to a box that declared customer_gpu.
     "attest": MessageSpec(
         "platform",
-        {"nonce": "str", "switch_evidence": "str"},
-        optional=frozenset({"switch_evidence"}),
+        {"nonce": "str", "switch_evidence": "str", "gpu_evidence": "str"},
+        optional=frozenset({"switch_evidence", "gpu_evidence"}),
     ),
     "attest_result": MessageSpec(
         "box",
@@ -328,6 +341,7 @@ MESSAGES: dict[str, MessageSpec] = {
             "error": "str",
             "nonce": "str",
             "operator_attested": "object",
+            "gpu_error": "str",
         },
         optional=frozenset(
             {
@@ -339,6 +353,7 @@ MESSAGES: dict[str, MessageSpec] = {
                 "error",
                 "nonce",
                 "operator_attested",
+                "gpu_error",
             }
         ),
     ),
@@ -349,6 +364,10 @@ _KEYSET_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest"})
 # switch_evidence on challenge, attest and the recheck / load_model args (absent: required).
 SWITCH_EVIDENCE_MODES = frozenset({"required", "learn"})
+# attest.gpu_evidence's one value, and attest_result.gpu_error's codes (spec "Fresh GPU evidence
+# on request").
+GPU_EVIDENCE_FRESH = "fresh"
+GPU_ERRORS = frozenset({"gpu_busy", "gpu_unavailable"})
 
 # The only nonce an attest_result may echo: what a well-formed attest carries.
 _ATTEST_NONCE = re.compile(r"^[0-9a-f]{64}\Z")
@@ -494,7 +513,7 @@ def _check_declared_box_state(declared: dict[str, Any]) -> None:
     """The box-state keys of `hello.declared`, when present: whole numbers >= 0. `box_state` is a
     level (vectors rev 16): 0 means no box state, a newer box may declare more; this box sends
     BOX_STATE_LEVEL. The rest of `declared` is checked by its own shape on each side."""
-    for name in ("box_state", "gpu_fault_xid", "switch_evidence"):
+    for name in ("box_state", "gpu_fault_xid", "switch_evidence", "binding", "customer_gpu"):
         if name in declared and not _has_type(declared[name], "int"):
             raise ProtocolError("bad_field", f"declared.{name}")
 
@@ -538,6 +557,9 @@ def check_body(message_type: str, body: Any) -> None:
         SWITCH_EVIDENCE_MODES
     ):
         raise ProtocolError("bad_field", "switch_evidence")
+    fresh = body.get("gpu_evidence", GPU_EVIDENCE_FRESH) if message_type == "attest" else None
+    if fresh not in (None, GPU_EVIDENCE_FRESH):
+        raise ProtocolError("bad_field", "gpu_evidence")
     if message_type == "cache_report":
         _check_fingerprints(body)
     if message_type == "engine_log":
@@ -555,6 +577,9 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", "proof_kind")
         if body.get("job_gen", 0) < 0:
             raise ProtocolError("bad_field", "job_gen")
+        engine_digest = body.get("engine_digest", "")
+        if engine_digest and not ENGINE_DIGEST.fullmatch(engine_digest):
+            raise ProtocolError("bad_field", "engine_digest")
     if message_type == "admitted":
         _check_admitted(body)
     if message_type == "attest_result":
@@ -644,6 +669,11 @@ def _check_attest_result(body: dict[str, Any]) -> None:
     if "nonce" in body and not _ATTEST_NONCE.fullmatch(body["nonce"]):
         raise ProtocolError("bad_field", "nonce")
     keys = set(body) - {"nonce"}
+    # `gpu_error` only beside a proof whose `gpu` is "" (spec "Fresh GPU evidence on request").
+    if "gpu_error" in keys:
+        if body["gpu_error"] not in GPU_ERRORS or body.get("gpu") != "" or "error" in keys:
+            raise ProtocolError("bad_field", "gpu_error")
+        keys.discard("gpu_error")
     if keys == {"error"}:
         if body["error"] == "":
             raise ProtocolError("bad_field", "error")

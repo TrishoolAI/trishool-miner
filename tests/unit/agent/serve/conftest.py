@@ -61,6 +61,7 @@ class FakeStream(httpx.AsyncByteStream):
             if isinstance(p, (int, float)):
                 await asyncio.sleep(p)
                 continue
+            self.state.sent += 1
             yield p
 
     async def aclose(self) -> None:
@@ -74,6 +75,7 @@ class Engine:
     error_body: str = "{}"
     seen: list[dict[str, Any]] = field(default_factory=list)
     closed: int = 0
+    sent: int = 0  # stream parts handed to the box so far
     models_calls: int = 0
     connect_error: bool = False
     error: Exception | None = None
@@ -163,6 +165,7 @@ def rig() -> Callable[..., Rig]:
         engine: Engine | None = None,
         settings: dict[str, Any] | None = None,
         ctx: ReceiptContext | None = CTX,
+        clock_ms: Callable[[], int] | None = None,
         **kw: Any,
     ) -> Rig:
         eng = engine or Engine()
@@ -175,13 +178,16 @@ def rig() -> Callable[..., Rig]:
             clock[0] += 10
             return clock[0]
 
+        if clock_ms is None:
+            clock_ms = tick
+
         server = RequestServer(
             "http://engine:8000",
             keys,
             lambda: ctx,
             lambda: st,
             http=http,
-            clock_ms=tick,
+            clock_ms=clock_ms,
             **kw,
         )
         return Rig(server, eng, keys, st, clock)

@@ -20,6 +20,7 @@ ALLOWED_FIELDS = frozenset(
         "names",
         "server_id",
         "code",
+        "gpu_code",
         "step",
         "seq",
         "type",

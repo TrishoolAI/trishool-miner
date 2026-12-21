@@ -670,6 +670,7 @@ class Platform:
             require_gpus=self.cfg.require_gpus,
             manifest=manifest,
             expected_compose_hashes=self.cfg.expected_compose_hashes,
+            binding_level=conn.declared.binding or 1,
         )
         if ch is not None:
             ch.used = True  # single use, whatever the outcome

@@ -318,3 +318,45 @@ async def test_a_failed_proof_keeps_the_last_proven_label() -> None:
         await col.collect(n, expires(), None)  # reused nonce
 
     assert col.served_tee == "dstack-tdx"
+
+
+# ---- binding 2: the engine the launcher runs ---------------------------------------------
+
+SWAPPED = binding.Engine(release_id="c15a", digest="sha256:" + "2" * 64)
+
+
+async def test_a_binding_2_box_binds_and_names_the_engine_its_launcher_runs() -> None:
+    async def engine() -> binding.Engine:
+        return SWAPPED
+
+    col, keys, _ = setup(engine=engine)
+    n = nonce()
+
+    ev = await col.collect(n, expires(), "mr-1")
+
+    rd = binding.report_data(n, keys.session_pubkey, "mr-1", SWAPPED)
+    assert ev["report_data"] == rd.hex()
+    assert ev["engine"] == {"release_id": "c15a", "digest": SWAPPED.digest}
+    assert fake_quote_report_data(EvidenceObject.model_validate(ev).cpu.quote) == (
+        binding.tdx_report_data(rd)
+    )
+
+
+async def test_a_binding_2_box_that_cannot_name_its_engine_does_not_prove() -> None:
+    async def engine() -> binding.Engine:
+        raise AttestError("engine_unknown")
+
+    col, _, _ = setup(engine=engine)
+
+    with pytest.raises(AttestError) as caught:
+        await col.collect(nonce(), expires(), None)
+
+    assert caught.value.code == "engine_unknown"
+
+
+async def test_a_binding_1_box_sends_no_engine() -> None:
+    col, _, _ = setup()
+
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert "engine" not in ev
