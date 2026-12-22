@@ -1422,15 +1422,17 @@ def build_release(
 # through its own outbound line, never an inbound port. 8090 is dstack's guest agent, which Phala
 # Cloud reads status and attestation through (logs stay off: `public_logs` is false); none of our
 # containers serve on it. `phala deploy` reads `phala.toml` from the folder it runs in and sends
-# this table on create and on update.
+# this table on create and on update. Phala's gateway itself is off by default (22 Dec: boxes only
+# dial out to our hub): pass `--no-gateway`; the policy is kept as is, measured either way.
 PHALA_GATEWAY_PORTS = (8090,)
 PHALA_PORT_POLICY: dict[str, Any] = {
     "restrict_mode": True,
     "ports": [{"port": port, "pp": False} for port in PHALA_GATEWAY_PORTS],
 }
 PHALA_TOML = (
-    "# Written by `release.py render` (BX-29). Run `phala deploy` from this folder so the gateway\n"
-    "# forwards only dstack's guest agent (8090): never 22, never a port of ours.\n"
+    "# Written by `release.py render` (BX-29). Run `phala deploy --no-gateway` from this folder:\n"
+    "# Phala's gateway is off by default (22 Dec), and the policy still forwards only dstack's\n"
+    "# guest agent (8090) should it be turned on: never 22, never a port of ours.\n"
     "[port_policy]\n"
     "restrict_mode = true\n"
     "ports = ["
@@ -1499,10 +1501,10 @@ def _phala_provision(args: argparse.Namespace) -> str:
     if args.values:
         write_release(_read_values(args.values), args.out, args.allow_tags, host="phala")
     body = release_phala.create_body(
-        args.out, args.name, args.instance_type, args.os_image, args.disk_gb
+        args.out, args.name, args.instance_type, args.os_image, args.disk_gb, args.gateway
     )
     answer = release_phala.provision(body, args.phala_key_file.read_text().strip())
-    chash = release_phala.adopt(args.out, answer)
+    chash = release_phala.adopt(args.out, answer, args.gateway)
     _say_how_to_register(args.out / "release.json", [])
     return chash
 
@@ -1550,6 +1552,12 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--os-image", required=True, help="e.g. dstack-0.6.7")
     pp.add_argument("--disk-gb", type=int, default=60)
     pp.add_argument("--phala-key-file", required=True, type=Path)
+    pp.add_argument(
+        "--gateway",
+        action="store_true",
+        help="turn Phala's gateway on (default off: a box only dials out to the hub); "
+        "only for a release that truly needs inbound access",
+    )
     pc = sub.add_parser(
         "phala-commit",
         help="Phala host: create the CVM from the provision that was registered",

@@ -3,7 +3,8 @@ features, the KMS it picks as key_provider_id, storage) so the render's compose 
 hash a Phala box boots with. `provision` asks Phala to provision the render (nothing is created or
 billed) and `adopt` puts Phala's exact app-compose into release.json's `register`, so one
 `register-release` admits the hash the box will really measure. Phala may add fields; it may never
-change ours (compose file, pre-launch script, envs, logs, KMS, the BX-29 port policy): fail closed.
+change ours (compose file, pre-launch script, envs, logs, KMS, the BX-29 port policy, the gateway
+setting we asked for: off unless `--gateway`): fail closed.
 Deploy by committing the same provision (its app_id and hash), never by a fresh `phala deploy`."""
 
 from __future__ import annotations
@@ -45,12 +46,28 @@ OURS_UNCHANGED = (
 )
 
 
-# What Phala's CLI (1.3.1) sends for a Phala box, proven live on the 20 Dec RC run: Phala's gateway
-# on (it is how Phala reaches dstack's guest agent on 8090, and the only port the BX-29 policy
-# forwards), its ext4 data disk, its own time and TCB settings. None of our fields.
+# What Phala's CLI (1.3.1) sends for a Phala box, proven live on the 20 Dec RC run: its ext4 data
+# disk, its own time and TCB settings, the BX-29 port policy. None of our fields.
+#
+# Phala's gateway is off by default (VarKrishin, 22 Dec, after the dev H200 served and verified
+# with it off): a box only dials out to our hub, so it needs no inbound route. We send only
+# `gateway_enabled` (Phala refuses `tproxy_enabled` on create, ERR-03-041) and Phala derives the
+# rest; off measures as `phala deploy --no-gateway` did: gateway_enabled false, tproxy_enabled
+# false, features ["kms"]. The port policy stays as it is (8090 only, restricted). `--gateway`
+# turns it back on for a release that truly needs inbound access (Phala's CLI default).
+GATEWAY_OFF: dict[str, Any] = {
+    "gateway_enabled": False,
+    "tproxy_enabled": False,
+    "features": ["kms"],
+}
+GATEWAY_ON: dict[str, Any] = {
+    "gateway_enabled": True,
+    "tproxy_enabled": True,
+    "features": ["kms", "tproxy-net"],
+}
 PHALA_SETTINGS: dict[str, Any] = {
     "name": "",
-    "gateway_enabled": True,
+    "gateway_enabled": False,
     "public_tcbinfo": True,
     "secure_time": False,
     "storage_fs": "ext4",
@@ -58,14 +75,23 @@ PHALA_SETTINGS: dict[str, Any] = {
 }
 
 
+def gateway_measured(gateway: bool) -> dict[str, Any]:
+    """What Phala's app-compose must say for the gateway we asked for."""
+    return GATEWAY_ON if gateway else GATEWAY_OFF
+
+
 class PhalaProvisionError(release.ReleaseError):
     pass
 
 
 def create_body(
-    out: Path, name: str, instance_type: str, os_image: str, disk_gb: int
+    out: Path, name: str, instance_type: str, os_image: str, disk_gb: int, gateway: bool = False
 ) -> dict[str, Any]:
-    compose = json.loads((out / "app-compose.json").read_text()) | PHALA_SETTINGS
+    compose = (
+        json.loads((out / "app-compose.json").read_text())
+        | PHALA_SETTINGS
+        | {"gateway_enabled": gateway}
+    )
     return {
         "name": name,
         "instance_type": instance_type,
@@ -98,7 +124,7 @@ def provision(
     return _post("/cvms/provision", body, api_key, transport)
 
 
-def _check(ours: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
+def _check(ours: dict[str, Any], answer: dict[str, Any], gateway: bool) -> dict[str, Any]:
     text = answer.get("compose_file")
     if not isinstance(text, str):
         raise PhalaProvisionError("Phala's answer has no app-compose text")
@@ -108,12 +134,15 @@ def _check(ours: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
     changed = [field for field in OURS_UNCHANGED if measured.get(field) != ours.get(field)]
     if measured.get("port_policy") != release.PHALA_PORT_POLICY:
         changed.append("port_policy")
+    changed += [
+        field for field, value in gateway_measured(gateway).items() if measured.get(field) != value
+    ]
     if changed:
         raise PhalaProvisionError(f"Phala changed fields of ours: {', '.join(changed)}")
     return measured
 
 
-def adopt(out: Path, answer: dict[str, Any]) -> str:
+def adopt(out: Path, answer: dict[str, Any], gateway: bool = False) -> str:
     """Write Phala's app-compose into release.json's `register`; return Phala's compose hash."""
     record = json.loads((out / "release.json").read_text())
     register = record.get("register")
@@ -121,7 +150,7 @@ def adopt(out: Path, answer: dict[str, Any]) -> str:
         raise PhalaProvisionError("release.json has no register object: render with --sources")
     if register.get("host") != "phala":
         raise PhalaProvisionError("release.json registers for another host: set host phala")
-    _check(json.loads((out / "app-compose.json").read_text()), answer)
+    _check(json.loads((out / "app-compose.json").read_text()), answer, gateway)
     chash = str(answer["compose_hash"])
     register["compose_hash"] = chash
     register["app_compose"] = answer["compose_file"]

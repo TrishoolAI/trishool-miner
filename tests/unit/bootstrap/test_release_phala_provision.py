@@ -35,8 +35,8 @@ def phala_answer(render: Path, **change: Any) -> dict[str, Any]:
     measured = {
         "allowed_envs": ours["allowed_envs"],
         "docker_compose_file": ours["docker_compose_file"],
-        "features": ["kms", "tproxy-net"],
-        "gateway_enabled": True,
+        "features": ["kms"],
+        "gateway_enabled": False,
         "init_script": [],
         "key_provider": "kms",
         "key_provider_id": "3059" + "ab" * 20,
@@ -53,7 +53,7 @@ def phala_answer(render: Path, **change: Any) -> dict[str, Any]:
         "runner": "docker-compose",
         "secure_time": True,
         "storage_fs": "ext4",
-        "tproxy_enabled": True,
+        "tproxy_enabled": False,
     }
     measured.update(change)
     text = json.dumps(measured, separators=(",", ":"))
@@ -84,6 +84,9 @@ def test_refuses_an_answer_whose_hash_is_not_of_its_text(render: Path) -> None:
         ("allowed_envs", ["TRISHOOL_MINER_KEY", "EXTRA"]),
         ("port_policy", {"restrict_mode": False, "ports": []}),
         ("public_logs", True),
+        ("gateway_enabled", True),
+        ("tproxy_enabled", True),
+        ("features", ["kms", "tproxy-net"]),
     ],
 )
 def test_refuses_when_phala_changed_a_field_of_ours(render: Path, field: str, value: Any) -> None:
@@ -140,8 +143,46 @@ def test_the_create_body_is_the_render_with_the_bx29_port_policy(render: Path) -
     for flag in ("public_logs", "public_sysinfo", "key_provider", "kms_enabled"):
         assert compose[flag] == ours[flag]
     assert compose["port_policy"] == phala.release.PHALA_PORT_POLICY
-    assert compose["gateway_enabled"] is True
     assert compose["storage_fs"] == "ext4"
+
+
+def test_the_create_body_turns_phalas_gateway_off_by_default(render: Path) -> None:
+    """22 Dec (VarKrishin): boxes only dial out to the hub, so no inbound route. Only
+    gateway_enabled is sent: Phala refuses tproxy_enabled on create (ERR-03-041) and derives it
+    and features. The port policy is unchanged."""
+    compose = phala.create_body(render, "rc-cpu", "tdx.xlarge", "dstack-0.6.7", 60)["compose_file"]
+
+    assert compose["gateway_enabled"] is False
+    assert "tproxy_enabled" not in compose
+    assert "features" not in compose
+    assert compose["port_policy"] == phala.release.PHALA_PORT_POLICY
+
+
+def test_gateway_off_is_what_the_dev_h200_measured() -> None:
+    """`phala deploy --no-gateway` on the dev H200 (22 Dec, hash 01e8b432…) measured these."""
+    assert phala.gateway_measured(False) == {
+        "gateway_enabled": False,
+        "tproxy_enabled": False,
+        "features": ["kms"],
+    }
+
+
+def test_the_create_body_turns_the_gateway_on_only_when_asked(render: Path) -> None:
+    compose = phala.create_body(render, "rc-cpu", "tdx.xlarge", "dstack-0.6.7", 60, gateway=True)[
+        "compose_file"
+    ]
+
+    assert compose["gateway_enabled"] is True
+    assert "tproxy_enabled" not in compose
+    assert compose["port_policy"] == phala.release.PHALA_PORT_POLICY
+
+
+def test_adopt_with_the_gateway_on_takes_phalas_gateway_on_answer(render: Path) -> None:
+    on = phala_answer(render, **phala.GATEWAY_ON)
+
+    with pytest.raises(phala.PhalaProvisionError, match="gateway_enabled"):
+        phala.adopt(render, on)
+    assert phala.adopt(render, on, gateway=True) == on["compose_hash"]
 
 
 def test_provision_sends_the_key_as_a_header_and_refuses_an_error(render: Path) -> None:
@@ -196,10 +237,31 @@ def test_the_command_provisions_adopts_and_prints_the_one_register_command(
 
     assert code == 0
     assert sent[0]["compose_file"]["port_policy"] == phala.release.PHALA_PORT_POLICY
+    assert sent[0]["compose_file"]["gateway_enabled"] is False
     printed = capsys.readouterr()
     assert printed.out.strip() == answer["compose_hash"]
     assert f"register-release {render / 'release.json'}" in printed.err
     assert KEY not in printed.out + printed.err
+
+
+def test_the_command_turns_the_gateway_on_with_its_flag(
+    render: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key_file = tmp_path / "phala-key.txt"
+    key_file.write_text(KEY + "\n")
+    answer = phala_answer(render, **phala.GATEWAY_ON)
+    sent: list[dict[str, Any]] = []
+
+    def fake(body: dict[str, Any], api_key: str, transport: Any = None) -> dict[str, Any]:
+        sent.append(body)
+        return answer
+
+    monkeypatch.setattr(phala, "provision", fake)
+    args = ["--name", "x", "--instance-type", "tdx.xlarge", "--os-image", "dstack-0.6.7"]
+    args += ["--phala-key-file", str(key_file), "--gateway"]
+
+    assert rel.main(["phala-provision", "--out", str(render), *args]) == 0
+    assert sent[0]["compose_file"]["gateway_enabled"] is True
 
 
 def test_sealed_env_opens_only_with_the_apps_env_key() -> None:
