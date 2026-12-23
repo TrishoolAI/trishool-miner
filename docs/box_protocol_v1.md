@@ -90,8 +90,8 @@ other key.
 | `cache_report`† | box | `held: list of str`, `dropped: list of str` (each a 32-character lowercase hex fingerprint, at most 2 000) |
 | `engine_log`† | box | `run: str` (8 lowercase hex), `seq: int` (1 or more), `lines: list of str` (1 to 200, each `<unix ms, 13 digits> <text>`, at most 2 100 characters). See [Engine log](#engine-log) |
 | `keys`† | box | `e2e_key: str`, `not_after: int` (unix milliseconds). Sent after the end-to-end key is replaced. On an encrypted line it is sealed like any other box message |
-| `attest`† | platform | `nonce: str`, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
-| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `operator_attested?: object` (an operator-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Operator-attested boxes](#operator-attested-boxes)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
+| `attest`† | platform | `nonce: str`, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`), `gpu_evidence?: "fresh"` (only to a box that declared `customer_gpu`; see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
+| `attest_result`† | box | either `attestation: str`, `info: str`, `gpu: str`, `keyset_digest: str`, `card: str`, `operator_attested?: object` (an operator-attested box only, with `attestation`, `info` and `gpu` all `""`; see [Operator-attested boxes](#operator-attested-boxes)), `gpu_error?: str` (`gpu_busy` or `gpu_unavailable`, only with `gpu` `""`, only to an attest that carried `gpu_evidence`; see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)), or `error: str` alone; with either, `nonce?: str` (the attest's nonce, echoed) |
 
 `ssh_data` and `ssh_close` sent by the box are signed by the session key; sent by the platform,
 by the line key, as is `ssh_window`. Everything else follows the key table above.
@@ -115,7 +115,10 @@ all listed fields are always present unless a default is given.
 | `hardware` | list of `{index: int, name: str, uuid: str, memory_mib: int, cc_mode?: str, multi_gpu_mode?: str}`. `multi_gpu_mode` is `nvidia-smi conf-compute -q`'s "Multi-GPU Mode" as printed (e.g. `Protected PCIe`), at most 64 characters; sent only when known (a hub from before 12 Dec 2026 refuses it) |
 | `patch_id?` | str |
 | `agent_version` | str |
+| `binding?` | int; `2` = the box's `report_data` is [binding 2](#evidence-binding): it also binds the engine its launcher runs, and its evidence carries `engine`. Absent = binding 1. A TEE (dstack) box with a launcher declares 2 |
 | `switch_evidence?` | int; `1` = the box takes `switch_evidence` (`required` or `learn`) in challenge, attest, recheck and load_model (see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)). A hub from before 13 Dec 2026 refuses it |
+| `customer_gpu?` | int; `1` = the box takes `gpu_evidence: "fresh"` in `attest` and may answer `gpu_error` (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)). A hub from before 20 Dec 2026 refuses it |
+| `served_aliases?` | int; `1` = the box takes `served_aliases` in `load_model`: other names a sealed body may give the model (see [Sealed requests](#sealed-requests)). A hub from before 23 Dec 2026 refuses it |
 
 **`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
 same-session reconnect, see Joining)
@@ -132,6 +135,8 @@ same-session reconnect, see Joining)
 | `served_model?` | str, what the engine says it serves |
 | `break_glass` | bool |
 | `gpu_setup?` | object, the box's [GPU setup](#gpu-setup) self-report; only with a full GPU proof (the join, a recheck with `full_gpu`), never with a TDX-only one. Absent when the box's `TRISHOOL_GPU_SETUP` is off, and from boxes built before it |
+| `engine?` | `{release_id: str, digest: str}`, binding 2 only (absent otherwise): the engine container the launcher holds, `release_id` `compose` for the compose's own engine, `digest` `sha256:<64 lowercase hex>`, both bound into `report_data`. A launcher that answers without an engine (training, an emptied box): the box does not prove (`engine_unknown`). A launcher that gives no answer in time: the binding-1 fallback below |
+| `binding_fallback?` | str, binding 2 box only, with no `engine`: why this proof is [binding 1](#evidence-binding) (`launcher_timeout`, `launcher_no_answer`, or the dev drill's `fallback_drill`). Absent on every other proof |
 | `switch_learning?` | object, only on a full GPU proof of a box with NVSwitches when `switch_evidence` is `learn`: `{tried, collected, error?, stopped, took_ms}` (see "PPCIe proof"). Learning data, never a reason to refuse |
 
 Numbers from tools that print decimals are rounded to integers by the box, so no float ever
@@ -149,7 +154,7 @@ default `1`); switch it off once dstack reports these facts itself.
 {"v": 1, "source": "nvml", "read_ms": 412, "driver": "580.196.07", "gpu_count": 8,
  "cc": {"environment": "production", "feature": "off", "devtools": "off",
         "multi_gpu": "protected_pcie", "ready": true},
- "gpus": [{"index": 0, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-…",
+ "gpus": [{"index": 0, "name": "NVIDIA <GPU model>", "uuid": "GPU-…",
            "serial": "1653923037162", "pdi": "7B834255D9F59F77", "module_id": 8,
            "board_part_number": "692-2G520-0200-000", "memory_mib": 81559,
            "vbios": "96.00.DB.00.02", "pci_bus_id": "00000000:04:00.0", "nvlinks_up": 18,
@@ -167,7 +172,7 @@ default `1`); switch it off once dstack reports these facts itself.
 | `cc` | `null` when the driver has no CC query at all |
 | `gpus[].pdi` | the chip's platform data identifier, 16 upper-case hex digits; `null` when NVML can't say (driver before 580) |
 | `gpus[].serial`, `gpus[].module_id` | board serial and baseboard slot; `null` when NVML can't say |
-| `gpus[].board_part_number` | `null` when NVML can't say. The suffix after the board code varies between GPUs of one box (`692-2G520-0200-000` and `965-2G520-6300-0R1` side by side on one Google 8×H100), so only the board code (`G520`) is compared |
+| `gpus[].board_part_number` | `null` when NVML can't say. The suffix after the board code varies between GPUs of one box (`692-2G520-0200-000` and `965-2G520-6300-0R1` side by side on one 8-GPU box), so only the board code (`G520`) is compared |
 | `gpus[].nvlinks_up` | NVLink links up on that GPU (0 on a GPU without NVLink) |
 | `gpus[].fabric` | NVSwitch fabric registration; `null` on a GPU with none |
 | `nvswitch_count` | distinct NVSwitches the GPUs' links reach, by their PCI bus id. A cloud VM may hide switches behind the links; then the platform reads this as "not reported", never as proof |
@@ -176,7 +181,7 @@ default `1`); switch it off once dstack reports these facts itself.
 truth: the GPU count and model come from the signed reports. Each NVML GPU is tied to exactly one
 signed GPU report by its `pdi`; a GPU in one list and missing from the other is recorded, never
 refused. Seen
-on a Google confidential H100 (driver 580.196.07, 13 Dec 2026):
+on a confidential-computing GPU (driver 580.196.07):
 
 | NVML field | Signed field | How they match |
 |---|---|---|
@@ -187,7 +192,7 @@ on a Google confidential H100 (driver 580.196.07, 13 Dec 2026):
 | `cc.feature`, `cc.environment` | the signed report's CC claims | `on` / `production` on a CC box |
 | `uuid`, `serial`, `module_id`, `pci_bus_id` | none | shown to people, never matched |
 
-`nvswitch_count` is information only: it reads 1 on Google's 1-, 2-, 4- and 8-GPU VMs, which hide
+`nvswitch_count` is information only: it reads 1 on VMs that hide
 their switches. Switches are proven only by signed switch evidence.
 
 Unknown enum values come as `unknown_<n>`. Integers, text, booleans and `null` only. When NVML
@@ -464,9 +469,12 @@ only, and the GPUs are proven by what dstack's measured boot recorded.
 - The platform checks: the quote and its event log (RTMR3 replay) as for any proof; the
   `gpu-attestation` event's `evidence_sha256` equals SHA-256 of the record's bytes (hex-decoded
   `evidence`); the event's flags; and one passing claim per GPU in the record.
-- The box never calls `AttestGpu`: it serialises every caller in dstack, stalls under load, and
-  dstack documents that its evidence is not bound to the TD. The one exception is a box on
-  Protected PCIe, which has no boot record to send (see [PPCIe proof](#ppcie-proof)).
+- No joining, `recheck` or `load_model` proof calls `AttestGpu`: it stalled under load on 7 Dec
+  (cause never found), and dstack documents that its evidence is not bound to the TD. dstack
+  runs one GPU collection at a time; that lock covers `AttestGpu` only, never `Attest`. Two
+  exceptions: a box on Protected PCIe, which has no boot record to send (see
+  [PPCIe proof](#ppcie-proof)), and a customer `attest` that asks for it (see
+  [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)).
 
 What this proves, and what it does not: these GPUs passed NVIDIA's check, under a GPU policy
 that is measured too, when this VM booted, and the VM is the one quoting now. It is not a fresh
@@ -493,7 +501,7 @@ box logs it as `hardware_detected` (GPU count and model, NVSwitches, proof, boot
 A fresh-evidence box whose dstack also wrote a boot record (dstack's default GPU policy) sends
 that record too, so a platform that checks it on the single-GPU path can still use it on a
 plain recheck. The box never refuses itself on a count: the platform holds the evidence to the
-layout of the shape NVIDIA proves. An 8-GPU H200 box with 4 NVSwitches in Protected PCIe mode
+layout of the shape NVIDIA proves. An 8-GPU box with 4 NVSwitches in Protected PCIe mode
 (its GPUs report CC off) boots with exactly `{"attest_gpu": false}` as its
 `requirements.gpu_policy` (nothing else in it).
 
@@ -599,7 +607,9 @@ that is JSON Canonicalization Scheme. No floats.
 `subject` always has `replica` (the admitted `server_id`) and `release` (`box_release_id`). It
 also has `model_release_id` and `manifest_hash` when a model is loaded and every weight file has
 passed its check. While the box is loading, or when no model is loaded, those two keys are
-absent.
+absent. A [binding 2](#evidence-binding) box also puts `engine` (`{release_id, digest}`, as in
+`evidence.engine`) in `subject`, as the launcher last read it; the card, and so its digest, changes
+when the engine does. It is proof data for machines only; nothing shows it as a label.
 
 | Field | Rule |
 |---|---|
@@ -619,8 +629,9 @@ JSON encoding:
 `report_data` is SHA-256 of the statement bytes followed by 32 zero bytes (64 bytes). The GPU
 nonce is SHA-256 of the statement bytes (32 bytes). dstack `Attest` is sent
 `{"report_data":"<hex>","include_boottime_gpu_evidence":true}` for this proof and for the joining
-proof. `Info` is the existing info call. The box does not call `AttestGpu`: `gpu` is `""`, and
-the GPU proof is the boot record inside the `attestation` body (`boottime_gpu_evidence`).
+proof. `Info` is the existing info call. Unless the attest asks for fresh GPU evidence (below),
+the box does not call `AttestGpu`: `gpu` is `""`, and the GPU proof is the boot record inside
+the `attestation` body (`boottime_gpu_evidence`).
 
 `attest_result` returns the three HTTP bodies unchanged, the exact UTF-8 response strings:
 
@@ -663,6 +674,57 @@ Card the hub copies:
 After a rotation the box sends `keys` with the new `e2e_key` and `not_after` exactly 24 hours
 ahead. The receipt key does not change. The previous end-to-end private key still opens a
 request sealed to it until one hour after the rotation.
+
+### Fresh GPU evidence on request
+
+A customer may ask for NVIDIA evidence signed over its own nonce: Phala ACI's
+`nvidia.attest_gpu`, asked for at the platform with `gpu=fresh`. It is opt-in and the platform
+rate-limits it. The boot record above stays the GPU proof of every other attest.
+
+- **Only to a box that says it understands it.** A box declares `hello.declared.customer_gpu: 1`.
+  Only to such a box, and only when the customer asked, the platform adds
+  `gpu_evidence: "fresh"` to `attest`. A box that declared nothing never gets the field (it
+  refuses unknown fields). `"fresh"` is the only value; anything else is `bad_field`.
+- **Order.** The box first proves exactly as above (`Attest` with the same `report_data`, then
+  `Info`). Then it calls dstack `AttestGpu` with `{"nonce": "<hex of the GPU nonce>"}`. The GPU
+  nonce is SHA-256 of the statement bytes (the `aci` vector's `gpu_nonce`), the value the
+  platform reports as `nvidia.nonce`. `gpu` is AttestGpu's HTTP body unchanged, the exact UTF-8
+  string; NVIDIA's signed `eat_nonce` in it equals the GPU nonce. The customer quote's
+  `report_data` is unchanged.
+- **One GPU collection at a time on the box**, across customer attests and [PPCIe](#ppcie-proof)
+  `full_gpu` rechecks. No quiet moment is waited for: a customer must not be able to pause
+  serving. (AttestGpu on a serving single-GPU box took about 50 ms, 286 ms at worst, and did not
+  slow serving.)
+- **Budgets.** AttestGpu gets at most 5 s. An attest that carries `gpu_evidence` is answered
+  within 17 s of arriving (the 12 s above plus 5 s), waiting included; the queue rules above are
+  unchanged.
+- **When the box cannot**, the quote is still returned, with `gpu` `""` and `gpu_error` saying
+  why:
+
+| Situation | `gpu` | `gpu_error` |
+|---|---|---|
+| AttestGpu answered 200 within 5 s | its body | absent |
+| A GPU collection is running (a recheck's), or the box is in the back-off below | `""` | `gpu_busy`, at once; AttestGpu is not called |
+| AttestGpu took more than 5 s: the box hangs up | `""` | `gpu_busy` |
+| The box expects no GPUs, dstack has no AttestGpu, or AttestGpu answered an error | `""` | `gpu_unavailable` |
+
+- **Back-off.** After the box hangs up on an AttestGpu (over its 5 s, or the attest ran out of
+  time while it ran), it calls AttestGpu for no one for 300 s, dstack's own limit for one
+  collection: hanging up may not stop dstack's run. In that time an attest with `gpu_evidence`
+  gets `gpu_busy` at once, and a `full_gpu` recheck answers `busy`.
+- **A `full_gpu` recheck that meets a running customer collection** answers `busy` too. The
+  platform retries `busy` and never fails a box for it.
+- `gpu_error` comes only with a proof whose `gpu` is `""`, and only to an attest that carried
+  `gpu_evidence`: never with `error`, never with a non-empty `gpu`. Its codes are `gpu_busy` and
+  `gpu_unavailable`. An operator-attested box does not declare `customer_gpu`.
+- **What it proves, and what it does not.** These GPUs signed the customer's nonce just now.
+  dstack documents that AttestGpu does not by itself bind the GPU to this TD, so the customer
+  also checks that the fresh evidence's GPU identities (UEIDs) are the ones in the boot record
+  that RTMR3 measures.
+- Vectors: `contract_attest_gpu_fresh`, `contract_attest_gpu_fresh_switch_learn`,
+  `contract_attest_result_fresh_gpu`, `contract_attest_result_gpu_busy`,
+  `contract_attest_result_gpu_unavailable`, and the `contract_attest_gpu_evidence_*` and
+  `contract_attest_result_gpu_error_*` refusals.
 
 ## Operator-attested boxes
 
@@ -785,8 +847,8 @@ after the next `admitted` says where the box is (`starting` with the current `st
 |---|---|---|---|
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
-| `recheck` | `nonce: str`, `full_gpu?: bool`† (default false), `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s (no `evidence` is sent for either) |
-| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `recheck` | `nonce: str`, `full_gpu?: bool`† (default false), `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s, or met a customer's fresh GPU collection or its back-off (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)) (no `evidence` is sent for either) |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`), `served_aliases?: str[]` (only to a box that declared `served_aliases`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
 | `launcher_order`† | `order: str` (1 to 8192 characters: a launcher order an admin signed) | hands the order's bytes to its launcher unchanged and answers with what the launcher said. See [Launcher order relay](#launcher-order-relay-box_statelauncher_order) | `ok`, `launcher_unavailable`, `launcher_error`, `launcher_<code>` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
@@ -992,6 +1054,31 @@ is that order's `model_release_id`; for a `recheck` it is the release the box ha
 `none`. The platform recomputes `report_data` and compares it with `evidence.report_data`, with
 the report data inside the TDX quote and with the GPU nonce.
 
+**Binding 2 (15 Dec 2026).** A box that declares `binding: 2` binds the engine its launcher runs
+too, so a quote taken after an engine update names the updated engine:
+
+```
+report_data   = SHA-256( field("trishool-report-data-v2") || field(nonce, UTF-8 text)
+                || field(session key, 32 raw bytes) || field(model_release_id or "none")
+                || field(engine release_id, UTF-8 text) || field(engine digest, UTF-8 text) )
+```
+
+TDX report data and the GPU nonce are made from it exactly as above. The engine is
+`evidence.engine`: read from the launcher afresh for every proof (an engine the compose itself
+runs is release `compose` with the compose's digest). The platform recomputes by the binding the
+box declared at join: binding 2 without `engine`, or binding 1 with one, is refused. It accepts
+the engine digest when it is the measured compose's engine or the digest of an admin-signed engine
+release for that box. Binding 1 is unchanged.
+
+**Binding-1 fallback (23 Dec 2026).** A binding 2 box whose launcher gives no answer in time (3 s)
+about the engine it runs does not go without a proof: it sends a binding 1 proof (no `engine`,
+`report_data` by binding 1) with `binding_fallback` naming why, and logs
+`proof_binding_fallback`. The platform checks that proof as binding 1 and logs
+`box.proof_binding_fallback`; the proof's checks show it as binding 1 (no engine bound). It is
+never silent and never covers an answer: a launcher that names an engine is bound as it is (an
+engine the platform does not accept stays a refusal), and one that answers with no engine is
+`engine_unknown`. `binding_fallback` with an `engine`, or from a binding 1 box, is `bad_evidence`.
+
 ### Status†
 
 `status.state` is one of `booted`, `hardware_verified`, `starting`, `active`, `draining`,
@@ -1164,8 +1251,13 @@ The JSON object holds the customer's chat body plus `e2e_response_pk` (standard 
 customer's ML-KEM-768 public key) and, when the customer sent one, `cache_salt`. Both are
 removed and are not passed to the engine. Then:
 
-- The body `model` must equal the loaded served model name. No model loaded is
-  `e2e_model_mismatch`, and so is any other name.
+- The body `model` must equal the loaded served model name, or one of the `served_aliases` the
+  `load_model` of the loaded release gave. No model loaded is `e2e_model_mismatch`, and so is any
+  other name. `served_aliases` is 0 to 4 names of the served-name shape (letters, digits and
+  `. _ / : -`, starting with a letter or digit, up to 128); a renamed model's public id is one.
+  The list is signed with the order and is outside the manifest, so `manifest_hash` and the
+  settings digest do not change. The box keeps it per release: a later load of another release
+  does not carry it over. The engine is still asked under the manifest's `served_model_name`.
 - `headers.model` must equal the body model. `headers.body_bytes` must equal the length of the
   gunzip output. `headers.stream` must equal the body `stream` flag (absent means false).
   `headers.path` must be `/v1/chat/completions`. If the body has neither `max_tokens` nor
@@ -1217,6 +1309,30 @@ readable `usage` beside it is the same object the box already sent: a v1 reader 
 with `usage` and no `e2e`, so it still opens the stream, and the gateway bills as before. A
 stream from a v1 box has no end piece: the customer reads that as no proof, never a failure.
 The vector `e2e_stream_end` has every byte.
+
+**Delta pieces (v1.2).** A text piece carries only the answer text, so a v1 stream has no
+reasoning and no tool calls. A customer that wants them adds `"e2e_delta": true` to the sealed
+body of a streamed request. The box removes it before the engine sees it (any value other than
+`true` or `false` is `e2e_open_failed`). It is inside the seal, so the hub and gateway cannot
+tell who asked, and a box older than v1.2 drops it as an unknown field and sends text pieces as
+before. When asked, a v1.2 box sends each engine event of choice 0 as one piece:
+
+- only answer text and no finish reason: a text piece, exactly as in v1;
+- anything else it carries (`reasoning_content`, `reasoning`, `tool_calls`, a finish reason):
+  a delta piece. Its plaintext is the byte `0xff`, which UTF-8 text never contains, then the
+  compact JSON (no spaces, UTF-8) of `{"delta": {...}, "finish_reason": "..."}`. `delta` holds
+  only the fields that event carries, under the engine's own names (`content`,
+  `reasoning_content`, `reasoning`, `tool_calls`), the way a plain stream's chunk has them;
+  `finish_reason` is present only on the event that has one;
+- an event with none of them (the role-only first event, a usage event): no piece.
+
+Piece numbers, the end piece and the sealed `[DONE]` are unchanged. A customer reads a piece whose
+first byte is `0xff` as a delta piece and any other as text, so the same reader opens a v1 box's
+stream and a v1.2 box's. Without `e2e_delta` a v1.2 box sends text pieces only. A whole
+(non-streamed) sealed answer needs no ask: its message carries `reasoning_content` and/or
+`reasoning` (the engine's names, as a plain whole answer) beside `content` and `tool_calls`.
+The receipt's `resp_sha256` is unchanged: answer text and tool calls, never reasoning
+([Receipts](#receipts)). The vector `e2e_stream_delta` has every byte.
 
 A box whose process has SSH CA keys does not open the blob. It answers `failed`
 `e2e_not_confidential`. The platform does not retry `e2e_replay`, `e2e_model_mismatch`,
@@ -1307,12 +1423,16 @@ diagnostics only: it never changes routing or scoring, and an older platform ign
 platform keeps `{attestation_id, session key, nonce, model_release_id, report_data, verdict,
 admitted_at, revoked_at}` for it. A reconnect with the same session key keeps that id.
 
+`first_token_at` is when the engine generated the answer's first token, visible or not: a
+reasoning marker the engine's parser hides (so its chunk carries no text) is still the first
+token. A one-token answer of only that marker is `completed` with a first token.
+
 A verifier checks, in order, and reports the first failure: **format** (exact field set and
 types; a `completed` receipt has a `finish_reason` and a first token), **signature** (the key id
 matches the session key admitted for `attestation_id`, and the signature verifies),
 **attestation** (a record exists for `attestation_id` with that session key and verdict `pass`,
 admitted before `received_at`, not revoked before `finished_at`, and its stored `report_data`
-equals the recomputed [binding](#evidence-binding)), **release** (the box and model releases are
+equals the recomputed [binding](#evidence-binding), binding 2 with the engine the record keeps), **release** (the box and model releases are
 on the approved list), **sanity** (`received_at ≤ first_token_at ≤ finished_at`, no negative
 counts).
 
@@ -1338,7 +1458,7 @@ without `signature` (no prefix line).
 `served.tee` states only what the box's own last evidence proved: `dstack-` plus the versioned
 attestation's `platform.kind` (`dstack-tdx`, `dstack-gcp-tdx`), then `+nvidia-cc` only when that
 evidence carries the boot GPU record (`boot_gpu_evidence`). For example a CPU-only bare-metal TDX
-box writes `dstack-tdx`, a Google H100 box `dstack-gcp-tdx+nvidia-cc`. It never comes from config
+box writes `dstack-tdx`, a GPU box on the `dstack-gcp-tdx` platform kind `dstack-gcp-tdx+nvidia-cc`. It never comes from config
 or a constant, and GPU count and model are not in it. A TEE box whose evidence names no platform
 kind (or that has not proved yet) signs no v2 receipt. Boxes before 12 Dec wrote `tdx+h100-cc`;
 checkers read that as TDX plus a GPU claim, which needs a passed GPU proof.
@@ -1494,6 +1614,7 @@ fine).
 | `serving_release` | str | the model folder name the engine serves, read from the engine (`state.json` + `/v1/models`), never from memory; `""` when nothing serves |
 | `inventory` | object | `{folders: {name: int}, partials: [{name: str, bytes: int, active: bool}], free_bytes: int}`, strict |
 | `proof_kind` | str | `nras` (TEE) or `self_report` (operator-attested) |
+| `engine_digest` | str | the running engine container's image digest, `sha256:<64 lowercase hex>`, as the launcher reads it; `""` when no engine runs (training, an emptied box) or the box has no launcher. Sent in every status (15 Dec 2026). A self-report between proofs: what a box is trusted to run is decided by its attested binding-2 evidence |
 
 Folder names follow the `disk_models` rule (`box_state.model_folder_pattern`), at most 64.
 A partial's `name` is its path under `models/`, plain segments, no `.` or `..`, ending
@@ -1639,7 +1760,7 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
 > `training_keys`, not `trishool-train` certificates; and there is no box-key swap and no reboot
 > after a job, so `key_rotated`, the `reboot` step and automatic re-approval are not built.
 >
-> **Staff order (15 Dec, TS7).** The launcher alone starts and stops the training container, on
+> **Staff order (15 Dec).** The launcher alone starts and stops the training container, on
 > admin-signed orders (Launcher order relay), so a job runs in this order: `claim` (the box takes
 > it whatever the launcher says, and reports `claimed`), the launcher's `training_open` (the box
 > reports `training_open`), `open` (needs the launcher open: otherwise `training_unavailable`, and
@@ -1693,10 +1814,16 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
   `training_wipe_failed`, `key_rotation_failed`, `training_network_open` (box),
   `key_rotation_refused` (platform). They join
   the platform's `failure_causes` table with the training build's own migration.
+  - `training_network_open` (redefined 15 Dec, when training gained an outbound network): the
+    training container has a way out other than `training_egress`, `training_egress` is shared
+    with the agent, engine or launcher, or training can reach cloud metadata or the host. The
+    compose lint refuses the first two at release time with this code in its message, so a
+    released compose never has them; the third is the host firewall's to close. A box emits the
+    code only if it detects one of these at run time.
 
 ### Training access (`box_state.training.rev2`, training_rev 2)
 
-Added 14 Dec 2026 (training design of 12–13 Dec, decisions D1–D27 approved 14 Dec; §8 there).
+Added 14 Dec 2026.
 Our own team reaches a non-TEE box's training container with plain `ssh`, through an SSH door in
 the hub, over this line. The box passes the sealed SSH bytes to an OpenSSH server inside the
 training container; it never opens them. Two locks: the door checks the person's key against live
@@ -1747,7 +1874,7 @@ keys, a host certificate, and the box's rules as `cases`).
 
 ### Training flow control (`box_state.training.rev3`, training_rev 3)
 
-Added 15 Dec 2026 (Brewhall #157, after the SSH door). A training session's bytes from the box to
+Added 15 Dec 2026. A training session's bytes from the box to
 the laptop now move only as fast as the laptop takes them. Before this, a laptop reading slower
 than the box sent (a big `scp` over a slow link) filled the hub's buffer for the session, and the
 hub closed it with reason `limit`. Everything in training_rev 2 is unchanged. Vectors: the `tr3_*`
@@ -1770,9 +1897,10 @@ numbers and the box's sending rule as `cases`).
 
 ### Launcher order relay (`box_state.launcher_order`)
 
-Added 15 Dec 2026 (Brewhall #159, after TS4). A v1 box's launcher starts and stops the training
-container, and swaps or restarts the engine, only on an order an admin signed with the launcher
-order key pinned in the box's compose. Until now that order reached the launcher only through
+Added 15 Dec 2026. A v1 box's launcher starts and stops the training
+container, and swaps or restarts the engine, only on an order an admin signed with one of the
+launcher order keys pinned in the box's compose (a comma-separated list, so more than one admin
+can sign and a new key is a new release). Until now that order reached the launcher only through
 `docker exec` into the agent, which only the miner can run. This relay carries it over the line.
 Vectors: `box_state.launcher_order` (its order frames in `valid` / `invalid`, a test admin key
 and the two orders those frames carry).
@@ -1795,7 +1923,7 @@ and the two orders those frames carry).
 
 ### Launcher view in status (`box_state.launcher_view`)
 
-Added 15 Dec 2026 (Phala test). A signed launcher order names the launcher it is for (`to`, the
+Added 15 Dec 2026. A signed launcher order names the launcher it is for (`to`, the
 launcher's id, made at random the first time it starts) and carries a `seq` above the last one it
 accepted. Neither was visible outside the box, so on a sealed box (no shell) staff could not build
 an order. The box now says both.
@@ -1887,7 +2015,8 @@ which release it names. The platform must recompute it.
   and no per-tier system message. Customer payload fields are forwarded except the denylist in
   [Request payload](#request-payload).
 - The GPU proof is dstack's boot record (`boot_gpu_evidence`), never AttestGpu evidence. The box
-  does not send `evidence_hex` or `gpu_raw`.
+  does not send `evidence_hex` or `gpu_raw`. A customer may ask for fresh AttestGpu evidence on
+  top ([Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)).
 - SSH allows 2 sessions. The principal is `trishool-ops`.
 - A receipt's `worker_id` is that box's `server_id`.
 - If the engine exits while the box is `active`, `status` reports state `failed` and
@@ -2001,6 +2130,23 @@ which release it names. The platform must recompute it.
 - Training flow control (15 Dec 2026, training_rev 3): new platform message `ssh_window` (line
   key): credit for a training session's box-to-laptop bytes. See
   [Training flow control](#training-flow-control-box_statetrainingrev3-training_rev-3).
+- Binding 2 and the running engine (15 Dec 2026): `hello.declared.binding`, `evidence.engine`, the
+  v2 report_data, the card's `subject.engine`, and status `engine_digest` (in every status). See
+  [Evidence binding](#evidence-binding). Vectors: `report_data_binding2`, `box_state` status
+  frames `bs_status_engine_digest*`, `declared_added.binding?`. A hub that refuses unknown status
+  fields must take `engine_digest` before boxes that send it join.
+- Fresh GPU evidence on request (20 Dec 2026): `hello.declared.customer_gpu`,
+  `attest.gpu_evidence` and `attest_result.gpu_error`. See [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request).
+  A hub that refuses unknown declared fields must take `customer_gpu` before boxes that send
+  it join.
+- Served aliases (23 Dec 2026): `hello.declared.served_aliases` and `load_model.served_aliases`:
+  a sealed body may name a renamed model's public id. See [Sealed requests](#sealed-requests).
+  Vectors: `box_state.declared_added.served_aliases?`, `box_state.order_args.load_model.served_aliases?`.
+  A hub that refuses unknown declared fields must take `served_aliases` before boxes that send
+  it join.
+- Binding-1 fallback (23 Dec 2026): `evidence.binding_fallback`. A binding 2 box whose launcher
+  gives no answer in time proves by binding 1 and says why. See [Evidence binding](#evidence-binding).
+  A hub from before 23 Dec 2026 refuses such a proof (no `engine` from a binding 2 box).
 - Engine log (13 Dec 2026): new box message `engine_log` (session key): the engine's whole
   guarded log, start-up and serving. See [Engine log](#engine-log). Vectors: `engine_log`,
   `contract_engine_log_*` and the `engine_log_*` refusals after the earlier frames.
@@ -2022,6 +2168,8 @@ which release it names. The platform must recompute it.
   `order_result` refusing), and frames signed by the wrong key for their type. The cases of the
   tested draft come first and are unchanged.
 - `report_data`: inputs and the expected digest, TDX report data and GPU nonce.
+- `report_data_binding2`: one set of inputs bound three ways: binding 1, binding 2 with the
+  compose's own engine, and binding 2 after a swap (`binding`, `engine`, then the same outputs).
 - `receipt`: a signed receipt, its canonical bytes and signing input.
 - `manifest`: a manifest, its signature and signing input.
 - `weights_key`: a wrapped key with the box's X25519 test key, to unwrap.

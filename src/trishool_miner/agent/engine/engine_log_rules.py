@@ -30,7 +30,7 @@ def _compile(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
 # ---- vLLM 0.35.0 ------------------------------------------------------------------------------
 
 # Records and lines that can carry request or answer text at INFO and above with request logging
-# off: the vLLM v0.35.0 source audit (Brewhall #97), numbered as in the PR's write-up. Searched on
+# off: the vLLM v0.35.0 source audit, numbered as in the PR's write-up. Searched on
 # the line without its process prefix and colour codes; a record that matches goes whole.
 _V0_35_0_DROP = (
     # 1 the crash dump: sampling params (stop strings, schemas, grammars), media tensors.
@@ -78,7 +78,7 @@ _V0_35_0_DROP = (
 )
 # Exception messages are withheld unless they are wholly one of these: torch, the CUDA runtime
 # and vLLM build them from numbers and a fixed vocabulary, never from a request. The vLLM and
-# torch texts are quoted from their source (vLLM v0.35.0, Brewhall #173): the crash reasons a
+# torch texts are quoted from their source (vLLM v0.35.0): the crash reasons a
 # sealed box must be able to show. The type always stays, whatever the message.
 _V0_35_0_SAFE_MESSAGES = (
     r"CUDA out of memory\.[\w .,;:()%/=-]*",

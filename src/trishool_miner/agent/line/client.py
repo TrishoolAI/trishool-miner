@@ -521,6 +521,9 @@ class LineClient:
             gpu_fault_xid=self._gpu_fault_xid(),
             switch_evidence=1,
             training=WINDOW_LEVEL if c.training_sshd else None,
+            binding=2 if getattr(self._handler, "binds_engine", False) else None,
+            customer_gpu=1 if _customer_gpu(self._handler) else None,
+            served_aliases=1,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:
@@ -831,3 +834,9 @@ def _retry_after_s(exc: InvalidStatus) -> float:
         return max(0.0, float(exc.response.headers.get("Retry-After", "0")))
     except ValueError:
         return 0.0
+
+
+def _customer_gpu(handler: object) -> bool:
+    """The handler's attestor gives fresh GPU evidence on request (a dstack box)."""
+    attestor = getattr(handler, "attestor", None)
+    return bool(getattr(attestor, "customer_gpu", False))

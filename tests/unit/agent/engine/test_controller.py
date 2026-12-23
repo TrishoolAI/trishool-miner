@@ -583,7 +583,7 @@ async def test_a_running_warm_up_is_never_cut_before_the_start_deadline(tmp_path
 
 
 async def test_a_dev_first_try_cut_then_the_next_try_waits_to_the_deadline(tmp_path: Path) -> None:
-    """Dev test aid (TRISHOOL_WARM_UP_FIRST_TRY_S, VarKrishin 13 Dec 2026): the first warm-up try
+    """Dev test aid (TRISHOOL_WARM_UP_FIRST_TRY_S): the first warm-up try
     of a start is cut at the set time, so a retest sees a cut try in the box's steps and log; the
     next try waits for the whole start deadline and the box comes up."""
     timeouts: list[float] = []
@@ -615,7 +615,7 @@ async def test_a_dev_first_try_cut_then_the_next_try_waits_to_the_deadline(tmp_p
     assert len(timeouts) == 2 and timeouts[1] >= 3500
 
 
-# Start-up steps (Brewhall #108, VarKrishin 13 Dec 2026): the box shows each step between
+# Start-up steps: the box shows each step between
 # Weights verified and Live: engine up (ready and its health probe passed), each warm-up try, a
 # try that was cut, warmed up. The warm-up only ever starts once the engine is up.
 
@@ -714,7 +714,7 @@ async def test_no_warm_up_step_before_the_engine_is_up(tmp_path: Path) -> None:
     assert seen == []
 
 
-# Burst warm-up (13 Dec 2026, H100 TDX run): the first 8-wide burst about 50 s after the engine
+# Burst warm-up (13 Dec 2026): the first 8-wide burst about 50 s after the engine
 # was ready got no first token within 20 s; a later burst was fine. Cold batch shapes are compiled
 # on first use, so after the one-request warm-up the box also runs its declared width of short
 # streamed requests at once, plus one long prompt, before it counts the engine ready. It is

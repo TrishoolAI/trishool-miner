@@ -1,4 +1,4 @@
-"""The agent's side of the v1 box launcher (Brewhall #200): read what the launcher runs, ask it
+"""The agent's side of the v1 box launcher: read what the launcher runs, ask it
 for an engine-only restart (self-heal), and relay an admin-signed order the platform carried. The
 agent never signs, reads or changes an order: its bytes reach /order whole, and the launcher alone
 checks them. Every call is short and local; a launcher that does not answer reads as None."""

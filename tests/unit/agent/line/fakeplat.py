@@ -373,6 +373,7 @@ class FakePlatform:
                 ch,
                 session_pubkey=conn.session_pubkey,
                 require_gpus=False,
+                binding_level=conn.declared.get("binding", 1),
             )
         refusal = check_challenge(ch, conn.session_pubkey)
         if refusal is not None:

@@ -1,5 +1,5 @@
 """The agent sends the guarded engine log as `engine_log`, in order, holding it while the line is
-down (Brewhall #97)."""
+down."""
 
 from pathlib import Path
 from typing import Any

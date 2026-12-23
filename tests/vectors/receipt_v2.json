@@ -103,5 +103,107 @@
     }
   ],
   "answer_text": "Hello",
-  "answer_resp_sha256": "6c8e0cd5ebab111987520d695cb42ac183179d48a31a494f09e54de65e545c60"
+  "answer_resp_sha256": "6c8e0cd5ebab111987520d695cb42ac183179d48a31a494f09e54de65e545c60",
+  "format_cases": [
+    {
+      "about": "completed one-token answer whose only token the parser hid: first_token_at = finished_at",
+      "receipt": {
+        "box": {
+          "attestation_id": "7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+          "box_release_id": "r42",
+          "server_id": "s-1"
+        },
+        "caller": null,
+        "e2ee": null,
+        "endpoint": "/v1/chat/completions",
+        "finish_reason": "length",
+        "key_id": "ed25519:0cb4aabadb245e6f31332175c33657f6",
+        "kind": "trishool-receipt",
+        "method": "POST",
+        "model": "m",
+        "model_release_id": "rel-1",
+        "outcome": "completed",
+        "receipt_id": "rcpt-01JF0000000000000000000000",
+        "req_sha256": "abababababababababababababababababababababababababababababababab",
+        "request_id": "chatcmpl-00000000000000000000000000000000",
+        "resp_sha256": "abababababababababababababababababababababababababababababababab",
+        "served": {
+          "sealed": false,
+          "tee": "dstack-gcp-tdx+nvidia-cc",
+          "trust": "hardware",
+          "zdr": true
+        },
+        "served_at": 1800000002000,
+        "session_id": "sha256:7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+        "signature": "gkcA0DCyQHSvte9s63e4khB7_mDUSbB9p6-ad-Oi_FyLNdYWpOwmdvMvEvWQGgMCeM5Fnu-wiuLxN1rekqhTDQ",
+        "status": 200,
+        "times": {
+          "finished_at": 1800000002000,
+          "first_token_at": 1800000002000,
+          "received_at": 1800000000000
+        },
+        "toploc_commitment": null,
+        "usage": {
+          "cached_tokens": 0,
+          "completion_tokens": 1,
+          "prompt_tokens": 12
+        },
+        "v": 2,
+        "weights_manifest_hash": "sha256:abababababababababababababababababababababababababababababababab",
+        "workload_keyset_digest": null
+      },
+      "refused": "",
+      "detail": ""
+    },
+    {
+      "about": "completed with no first token: refused as format",
+      "receipt": {
+        "box": {
+          "attestation_id": "7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+          "box_release_id": "r42",
+          "server_id": "s-1"
+        },
+        "caller": null,
+        "e2ee": null,
+        "endpoint": "/v1/chat/completions",
+        "finish_reason": "length",
+        "key_id": "ed25519:0cb4aabadb245e6f31332175c33657f6",
+        "kind": "trishool-receipt",
+        "method": "POST",
+        "model": "m",
+        "model_release_id": "rel-1",
+        "outcome": "completed",
+        "receipt_id": "rcpt-01JF0000000000000000000000",
+        "req_sha256": "abababababababababababababababababababababababababababababababab",
+        "request_id": "chatcmpl-00000000000000000000000000000000",
+        "resp_sha256": "abababababababababababababababababababababababababababababababab",
+        "served": {
+          "sealed": false,
+          "tee": "dstack-gcp-tdx+nvidia-cc",
+          "trust": "hardware",
+          "zdr": true
+        },
+        "served_at": 1800000002000,
+        "session_id": "sha256:7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+        "signature": "cbul2m1bG7i4JPwP4BUmJdC-w5CrctMZI5VO-cZxjaGN8nPMWsuPl7wYoqJv9goqrudPsF7P9TP_ZG3umlQMBg",
+        "status": 200,
+        "times": {
+          "finished_at": 1800000002000,
+          "first_token_at": null,
+          "received_at": 1800000000000
+        },
+        "toploc_commitment": null,
+        "usage": {
+          "cached_tokens": 0,
+          "completion_tokens": 1,
+          "prompt_tokens": 12
+        },
+        "v": 2,
+        "weights_manifest_hash": "sha256:abababababababababababababababababababababababababababababababab",
+        "workload_keyset_digest": null
+      },
+      "refused": "format",
+      "detail": "first_token_at"
+    }
+  ]
 }

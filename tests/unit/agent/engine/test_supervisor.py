@@ -209,7 +209,7 @@ def files_holding(root: Path, text: str) -> list[str]:
 
 
 def files_outside_the_engine_log_holding(root: Path, text: str) -> list[str]:
-    """The engine log streams what vLLM prints by design (Brewhall #97; the fake's bare
+    """The engine log streams what vLLM prints by design (the fake's bare
     SECRET-PROMPT lines stand for console text): keeping request text out of it is the guard's
     job, tested by the canaries. Every other file must hold no engine text at all."""
     return [path for path in files_holding(root, text) if f"/{SPOOL_DIR}/" not in path]
@@ -264,7 +264,7 @@ def wait_for_log_line(r: Rig, line: str, timeout: float = 10.0) -> list[str]:
 
 
 def test_the_whole_engine_log_streams_start_up_and_serving_always(rig: Callable[..., Rig]) -> None:
-    """Canary (settled, Brewhall #97): every engine line reaches the engine log, start-up AND
+    """Canary (settled): every engine line reaches the engine log, start-up AND
     serving, long after the first request; with our states, phases and the exit code. Fails if
     streaming is turned off, or cut to a start-up tail or a before-the-first-request window."""
     r = rig()
@@ -292,7 +292,7 @@ def test_the_whole_engine_log_streams_start_up_and_serving_always(rig: Callable[
 def test_an_engine_on_an_unaudited_vllm_logs_nothing_but_says_why(
     rig: Callable[..., Rig], version: str | None, said: str
 ) -> None:
-    """Brewhall #175, behind the image build's refusal: with no audited ruleset for the engine's
+    """Behind the image build's refusal: with no audited ruleset for the engine's
     vLLM, every engine line is withheld (counted), and the log says why."""
     r = rig(vllm_version=version)
     gen = r.request()

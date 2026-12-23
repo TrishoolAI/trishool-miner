@@ -1,4 +1,4 @@
-"""Watchdog: restart the process after 5 minutes offline; reboot only for a local fault.
+"""Watchdog: restart the process after 5 minutes offline; heal a local fault.
 
 A hub outage, a refusal, a network cut, or dstack-kms being unreachable is not a fault. Those
 still restart the process (exit 75). The down-since time and boot id are persisted, so a
@@ -18,6 +18,17 @@ waits (a restart would only redial at once, a reboot changes nothing the platfor
 faults still reboot. The hold is kept across a process restart on the same boot, and ends when
 the line comes up or a re-check ends any other way (`release`, which restarts the outage
 clock).
+
+What a fault does depends on TRISHOOL_FAULT_HEAL (23 Dec). Unset (the default, and Phala boxes):
+as before, the reboot chain (the operator's TRISHOOL_REBOOT_COMMAND, else the host request file,
+else sysrq, else `reboot -f`). `container` (own-host releases, which carry no host helper): only the
+operator's command can reboot the host; otherwise the watchdog asks the launcher to restart the
+engine container (`POST /engine/restart`) and exits 75, so Docker restarts the agent container and
+the box joins and proves again. Either way the log says what happened: `reboot` only when a reboot
+was started, `host_reboot_requested` when only the request file was written (nothing confirms a
+helper acted), `reboot_failed` when nothing worked. Machine-level reboot for own-host boxes is a
+later design. Dev only: TRISHOOL_FAULT_DRILL_AFTER_S fires one synthetic local fault that many
+seconds after the line first comes up on this boot, to prove the heal live on a box with no shell.
 """
 
 from __future__ import annotations
@@ -32,6 +43,7 @@ import shlex
 import subprocess
 import threading
 import time
+import urllib.request
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -59,8 +71,11 @@ FAULT_GPU_GONE = "gpu_gone"
 FAULT_CRASH_LOOP = "crash_loop"
 FAULT_LOOP_FROZEN = "loop_frozen"
 FAULT_REBOOT_LIMITED = "reboot_limited"
+# The dev fault drill's code: logged only, never sent (so it is not a FAULT_ failure code).
+DRILL_CODE = "fault_drill"
 _FAULTS = frozenset(
     {
+        DRILL_CODE,
         FAULT_GPU_BROKEN,
         FAULT_GPU_GONE,
         FAULT_CRASH_LOOP,
@@ -81,8 +96,15 @@ def read_boot_id(path: Path | str | None = None) -> str:
     return text or _PROCESS_BOOT_ID
 
 
+# What a reboot hook did: started a reboot, only wrote the host request file, or nothing.
+REBOOT_DONE = "done"
+REBOOT_REQUESTED = "requested"
+REBOOT_FAILED = "failed"
+HEAL_CONTAINER = "container"  # TRISHOOL_FAULT_HEAL value
+
+
 def _request_host_reboot(data_dir: Path) -> bool:
-    """Drop a request file on the data volume; the host-side helper (pre_launch_script) reboots."""
+    """Drop a request file on the data volume for a host-side helper, if the host runs one."""
     path = data_dir / ".trishool" / "reboot-request"
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
@@ -99,29 +121,69 @@ def _request_host_reboot(data_dir: Path) -> bool:
     return True
 
 
-def make_reboot_fn(command: str = "", data_dir: Path | None = None) -> Callable[[], bool]:
-    """Reboot hook: TRISHOOL_REBOOT_COMMAND, else host request file, sysrq 'b', `reboot -f`."""
+def make_reboot_fn(
+    command: str = "", data_dir: Path | None = None, *, host_fallbacks: bool = True
+) -> Callable[[], str]:
+    """Reboot hook: TRISHOOL_REBOOT_COMMAND, else (with host_fallbacks) the host request file,
+    sysrq 'b', `reboot -f`. Answers REBOOT_DONE, REBOOT_REQUESTED (only the file was written) or
+    REBOOT_FAILED. Without host_fallbacks (container heal) only the command can reboot."""
 
-    def reboot() -> bool:
+    def reboot() -> str:
         if command.strip():
             try:
-                return subprocess.run(shlex.split(command), check=False, timeout=60).returncode == 0  # noqa: S603
+                ran = subprocess.run(shlex.split(command), check=False, timeout=60)  # noqa: S603
             except (OSError, subprocess.SubprocessError, ValueError):
-                return False
+                return REBOOT_FAILED
+            return REBOOT_DONE if ran.returncode == 0 else REBOOT_FAILED
+        if not host_fallbacks:
+            return REBOOT_FAILED
         if data_dir is not None and _request_host_reboot(data_dir):
-            return True
+            return REBOOT_REQUESTED
         try:
             with open("/proc/sysrq-trigger", "w") as fh:
                 fh.write("b")
-            return True
+            return REBOOT_DONE
         except OSError:
             pass
         try:
-            return subprocess.run(["reboot", "-f"], check=False, timeout=60).returncode == 0  # noqa: S607
+            ran = subprocess.run(["reboot", "-f"], check=False, timeout=60)  # noqa: S607
         except (OSError, subprocess.SubprocessError):
-            return False
+            return REBOOT_FAILED
+        return REBOOT_DONE if ran.returncode == 0 else REBOOT_FAILED
 
     return reboot
+
+
+def _outcome(answer: object) -> str:
+    """A hook's answer as an outcome; an older hook's True/False is done/failed."""
+    if answer is True:
+        return REBOOT_DONE
+    if answer in (REBOOT_DONE, REBOOT_REQUESTED):
+        return str(answer)
+    return REBOOT_FAILED
+
+
+HEAL_TIMEOUT_S = 10.0
+
+
+def make_container_heal_fn(launcher_url: str) -> Callable[[], bool]:
+    """Container-level heal: ask the launcher to restart the engine container (its unsigned
+    self-heal route, the agent's own engine-only restart). True when it took the order (202).
+    Plain urllib, so a frozen event loop can still call it from the freeze thread."""
+
+    def heal() -> bool:
+        if not launcher_url.strip():
+            return False
+        request = urllib.request.Request(  # noqa: S310 - the launcher on launcher_net only
+            launcher_url.rstrip("/") + "/engine/restart", data=b"", method="POST"
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=HEAL_TIMEOUT_S) as response:  # noqa: S310
+                return bool(response.status == 202)
+        except (OSError, ValueError):
+            return False
+
+    return heal
 
 
 def _default_exit(code: int) -> None:
@@ -141,7 +203,9 @@ class Watchdog:
         reboot_after: float = 900.0,
         *,
         exit_fn: Callable[[int], None] = _default_exit,
-        reboot_fn: Callable[[], bool] | None = None,
+        reboot_fn: Callable[[], bool | str] | None = None,
+        heal_fn: Callable[[], bool] | None = None,
+        fault_drill_after_s: float | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         boot_id: str | None = None,
@@ -159,6 +223,10 @@ class Watchdog:
         self.restart_after = restart_after
         self._exit = exit_fn
         self._reboot = reboot_fn or make_reboot_fn()
+        self._heal = heal_fn
+        self._drill_after = fault_drill_after_s if fault_drill_after_s else None
+        self._drill_at: float | None = None
+        self._drill_done = False
         self._clock = clock
         self._wall = wall
         self.boot_id = boot_id or read_boot_id()
@@ -216,6 +284,10 @@ class Watchdog:
         self._exit_kind = kind if isinstance(kind, str) else ""
         if state.get("boot_id") != self.boot_id:
             return
+        drill = state.get("drill_at_wall")
+        if isinstance(drill, int | float):
+            self._drill_at = float(drill)
+        self._drill_done = bool(state.get("drill_done", False))
         down = state.get("down_since_wall")
         if isinstance(down, int | float):
             self._down_wall = float(down)
@@ -245,6 +317,9 @@ class Watchdog:
         if self._safety_at is not None:
             state["safety_at_wall"] = self._safety_at
             state["safety_used"] = self._safety_used
+        if self._drill_at is not None:
+            state["drill_at_wall"] = self._drill_at
+            state["drill_done"] = self._drill_done
         return state
 
     def _persist(self) -> None:
@@ -305,6 +380,9 @@ class Watchdog:
 
     def mark_up(self) -> None:
         with self._lock:
+            if self._drill_after is not None and self._drill_at is None:
+                self._drill_at = self._wall() + self._drill_after
+                self._persist()
             was_down = self._down_mono is not None or self._down_wall is not None
             self._down_mono = None
             self._down_wall = None
@@ -443,6 +521,15 @@ class Watchdog:
             fault = self._gpu_fault_locked()
             if fault is None:
                 self._reported = None
+            if (
+                fault is None
+                and self._drill_at is not None
+                and not self._drill_done
+                and self._wall() >= self._drill_at
+            ):
+                self._drill_done = True
+                self._persist()
+                fault = DRILL_CODE
             if fault is None and self._down_mono is not None and self._held is None:
                 elapsed = self._clock() - self._down_mono
                 # A load keeps the process: exiting would lose it. Restart once it ends.
@@ -514,13 +601,44 @@ class Watchdog:
                 fn(code)
 
     def _reboot_now(self, code: str) -> None:
-        log_event(log, "reboot", level=logging.WARNING, code=code)
-        ok = False
+        """Reboot when a hook starts one. With the container heal (heal_fn) anything else
+        restarts the engine container and this process (exit 75). Without it, as before: a
+        written request file keeps running, nothing at all exits 76. The log never says a
+        reboot happened unless one was started."""
+        outcome = REBOOT_FAILED
         with contextlib.suppress(Exception):
-            ok = self._reboot()
-        if not ok:
-            log_event(log, "reboot_failed", level=logging.ERROR, code=code)
-            self._exit(EXIT_REBOOT_FAILED)
+            outcome = _outcome(self._reboot())
+        if outcome == REBOOT_DONE:
+            log_event(log, "reboot", level=logging.WARNING, code=code)
+            return
+        if self._heal is not None:
+            self._container_restart(code)
+            return
+        if outcome == REBOOT_REQUESTED:
+            log_event(log, "host_reboot_requested", level=logging.WARNING, code=code)
+            return
+        log_event(log, "reboot_failed", level=logging.ERROR, code=code)
+        self._exit(EXIT_REBOOT_FAILED)
+
+    def _container_restart(self, code: str) -> None:
+        log_event(log, "host_reboot_unavailable", level=logging.WARNING, code=code)
+        healed = False
+        heal = self._heal
+        if heal is not None:
+            with contextlib.suppress(Exception):
+                healed = heal()
+        log_event(
+            log,
+            "container_restart",
+            level=logging.WARNING,
+            code=code,
+            engine="restarted" if healed else "not_restarted",
+        )
+        with self._lock:
+            self._proc_open = False
+            self._exit_kind = "restart"
+            self._persist()
+        self._exit(EXIT_RESTART)
 
     # ---- loop -------------------------------------------------------------------------------
 

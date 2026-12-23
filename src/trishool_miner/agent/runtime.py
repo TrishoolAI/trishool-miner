@@ -20,6 +20,7 @@ from trishool_miner.agent.attest.customer import CustomerAttestor
 from trishool_miner.agent.attest.dstack import DstackClient
 from trishool_miner.agent.attest.fake import FakeDstack
 from trishool_miner.agent.attest.gpu import GpuTools, gpu_health
+from trishool_miner.agent.attest.gpu_gate import GpuGate
 from trishool_miner.agent.attest.gpu_report import GpuReportReader
 from trishool_miner.agent.attest.gpu_setup import GpuSetupReader
 from trishool_miner.agent.attest.operator_attest import OperatorEvidenceCollector, read_host_facts
@@ -45,13 +46,20 @@ from trishool_miner.agent.interfaces import (
 )
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.launcher_link import LauncherLink, relay_code
+from trishool_miner.agent.launcher_watch import (
+    BINDING_FALLBACK_DRILL_S,
+    TRAINING,
+    TRAINING_REFUSED,
+    LauncherWatch,
+)
 from trishool_miner.agent.launcher_watch import POLL_S as LAUNCHER_POLL_S
-from trishool_miner.agent.launcher_watch import TRAINING, TRAINING_REFUSED, LauncherWatch
 from trishool_miner.agent.line.client import LineClient
 from trishool_miner.agent.line.watchdog import (
     FAULT_GPU_BROKEN,
     FAULT_GPU_GONE,
+    HEAL_CONTAINER,
     Watchdog,
+    make_container_heal_fn,
     make_reboot_fn,
     read_boot_id,
 )
@@ -302,7 +310,23 @@ class AgentRuntime:
         if launcher is None and config.launcher_url:
             launcher = LauncherLink(config.launcher_url)
         self.launcher_watch = (
-            LauncherWatch(self, launcher, launcher_poll_s) if launcher is not None else None
+            LauncherWatch(
+                self,
+                launcher,
+                launcher_poll_s,
+                fallback_drill=(config.binding_fallback_drill_after_s, BINDING_FALLBACK_DRILL_S)
+                if config.binding_fallback_drill_after_s > 0
+                else None,
+            )
+            if launcher is not None
+            else None
+        )
+        # Binding 2: a TEE box whose launcher can swap the engine binds that engine into every
+        # quote, so "Update measured and signed" names the engine that runs.
+        self.binds_engine = (
+            config.confidential
+            and self.launcher_watch is not None
+            and config.tee_mode != "operator"
         )
         # What the engine really serves, read from it (never from memory) at start-up, before
         # every order and in every status that is not a download tick. `loaded_release` below
@@ -332,6 +356,8 @@ class AgentRuntime:
         # Whether dstack took the weights RTMR3 event (dstack 0.6.x refuses it: EmitEvent removed).
         self.weights_event_recorded: bool | None = None
         self._key_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        # load_model served_aliases by release: other names a sealed body may give the model.
+        self._served_aliases: dict[str, tuple[str, ...]] = {}
         self._ticket_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._url_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # The Merkle root of the Hugging Face weights being served; None for wenc releases.
@@ -378,6 +404,8 @@ class AgentRuntime:
         self.gpu_tools = GpuTools(gpu_runner)
         # Operator mode (a Trishool-run box with no TEE) never opens the dstack socket.
         self.box_key: BoxKey | None = None
+        # One AttestGpu at a time: PPCIe rechecks and customers' fresh GPU evidence share it.
+        self.gpu_gate = GpuGate()
         self.collector: Collector
         if config.tee_mode == "operator":
             self.box_key = box_key or BoxKey.load_or_create(config.data_dir)
@@ -413,16 +441,29 @@ class AgentRuntime:
                 gpu_proof=config.gpu_proof,
                 quiet=self._quiet_moment,
                 gpu_setup=GpuSetupReader() if config.gpu_setup and config.expect_gpus else None,
+                gpu_gate=self.gpu_gate,
+                engine=(
+                    self.launcher_watch.bound_engine
+                    if self.binds_engine and self.launcher_watch is not None
+                    else None
+                ),
             )
         self.dstack = dstack
         self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)
         self.hf_loader = HfLoader(config.data_dir, http=http, progress=self._on_progress)
         self.cache = ModelCache(config.data_dir)
+        # TRISHOOL_FAULT_HEAL=container (own-host releases): heal a fault by restarting the
+        # engine and agent containers; unset (Phala, older releases): the reboot chain as before.
+        container_heal = config.fault_heal == HEAL_CONTAINER
         self.watchdog = watchdog or Watchdog(
             config.state_file,
             config.restart_after_s,
             config.reboot_after_s,
-            reboot_fn=make_reboot_fn(config.reboot_command, config.data_dir),
+            reboot_fn=make_reboot_fn(
+                config.reboot_command, config.data_dir, host_fallbacks=not container_heal
+            ),
+            heal_fn=make_container_heal_fn(config.launcher_url) if container_heal else None,
+            fault_drill_after_s=config.fault_drill_after_s or None,
             boot_id=read_boot_id(config.boot_id_file) if config.boot_id_file else None,
             expect_gpus=config.expect_gpus,
             busy_probe=self._lifecycle.locked,
@@ -462,7 +503,13 @@ class AgentRuntime:
         )
         self.watchdog.set_report(self._on_watchdog_fault)
         self.attestor = CustomerAttestor(
-            dstack, self.keys, self._clock_ms, self._attest_subject, box_key=self.box_key
+            dstack,
+            self.keys,
+            self._clock_ms,
+            self._attest_subject,
+            box_key=self.box_key,
+            gpu_gate=self.gpu_gate,
+            expect_gpus=config.expect_gpus,
         )
         self.client = LineClient(
             config,
@@ -506,8 +553,17 @@ class AgentRuntime:
         counts = getattr(self.server, "features", None)
         return counts.fields() if isinstance(counts, FeatureCounts) else {}
 
-    def _attest_subject(self) -> dict[str, str]:
-        """Card subject. Model fields are absent while loading or until every weight file passed."""
+    def _attest_subject(self) -> dict[str, Any]:
+        """Card subject; a binding-2 box adds the engine its launcher runs, as the launcher
+        last said (machine-readable proof data; the card changes with it)."""
+        subject: dict[str, Any] = self._model_subject()
+        engine = self.launcher_watch.last_engine() if self.launcher_watch is not None else None
+        if self.binds_engine and engine is not None:
+            subject["engine"] = engine
+        return subject
+
+    def _model_subject(self) -> dict[str, str]:
+        """Model fields are absent while loading or until every weight file passed."""
         replica = self.client.server_id or ""
         if self.state == STARTING or self.loaded_release is None:
             return keyset.subject(replica, self.config.box_release_id)
@@ -582,6 +638,9 @@ class AgentRuntime:
             body["job_gen"] = self._running_gen
         body["serving_release"] = self.serving_release
         body["proof_kind"] = self.proof_kind
+        body["engine_digest"] = (
+            self.launcher_watch.running_digest() if self.launcher_watch is not None else ""
+        )
         if self.launcher_watch is not None and self.launcher_watch.info is not None:
             body["detail"] = {**body["detail"], "launcher": dict(self.launcher_watch.info)}
         if body["state"] == ACTIVE and self.weights_root:
@@ -763,7 +822,7 @@ class AgentRuntime:
 
     async def handle(self, type: str, body: dict[str, Any]) -> None:
         if type == "attest":
-            result = await self.attestor.run(body["nonce"])
+            result = await self.attestor.run(body["nonce"], body.get("gpu_evidence"))
             with contextlib.suppress(LineDownError):
                 await self._send("attest_result", {**result, **_echo(body["nonce"])})
         elif type == "request":
@@ -1095,7 +1154,8 @@ class AgentRuntime:
             opened = open_request(self.keys, body["blob"], self._clock_ms())
             served = getattr(self.server, "served_name", None)
             model = await served() if served is not None else None
-            req = accept_e2e(rid, opened, body["headers"], body["trishool"], model)
+            aliases = self._served_aliases.get(self.loaded_release or "", ())
+            req = accept_e2e(rid, opened, body["headers"], body["trishool"], model, aliases)
             req.receipt_context = body.get("receipt")
         except E2EError as exc:
             await self._failed(rid, exc.code)
@@ -1289,6 +1349,8 @@ class AgentRuntime:
             except WeightsError as exc:
                 await self._status(error_code=exc.code)
                 return _order_code(exc.code)
+            # Signed with the order; kept by release so another release's load can't widen them.
+            self._served_aliases[release] = tuple(args.served_aliases)
             if self._gives_up_other(args):
                 # Load class (review U1): the box keeps serving as it was, nothing is deleted,
                 # and the platform re-sends with `gives_up` from the reported serving_release.
@@ -2039,7 +2101,7 @@ class AgentRuntime:
             asyncio.create_task(self._contained("engine_watch", self._watch_engine)),
             asyncio.create_task(self._contained("engine_live", self._watch_engine_live)),
             asyncio.create_task(self._contained("e2e_lifetime", self._e2e_lifetime)),
-            # The engine log goes to the platform always, start-up and serving (Brewhall #97).
+            # The engine log goes to the platform always, start-up and serving.
             asyncio.create_task(self._contained("engine_log", self.engine_log.run)),
         ]
         if self.launcher_watch is not None:

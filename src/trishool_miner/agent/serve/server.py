@@ -144,6 +144,19 @@ def _has_image(messages: Any) -> bool:
     return False
 
 
+def _generated_token(choice: dict[str, Any]) -> bool:
+    """The engine generated a token for this choice, visible or not: a reasoning parser hides
+    a model's opening think marker and leaves an empty delta, and that marker is still the
+    first token (spec §Receipts). The opening role announcement (vLLM's
+    `{"role": "assistant", "content": ""}`) is not a token."""
+    if choice.get("finish_reason") is not None:
+        return True
+    delta = choice.get("delta")
+    if not isinstance(delta, dict):
+        return False
+    return "role" not in delta or _delta_has_token(choice)
+
+
 def _delta_has_token(choice: dict[str, Any]) -> bool:
     delta = choice.get("delta") or {}
     return bool(
@@ -349,7 +362,9 @@ class RequestServer:
 
         sealer: AnswerSeal | None = None
         if req.e2e_response_pk is not None:
-            sealer = AnswerSeal(req.e2e_response_pk, req.e2e_stream, send_chunk)
+            sealer = AnswerSeal(
+                req.e2e_response_pk, req.e2e_stream, send_chunk, delta=req.e2e_delta
+            )
             bundler: ChunkBundler | AnswerSeal = sealer
         else:
             # A sealed answer keeps its usage beside the sealed pieces for billing; a plain one
@@ -704,9 +719,9 @@ class RequestServer:
                 )
             if _delta_has_token(choice):
                 rs.deltas += 1
-                if rs.first_token_at is None:
-                    rs.first_token_at = self._clock()
-                    rs.first_token_mono = time.monotonic()
+            if rs.first_token_at is None and _generated_token(choice):
+                rs.first_token_at = self._clock()
+                rs.first_token_mono = time.monotonic()
             fr = choice.get("finish_reason")
             if isinstance(fr, str):
                 rs.finish_reason = fr

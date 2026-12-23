@@ -1,4 +1,4 @@
-"""The box detects its own GPU proof (DECIDED.md, 14 Dec 2026: no hardware in the compose): the
+"""The box detects its own GPU proof (no hardware in the compose): the
 GPU count from nvidia-smi, the NVSwitches it was given, and whether dstack wrote a boot GPU
 record decide what a proof carries. The same compose serves a CPU box, a single GPU and a
 multi-GPU board. Refusals first."""

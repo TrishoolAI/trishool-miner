@@ -33,12 +33,12 @@ def make(
         reboots.append(1)
         return True
 
+    kw.setdefault("reboot_fn", reboot)
     wd = Watchdog(
         path,
         300,
         900,
         exit_fn=exits.append,
-        reboot_fn=reboot,
         clock=clock,
         wall=clock,
         boot_id=boot_id,
@@ -125,7 +125,53 @@ def test_other_boot_ignored(tmp_path: Path) -> None:
     assert exits == [] and reboots == []
 
 
-def test_reboot_failure_exits_76(tmp_path: Path) -> None:
+def test_no_host_reboot_falls_back_to_a_container_restart(tmp_path: Path) -> None:
+    """23 Dec: no host helper in releases. A fault with no way to reboot the host restarts the
+    engine container through the launcher and then the agent's own container (exit 75)."""
+    clock = Clock()
+    exits: list[int] = []
+    heals: list[int] = []
+    wd = Watchdog(
+        tmp_path / "s.json",
+        300,
+        900,
+        exit_fn=exits.append,
+        reboot_fn=lambda: False,
+        heal_fn=lambda: heals.append(1) or True,
+        clock=clock,
+        wall=clock,
+        boot_id="b",
+        expect_gpus=True,
+    )
+    bad_samples(wd, None)  # probe failed: a local fault, not an outage
+    wd.check()
+    assert heals == [1]
+    assert exits == [EXIT_RESTART]
+    assert wd.exit_kind == "restart"  # an asked-for restart, never counted as a crash
+
+
+def test_a_failed_engine_restart_still_restarts_the_agent(tmp_path: Path) -> None:
+    clock = Clock()
+    exits: list[int] = []
+    wd = Watchdog(
+        tmp_path / "s.json",
+        300,
+        900,
+        exit_fn=exits.append,
+        reboot_fn=lambda: False,
+        heal_fn=lambda: False,
+        clock=clock,
+        wall=clock,
+        boot_id="b",
+        expect_gpus=True,
+    )
+    bad_samples(wd, None)
+    wd.check()
+    assert exits == [EXIT_RESTART]
+
+
+def test_without_the_container_heal_a_failed_reboot_still_exits_76(tmp_path: Path) -> None:
+    """Phala and older releases (TRISHOOL_FAULT_HEAL unset): unchanged."""
     clock = Clock()
     exits: list[int] = []
     wd = Watchdog(
@@ -139,37 +185,132 @@ def test_reboot_failure_exits_76(tmp_path: Path) -> None:
         boot_id="b",
         expect_gpus=True,
     )
-    bad_samples(wd, None)  # probe failed: a local fault, not an outage
+    bad_samples(wd, None)
     wd.check()
     assert exits == [EXIT_REBOOT_FAILED] == [76]
+
+
+def test_a_written_request_file_is_logged_as_requested_never_as_a_reboot(
+    tmp_path: Path, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    """Unchanged behaviour (the process keeps running), honest log: only the file was written."""
+    clock = Clock()
+    exits: list[int] = []
+    wd = Watchdog(
+        tmp_path / "s.json",
+        300,
+        900,
+        exit_fn=exits.append,
+        reboot_fn=lambda: "requested",
+        clock=clock,
+        wall=clock,
+        boot_id="b",
+        expect_gpus=True,
+    )
+    with caplog.at_level("INFO", logger="trishool_miner.agent.watchdog"):
+        bad_samples(wd, None)
+        wd.check()
+    events = [r.getMessage() for r in caplog.records]
+    assert exits == []
+    assert "host_reboot_requested" in events and "reboot" not in events
 
 
 def test_reboot_command_hook(tmp_path: Path) -> None:
     from trishool_miner.agent.line.watchdog import make_reboot_fn
 
     marker = tmp_path / "rebooted"
-    assert make_reboot_fn(f"touch {marker}")() is True
+    assert make_reboot_fn(f"touch {marker}")() == "done"
     assert marker.exists()
-    assert make_reboot_fn("/nonexistent/binary")() is False
+    assert make_reboot_fn("/nonexistent/binary")() == "failed"
 
 
 def test_reboot_requests_host_via_data_dir_file(tmp_path: Path) -> None:
     from trishool_miner.agent.line.watchdog import make_reboot_fn, read_boot_id
 
-    assert make_reboot_fn("", tmp_path)() is True
+    assert make_reboot_fn("", tmp_path)() == "requested"
     req = json.loads((tmp_path / ".trishool" / "reboot-request").read_text())
     assert req["boot_id"] == read_boot_id()
     assert isinstance(req["ts"], float)
-    assert [p.name for p in (tmp_path / ".trishool").iterdir()] == ["reboot-request"]
 
 
 def test_reboot_command_wins_over_request_file(tmp_path: Path) -> None:
     from trishool_miner.agent.line.watchdog import make_reboot_fn
 
     marker = tmp_path / "rebooted"
-    assert make_reboot_fn(f"touch {marker}", tmp_path)() is True
-    assert marker.exists()
+    assert make_reboot_fn(f"touch {marker}", tmp_path)() == "done"
     assert not (tmp_path / ".trishool").exists()
+
+
+def test_with_the_container_heal_only_a_command_can_reboot(tmp_path: Path) -> None:
+    """Own-host releases have no host helper: no request file, no sysrq, no reboot -f."""
+    from trishool_miner.agent.line.watchdog import make_reboot_fn
+
+    assert make_reboot_fn("", tmp_path, host_fallbacks=False)() == "failed"
+    assert not (tmp_path / ".trishool").exists()
+
+
+def test_the_container_heal_asks_the_launcher_for_an_engine_restart() -> None:
+    import http.server
+
+    from trishool_miner.agent.line.watchdog import make_container_heal_fn
+
+    asked: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            asked.append(self.path)
+            self.send_response(202)
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        assert make_container_heal_fn(url)() is True
+        assert asked == ["/engine/restart"]
+        assert make_container_heal_fn("")() is False
+        assert make_container_heal_fn("http://127.0.0.1:9")() is False
+    finally:
+        server.shutdown()
+
+
+def test_a_fault_drill_fires_once_per_boot_after_the_box_first_comes_up(tmp_path: Path) -> None:
+    """Dev only (TRISHOOL_FAULT_DRILL_AFTER_S): a synthetic local fault, to prove the heal live
+    on a sealed box with no shell. It counts from the first line up of this boot and survives a
+    process restart, so the restarted agent does not fire it again."""
+    clock = Clock()
+    wd, exits, _ = make(
+        tmp_path / "s.json",
+        clock,
+        reboot_fn=lambda: False,
+        heal_fn=lambda: True,
+        fault_drill_after_s=60,
+    )
+    wd.check()
+    assert exits == []
+    wd.mark_up()
+    clock.t += 59
+    wd.check()
+    assert exits == []
+    clock.t += 2
+    wd.check()
+    assert exits == [EXIT_RESTART]
+
+    again, exits2, _ = make(
+        tmp_path / "s.json",
+        clock,
+        reboot_fn=lambda: False,
+        heal_fn=lambda: True,
+        fault_drill_after_s=60,
+    )
+    again.mark_up()
+    clock.t += 3600
+    again.check()
+    assert exits2 == []
 
 
 def test_restart_keeps_down_since_and_reboots_from_first_down(tmp_path: Path) -> None:

@@ -763,6 +763,41 @@
       "signed_by": "line",
       "frame": "{\"v\":1,\"type\":\"ssh_window\",\"seq\":31003,\"body\":{\"session_id\":\"t-1\",\"bytes\":67108864},\"sig\":\"2mYKYCGH1hK-bCxhrCQLKWOkmZG92FrAgIH5ju-yheVOKaUSTy9I1aeY1m3m26q7gJdkyXQfAa37sFx6McELAA\"}",
       "canonical": "{\"body\":{\"bytes\":67108864,\"session_id\":\"t-1\"},\"seq\":31003,\"type\":\"ssh_window\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_gpu_fresh",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":31100,\"body\":{\"gpu_evidence\":\"fresh\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"yISc-F5uJcF2UIsxtMc08mr552SQrZrGEZ5Q2f_qI4N_dp5dezp9iuBA6CCZ72HR4KbAzAYmwafAAReGA8gRDA\"}",
+      "canonical": "{\"body\":{\"gpu_evidence\":\"fresh\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":31100,\"type\":\"attest\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_gpu_fresh_switch_learn",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":31101,\"body\":{\"gpu_evidence\":\"fresh\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"switch_evidence\":\"learn\"},\"sig\":\"rkgACM2h8emqj1eYNQVLkVmpr702nkS1EEp60EjJKXVukDg6QyE4ZveTN5-s_6ES9_P2WqJgXfrfUKvZjk-dAg\"}",
+      "canonical": "{\"body\":{\"gpu_evidence\":\"fresh\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"switch_evidence\":\"learn\"},\"seq\":31101,\"type\":\"attest\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_fresh_gpu",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31102,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"{\\\"bundles\\\":[]}\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"Nro84AqfLQyG6GnVrRYhyNTJfM25Dak9f8jV8Qdw9dimgx4QA_KVROBtUmTyJsmsZqpJ54H3vNSmoeet6QR9CA\"}",
+      "canonical": "{\"body\":{\"attestation\":\"{}\",\"card\":\"{}\",\"gpu\":\"{\\\"bundles\\\":[]}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":31102,\"type\":\"attest_result\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_gpu_busy",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31103,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":\"gpu_busy\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"D2c-g9vk_91mCnJoJscw7fK2afXS5H4b27wUzDZQy1ThVyx4s7OrNlbbjmgbgj-nN6dPINAE3vuJmwMVzBehAg\"}",
+      "canonical": "{\"body\":{\"attestation\":\"{}\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":\"gpu_busy\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":31103,\"type\":\"attest_result\",\"v\":1}"
+    },
+    {
+      "name": "contract_attest_result_gpu_unavailable",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31104,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":\"gpu_unavailable\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"WnDCtubRCus_Dbu7h5rns2BZLEz0ecee8hzuguwWoesQTr5S5KX2_ldwQvjwpP5p1pP1YTWSvuffFludz04vBA\"}",
+      "canonical": "{\"body\":{\"attestation\":\"{}\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":\"gpu_unavailable\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"seq\":31104,\"type\":\"attest_result\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -2865,6 +2900,48 @@
       "signed_by": "line",
       "frame": "{\"v\":1,\"type\":\"ssh_window\",\"seq\":31012,\"body\":{\"session_id\":\"t-1\",\"bytes\":1048576},\"sig\":\"idgBqp_qwqX0a6eFl07qTEMT-5w1BZDgEHHV9M8w9rHefmJLvrTL4SynUEopZeZsCylH0tE46j9LF_wzuQKHAw\"}",
       "code": "bad_signature"
+    },
+    {
+      "name": "contract_attest_gpu_evidence_wrong_type",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":31105,\"body\":{\"gpu_evidence\":1,\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"Zf4THtaL_cMsnKK-znIPsLu2T9jHCdMeQWnHDxJNl_Uby0tj7bFGO-qa1ETnSqguflYDg9C8a9D3E73c8OBMDQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_gpu_evidence_unknown",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":31106,\"body\":{\"gpu_evidence\":\"boot\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"XbPhDV6-aS0udYX5qzigmn1dbJPCtFS095qsjiZSUbAKax1vxGYn4acmGXDhjgsGpRQWtsoF4lCcdxQlkcJgAA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_gpu_error_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31107,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":1,\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"9_gpcAvp0bt_rPY2CZkR4zWO9NpjUuIaIm_HfOU4noHyLxypnQNmBvWbdLwXAmxdEe2bLcNFzXRdc3idvtRVDA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_gpu_error_unknown",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31108,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"\",\"gpu_error\":\"gpu_on_fire\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"EUgbWAEyjw2-kCDtnOlvXolDlcs2ltUus1qaYLG00EvdZ-FnT34MT5SRpHgwF2GzcmMJSsbxa8LbMnrY_YG0Dw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_gpu_error_with_gpu",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31109,\"body\":{\"attestation\":\"{}\",\"info\":\"{}\",\"keyset_digest\":\"sha256:d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6\",\"card\":\"{}\",\"gpu\":\"{\\\"bundles\\\":[]}\",\"gpu_error\":\"gpu_busy\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"WOBVN_uBT3J1vG9SdxGWBOqt84E7Ji7xQXU6v8p6Qeh2gw8ZNKjqWv4e3jGGVRamUASLgtd0Acayqc0UZFoBCg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_attest_result_gpu_error_with_error",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"attest_result\",\"seq\":31110,\"body\":{\"error\":\"busy\",\"gpu_error\":\"gpu_busy\",\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"sig\":\"Co_ZaKHvTvicpIacoVi8SRMBhMpaCpYxrNlASXL7VCFb6cpz0qNrQSe8k_AEnuxWPBkAFChzqdAk9NJzwJAnBg\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -3170,7 +3247,7 @@
     ]
   },
   "aci": {
-    "about": "BX-20 customer attestation. The hub copies card, statement, report_data and gpu_nonce and does not rebuild them. The end-to-end private key is ML-KEM-768 from SHA-512 of e2e_seed_text. The receipt private key is Ed25519 from SHA-256 of receipt_seed_text. Neither private key is a release key.",
+    "about": "Customer attestation. The hub copies card, statement, report_data and gpu_nonce and does not rebuild them. The end-to-end private key is ML-KEM-768 from SHA-512 of e2e_seed_text. The receipt private key is Ed25519 from SHA-256 of receipt_seed_text. Neither private key is a release key.",
     "e2e_seed_text": "trishool box protocol v1 test e2e",
     "receipt_seed_text": "trishool box protocol v1 test receipt",
     "nonce": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -3539,9 +3616,11 @@
       "from": "platform",
       "fields": {
         "nonce": "str",
-        "switch_evidence": "str"
+        "switch_evidence": "str",
+        "gpu_evidence": "str"
       },
       "optional": [
+        "gpu_evidence",
         "switch_evidence"
       ]
     },
@@ -3555,13 +3634,15 @@
         "card": "str",
         "error": "str",
         "nonce": "str",
-        "operator_attested": "object"
+        "operator_attested": "object",
+        "gpu_error": "str"
       },
       "optional": [
         "attestation",
         "card",
         "error",
         "gpu",
+        "gpu_error",
         "info",
         "keyset_digest",
         "nonce",
@@ -3692,7 +3773,7 @@
     ]
   },
   "box_state": {
-    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Slow vs stuck (13 Dec, approved D1-D3): failure code engine_hung (a serving engine stuck: work in flight and no token for 30 s, or 3 failed health checks; reuses the engine_crash path: out of routing, self-heal, ready check) and N5 live (engine_start_stalled after one restart); see n5_rule. Revision 16 (10 Dec): box_state is a level (bsr-review #409 condition; bsr-miner agreed) - 1 = target_gen, clean and the status fields; 2 = also clean with reset (staff Empty this box). A box declares the highest level it supports, >= 1; the platform and hub send clean reset only to a box that declared >= 2. Revision 15 (10 Dec): engine crash report (operator: no engine log at all; the crash report is the only debug signal) - new crash reasons, phase, numbers, after-ready crashes, crash_reasons lookup, and engine restarted after a crash (operator (b)). Revision 14 (10 Dec): progress for every step (operator; out-of-step \u00a71b-3 N1-N5): job_gen, bytes_hashed/bytes_to_hash/files_hashed/files_to_hash, engine_phase(+done/total), gpu_mem_loaded_bytes/gpu_mem_total_bytes, idle_s, heartbeat progress, engine_start_stalled (names from the box owner). Revision 13 (10 Dec): training block, training_rev 1 (bsr-training; see box_state.training.rev1). Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Slow vs stuck (13 Dec): failure code engine_hung (a serving engine stuck: work in flight and no token for 30 s, or 3 failed health checks; reuses the engine_crash path: out of routing, self-heal, ready check) and N5 live (engine_start_stalled after one restart); see n5_rule. Revision 16 (10 Dec): box_state is a level - 1 = target_gen, clean and the status fields; 2 = also clean with reset (staff Empty this box). A box declares the highest level it supports, >= 1; the platform and hub send clean reset only to a box that declared >= 2. Revision 15 (10 Dec): engine crash report (no engine log at all; the crash report is the only debug signal) - new crash reasons, phase, numbers, after-ready crashes, crash_reasons lookup, and engine restarted after a crash (operator (b)). Revision 14 (10 Dec): progress for every step: job_gen, bytes_hashed/bytes_to_hash/files_hashed/files_to_hash, engine_phase(+done/total), gpu_mem_loaded_bytes/gpu_mem_total_bytes, idle_s, heartbeat progress, engine_start_stalled (names from the box owner). Revision 13 (10 Dec): training block, training_rev 1 (see box_state.training.rev1). Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch, order_unsendable and clean reset for staff \"Empty this box\". Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
     "messages": {
       "status": {
         "from": "box",
@@ -3705,9 +3786,11 @@
           "serving_release": "str",
           "inventory": "object",
           "proof_kind": "str",
-          "job_gen": "int"
+          "job_gen": "int",
+          "engine_digest": "str"
         },
         "optional": [
+          "engine_digest",
           "inventory",
           "job_gen",
           "observed_gen",
@@ -3826,9 +3909,11 @@
         "from": "platform",
         "fields": {
           "nonce": "str",
-          "switch_evidence": "str"
+          "switch_evidence": "str",
+          "gpu_evidence": "str"
         },
         "optional": [
+          "gpu_evidence",
           "switch_evidence"
         ]
       }
@@ -3837,7 +3922,8 @@
       "load_model": {
         "target_gen?": "int >= 0",
         "gives_up?": "model folder name: the release a `replace` load deletes (R10). Sent with disk = replace to a box that declared box_state. When something serves and it is neither gives_up nor the new release's own folder, the box deletes nothing, keeps serving, and answers order_result gives_up_mismatch (ok false) plus a status with its serving_release (review U1: a load-class answer, never a trust failure). The platform then re-sends the same load (same target_gen, new order_id) with gives_up = the serving_release the box reported. After a failed replace nothing serves, so a retry is never refused. Order: the box sends the status with its serving_release BEFORE the gives_up_mismatch order_result, so the re-send names what it really serves. A gives_up_mismatch with no serving_release ever reported is not re-sent: it is the load's failure (load class).",
-        "switch_evidence?": "Accepted; a load proves the TDX side only, so the box never collects NVSwitch evidence for it either way and sends no switch_learning. \"required\" | \"learn\"; absent = required; any other value is bad_field (an order: refused). Sent only to a box that declared switch_evidence >= 1, and to it always. required: as before, a failed NVSwitch collection refuses the proof. learn: the box still tries to collect NVSwitch evidence, best effort, inside its own 20 s limit; any failure (nvattest error, timeout, bad output, wrong count, crash) is reported in evidence.switch_learning and never blocks the proof; the box then does not try again for the rest of that boot. GPU evidence is collected as before in both modes."
+        "switch_evidence?": "Accepted; a load proves the TDX side only, so the box never collects NVSwitch evidence for it either way and sends no switch_learning. \"required\" | \"learn\"; absent = required; any other value is bad_field (an order: refused). Sent only to a box that declared switch_evidence >= 1, and to it always. required: as before, a failed NVSwitch collection refuses the proof. learn: the box still tries to collect NVSwitch evidence, best effort, inside its own 20 s limit; any failure (nvattest error, timeout, bad output, wrong count, crash) is reported in evidence.switch_learning and never blocks the proof; the box then does not try again for the rest of that boot. GPU evidence is collected as before in both modes.",
+        "served_aliases?": "list of 0 to 4 served names (^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$): other names a sealed body's model may give this release (a renamed model's public id). Signed with the order; outside the manifest, so manifest_hash and the settings digest do not change. The engine is still asked under the manifest's served_model_name. Kept per release: a later load of another release does not carry them over. Sent only to a box that declared served_aliases."
       },
       "restart_engine": {
         "target_gen?": "int >= 0"
@@ -4816,6 +4902,14 @@
           "meaning": "dstack answered the proof request wrongly"
         },
         {
+          "code": "engine_unknown",
+          "class": "trust",
+          "source": "binding 2, 15 Dec",
+          "emitted_by": "box",
+          "label": "Engine not named",
+          "meaning": "A binding-2 box's launcher could not name the engine it runs, so the box gave no proof (fail closed)"
+        },
+        {
           "code": "report_data_mismatch",
           "class": "trust",
           "source": "fail_closed_default",
@@ -4938,7 +5032,7 @@
         {
           "code": "engine_start_stalled",
           "class": "load",
-          "source": "out-of-step \u00a71b-3 N5, 10 Dec",
+          "source": "10 Dec",
           "emitted_by": "box",
           "label": "Engine start stalled",
           "meaning": "No sign of life from the starting engine for 10 minutes (memory, use, power, CPU time or phase)"
@@ -5002,7 +5096,7 @@
         {
           "code": "engine_release_failed",
           "class": "load",
-          "source": "box launcher, 14 Dec (#201)",
+          "source": "box launcher, 14 Dec",
           "emitted_by": "box",
           "label": "New engine release failed",
           "meaning": "A v1 box's launcher swapped the engine to a new release, it failed its first answer or a restart cut the swap off, and the launcher rolled back to the kept release (the box serves the kept one)"
@@ -5082,7 +5176,9 @@
     "declared_added": {
       "box_state?": "int >= 1, a level: the box declares the HIGHEST level it supports. 1 = this box understands target_gen, clean and the new status fields. 2 = also clean with reset (staff 'Empty this box', rev 16). The platform sends target_gen and clean only to a box that declared box_state >= 1 (an order with target_gen refuses on an older box: its order args are strict), and clean with reset only to a box that declared box_state >= 2: a box below 2 is refused up front (never drained), and a clean reset the hub cannot send answers order_unsendable. A receiver treats an unknown higher level as at least what it knows, and a value below 1 (or no field) as no box state. Who keeps it: the hub keeps the level per line (its own send check) and passes it to the platform with the box's admission; the platform keeps it beside the box's report (the level of its latest admission), which the Empty this box gate reads.",
       "gpu_fault_xid?": "int >= 0: at join, the box's latch (from its data disk, same boot) or, without one, the since-boot kernel-log count reduced to the first severe XID; 0 = none seen (review R17). ABSENT = the box cannot tell (e.g. no readable source): the platform admits it as today, because the GPU proof (TEE: NRAS; non-TEE: GPU report) is the real check. A value other than 0 is refused (gpu_fault_since_boot, trust class, \u00a712a).",
-      "switch_evidence?": "int >= 0; 1 = this box understands switch_evidence (challenge, recheck args, load_model args, attest). The platform sends switch_evidence only to a box that declared it >= 1, and to such a box always. A box that did not declare it never gets the field (it refuses unknown fields: challenge bad_field, order refused)."
+      "switch_evidence?": "int >= 0; 1 = this box understands switch_evidence (challenge, recheck args, load_model args, attest). The platform sends switch_evidence only to a box that declared it >= 1, and to such a box always. A box that did not declare it never gets the field (it refuses unknown fields: challenge bad_field, order refused).",
+      "binding?": "int >= 1; 2 = this box's report_data is binding 2 (it also binds the engine its launcher runs, release and digest) and its evidence carries `engine`. Absent or 1 = binding 1, unchanged. The platform recomputes report_data by the binding the box declared at join.",
+      "served_aliases?": "int >= 1; 1 = this box takes load_model served_aliases (23 Dec 2026). The platform sends served_aliases only to a box that declared it (an older box's order args are strict). A hub that refuses unknown declared fields must take served_aliases before boxes that send it join."
     },
     "steps": {
       "about": "status.step words (free strings on the wire) and the heartbeat word each maps to. Heartbeat step stays the closed set it is today (finishing_requests, unloading, deleting, downloading, checking_files, loading, self_test): a new status step uses an existing heartbeat word until the hub accepts a new one. Receivers keep an unknown status.step as it is. `rename_of`: the platform accepts both words during rollout.",
@@ -5158,9 +5254,9 @@
       ],
       "rollout": "Hubs accept loading, verifying and engine_starting; a box built from rev 12 never sends loading. Mapping (operator \u00a79 Q4): weights_verified, weights_reused -> verifying; engine_starting, engine_adopted, engine_settings, engine_restart -> engine_starting."
     },
-    "gpu_fault_rule": "After a confirmed GPU fault the box refuses load_model, restart_engine and clean without reset: order_result gpu_fault (ok false), deletes nothing, sends status failed with error_code gpu_broken or gpu_gone. Its own watchdog may reboot it at most once per hour (operator 10 Dec, \u00a712a); the platform never orders a reload, return or restart for it.",
+    "gpu_fault_rule": "After a confirmed GPU fault the box refuses load_model, restart_engine and clean without reset: order_result gpu_fault (ok false), deletes nothing, sends status failed with error_code gpu_broken or gpu_gone. Its own watchdog may reboot it at most once per hour (10 Dec); the platform never orders a reload, return or restart for it.",
     "progress": {
-      "about": "Progress for every step (operator 10 Dec: the next box image reports progress for every step; out-of-step doc \u00a71b-3 N1-N5). The platform compares VALUES, not arrivals: the 30 s ticker re-sends the latest values even when nothing moved. A signal that is absent (older agent, NVML read missed) means 'no progress information': the platform then uses only the computed outer limit, and passing it gives one alert, never an order.",
+      "about": "Progress for every step (10 Dec: the box image reports progress for every step). The platform compares VALUES, not arrivals: the 30 s ticker re-sends the latest values even when nothing moved. A signal that is absent (older agent, NVML read missed) means 'no progress information': the platform then uses only the computed outer limit, and passing it gives one alert, never an order.",
       "status_added": {
         "job_gen?": "int >= 0, top level: the target_gen of the model job running now; present on every status while a job runs, left out when none does (N4 / Q11). Strict: the hub must accept it before any box sends it."
       },
@@ -5187,7 +5283,7 @@
       "unknown_rule": "'Unknown' is always shown by leaving a field out, never by a sentinel: every wire integer is >= 0 (a -1 is refused). A box that cannot read its GPU fault latch leaves gpu_fault_xid out, in the heartbeat and at join."
     },
     "crash": {
-      "about": "Engine crash report (operator 10 Dec: 'no full log \u2026 we will not read the customer requests'). There is no engine log; status failed / engine_crash carries detail.crash and nothing else. Every reason is a sub-cause of error_code engine_crash (class load per \u00a76), so reasons do not change a server's class; people read them through crash_reasons.",
+      "about": "Engine crash report (10 Dec: no full log, so customer requests are never read). There is no engine log; status failed / engine_crash carries detail.crash and nothing else. Every reason is a sub-cause of error_code engine_crash (class load per \u00a76), so reasons do not change a server's class; people read them through crash_reasons.",
       "reasons_added": [
         "cuda_error",
         "nccl_error",
@@ -5293,7 +5389,7 @@
           "next_step": "Ended by a signal with no known line (often the host OOM killer): compare host_mem_peak_mib with host RAM, and GPU memory"
         }
       ],
-      "restarted_after_crash": "Operator 10 Dec (b): when the engine crashes while serving and the engine supervisor's own automatic restart brings it back (ready again), the box sends ONE status per such restart: state active, step engine_restarted, error_code \"\" (not a failure; no failure-cause class), detail.crash = the crash report of the crash it came back from (phase api_up; codes and numbers only), detail.restart_id = str matching ^[0-9a-f:]{1,40}$, '<engine start generation>:<supervisor run id>', always sent by a rev 15 box, and optional detail.restarts (int >= 1). Delivery: a written frame is not a delivered one, so the box RE-SENDS its last engine_restarted once after every admitted while it is still active and that restart is still on record (as it re-sends its last failure code). The platform therefore counts DISTINCT (server, restart_id, restarts) and drops repeats: no second bell, not counted twice. The agent's own heal after an engine exit is a separate, unchanged path (engine_crash -> heal -> engine_ready, or engine_heal_gave_up). The platform raises a staff bell / Telegram line 'engine restarted after a crash: <label>' with the next step and keeps its own per-box count of distinct restarts over 24 h (authoritative; the out-of-step caps read it)."
+      "restarted_after_crash": "Operator 10 Dec (b): when the engine crashes while serving and the engine supervisor's own automatic restart brings it back (ready again), the box sends ONE status per such restart: state active, step engine_restarted, error_code \"\" (not a failure; no failure-cause class), detail.crash = the crash report of the crash it came back from (phase api_up; codes and numbers only), detail.restart_id = str matching ^[0-9a-f:]{1,40}$, '<engine start generation>:<supervisor run id>', always sent by a rev 15 box, and optional detail.restarts (int >= 1). Delivery: a written frame is not a delivered one, so the box RE-SENDS its last engine_restarted once after every admitted while it is still active and that restart is still on record (as it re-sends its last failure code). The platform therefore counts DISTINCT (server, restart_id, restarts) and drops repeats: no second bell, not counted twice. The agent's own heal after an engine exit is a separate, unchanged path (engine_crash -> heal -> engine_ready, or engine_heal_gave_up). The platform raises a staff bell / Telegram line 'engine restarted after a crash: <label>' with the next step and keeps its own per-box count of distinct restarts over 24 h (authoritative; the restart caps read it)."
     },
     "valid": [
       {
@@ -5547,6 +5643,13 @@
         "signed_by": "line",
         "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":20146,\"body\":{\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"switch_evidence\":\"learn\"},\"sig\":\"08l1HcMtZc4HmviMRwFJiagkLNGFUPng1UiO7j3BFRz7Hx68K8VLg7LX8KfckxAhGjsvTDD-rIRRI0GvEWVzCQ\"}",
         "canonical": "{\"body\":{\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"switch_evidence\":\"learn\"},\"seq\":20146,\"type\":\"attest\",\"v\":1}"
+      },
+      {
+        "name": "bs_status_engine_digest",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20150,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"proof_kind\":\"nras\",\"engine_digest\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"},\"sig\":\"o9LVotAivw4ROc8QBjbzW0uYhsUQbogPgn0hvj_7wytaENzwBOsFYhco16QZdtFpUtEyMH7jGFLYf1Vghqn5BA\"}",
+        "canonical": "{\"body\":{\"detail\":{},\"engine_digest\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"error_code\":\"\",\"observed_gen\":7,\"proof_kind\":\"nras\",\"serving_release\":\"rel-1\",\"state\":\"active\",\"step\":\"engine_ready\"},\"seq\":20150,\"type\":\"status\",\"v\":1}"
       }
     ],
     "invalid": [
@@ -5885,6 +5988,20 @@
         "signed_by": "line",
         "frame": "{\"v\":1,\"type\":\"attest\",\"seq\":20147,\"body\":{\"nonce\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"switch_evidence\":\"skip\"},\"sig\":\"G0cNE2Mm4FqRz5T6JdqlqinPjV1XwJHQzwATDvJnJNfmNvv03QxVwXf0j_sqDgPPvRqeEK50r4NnkTmeMiQ7AQ\"}",
         "code": "bad_field"
+      },
+      {
+        "name": "bs_status_engine_digest_wrong_type",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20151,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"proof_kind\":\"nras\",\"engine_digest\":5},\"sig\":\"nZtAX5nriIxFNJwsS0STSrJ1lPk7jb1712NYPUjsESnoLSBAstxw7LDgqGtJtatndmvSxraoLDlMQ32gJG9hBg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_status_engine_digest_not_sha256",
+        "sender": "box",
+        "signed_by": "box_session",
+        "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20152,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"proof_kind\":\"nras\",\"engine_digest\":\"sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"sig\":\"GR9pwt9pVFzQ1JqodvmUt6ezp56nrbVnxojUpGEb2NF7QW6Eo1a7pxLUFPstekx14aLtVtcfiRo8q069HUD-Cg\"}",
+        "code": "bad_field"
       }
     ],
     "training": {
@@ -5950,7 +6067,7 @@
       ],
       "rev1": {
         "training_rev": 1,
-        "about": "Training stage (design \u00a74a/\u00a74b), its own counter so it never clashes with the box_state revisions. Revision 1 (10 Dec 2026, bsr-training): declared flag, the training order, steps, codes, the SSH principal and key_rotated in the message table. Every frame here runs through the same incoming/outgoing checks as the main lists. Codes in `platform_codes` are the platform's checks (the hub cannot know the old box key) and are not hub refusals.",
+        "about": "Training stage (design \u00a74a/\u00a74b), its own counter so it never clashes with the box_state revisions. Revision 1 (10 Dec 2026): declared flag, the training order, steps, codes, the SSH principal and key_rotated in the message table. Every frame here runs through the same incoming/outgoing checks as the main lists. Codes in `platform_codes` are the platform's checks (the hub cannot know the old box key) and are not hub refusals.",
         "declared_added": {
           "training?": "int; 1 = this box has the training container and understands the training order and key_rotated. Only an operator-attested (non-TEE) box declares it until P2 (SSH on TEE) passes. The platform claims only boxes that declared it; the hub sends the training order only to them."
         },
@@ -6038,7 +6155,7 @@
             "class": "trust",
             "emitted_by": "box",
             "label": "Training network open",
-            "meaning": "The training container can reach cloud metadata or the host; the host firewall must close it"
+            "meaning": "The training container has a way out other than training_egress, training_egress is shared with the agent, engine or launcher, or training can reach cloud metadata or the host"
           }
         ],
         "ssh_principal": {
@@ -6215,7 +6332,7 @@
       },
       "rev2": {
         "training_rev": 2,
-        "about": "Training access through the hub (design TRAINING-DESIGN-12dec \u00a78, D1-D27 approved 14 Dec 2026; Brewhall #156, TS1). ssh_open.to, training_keys, training_host_key, training_host_cert. The four messages are in the main messages table and their frames in the main valid/invalid lists (tr2_* and contract_* names). This object holds the box's own accept/ignore/refuse rules as cases each side can read, and the test SSH keys.",
+        "about": "Training access through the hub (14 Dec 2026). ssh_open.to, training_keys, training_host_key, training_host_cert. The four messages are in the main messages table and their frames in the main valid/invalid lists (tr2_* and contract_* names). This object holds the box's own accept/ignore/refuse rules as cases each side can read, and the test SSH keys.",
         "declared_added": {
           "training?": "int; 2 = this box understands training_rev 2 (the four messages and the rules below). The door sends ssh_open {to: training}, training_keys and training_host_cert only to a box that declared 2 or more; a box that declared less gets no training sessions."
         },
@@ -6582,7 +6699,7 @@
       },
       "rev3": {
         "training_rev": 3,
-        "about": "Flow control for training sessions (Brewhall #157, TS2 follow-up, 15 Dec 2026): the box sends a training session's bytes only as fast as the laptop takes them, so a slow laptop slows the box instead of being cut. New platform message ssh_window (line key, like ssh_data); its frames are in the main valid/invalid lists (tr3_* and contract_ssh_window_* names). Everything in rev2 is unchanged.",
+        "about": "Flow control for training sessions (15 Dec 2026): the box sends a training session's bytes only as fast as the laptop takes them, so a slow laptop slows the box instead of being cut. New platform message ssh_window (line key, like ssh_data); its frames are in the main valid/invalid lists (tr3_* and contract_ssh_window_* names). Everything in rev2 is unchanged.",
         "declared_added": {
           "training?": "int; 3 = training_rev 2 plus this window. The hub sends ssh_window only to a box that declared 3 or more, and only for to: training sessions. A box that declared 2 gets no ssh_window, and the hub's buffer cap alone protects it (a slow laptop is cut with reason limit)."
         },
@@ -6864,5 +6981,105 @@
         }
       ]
     }
+  },
+  "report_data_binding2": [
+    {
+      "name": "binding1_load_model",
+      "binding": 1,
+      "nonce": "bm9uY2Utb25l",
+      "session_key": "CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY",
+      "model_release_id": "rel-1",
+      "engine": null,
+      "report_data": "d35e4d5dcd0c41bd19a597d32e078173b0d00195f5427487302638707cce04ae",
+      "tdx_report_data": "d35e4d5dcd0c41bd19a597d32e078173b0d00195f5427487302638707cce04ae0000000000000000000000000000000000000000000000000000000000000000",
+      "gpu_nonce": "ff132a3843f1c0ca0a509473c7ed5b2d5105889677995445334c14fc9fa8db26"
+    },
+    {
+      "name": "binding2_unswapped",
+      "binding": 2,
+      "nonce": "bm9uY2Utb25l",
+      "session_key": "CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY",
+      "model_release_id": "rel-1",
+      "engine": {
+        "release_id": "compose",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "report_data": "58062e90090812575dc138a55a81ffe777ce62ab124521715ceeacee8ee9411c",
+      "tdx_report_data": "58062e90090812575dc138a55a81ffe777ce62ab124521715ceeacee8ee9411c0000000000000000000000000000000000000000000000000000000000000000",
+      "gpu_nonce": "770480532c2b28fea27ac8c4f02ab1d165614163a4018cafc1fb69aaa95569f3"
+    },
+    {
+      "name": "binding2_swapped",
+      "binding": 2,
+      "nonce": "bm9uY2Utb25l",
+      "session_key": "CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY",
+      "model_release_id": "rel-1",
+      "engine": {
+        "release_id": "c15a",
+        "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "report_data": "d646bfa699d3f063a32978c85ae0971370bd08f8086ad15cd9a622ff053943f7",
+      "tdx_report_data": "d646bfa699d3f063a32978c85ae0971370bd08f8086ad15cd9a622ff053943f70000000000000000000000000000000000000000000000000000000000000000",
+      "gpu_nonce": "4ed2a35205c1c2b01f4675d637f116b97cd768540676c584af939ad42dabf7c9"
+    }
+  ],
+  "e2e_stream_delta": {
+    "about": "Box protocol v1.2 delta pieces, asked for by \"e2e_delta\": true in the sealed body. Same customer key, stream secret and stream key as e2e_stream_end. A piece whose plaintext starts with the byte 0xff is a delta piece: the rest is the compact JSON of {\"delta\", \"finish_reason\"?}; any other piece is token text, as in v1.",
+    "shared_secret_hex": "1a35b78806aa7f558f5703c030a81284082dffa013535dbde0c0db7382ba1e29",
+    "stream_key_hex": "13a8e917bac459a0b80f8933499eb3f20a39396c368d0b33c2ca9647c7552e9b",
+    "plaintexts_hex": [
+      "ff7b2264656c7461223a7b22726561736f6e696e675f636f6e74656e74223a22486d2e227d7d",
+      "4869",
+      "ff7b2264656c7461223a7b22746f6f6c5f63616c6c73223a5b7b22696e646578223a302c226964223a226331222c2274797065223a2266756e6374696f6e222c2266756e6374696f6e223a7b226e616d65223a2266222c22617267756d656e7473223a227b7d227d7d5d7d7d",
+      "ff7b2264656c7461223a7b7d2c2266696e6973685f726561736f6e223a22746f6f6c5f63616c6c73227d",
+      "5b444f4e455d"
+    ],
+    "opened": [
+      {
+        "delta": {
+          "reasoning_content": "Hm."
+        }
+      },
+      "Hi",
+      {
+        "delta": {
+          "tool_calls": [
+            {
+              "index": 0,
+              "id": "c1",
+              "type": "function",
+              "function": {
+                "name": "f",
+                "arguments": "{}"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "delta": {},
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "pieces": [
+      {
+        "e2e_init": "157vWEZPYGcD05p3RZ/w8reXg474qFqBEIVIgLxXZAmPa7qIDV4I6PaYhNNFZ3HVX6GT9YKr8EFaD2ojifktXYl/zevmXO9es5kUznehwka90A25/4Bmp34jwCDo0cllS2wf1H04QkA0m61HnoER9hLmAuDRTJ6rji55JOtjTuuZs3c3Ugy8ec/bf4rnCk98Fjgiu6+lMRBxtKK9teMm5xXR+YIazrYvOIQQ2IkYXci7xn5UQ/CAJF1L3xtxqJXlyEbK7DE9Qmw0Yh1VcYD8fPvGxLhGo91QfaKkstTlBtkU9bIHSi6ciWiwNsNbVbRKwnoOOem2L+OGwbQfxbe/1D3JowP/3R2KVbeRnb5hboe7Y6yPB5xCFhc/h2JOkUi00OCMvJGYKDQ59uX15p7xhJTZvw8i7bu5RXz6fV0zSxJY/TuEqBOtJl3fp1gNGrTYoFawLpW4ACjoI3r3PWEJAGCQs7ZUW5M/VWNHOdsCVoSALrp/QiJYbRammycqLBRwrnc9Erg0QHLqT6k/n5YknaRXZufNDFuvRVzfQB62OivhxIS0ZiwXEE+df84P83HDHXs9/yhNMpTdJa4au11umdSV9dRNkSrz5i2prOP8fKcmp0RUlcODGYoN8zoL2WIJToe8UdO6cyjSvmymuv/SHKd9s0lBmlbCaIhMmJCaMtUwejgdZ4Mvl+gin3Qlobi8tdUdJF9B3mM5kCfwfqL1oL6O9Qd9mLbJRoS+h4iJ2E0GnEvvIqEoZm+m+6ajZfhUy6JuL7hoeNk81XwMlDIrWfbqx2MF5se9wWYEWaAgOgCp3s/Cx7oa5AQ1igyiy9pfuc8SP+aLAcbwtXM3Qaj3owwPMzRfNbFhiTjWJsOhdGJCP0iN41FiRf8jLfvnsevfTDwYnT9c2EvmQteo6D54jW12iydNN2gHkTl3JvvuYUzQpg8JnV7mZ1+CQSZ1tcr3MQ1N2GKLYkOlT7EVQrma0Ta8HRYq4QG6znAL4gkfTowGsTJwkQtYAMg6D++mnOggGOZBFR10DHx82dLd/YV6yIxWH6zxXR7GbmP4ZX3tTjWW/Q/uGqVKsJLz+NCjyKmT3SuFwInLsW5dTNKFbPav0ZXQXzTPNSFBTHolhuijT9qoh4Rrj/QKxbjzSx5Lgvv/q1lirUy2CE0havArwEai6kAsiZUuG9FQ1JzccXsEA06TVtZYVfj+tlQs93EPRwXBB/IrMf9mT6AA2cDkZimSKmkvNC5aZHYk7e0nQa2hx9n6uzQmNIYTLdQXjqimQmWoH55Xp9m302RMAoZNN61ZyjFw0RAJtI+t0Ly2eWQZo4CviYSZa8/5o1z0NpFMeFbeEipEDoWrw5jsjY3Y4ISzztcy1UJOSXcrUKq3Kkg/VdjR2WtTZOlMa1BC8qrliN9Lbd2gprm8pSoGmueybwcYWNzX+C6XqoNqtQ8PtzlM6Os="
+      },
+      {
+        "e2e": "AAAAAAAAAAAAAAAA2HwFb7fMhvegKWodcY/x0lKWawIUeIV9X+JRM6XdAD8Vv/e5nXWxedMbpJqwS3c71RWVwhP6"
+      },
+      {
+        "e2e": "AAAAAAAAAAAAAAABg6yNDyWsJeUUhvf2mu1bl7C8"
+      },
+      {
+        "e2e": "AAAAAAAAAAAAAAACPMaLZmZdWgArNZfTztIqh8pxEVYODRsy22uJLrxXfp1mzVfECDYpyLM/E0QzAnUqBmPwSCsH2ymBJEBJW7Jap/mg65yPCJ656KP3h4UO025b/8Xmia59K8V50Y1HpYaI+HX0fSnWk9g3HD3jLE+fDhH1qBQFUJ2lm56naA=="
+      },
+      {
+        "e2e": "AAAAAAAAAAAAAAADtZNy/0zCWkX+vh5FCz9cZ40xfUR3gnrBVAsV+2zSbQsshq52swG+I6TQrfNh9orqKOe11Fl8DMvclg=="
+      },
+      {
+        "e2e": "AAAAAAAAAAAAAAAEcZwmyFl7ggOrrGj+ye8opo7vkMZkXg=="
+      }
+    ]
   }
 }

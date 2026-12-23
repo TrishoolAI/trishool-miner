@@ -316,3 +316,23 @@ def test_hello_takes_any_box_state_level(level: int) -> None:
 def test_hello_refuses_a_box_state_that_is_not_a_whole_number_of_zero_or_more(bad: object) -> None:
     with pytest.raises(ProtocolError):
         messages._check_declared_box_state({"box_state": bad})
+
+
+# ---- binding 2 and the running engine's digest ---------------------------------------------
+
+
+@pytest.mark.parametrize("digest", ["", "sha256:" + "a" * 64])
+def test_a_status_names_the_running_engine_digest_or_none(digest: str) -> None:
+    messages.check_body("status", {**STATUS, "engine_digest": digest})
+
+
+@pytest.mark.parametrize("bad", ["sha256:" + "A" * 64, "a" * 64, "sha256:" + "a" * 63, 5])
+def test_a_status_refuses_an_engine_digest_that_is_not_sha256(bad: object) -> None:
+    with pytest.raises(ProtocolError):
+        messages.check_body("status", {**STATUS, "engine_digest": bad})
+
+
+@pytest.mark.parametrize("bad", [True, "2", 2.0])
+def test_hello_refuses_a_binding_that_is_not_a_whole_number(bad: object) -> None:
+    with pytest.raises(ProtocolError):
+        messages._check_declared_box_state({"binding": bad})

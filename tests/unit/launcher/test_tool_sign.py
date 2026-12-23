@@ -1,5 +1,5 @@
 """`launcher.tool sign` prints one line of strict JSON that the launcher obeys, so the Team
-Console's paste box (website #258) and the tool agree on the format (H100 hand test, 16 Dec)."""
+Console's paste box (website #258) and the tool agree on the format (hand test, 16 Dec)."""
 
 import json
 import time

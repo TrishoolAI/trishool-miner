@@ -127,7 +127,7 @@ async def test_a_stopping_box_drains_then_closes_with_shutdown(
 @pytest.mark.frames("engine_log")
 async def test_engine_log(hub: StrictHub, make_real_box: MakeBox, release: Release) -> None:
     """The guarded engine log the supervisor spooled reaches the hub as `engine_log`, with each
-    line's time (Brewhall #97); what is guarded is test_engine_log's job."""
+    line's time; what is guarded is test_engine_log's job."""
     box, conn = await active_box(hub, make_real_box, release)
     writer = SpoolWriter(box.runtime.config.data_dir / "engine" / "control", "0a1b2c3d")
     writer.write(1734000000123, "INFO 12-13 10:00:00 [loggers.py:1] Engine 000: Avg prompt")

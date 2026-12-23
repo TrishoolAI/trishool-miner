@@ -1,4 +1,4 @@
-"""Decide whether a boot quote is the pinned dev-h100x1 release.
+"""Decide whether a boot quote is a pinned release profile.
 
 `check_box_release` is a gate for `image/releases/r1.json`. The agent does not
 call it. The record stays `draft` until a person marks it `allowed`. A draft
@@ -8,11 +8,10 @@ The compose hash is the `compose-hash` event recovered by replaying the event
 log. A hash carried next to the log is ignored. Replay is sha384 from 48 zero
 bytes over each event digest, which is how dstack 0.6.6 extends an RTMR.
 
-dstack 0.6.6 extends an `os-image-hash` event only after a KMS key response.
-The TPM boot behind this record has no such event. The recorded OS hash is the
-unified image hash both boots reported, the sha256 of the UKI `sha256sum.txt`
-(`digest.txt` for `dstack-0.6.6`). When the event is present it must carry
-that same hash.
+dstack 0.6.6 extends an `os-image-hash` event only after a KMS key response,
+so a boot may have no such event. The recorded OS hash is the unified image
+hash, the sha256 of the UKI `sha256sum.txt` (`digest.txt` for `dstack-0.6.6`).
+When the event is present it must carry that same hash.
 """
 
 from __future__ import annotations

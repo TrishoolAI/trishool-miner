@@ -318,3 +318,82 @@ async def test_a_failed_proof_keeps_the_last_proven_label() -> None:
         await col.collect(n, expires(), None)  # reused nonce
 
     assert col.served_tee == "dstack-tdx"
+
+
+# ---- binding 2: the engine the launcher runs ---------------------------------------------
+
+SWAPPED = binding.Engine(release_id="c15a", digest="sha256:" + "2" * 64)
+
+
+async def test_a_binding_2_box_binds_and_names_the_engine_its_launcher_runs() -> None:
+    async def engine() -> binding.Engine:
+        return SWAPPED
+
+    col, keys, _ = setup(engine=engine)
+    n = nonce()
+
+    ev = await col.collect(n, expires(), "mr-1")
+
+    rd = binding.report_data(n, keys.session_pubkey, "mr-1", SWAPPED)
+    assert ev["report_data"] == rd.hex()
+    assert ev["engine"] == {"release_id": "c15a", "digest": SWAPPED.digest}
+    assert fake_quote_report_data(EvidenceObject.model_validate(ev).cpu.quote) == (
+        binding.tdx_report_data(rd)
+    )
+
+
+async def test_a_binding_2_box_that_cannot_name_its_engine_does_not_prove() -> None:
+    async def engine() -> binding.Engine:
+        raise AttestError("engine_unknown")
+
+    col, _, _ = setup(engine=engine)
+
+    with pytest.raises(AttestError) as caught:
+        await col.collect(nonce(), expires(), None)
+
+    assert caught.value.code == "engine_unknown"
+
+
+async def test_a_binding_1_box_sends_no_engine() -> None:
+    col, _, _ = setup()
+
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert "engine" not in ev
+
+
+# ---- binding 2 fallback: a launcher that does not answer in time (23 Dec, option A) ------------
+
+
+async def test_a_silent_launcher_falls_back_to_a_binding_1_proof_and_says_so(caplog) -> None:  # type: ignore[no-untyped-def]
+    """No answer from the launcher in time: today's binding-1 proof instead of none, marked
+    `binding_fallback` in the evidence and logged, never silently."""
+    from trishool_miner.agent.attest.collector import EngineSilent
+
+    async def engine() -> binding.Engine:
+        raise EngineSilent("launcher_timeout")
+
+    col, keys, _ = setup(engine=engine)
+    n = nonce()
+
+    with caplog.at_level("WARNING"):
+        ev = await col.collect(n, expires(), "mr-1")
+
+    rd = binding.report_data(n, keys.session_pubkey, "mr-1")
+    assert ev["report_data"] == rd.hex()
+    assert "engine" not in ev
+    assert ev["binding_fallback"] == "launcher_timeout"
+    fallbacks = [r for r in caplog.records if r.getMessage() == "proof_binding_fallback"]
+    assert len(fallbacks) == 1
+    assert fallbacks[0].trishool_fields == {"reason": "launcher_timeout"}  # type: ignore[attr-defined]
+
+
+async def test_a_binding_2_proof_carries_no_fallback_mark() -> None:
+    async def engine() -> binding.Engine:
+        return SWAPPED
+
+    col, _, _ = setup(engine=engine)
+
+    ev = await col.collect(nonce(), expires(), None)
+
+    assert "binding_fallback" not in ev

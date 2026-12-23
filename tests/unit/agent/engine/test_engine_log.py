@@ -1,4 +1,4 @@
-"""The guarded engine log (Brewhall #97): what of vLLM's output leaves the box, its caps and
+"""The guarded engine log: what of vLLM's output leaves the box, its caps and
 markers, and the spool between the supervisor and the agent. The canaries: a request-bearing
 line never comes out, and a unique prompt fed every way the audit found never appears."""
 
@@ -164,7 +164,7 @@ def test_a_cuda_error_with_more_than_its_fixed_words_is_withheld() -> None:
     assert out == [f"RuntimeError: {MARK} message withheld"]
 
 
-# Brewhall #173: the crash reasons the guard hid on the 13 Dec Phala run. Each is a fixed text
+# The crash reasons the guard once hid. Each is a fixed text
 # from vLLM or torch (quoted from their source), so it is kept whole; anything more is withheld.
 API = "(APIServer pid=466) ERROR 12-13 21:54:34 [serving.py:982] "
 SITE = "/opt/venv/lib/python3.14/site-packages/vllm"
@@ -406,7 +406,7 @@ def test_the_spool_is_readable_by_the_non_root_agent(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "engine_log" / "current.jsonl").read_text())["line"] == "x"
 
 
-# Brewhall #175: rules per vLLM version, picked by the engine's own version.
+# Rules per vLLM version, picked by the engine's own version.
 
 
 def test_an_unaudited_vllm_version_has_no_ruleset() -> None:

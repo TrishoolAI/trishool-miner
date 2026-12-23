@@ -73,6 +73,21 @@ class Declared(Shape):
     # The training revision this box keeps (box_protocol_v1.md "Training"): 3 = training access
     # with flow control. Optional: absent on a box with no training container.
     training: Annotated[int, Field(ge=1, strict=True)] | None = None
+    # 2: this box's report_data also binds the engine its launcher runs, and its evidence names
+    # it (box_protocol_v1.md "Evidence binding"). Left out by a binding-1 box.
+    binding: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # 1: this box takes `gpu_evidence: "fresh"` on a customer attest and may answer `gpu_error`
+    # (box_protocol_v1.md "Fresh GPU evidence on request"). Left out by a box that can't.
+    customer_gpu: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # 1: this box takes load_model `served_aliases` (box_protocol_v1.md "Sealed requests").
+    # Left out by an older box; the platform sends the field only to a box that declares it.
+    served_aliases: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
@@ -108,6 +123,14 @@ class WeightHashes(Shape):
     files: dict[str, str] = Field(default_factory=dict)
 
 
+class EngineIdentity(Shape):
+    """The engine container a binding-2 box runs: its release ("compose" for the compose's own
+    engine) and image digest, as bound into report_data."""
+
+    release_id: Annotated[str, Field(min_length=1)]
+    digest: Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
+
+
 class EvidenceObject(Shape):
     report_data: str  # hex, see binding
     model_release_id: str | None = None  # the release the report_data is bound to
@@ -130,6 +153,10 @@ class EvidenceObject(Shape):
     gpu_setup: dict[str, Any] | None = None
     # Learn mode only (switch_evidence "learn"): what the switch try did, as learning data.
     switch_learning: dict[str, Any] | None = None
+    # Binding 2 only: the engine the report_data binds. Absent on a binding-1 box.
+    engine: EngineIdentity | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Binding 2 box only: why this proof is binding 1 (its launcher gave no answer in time).
+    binding_fallback: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_serializer(mode="wrap")
     def _omit_absent_boot_gpu(self, handler: Any, _info: SerializationInfo) -> dict[str, Any]:
@@ -182,6 +209,10 @@ TargetGen = Annotated[int, Field(ge=0, strict=True)]
 ModelFolder = Annotated[str, Field(pattern=MODEL_FOLDER)]
 # How a multi-GPU box treats its NVSwitch evidence (box_protocol_v1.md "PPCIe proof").
 SwitchEvidence = Literal["required", "learn"]
+# A name the engine is served under: engine_cmd's served_model_name shape.
+SERVED_NAME = r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$"
+ServedName = Annotated[str, Field(pattern=SERVED_NAME)]
+MAX_SERVED_ALIASES = 4
 
 
 class RestartEngineArgs(Shape):
@@ -243,6 +274,11 @@ class LoadModelArgs(Shape):
     # Accepted for every proof alike; a load proves the TDX side only, so it never collects
     # NVSwitch evidence either way.
     switch_evidence: SwitchEvidence = "required"
+    # Other names a sealed body may give this model (a renamed model's public id), sent only to
+    # a box that declared served_aliases. The engine still gets the served name.
+    served_aliases: Annotated[list[ServedName], Field(max_length=MAX_SERVED_ALIASES)] = Field(
+        default_factory=list
+    )
 
 
 class CleanArgs(Shape):

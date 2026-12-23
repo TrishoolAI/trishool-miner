@@ -1,4 +1,4 @@
-"""The agent's hand-off with the v1 box launcher (Brewhall #200 F4/F5, #201 B1). Polled each
+"""The agent's hand-off with the v1 box launcher. Polled each
 second, the launcher's state drives the agent:
 - an engine container (re)start (swap, rollback, restart, end of training, host reboot): once
   the engine's supervisor has booted, the agent re-sends its start at once (F4; the supervisor
@@ -15,10 +15,14 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from trishool_miner.agent.attest.collector import EngineSilent
+from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.launcher_link import ACCEPTED, LauncherLink
 from trishool_miner.agent.logs import log_event
+from trishool_miner.protocol import binding
 
 if TYPE_CHECKING:
     from trishool_miner.agent.runtime import AgentRuntime
@@ -34,14 +38,37 @@ TRAINING_CLOSED_STEP = "training_closed"
 RESTART_STEP = "engine_restart"
 TRAINING_REFUSED = "training_open"
 RELEASE_FAILED = "engine_release_failed"
+# Binding 2: how long a proof waits for the launcher to name its engine before it falls back to
+# binding 1 (23 Dec, option A). Under the link's own call timeout.
+PROOF_WAIT_S = 3.0
+# Dev drill (TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S): how long the launcher counts as silent.
+BINDING_FALLBACK_DRILL_S = 900.0
 
 
 class LauncherWatch:
-    def __init__(self, runtime: AgentRuntime, link: LauncherLink, poll_s: float = POLL_S) -> None:
+    def __init__(
+        self,
+        runtime: AgentRuntime,
+        link: LauncherLink,
+        poll_s: float = POLL_S,
+        proof_wait_s: float = PROOF_WAIT_S,
+        fallback_drill: tuple[float, float] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.rt = runtime
         self.link = link
         self.poll_s = poll_s
+        self.proof_wait_s = proof_wait_s
+        self._clock = clock
+        # Dev only: (after_s, window_s) from now, during which the launcher counts as silent for
+        # proofs, to show the binding-1 fallback live on a box with no shell.
+        self._drill: tuple[float, float] | None = None
+        if fallback_drill is not None:
+            start = clock() + fallback_drill[0]
+            self._drill = (start, start + fallback_drill[1])
         self.digest = ""  # the running engine's digest, as the launcher reads it (F5)
+        self._engine_running = False  # at the last look; training or an emptied box: False
+        self._release_id = ""  # the engine container's release at the last look
         self._boot = ""
         self._event_n = 0
         self._started: float | None = None  # the engine container start already acted on
@@ -57,6 +84,39 @@ class LauncherWatch:
         """The launcher is working on the engine (swap, restart, training): an engine exit now is
         its work, not a crash for the agent to fail and heal."""
         return self._phase != "idle"
+
+    def running_digest(self) -> str:
+        """The digest every status names: the engine's when it runs, "" when none does."""
+        return self.digest if self._engine_running else ""
+
+    def last_engine(self) -> dict[str, str] | None:
+        """The engine at the last look, for the customer card (proof data, not a label)."""
+        if not self._release_id or binding.ENGINE_DIGEST.fullmatch(self.digest) is None:
+            return None
+        return {"release_id": self._release_id, "digest": self.digest}
+
+    async def bound_engine(self) -> binding.Engine:
+        """Binding 2: the engine container the launcher holds, read afresh for each proof so the
+        quote names the engine of that moment. No answer in time: EngineSilent (the proof falls
+        back to binding 1). An answer that names no engine: no proof (engine_unknown)."""
+        if self._drill is not None and self._drill[0] <= self._clock() < self._drill[1]:
+            raise EngineSilent("fallback_drill")
+        try:
+            state = await asyncio.wait_for(self.link.state(), self.proof_wait_s)
+        except TimeoutError:
+            raise EngineSilent("launcher_timeout") from None
+        if state is None:
+            raise EngineSilent("launcher_no_answer")
+        engine = state.get("engine") or {}
+        release_id, digest = engine.get("release_id"), engine.get("digest")
+        if (
+            not isinstance(release_id, str)
+            or not release_id
+            or not isinstance(digest, str)
+            or binding.ENGINE_DIGEST.fullmatch(digest) is None
+        ):
+            raise AttestError("engine_unknown")
+        return binding.Engine(release_id=release_id, digest=digest)
 
     async def heal_restart(self, reason: str) -> str:
         """Self-heal: restart the engine container through the launcher, then re-send the start.
@@ -103,6 +163,8 @@ class LauncherWatch:
             self.info = info
             await self.rt.report_launcher()
         engine = state.get("engine") or {}
+        self._engine_running = engine.get("status") == "running"
+        self._release_id = str(engine.get("release_id") or "")
         self._note_digest(str(engine.get("digest") or ""))
         if state.get("boot") != self._boot:
             self._boot, self._event_n = str(state.get("boot") or ""), 0
