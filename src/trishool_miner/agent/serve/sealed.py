@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from pydantic import ValidationError
@@ -54,15 +54,19 @@ def accept_e2e(
     headers: Any,
     trishool: Any,
     served_model: str | None,
+    aliases: Sequence[str] = (),
 ) -> ChatRequest:
     """Check the loaded model and the readable headers, then build a chat request.
 
-    ``e2e_model_mismatch`` when no model is loaded or the body names another one.
+    ``e2e_model_mismatch`` when no model is loaded or the body names neither its served name
+    nor one of the served aliases its load_model gave (a renamed model's public id).
     ``e2e_header_mismatch`` when the headers disagree with the body, the path is not
     ``/v1/chat/completions``, or the body asks for more tokens than the header.
     """
     body_model = opened.body.get("model")
-    if not isinstance(served_model, str) or not served_model or body_model != served_model:
+    if not isinstance(served_model, str) or not served_model:
+        raise E2EError("e2e_model_mismatch")
+    if body_model != served_model and body_model not in aliases:
         raise E2EError("e2e_model_mismatch")
     if not isinstance(headers, dict) or set(headers) != _HEADER_KEYS:
         raise E2EError("e2e_header_mismatch")

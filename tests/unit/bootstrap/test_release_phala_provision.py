@@ -126,6 +126,10 @@ def test_adopt_registers_phalas_exact_app_compose_for_the_phala_host(render: Pat
 def test_refuses_a_render_without_the_data_init_service(tmp_path: Path) -> None:
     out = tmp_path / "out"
     rel.write_release(values(), out, sources=sources(host="phala"))
+    # Every render has data-init now (23 Dec); an older render without it is still refused.
+    app = json.loads((out / "app-compose.json").read_text())
+    app["docker_compose_file"] = app["docker_compose_file"].replace('"data-init":', '"old-step":')
+    (out / "app-compose.json").write_text(json.dumps(app))
 
     with pytest.raises(phala.PhalaProvisionError, match="DATA_INIT"):
         phala.create_body(out, "rc-cpu", "tdx.xlarge", "dstack-0.6.7", 60)

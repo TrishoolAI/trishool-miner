@@ -158,22 +158,29 @@ into the compose environment). dstack rejects any env not in `allowed_envs`; the
 dstack 0.6 stops boot if an encrypted env cannot be decrypted (needs a KMS: `KEY_PROVIDER=kms`;
 see checklist for the `local` key provider).
 
-## Reboot helper
-The agent container is unprivileged and cannot reboot the VM. `app-compose.json` always carries a
-measured `pre_launch_script` that starts a root helper (`trishool-reboot-helper`, transient systemd
-unit). Every 5 s it looks for `.trishool/reboot-request` in the host path of the data volume
-(`dstack_trishool-data`); on the line-down watchdog's request it removes the file and force-reboots.
-Dev only: `RESTART_AFTER_S` shortens the offline process restart (needs `--allow-tags`).
-`REBOOT_AFTER_S` is still written into the agent environment; it does not reboot an outage.
+## No pre-launch script; data-init
+A release carries no pre-launch script (`pre_launch_script` is empty, which dstack and the platform
+read as none). `data-init`, a one-shot root step in every release, creates `/data/models` and gives
+it to the box user; without it Docker refuses the engine's read-only `/weights` mount on a fresh
+volume. The agent and the engine wait for it to complete. The lint accepts only its exact shape and
+refuses a release without it. `DATA_INIT` is always on (`false` is refused). Dev only:
+`PRELOAD_IMAGES` adds a script that only loads the listed image archives.
 
-## Deploying without the pre_launch_script (dev only)
-Both need `--allow-tags`.
-- `DATA_INIT: true` adds `data-init`, a one-shot root step that does the script's volume job: it
-  creates `/data/models` and gives it to the box user. Without the script or this step, Docker
-  refuses the engine's read-only `/weights` mount on a fresh volume. The agent and the engine wait
-  for it to complete. The lint accepts only its exact shape.
-- `ENGINE_NO_PROGRESS_S` sets the agent's stuck-engine window in seconds. A large model's first
-  steps move no token counter for minutes. CPU boxes already render 1800.
+## Local faults
+A release for our own host sets `TRISHOOL_FAULT_HEAL=container`. With no host helper, the agent
+cannot reboot the machine, so on a local fault the watchdog asks the launcher to restart the engine
+container and then exits 75: Docker restarts the agent container, which joins and proves again.
+Only an operator's own `TRISHOOL_REBOOT_COMMAND` reboots the host. A render for any other host
+leaves the setting out and keeps the agent's reboot chain. The log says `reboot` only when a reboot
+was started, `host_reboot_requested` when only a request file was written, and `reboot_failed` when
+nothing worked. Machine-level reboot for our own host is a later design.
+
+Dev only (all need `--allow-tags`): `RESTART_AFTER_S` shortens the offline process restart.
+`REBOOT_AFTER_S` is still written into the agent environment; it does not reboot an outage.
+`FAULT_DRILL_AFTER_S` fires one synthetic local fault that many seconds after the box first comes
+up on a boot, to show the heal on a box with no shell. `ENGINE_NO_PROGRESS_S` sets the agent's
+stuck-engine window in seconds (a large model's first steps move no token counter for minutes; CPU
+boxes already render 1800).
 
 ## Agent concurrency (dev only)
 `MAX_IN_FLIGHT` (1 to 256, needs `--allow-tags`) is the number of chats the agent declares and
@@ -221,8 +228,7 @@ box boots with. `phala-provision --values` renders for the phala host too, so th
         --phala-key-file KEY --miner-key-file MINER_KEY                            # after approval
 
 A Phala box runs no pre-launch script (as `phala deploy --no-pre-launch-script --no-dev-os`): the
-request drops it, so the values need `"DATA_INIT": true` (and so `--allow-tags`) for the step that
-makes `/data/models`; it sets secure time, public sysinfo and TCB info on, logs off.
+request drops it; the data-init step in every render makes `/data/models`. It sets secure time, public sysinfo and TCB info on, logs off.
 `phala-provision` asks Phala for the app-compose it would measure, refuses if Phala changed any
 field of ours (compose file, pre-launch script, envs, logs, sysinfo, KMS, port policy) and writes Phala's exact
 text and hash into `release.json`'s `register`. `phala-commit` creates the CVM from that same
@@ -283,8 +289,8 @@ Then use `ghcr.io/trishoolai/trishool-agent@sha256:<pushed digest>` in the value
 `nvidia-smi`; the GPU reservation with capabilities `gpu, utility` makes the NVIDIA container toolkit
 inject it. The agent has `/bin/sh` (python:3.12-slim) for the ops shell.
 The data volume is a named docker volume (on dstack's encrypted disk). The agent image owns `/data`
-as uid 10001, and the measured pre-launch script chowns the volume the same way after it creates
-`models/` (that early directory would otherwise leave the volume root-owned). The engine runs as
+as uid 10001, and the data-init step chowns the volume the same way after it creates `models/`
+(that early directory would otherwise leave the volume root-owned). The engine runs as
 root, so both can write.
 
 ## Upgrading vLLM

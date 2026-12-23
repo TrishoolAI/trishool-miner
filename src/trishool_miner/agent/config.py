@@ -203,6 +203,11 @@ class AgentConfig:
     # this long is stuck. CPU boxes set it high: their first steps on a fresh engine take minutes.
     engine_no_progress_s: float = 30.0
     reboot_after_s: float = 900.0
+    # Dev only: one synthetic local fault this long after the first line up of a boot (0: never).
+    fault_drill_after_s: float = 0.0
+    # How the watchdog heals a local fault: "container" (own-host releases) restarts the engine and
+    # agent containers; "" (default, Phala) keeps the reboot chain.
+    fault_heal: str = ""
     watchdog_interval_s: float = 5.0
     handshake_timeout_s: float = 30.0
     admit_timeout_s: float = 120.0
@@ -333,6 +338,8 @@ class AgentConfig:
             warm_up_first_try_s=num("TRISHOOL_WARM_UP_FIRST_TRY_S", 0.0),
             engine_no_progress_s=max(num("TRISHOOL_ENGINE_NO_PROGRESS_S", 30.0), 10.0),
             reboot_after_s=num("TRISHOOL_REBOOT_AFTER_S", 900.0),
+            fault_drill_after_s=max(num("TRISHOOL_FAULT_DRILL_AFTER_S", 0.0), 0.0),
+            fault_heal=(get("TRISHOOL_FAULT_HEAL") or "").strip().lower(),
             redundant_env=tuple(redundant),
             hardware_env={name: e[name] for name in HARDWARE_ENV if e.get(name)},
         )

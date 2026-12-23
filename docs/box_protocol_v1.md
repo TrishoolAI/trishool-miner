@@ -118,6 +118,7 @@ all listed fields are always present unless a default is given.
 | `binding?` | int; `2` = the box's `report_data` is [binding 2](#evidence-binding): it also binds the engine its launcher runs, and its evidence carries `engine`. Absent = binding 1. A TEE (dstack) box with a launcher declares 2 |
 | `switch_evidence?` | int; `1` = the box takes `switch_evidence` (`required` or `learn`) in challenge, attest, recheck and load_model (see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)). A hub from before 13 Dec 2026 refuses it |
 | `customer_gpu?` | int; `1` = the box takes `gpu_evidence: "fresh"` in `attest` and may answer `gpu_error` (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)). A hub from before 20 Dec 2026 refuses it |
+| `served_aliases?` | int; `1` = the box takes `served_aliases` in `load_model`: other names a sealed body may give the model (see [Sealed requests](#sealed-requests)). A hub from before 23 Dec 2026 refuses it |
 
 **`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
 same-session reconnect, see Joining)
@@ -846,7 +847,7 @@ after the next `admitted` says where the box is (`starting` with the current `st
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
 | `recheck` | `nonce: str`, `full_gpu?: bool`† (default false), `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s, or met a customer's fresh GPU collection or its back-off (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)) (no `evidence` is sent for either) |
-| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`), `served_aliases?: str[]` (only to a box that declared `served_aliases`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
 | `launcher_order`† | `order: str` (1 to 8192 characters: a launcher order an admin signed) | hands the order's bytes to its launcher unchanged and answers with what the launcher said. See [Launcher order relay](#launcher-order-relay-box_statelauncher_order) | `ok`, `launcher_unavailable`, `launcher_error`, `launcher_<code>` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
@@ -1240,8 +1241,13 @@ The JSON object holds the customer's chat body plus `e2e_response_pk` (standard 
 customer's ML-KEM-768 public key) and, when the customer sent one, `cache_salt`. Both are
 removed and are not passed to the engine. Then:
 
-- The body `model` must equal the loaded served model name. No model loaded is
-  `e2e_model_mismatch`, and so is any other name.
+- The body `model` must equal the loaded served model name, or one of the `served_aliases` the
+  `load_model` of the loaded release gave. No model loaded is `e2e_model_mismatch`, and so is any
+  other name. `served_aliases` is 0 to 4 names of the served-name shape (letters, digits and
+  `. _ / : -`, starting with a letter or digit, up to 128); a renamed model's public id is one.
+  The list is signed with the order and is outside the manifest, so `manifest_hash` and the
+  settings digest do not change. The box keeps it per release: a later load of another release
+  does not carry it over. The engine is still asked under the manifest's `served_model_name`.
 - `headers.model` must equal the body model. `headers.body_bytes` must equal the length of the
   gunzip output. `headers.stream` must equal the body `stream` flag (absent means false).
   `headers.path` must be `/v1/chat/completions`. If the body has neither `max_tokens` nor
@@ -2098,6 +2104,11 @@ which release it names. The platform must recompute it.
 - Fresh GPU evidence on request (20 Dec 2026): `hello.declared.customer_gpu`,
   `attest.gpu_evidence` and `attest_result.gpu_error`. See [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request).
   A hub that refuses unknown declared fields must take `customer_gpu` before boxes that send
+  it join.
+- Served aliases (23 Dec 2026): `hello.declared.served_aliases` and `load_model.served_aliases`:
+  a sealed body may name a renamed model's public id. See [Sealed requests](#sealed-requests).
+  Vectors: `box_state.declared_added.served_aliases?`, `box_state.order_args.load_model.served_aliases?`.
+  A hub that refuses unknown declared fields must take `served_aliases` before boxes that send
   it join.
 - Engine log (13 Dec 2026): new box message `engine_log` (session key): the engine's whole
   guarded log, start-up and serving. See [Engine log](#engine-log). Vectors: `engine_log`,

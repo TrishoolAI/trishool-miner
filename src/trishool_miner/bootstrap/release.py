@@ -85,8 +85,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # Dev only (needs allow_tags): literal Miner Key in the compose, for key providers without
     # encrypted env (tpm). The key becomes part of the measured compose; never for a release.
     "DEV_MINER_KEY": "",
-    # Dev only (needs allow_tags): [{"image", "url", "sha256"}] archives (`docker save`) that the
-    # measured pre_launch_script downloads, checks and `docker load`s, so no registry is needed.
+    # Dev only (needs allow_tags): [{"image", "url", "sha256"}] archives (`docker save`) that a
+    # measured preload-only pre_launch_script downloads, checks and `docker load`s, so no registry
+    # is needed. Without it a release has no pre_launch_script at all.
     "PRELOAD_IMAGES": [],
     # Dev only (needs allow_tags): seconds in the agent environment. RESTART_AFTER_S shortens the
     # offline process restart (agent default 300). REBOOT_AFTER_S is still passed through so an
@@ -101,13 +102,22 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # move before it counts the engine as stuck. A large model's first steps move none for
     # minutes. "" = the agent's default (CPU boxes set their own, below).
     "ENGINE_NO_PROGRESS_S": "",
+    # How the agent heals a local fault (TRISHOOL_FAULT_HEAL). build_release sets "container" for
+    # an own-host release (no host helper: the engine and agent containers restart); "" leaves the
+    # agent's reboot chain (Phala, and any render for another host). Only "" or "container".
+    "FAULT_HEAL": "",
+    # Dev only (needs allow_tags): seconds after the box first comes up on a boot until the agent's
+    # watchdog fires one synthetic local fault and heals it (engine + agent container restart), to
+    # prove self-heal live on a box with no shell. "" = never.
+    "FAULT_DRILL_AFTER_S": "",
     # Dev only (needs allow_tags): the chats the agent declares and takes at once (agent default
     # 64, at most 256). A 4-GPU dev box still scaled at 64; declaring more leaves the engine's own
     # limit as the knob. Replaces a CPU box's 4. "" = the agent's default.
     "MAX_IN_FLIGHT": "",
-    # Dev only (needs allow_tags): the data-init step (DATA_INIT_SERVICE), for a box deployed
-    # without the measured pre_launch_script, which otherwise creates /data/models.
-    "DATA_INIT": False,
+    # The data-init step (DATA_INIT_SERVICE) prepares /data/models in every sealed release: no
+    # release carries a start-up script of ours (14 Dec ruling, 23 Dec). Always on; kept as an
+    # option so older values files still render, and False is refused.
+    "DATA_INIT": True,
     # True only on a release with no engineer shell. False leaves the compose unchanged.
     "CONFIDENTIAL": False,
 }
@@ -116,8 +126,12 @@ DEV_TIMER_ENV = {
     "REBOOT_AFTER_S": "TRISHOOL_REBOOT_AFTER_S",
     "WARM_UP_FIRST_TRY_S": "TRISHOOL_WARM_UP_FIRST_TRY_S",
     "ENGINE_NO_PROGRESS_S": "TRISHOOL_ENGINE_NO_PROGRESS_S",
+    "FAULT_DRILL_AFTER_S": "TRISHOOL_FAULT_DRILL_AFTER_S",
 }
 MAX_IN_FLIGHT_ENV = "TRISHOOL_MAX_IN_FLIGHT"
+FAULT_HEAL_ENV = "TRISHOOL_FAULT_HEAL"
+FAULT_HEALS = ("", "container")
+OWN_HOST = "own"
 KEY_PROVIDERS = ("kms", "local", "tpm")
 STOP_GRACE_PERIOD = "30s"
 
@@ -388,6 +402,9 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
         options[key] = str(options[key] or "").strip()
         if options[key] and not re.fullmatch(r"[0-9]+(\.[0-9]+)?", options[key]):
             raise ReleaseError(f"{key} must be a number of seconds")
+    options["FAULT_HEAL"] = str(options["FAULT_HEAL"] or "").strip()
+    if options["FAULT_HEAL"] not in FAULT_HEALS:
+        raise ReleaseError("FAULT_HEAL must be empty or container")
     options["MAX_IN_FLIGHT"] = str(options["MAX_IN_FLIGHT"] or "").strip()
     given = options["MAX_IN_FLIGHT"]
     if given and not (given.isdigit() and 1 <= int(given) <= MAX_IN_FLIGHT_LIMIT):
@@ -422,70 +439,22 @@ def _preload_images(raw: Any) -> list[dict[str, str]]:
     return out
 
 
-# The agent (uid 10001, no caps) cannot reboot the VM; it drops a request file on the data volume
-# and this root helper, started from the measured pre_launch_script, reboots the host.
-REBOOT_HELPER_LOOP = (
-    "while :; do "
-    'm=$(docker volume inspect -f "{{.Mountpoint}}" dstack_' + DATA_VOLUME + " 2>/dev/null) || m=; "
-    'f="$m/.trishool/reboot-request"; '
-    'if [ -n "$m" ] && [ -e "$f" ]; then '
-    'rm -f "$f"; sync; systemctl reboot --force || reboot -f; '
-    "fi; sleep 5; done"
-)
-
-
 def pre_launch_script(images: list[dict[str, str]]) -> str:
-    """dstack 0.6 sources this under `set -euo pipefail` after dockerd, before compose up."""
+    """Dev only (PRELOAD_IMAGES): dstack 0.6 sources this under `set -euo pipefail` after dockerd,
+    before compose up. It only loads the listed image archives; a release has no script at all.
+    The volume is prepared by the data-init step, and nothing here reboots the host."""
     lines = [
-        # The read-only /weights mount is the volume subpath `models`. Docker refuses the
-        # mount when that directory does not exist yet, which is before the first download.
-        "docker volume create dstack_" + DATA_VOLUME + " >/dev/null 2>&1 || true",
-        "wm=$(docker volume inspect -f '{{.Mountpoint}}' dstack_"
-        + DATA_VOLUME
-        + " 2>/dev/null) || wm=",
-        # docker volume create plus this directory makes the volume non-empty, so Docker
-        # does not copy the agent image's /data (uid 10001). chown restores that owner;
-        # the engine runs as root and can still create its cache under /data.
-        'if [ -n "$wm" ]; then mkdir -p "$wm/models" || true; '
-        'chown 10001:10001 "$wm" "$wm/models" || true; fi',
-        f"trishool_reboot_loop='{REBOOT_HELPER_LOOP}'",
-        "if command -v systemd-run >/dev/null 2>&1; then",
-        '  systemd-run --unit=trishool-reboot-helper --collect sh -c "$trishool_reboot_loop"'
-        " >/dev/null 2>&1 || true",
-        "else",
-        '  setsid nohup sh -c "$trishool_reboot_loop" >/dev/null 2>&1 &',
-        "fi",
+        "preload() {",
+        '  if docker image inspect "$1" >/dev/null 2>&1; then return 0; fi',
+        '  f="/tmp/preload-$3.tar"',
+        '  curl -fsSL --retry 5 --retry-delay 2 "$2" -o "$f"',
+        '  echo "$3  $f" | sha256sum -c -',
+        '  docker load -i "$f"',
+        '  rm -f "$f"',
+        '  docker image inspect "$1" >/dev/null',
+        "}",
     ]
-    if images:
-        lines += [
-            "preload() {",
-            '  if docker image inspect "$1" >/dev/null 2>&1; then return 0; fi',
-            '  f="/tmp/preload-$3.tar"',
-            '  curl -fsSL --retry 5 --retry-delay 2 "$2" -o "$f"',
-            '  echo "$3  $f" | sha256sum -c -',
-            '  docker load -i "$f"',
-            '  rm -f "$f"',
-            '  docker image inspect "$1" >/dev/null',
-            "}",
-        ]
     lines += [f"preload '{i['image']}' '{i['url']}' '{i['sha256']}'" for i in images]
-    # The quote is extended before this script runs. Printing it here is how a
-    # release boot is recorded: the guest has no login, and the measured file
-    # cannot grow a second channel. Markers keep the serial log parseable.
-    lines += [
-        "echo TRISHOOL_QUOTE_B64_BEGIN",
-        "( dd if=/dev/zero bs=64 count=1 status=none | "
-        "/bin/dstack-util quote | base64 -w 76 ) || true",
-        "echo TRISHOOL_QUOTE_B64_END",
-        "echo TRISHOOL_EVENTLOG_B64_BEGIN",
-        "( /bin/dstack-util eventlog | base64 -w 76 ) || true",
-        "echo TRISHOOL_EVENTLOG_B64_END",
-        "echo TRISHOOL_SHOW_BEGIN",
-        "/bin/dstack-util show || true",
-        "echo TRISHOOL_SHOW_END",
-        "echo TRISHOOL_NPROC $(nproc 2>/dev/null || echo 0)",
-        "echo TRISHOOL_MEMKB $(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)",
-    ]
     return "\n".join(lines) + "\n"
 
 
@@ -553,10 +522,14 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         if not allow_tags:
             raise ReleaseError("MAX_IN_FLIGHT is dev only (needs --allow-tags)")
         compose["services"][AGENT]["environment"][MAX_IN_FLIGHT_ENV] = options["MAX_IN_FLIGHT"]
-    if options["DATA_INIT"]:
-        if not allow_tags:
-            raise ReleaseError("DATA_INIT is dev only (needs --allow-tags)")
-        _add_data_init(compose)
+    if options["FAULT_HEAL"]:
+        compose["services"][AGENT]["environment"][FAULT_HEAL_ENV] = options["FAULT_HEAL"]
+    if not options["DATA_INIT"]:
+        raise ReleaseError(
+            "DATA_INIT is always on: a release carries no pre-launch script, so data-init "
+            "prepares the data volume; remove DATA_INIT from the values"
+        )
+    _add_data_init(compose)
     if options["CONFIDENTIAL"]:
         _make_confidential(compose)
     return compose  # type: ignore[no-any-return]
@@ -635,13 +608,13 @@ SEALED_TOP_KEYS = frozenset({"services", "networks", "volumes"})
 
 
 def _data_init_violations(compose: Mapping[str, Any], allow_tags: bool) -> list[str]:
-    """The data-init step is dev only and has exactly one shape; both services wait for it."""
+    """Every sealed release has the data-init step, in exactly one shape; both services wait
+    for it. `allow_tags` no longer matters: dev and release composes are the same here."""
+    del allow_tags
     services = compose.get("services") or {}
     if DATA_INIT not in services:
-        return []
+        return [f"{DATA_INIT}: missing (it prepares the data volume; no pre-launch script does)"]
     errors: list[str] = []
-    if not allow_tags:
-        errors.append(f"{DATA_INIT} is dev only")
     agent_image = str((services.get(AGENT) or {}).get("image", ""))
     if services[DATA_INIT] != _data_init_service(agent_image):
         errors.append(f"{DATA_INIT}: must be exactly the one-shot /data/models step")
@@ -1348,8 +1321,11 @@ def allowed_envs(options: Mapping[str, Any]) -> list[str]:
 
 def app_compose_dict(compose_yaml: str, options: Mapping[str, Any]) -> dict[str, Any]:
     provider = options["KEY_PROVIDER"]
+    # Empty: no script (dstack and the platform read "" as none; the Phala provision drops the
+    # field). Only a dev render with PRELOAD_IMAGES carries one, and it only loads images.
+    script = pre_launch_script(options["PRELOAD_IMAGES"]) if options["PRELOAD_IMAGES"] else ""
     return {
-        "pre_launch_script": pre_launch_script(options["PRELOAD_IMAGES"]),
+        "pre_launch_script": script,
         "manifest_version": MANIFEST_VERSION,
         "name": options["NAME"],
         "runner": "docker-compose",
@@ -1418,7 +1394,7 @@ def _sealed_app_bytes(values: Mapping[str, Any], allow_tags: bool) -> bytes:
 
 def _refuse_free_text(app: Mapping[str, Any]) -> None:
     """The measured app-compose carries no comment line and a generated release id only."""
-    texts = (str(app["docker_compose_file"]), str(app["pre_launch_script"]))
+    texts = (str(app["docker_compose_file"]), str(app.get("pre_launch_script", "")))
     if any(line.lstrip().startswith("#") for text in texts for line in text.splitlines()):
         raise ReleaseError("the measured compose may not carry comment lines")
     found = re.search(r'"TRISHOOL_BOX_RELEASE_ID": "([^"]*)"', str(app["docker_compose_file"]))
@@ -1442,6 +1418,11 @@ def build_release(
     the image refs and `source_commit` do."""
     values, tags = release_register.split_image_tags(values)
     values = _with_release_id(values, release_day, release_number)
+    # Own-host boxes have no host helper to reboot them: the agent heals at container level.
+    # Phala (and any other host) keeps the agent's default, so its render is unchanged.
+    target = sources.get("host", host) if isinstance(sources, Mapping) else host
+    if target == OWN_HOST and "FAULT_HEAL" not in values:
+        values = {**values, "FAULT_HEAL": "container"}
     placeholders, options = normalize_values(values)
     if options["NAME"] != APP_NAME:
         raise ReleaseError(
@@ -1483,6 +1464,7 @@ def build_release(
         "reboot_after_s": options["REBOOT_AFTER_S"],
         "warm_up_first_try_s": options["WARM_UP_FIRST_TRY_S"],
         "engine_no_progress_s": options["ENGINE_NO_PROGRESS_S"],
+        "fault_drill_after_s": options["FAULT_DRILL_AFTER_S"],
         "max_in_flight": options["MAX_IN_FLIGHT"],
         "manifest_version": MANIFEST_VERSION,
         "register": register,
