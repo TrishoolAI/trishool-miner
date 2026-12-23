@@ -62,7 +62,7 @@ def test_register_names_the_agent_and_engine_pair_and_the_release() -> None:
     }
     record = rel.build_release(values(), sources=sources())["record"]
     assert register["name"] == record["box_release_id"]
-    assert register["name"].startswith("rel-")
+    assert register["name"].startswith("box-")
     assert (register["host"], register["retire"]) == ("own", [])
 
 

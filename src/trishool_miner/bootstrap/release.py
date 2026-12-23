@@ -20,7 +20,8 @@ import hashlib
 import json
 import re
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,12 +50,13 @@ REQUIRED_VALUES = (
     "CONTROL_PUBKEY",
     "SSH_CA_PUBKEYS",
 )
-# The release id is generated, never typed: `rel-` and the first 12 hex of the SHA-256 of the
-# app-compose built with the id left empty. A typed id (who built it, where, on what hardware)
-# would sit in the measured compose, public in every proof, for good. Lower layers still take
-# BOX_RELEASE_ID so the generated id can be filled in.
+# The release id is generated, never typed: `box-YYYY.MM.DD` (the UTC day it is rendered), and
+# `.N` for the day's second release on (`--number N`; the platform refuses an id it already
+# has). A typed id (who built it, where, on what hardware) would sit in the measured compose,
+# public in every proof, for good. The release's identity is its compose hash; the id is a
+# readable label. Lower layers still take BOX_RELEASE_ID so the generated id can be filled in.
 RELEASE_ID_VALUE = "BOX_RELEASE_ID"
-RELEASE_ID_RE = re.compile(r"^rel-[0-9a-f]{12}$")
+RELEASE_ID_RE = re.compile(r"^box-(\d{4})\.(\d{2})\.(\d{2})(?:\.([2-9]|[1-9][0-9]+))?$")
 # The dstack app name sits in the measured app-compose: one fixed name for every release.
 APP_NAME = "trishool-box"
 # Hardware is never in a compose: the agent detects its GPUs,
@@ -1313,10 +1315,12 @@ def render_operator_template() -> str:
     )
 
 
-def render_operator(values: Mapping[str, Any]) -> str:
+def render_operator(
+    values: Mapping[str, Any], release_day: date | None = None, release_number: int = 1
+) -> str:
     """The operator-attested box's docker-compose.yml text (linted), with its generated release
-    id (from the compose built with the id empty)."""
-    values = _with_release_id(values, lambda v: to_yaml(build_operator_compose(v)).encode())
+    id."""
+    values = _with_release_id(values, release_day, release_number)
     compose = build_operator_compose(values)
     lint_operator_compose(compose)
     name = compose["name"]
@@ -1373,19 +1377,38 @@ def compose_hash(app_compose_bytes: bytes) -> str:
     return hashlib.sha256(app_compose_bytes).hexdigest()
 
 
+def release_id_for(day: date, number: int = 1) -> str:
+    """`box-YYYY.MM.DD` for the day's first release, `box-YYYY.MM.DD.N` for the N-th."""
+    if number < 1:
+        raise ReleaseError(f"the release number must be 1 or more, not {number}")
+    base = f"box-{day:%Y.%m.%d}"
+    return base if number == 1 else f"{base}.{number}"
+
+
+def is_release_id(text: str) -> bool:
+    """True for a generated release id: the date form, on a real calendar day."""
+    found = RELEASE_ID_RE.match(text)
+    if not found:
+        return False
+    try:
+        date(int(found.group(1)), int(found.group(2)), int(found.group(3)))
+    except ValueError:
+        return False
+    return True
+
+
 def _with_release_id(
-    values: Mapping[str, Any], content: Callable[[Mapping[str, Any]], bytes]
+    values: Mapping[str, Any], release_day: date | None, release_number: int
 ) -> dict[str, Any]:
-    """`values` with BOX_RELEASE_ID set to `rel-` + the first 12 hex of the SHA-256 of
-    `content(values with the id empty)`. A typed id is refused."""
+    """`values` with BOX_RELEASE_ID set to the generated id (today in UTC unless a day is
+    given). A typed id is refused."""
     if str(values.get(RELEASE_ID_VALUE) or "").strip():
         raise ReleaseError(
-            "BOX_RELEASE_ID is generated from the release's content (rel-<12 hex>); "
-            "remove it from the values"
+            "BOX_RELEASE_ID is generated (box-YYYY.MM.DD, .N with --number for the day's N-th "
+            "release); remove it from the values"
         )
-    blank = content({**values, RELEASE_ID_VALUE: ""})
-    release_id = "rel-" + hashlib.sha256(blank).hexdigest()[:12]
-    return {**values, RELEASE_ID_VALUE: release_id}
+    day = release_day or datetime.now(UTC).date()
+    return {**values, RELEASE_ID_VALUE: release_id_for(day, release_number)}
 
 
 def _sealed_app_bytes(values: Mapping[str, Any], allow_tags: bool) -> bytes:
@@ -1399,8 +1422,8 @@ def _refuse_free_text(app: Mapping[str, Any]) -> None:
     if any(line.lstrip().startswith("#") for text in texts for line in text.splitlines()):
         raise ReleaseError("the measured compose may not carry comment lines")
     found = re.search(r'"TRISHOOL_BOX_RELEASE_ID": "([^"]*)"', str(app["docker_compose_file"]))
-    if not found or not RELEASE_ID_RE.match(found.group(1)):
-        raise ReleaseError("the measured compose must set a generated rel-<12 hex> release id")
+    if not found or not is_release_id(found.group(1)):
+        raise ReleaseError("the measured compose must set a generated box-YYYY.MM.DD release id")
 
 
 def build_release(
@@ -1411,12 +1434,14 @@ def build_release(
     host: str = "own",
     source_commit: str | None = None,
     source_commit_missing: str = "the miner checkout's commit is not known",
+    release_day: date | None = None,
+    release_number: int = 1,
 ) -> dict[str, Any]:
     """Return {'docker_compose', 'app_compose' (bytes), 'compose_hash', 'record'}. `sources`
     (each image's commit and tag) fills the record's `register` object; without it, the tags in
     the image refs and `source_commit` do."""
     values, tags = release_register.split_image_tags(values)
-    values = _with_release_id(values, lambda v: _sealed_app_bytes(v, allow_tags))
+    values = _with_release_id(values, release_day, release_number)
     placeholders, options = normalize_values(values)
     if options["NAME"] != APP_NAME:
         raise ReleaseError(
@@ -1502,6 +1527,8 @@ def write_release(
     allow_tags: bool = False,
     sources: Mapping[str, Any] | None = None,
     host: str = "own",
+    release_day: date | None = None,
+    release_number: int = 1,
 ) -> str:
     """Without `sources`, the image refs' tags and this checkout's commit fill `register`."""
     _, tags = release_register.split_image_tags(values)
@@ -1514,6 +1541,8 @@ def write_release(
         host=host,
         source_commit=commit,
         source_commit_missing=why,
+        release_day=release_day,
+        release_number=release_number,
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "docker-compose.yml").write_text(rel["docker_compose"])
@@ -1554,7 +1583,14 @@ def _phala_provision(args: argparse.Namespace) -> str:
     from trishool_miner.bootstrap import release_phala  # it imports this module
 
     if args.values:
-        write_release(_read_values(args.values), args.out, args.allow_tags, host="phala")
+        write_release(
+            _read_values(args.values),
+            args.out,
+            args.allow_tags,
+            host="phala",
+            release_day=args.date,
+            release_number=args.number,
+        )
     body = release_phala.create_body(
         args.out, args.name, args.instance_type, args.os_image, args.disk_gb
     )
@@ -1570,6 +1606,29 @@ def _phala_commit(args: argparse.Namespace) -> str:
     env = {MINER_KEY_ENV: args.miner_key_file.read_text().strip()}
     created = release_phala.commit(args.out, env, args.phala_key_file.read_text().strip())
     return str(created.get("id") or created.get("vm_uuid"))
+
+
+def _day(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a date (YYYY-MM-DD): {text}") from exc
+
+
+def _release_id_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--number",
+        type=int,
+        default=1,
+        help="the release id's N for the day's N-th release: box-YYYY.MM.DD.N (default 1: none)",
+    )
+    parser.add_argument(
+        "--date",
+        type=_day,
+        default=None,
+        help="the release id's day, YYYY-MM-DD (default today in UTC; to render a past release "
+        "again)",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1614,19 +1673,30 @@ def main(argv: list[str] | None = None) -> int:
     pc.add_argument("--out", required=True, type=Path, help="the folder `phala-provision` wrote")
     pc.add_argument("--phala-key-file", required=True, type=Path)
     pc.add_argument("--miner-key-file", required=True, type=Path)
+    for parser in (r, rs, pp):
+        _release_id_options(parser)
     t = sub.add_parser("template", help="(re)generate the committed compose templates")
     t.add_argument("--dir", required=True, type=Path)
     args = p.parse_args(argv)
     try:
         if args.cmd == "render":
             sources = _read_values(args.sources) if args.sources else None
-            print(write_release(_read_values(args.values), args.out, args.allow_tags, sources))
+            print(
+                write_release(
+                    _read_values(args.values),
+                    args.out,
+                    args.allow_tags,
+                    sources,
+                    release_day=args.date,
+                    release_number=args.number,
+                )
+            )
         elif args.cmd == "phala-provision":
             print(_phala_provision(args))
         elif args.cmd == "phala-commit":
             print(_phala_commit(args))
         elif args.cmd == "render-operator":
-            text = render_operator(_read_values(args.values))
+            text = render_operator(_read_values(args.values), args.date, args.number)
             args.out.mkdir(parents=True, exist_ok=True)
             (args.out / "docker-compose.yml").write_text(text)
             (args.out / hardening.SECCOMP_FILE_NAME).write_text(STRICT_SECCOMP.read_text())
