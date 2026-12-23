@@ -46,8 +46,13 @@ from trishool_miner.agent.interfaces import (
 )
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.launcher_link import LauncherLink, relay_code
+from trishool_miner.agent.launcher_watch import (
+    BINDING_FALLBACK_DRILL_S,
+    TRAINING,
+    TRAINING_REFUSED,
+    LauncherWatch,
+)
 from trishool_miner.agent.launcher_watch import POLL_S as LAUNCHER_POLL_S
-from trishool_miner.agent.launcher_watch import TRAINING, TRAINING_REFUSED, LauncherWatch
 from trishool_miner.agent.line.client import LineClient
 from trishool_miner.agent.line.watchdog import (
     FAULT_GPU_BROKEN,
@@ -305,7 +310,16 @@ class AgentRuntime:
         if launcher is None and config.launcher_url:
             launcher = LauncherLink(config.launcher_url)
         self.launcher_watch = (
-            LauncherWatch(self, launcher, launcher_poll_s) if launcher is not None else None
+            LauncherWatch(
+                self,
+                launcher,
+                launcher_poll_s,
+                fallback_drill=(config.binding_fallback_drill_after_s, BINDING_FALLBACK_DRILL_S)
+                if config.binding_fallback_drill_after_s > 0
+                else None,
+            )
+            if launcher is not None
+            else None
         )
         # Binding 2: a TEE box whose launcher can swap the engine binds that engine into every
         # quote, so "Update measured and signed" names the engine that runs.

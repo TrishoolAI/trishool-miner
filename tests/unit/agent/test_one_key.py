@@ -154,3 +154,10 @@ def test_shipped_defaults_files_are_valid() -> None:
     )
     assert merged["TRISHOOL_LINE_URL"] == cfg.line_url
     assert cfg.confidential and cfg.tee_mode == "operator"
+
+
+def test_the_binding_fallback_drill_is_off_unless_set(tmp_path: Path) -> None:
+    base = {**KEY, "TRISHOOL_DEFAULTS_DIR": str(_defaults(tmp_path, PROD))}
+    assert AgentConfig.from_env(base).binding_fallback_drill_after_s == 0.0
+    drill = {**base, "TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S": "2400"}
+    assert AgentConfig.from_env(drill).binding_fallback_drill_after_s == 2400.0

@@ -110,6 +110,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # watchdog fires one synthetic local fault and heals it (engine + agent container restart), to
     # prove self-heal live on a box with no shell. "" = never.
     "FAULT_DRILL_AFTER_S": "",
+    # Dev only (needs allow_tags): seconds after the agent starts until, for 15 minutes, its
+    # proofs treat the launcher as silent and fall back to binding 1 (shown live). "" = never.
+    "BINDING_FALLBACK_DRILL_AFTER_S": "",
     # Dev only (needs allow_tags): the chats the agent declares and takes at once (agent default
     # 64, at most 256). A 4-GPU dev box still scaled at 64; declaring more leaves the engine's own
     # limit as the knob. Replaces a CPU box's 4. "" = the agent's default.
@@ -127,6 +130,7 @@ DEV_TIMER_ENV = {
     "WARM_UP_FIRST_TRY_S": "TRISHOOL_WARM_UP_FIRST_TRY_S",
     "ENGINE_NO_PROGRESS_S": "TRISHOOL_ENGINE_NO_PROGRESS_S",
     "FAULT_DRILL_AFTER_S": "TRISHOOL_FAULT_DRILL_AFTER_S",
+    "BINDING_FALLBACK_DRILL_AFTER_S": "TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S",
 }
 MAX_IN_FLIGHT_ENV = "TRISHOOL_MAX_IN_FLIGHT"
 FAULT_HEAL_ENV = "TRISHOOL_FAULT_HEAL"
@@ -1465,6 +1469,7 @@ def build_release(
         "warm_up_first_try_s": options["WARM_UP_FIRST_TRY_S"],
         "engine_no_progress_s": options["ENGINE_NO_PROGRESS_S"],
         "fault_drill_after_s": options["FAULT_DRILL_AFTER_S"],
+        "binding_fallback_drill_after_s": options["BINDING_FALLBACK_DRILL_AFTER_S"],
         "max_in_flight": options["MAX_IN_FLIGHT"],
         "manifest_version": MANIFEST_VERSION,
         "register": register,

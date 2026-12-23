@@ -205,6 +205,9 @@ class AgentConfig:
     reboot_after_s: float = 900.0
     # Dev only: one synthetic local fault this long after the first line up of a boot (0: never).
     fault_drill_after_s: float = 0.0
+    # Dev only: seconds after the agent starts until proofs treat the launcher as silent for
+    # BINDING_FALLBACK_DRILL_S (binding-1 fallback, shown live). 0 = never.
+    binding_fallback_drill_after_s: float = 0.0
     # How the watchdog heals a local fault: "container" (own-host releases) restarts the engine and
     # agent containers; "" (default, Phala) keeps the reboot chain.
     fault_heal: str = ""
@@ -339,6 +342,9 @@ class AgentConfig:
             engine_no_progress_s=max(num("TRISHOOL_ENGINE_NO_PROGRESS_S", 30.0), 10.0),
             reboot_after_s=num("TRISHOOL_REBOOT_AFTER_S", 900.0),
             fault_drill_after_s=max(num("TRISHOOL_FAULT_DRILL_AFTER_S", 0.0), 0.0),
+            binding_fallback_drill_after_s=max(
+                num("TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S", 0.0), 0.0
+            ),
             fault_heal=(get("TRISHOOL_FAULT_HEAL") or "").strip().lower(),
             redundant_env=tuple(redundant),
             hardware_env={name: e[name] for name in HARDWARE_ENV if e.get(name)},

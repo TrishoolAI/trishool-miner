@@ -166,3 +166,12 @@ def test_a_phala_render_keeps_the_agents_default_fault_handling(tmp_path: Any) -
 def test_fault_heal_takes_only_container() -> None:
     with pytest.raises(rel.ReleaseError, match="FAULT_HEAL must be"):
         rel.build_compose(values(FAULT_HEAL="reboot"))
+
+
+def test_the_binding_fallback_drill_is_dev_only() -> None:
+    with pytest.raises(rel.ReleaseError, match="BINDING_FALLBACK_DRILL_AFTER_S is dev only"):
+        rel.build_compose(values(BINDING_FALLBACK_DRILL_AFTER_S="2400"))
+    env = rel.build_compose(values(BINDING_FALLBACK_DRILL_AFTER_S="2400"), allow_tags=True)[
+        "services"
+    ][rel.AGENT]["environment"]
+    assert env["TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S"] == "2400"
