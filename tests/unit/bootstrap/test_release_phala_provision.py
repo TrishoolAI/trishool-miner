@@ -296,3 +296,12 @@ def test_the_commit_command_seals_the_miner_key_from_its_file(
     printed = capsys.readouterr()
     assert printed.out.strip() == "cvm_x"
     assert "trmk_test" not in printed.out + printed.err
+
+
+def test_adopt_checks_the_port_policy_that_was_sent(render: Path) -> None:
+    both = phala.port_policy((22, 8090), allow_ssh_port=True)
+    answer = phala_answer(render, port_policy=both)
+
+    with pytest.raises(phala.PhalaProvisionError, match="port_policy"):
+        phala.adopt(render, answer)
+    assert phala.adopt(render, answer, both) == answer["compose_hash"]
