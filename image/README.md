@@ -404,6 +404,22 @@ Give the VM at least 16 GB RAM: on 8 GB the CPU engine runs out of memory while 
    box is admitted (hardware checks degrade on CPU-only), then `issue-cert` + `ssh` through the line.
 6. Drain / restart_engine from the platform; confirm no prompt text in `docker logs` / console.
 
+### Deploy a box on the platform's dstack KMS
+The KMS gives keys only to a compose hash on its allow-list. A box's app-compose is a listed
+release with its own `name` and `salt`, so its hash is new: let the platform check and list it
+before the box boots.
+
+    python -m trishool_miner.bootstrap.own_deploy deploy \
+        --release <release>/app-compose.json --name <vm name> --out <project>/app-compose.json \
+        --platform <platform API URL> --miner-key-file <file holding your Miner Key> \
+        -- <your deploy command, which boots <project>/app-compose.json as it is>
+
+It renders the box's app-compose (only `name` and a random `salt` change), sends the exact bytes
+with your Miner Key, and boots only when the platform listed that very hash; it then waits 45 s
+for the KMS to take it. A compose with any other change is refused (`compose_not_a_release`,
+naming the field) and nothing boots. `check` does the same without booting. The box must join
+within 2 hours or the listing ends; once joined it stays listed while the box stays.
+
 ### (b) Full single-GPU run
 Same, with `values.dev.json` (GPU=true), NVIDIA-variant dstack guest, TLS line URL,
 digest-pinned images (drop `--allow-tags` to dry-run the release lint), then `load_model` from the
