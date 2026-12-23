@@ -1,4 +1,4 @@
-"""The agent with the v1 box launcher (Brewhall #200 F4/F5, #201 B1): it re-sends the engine's
+"""The agent with the v1 box launcher: it re-sends the engine's
 start as soon as a new engine container's supervisor has booted, reports the running digest,
 turns swap/rollback/training into status steps, holds its engine checks while training is open,
 and heals the engine through the launcher, never twice."""

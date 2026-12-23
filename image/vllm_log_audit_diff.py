@@ -1,4 +1,4 @@
-"""The review for a vLLM upgrade (Brewhall #175): every log call, print and raise that is new or
+"""The review for a vLLM upgrade: every log call, print and raise that is new or
 changed between two vLLM versions, as a markdown checklist. Calls that put request-like values
 (prompt, messages, request, output ...) into their text come first: each needs a drop pattern or
 a reason it is safe, in the new version's ruleset (engine_log_rules.py). Raises with only fixed

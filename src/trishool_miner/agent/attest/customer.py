@@ -36,7 +36,7 @@ MAX_WAITING = 4
 PROOF_BUDGET_S = 12.0
 QUEUE_WAIT_S = 4.0
 STALL_S = 30.0
-# Fresh GPU evidence (PL-109: AttestGpu took ~50 ms, 286 ms at worst, on a serving 1xH100).
+# Fresh GPU evidence (AttestGpu took ~50 ms, 286 ms at worst, on a serving box).
 GPU_BUDGET_S = 5.0
 FRESH_PROOF_BUDGET_S = PROOF_BUDGET_S + GPU_BUDGET_S
 FRESH = "fresh"

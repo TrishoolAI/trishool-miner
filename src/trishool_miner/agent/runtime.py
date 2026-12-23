@@ -2073,7 +2073,7 @@ class AgentRuntime:
             asyncio.create_task(self._contained("engine_watch", self._watch_engine)),
             asyncio.create_task(self._contained("engine_live", self._watch_engine_live)),
             asyncio.create_task(self._contained("e2e_lifetime", self._e2e_lifetime)),
-            # The engine log goes to the platform always, start-up and serving (Brewhall #97).
+            # The engine log goes to the platform always, start-up and serving.
             asyncio.create_task(self._contained("engine_log", self.engine_log.run)),
         ]
         if self.launcher_watch is not None:

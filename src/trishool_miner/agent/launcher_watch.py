@@ -1,4 +1,4 @@
-"""The agent's hand-off with the v1 box launcher (Brewhall #200 F4/F5, #201 B1). Polled each
+"""The agent's hand-off with the v1 box launcher. Polled each
 second, the launcher's state drives the agent:
 - an engine container (re)start (swap, rollback, restart, end of training, host reboot): once
   the engine's supervisor has booted, the agent re-sends its start at once (F4; the supervisor

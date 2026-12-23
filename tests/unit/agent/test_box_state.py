@@ -589,7 +589,7 @@ async def stall_an_update(
 async def test_an_engine_stuck_during_an_update_fails_the_update_and_takes_no_customers(
     plat: FakePlatform, make_box: MakeBox, release: Release, tmp_path: Path, update: str
 ) -> None:
-    """Slow vs stuck, updates (VarKrishin 13 Dec): a model switch (rollout, rollback) and a
+    """Slow vs stuck, updates: a model switch (rollout, rollback) and a
     settings change start the engine like a join does, so U1 holds there too. The update's step
     fails engine_start_stalled, cleanly, so the platform's own rules (auto-fix, a rollout's
     pause or rollback) take over; the box never accepts a customer on the stuck engine."""
@@ -1051,7 +1051,7 @@ async def test_an_idle_engine_is_never_called_hung(
     assert not hung(conn)
 
 
-# ---- engine start-up steps (Brewhall #108, VarKrishin 13 Dec) ------------------------------------
+# ---- engine start-up steps ------------------------------------
 
 START_STEPS = [
     ("engine_up", {}),

@@ -510,7 +510,7 @@ def test_dev_values_render_with_tags() -> None:
 
 def test_the_engine_gets_the_cuda_driver_and_nvml() -> None:
     """Without `compute` and `utility` the NVIDIA toolkit mounts neither libcuda nor NVML and
-    vLLM exits with "Failed to infer device type" (found on the 6 Dec H100 test)."""
+    vLLM exits with "Failed to infer device type"."""
     compose = good_compose()
 
     [engine_gpu] = compose["services"]["engine"]["deploy"]["resources"]["reservations"]["devices"]
@@ -556,7 +556,7 @@ def test_a_service_that_may_write_a_core_dump_is_refused(service: str, mutate: A
         rel.lint_compose(c)
 
 
-# No hardware in a compose (DECIDED.md, 14 Dec 2026): the agent detects its GPUs, NVSwitches and
+# No hardware in a compose: the agent detects its GPUs, NVSwitches and
 # GPU proof, so one compose serves every machine and nothing in it names the hardware.
 HARDWARE_ENV = (
     "TRISHOOL_DECLARED_PROFILE",

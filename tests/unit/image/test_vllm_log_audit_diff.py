@@ -1,4 +1,4 @@
-"""The vLLM upgrade review (Brewhall #175): every log call, print and raise that is new or changed
+"""The vLLM upgrade review: every log call, print and raise that is new or changed
 between two vLLM versions, with the ones that put request-like values in their text flagged, as a
 markdown checklist."""
 

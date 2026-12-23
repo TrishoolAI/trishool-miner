@@ -8,7 +8,7 @@ and keeps `state.json` current. Ready = /health is 200 and /v1/models lists the 
 Privacy: the VM console is host-readable, so this process prints ONLY state lines
 (`engine_state=...`, `engine_exit code=N`). vLLM runs at INFO with request logging forced off
 (engine_cmd), an allow-listed environment (`engine_env`) and no core dumps.
-The engine log (settled, Brewhall #97: all of it, start-up and serving, never a tail): every
+The engine log (settled: all of it, start-up and serving, never a tail): every
 line vLLM prints goes through engine_log's guard (lines that can carry request text withheld,
 line and rate caps with markers, never blocking the engine) into a ~1 MiB spool in the control
 dir, with our state lines, phases and exit codes; the agent sends it to the platform.
@@ -113,7 +113,7 @@ ENGINE_ENV_PINNED = {
 }
 ENGINE_ENV_FIXED = {
     # INFO: no request text (request logging is off). All of it is streamed, guarded
-    # (engine_log; settled, CLAUDE.md, Brewhall #97): never discarded, never a tail.
+    # (engine_log; settled): never discarded, never a tail.
     "VLLM_LOGGING_LEVEL": "INFO",
     "VLLM_NO_USAGE_STATS": "1",
     "DO_NOT_TRACK": "1",
@@ -364,7 +364,7 @@ class Supervisor:
         self._toploc: subprocess.Popen[bytes] | None = None
         self._reader: threading.Thread | None = None
         self._logger = self._make_logger(log_max_bytes)
-        # The guard's rules are those audited for this engine's own vLLM (Brewhall #175); with
+        # The guard's rules are those audited for this engine's own vLLM; with
         # none, every line is withheld. The image build already refuses an unaudited vLLM.
         self.vllm_version = engine_log.installed_vllm_version()
         self.engine_log = engine_log.EngineLog(
