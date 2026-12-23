@@ -41,7 +41,7 @@ public and fixed per image, or a security setting that must be measured (TEE) or
 
 ## Non-TEE box (one container)
 
-        docker run --rm --entrypoint cat REGISTRY/trishool-box@sha256:<digest> /etc/trishool/trishool-strict.json \
+        docker run --rm --entrypoint cat ghcr.io/trishoolai/trishool-box@sha256:<digest> /etc/trishool/trishool-strict.json \
       | docker run -d --name trishool-box --restart always --init --stop-timeout 45 \
       --gpus all --shm-size 16g \
       --read-only --tmpfs /tmp:mode=1777 --tmpfs /root:mode=0700 --tmpfs /run/trishool:mode=0700 \
@@ -51,7 +51,7 @@ public and fixed per image, or a security setting that must be measured (TEE) or
       --security-opt seccomp=/dev/stdin \
       -e TRISHOOL_MINER_KEY="trmk_..." \
       -v /data/trishool/runtime:/data -v /data/trishool/models:/data/models \
-      REGISTRY/trishool-box@sha256:<digest>
+      ghcr.io/trishoolai/trishool-box@sha256:<digest>
 
 Docker makes the two host folders if they are missing, and the root starter hands `/data` and
 `/data/models` to the agent (`one_box.prepare_data`): nothing to prepare on the host.
@@ -227,8 +227,16 @@ provision, with the Miner Key sealed to the app's env key, so the box boots the 
 Don't `phala deploy` a registered release: a fresh provision is a new app, and may be a new hash.
 
 ## Build images
-From the repo root (linux/amd64). Each Dockerfile pins its base image by digest in an `ARG` default, so
-no base needs passing:
+From the repo root (linux/amd64). Release images go to the public registry `ghcr.io/trishoolai`, so
+anyone can pull them by digest and check them against this repo (`npx -y @trishool/verify image
+<ref>@sha256:…`). Every release build adds two labels on the command line: the source repo and the
+commit it was built from (the verifier reads the commit from the revision label and accepts only
+these two extra labels):
+
+    LABELS="--label org.opencontainers.image.source=https://github.com/TrishoolAI/trishool-miner \
+            --label org.opencontainers.image.revision=$(git rev-parse HEAD)"
+
+Each Dockerfile pins its base image by digest in an `ARG` default, so no base needs passing:
 
     make images        # trishool-agent:dev, trishool-engine:dev (local tags, for testing only)
 
@@ -236,34 +244,39 @@ Agent (the release command in `agent.Dockerfile`'s header): file times are fixed
 `SOURCE_DATE_EPOCH`, and `rewrite-timestamp` applies it to the layer tar headers too.
 
     docker buildx build --platform linux/amd64 -f image/agent.Dockerfile \
-        --build-arg SOURCE_DATE_EPOCH=0 --provenance=false --sbom=false \
-        --output type=registry,rewrite-timestamp=true,push=true,unpack=false,name=REGISTRY/trishool-agent:<ver> .
+        --build-arg SOURCE_DATE_EPOCH=0 --provenance=false --sbom=false $LABELS \
+        --output type=registry,rewrite-timestamp=true,push=true,unpack=false,name=ghcr.io/trishoolai/trishool-agent:<ver> .
 
 Engine: the base defaults to vLLM v0.35.0 by digest (`VLLM_IMAGE` in `engine.Dockerfile`); the build
 fails unless the installed vLLM is 0.35.0 with an audited log ruleset (see "Upgrading vLLM").
 
-    docker buildx build --platform linux/amd64 -f image/engine.Dockerfile \
-        -t REGISTRY/trishool-engine:<ver> --push .
+    docker buildx build --platform linux/amd64 -f image/engine.Dockerfile $LABELS \
+        -t ghcr.io/trishoolai/trishool-engine:<ver> --push .
 
 CPU engine (dev CPU boxes): the same, on vLLM's CPU image, pinned in `CPU_ENGINE_BUILD_ARGS`
 (`src/trishool_miner/bootstrap/release_register.py`), which the register then records:
 
-    docker buildx build --platform linux/amd64 -f image/engine.Dockerfile \
+    docker buildx build --platform linux/amd64 -f image/engine.Dockerfile $LABELS \
         --build-arg VLLM_IMAGE=vllm/vllm-openai-cpu:v0.35.0-x86_64@sha256:5af55dea0e78377c16e1c54d328e6a39134d62ea6c88374fd6bebe2918977a35 \
-        -t REGISTRY/trishool-engine:<ver>-cpu --push .
+        -t ghcr.io/trishoolai/trishool-engine:<ver>-cpu --push .
 
 Training: it starts from the engine image, so pass the engine you just pushed, by digest (the default
 `trishool-engine:dev` is a local tag).
 
-    docker buildx build --platform linux/amd64 -f image/training.Dockerfile \
-        --build-arg ENGINE_IMAGE=REGISTRY/trishool-engine@sha256:<engine digest> \
-        -t REGISTRY/trishool-training:<ver> --push .
+    docker buildx build --platform linux/amd64 -f image/training.Dockerfile $LABELS \
+        --build-arg ENGINE_IMAGE=ghcr.io/trishoolai/trishool-engine@sha256:<engine digest> \
+        -t ghcr.io/trishoolai/trishool-training:<ver> --push .
+
+The training image inherits the engine's labels, so its own `$LABELS` matter: without them its
+revision label names the engine's commit. To check a training image, pass the same base:
+`npx -y @trishool/verify image <training ref> --build-arg ENGINE_IMAGE=<engine ref>`.
 
 Reproducibility: the agent build is set up for it (pinned base and uv, no apt upgrade, fixed file
-times), but a bit-for-bit match between two independent builds is not yet verified. The engine and
+times), but two independent builds do not match bit for bit yet (the dependency layers differ); the
+verifier compares files, so either build checks against its commit. The engine and
 training builds do not fix file times yet, so rebuilding them gives a different digest.
 
-Then use `REGISTRY/trishool-agent@sha256:<pushed digest>` in the values. The agent image has no
+Then use `ghcr.io/trishoolai/trishool-agent@sha256:<pushed digest>` in the values. The agent image has no
 `nvidia-smi`; the GPU reservation with capabilities `gpu, utility` makes the NVIDIA container toolkit
 inject it. The agent has `/bin/sh` (python:3.12-slim) for the ops shell.
 The data volume is a named docker volume (on dstack's encrypted disk). The agent image owns `/data`
