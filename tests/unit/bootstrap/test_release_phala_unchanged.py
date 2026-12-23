@@ -1,6 +1,8 @@
 """The own-host release changes of 23 Dec (no pre-launch script, data-init always on) leave every
 Phala render byte for byte as it was: the create body `phala-provision` sends is pinned here, as
-miner dev 0cf29a3 rendered it, for the reference box's values and two dev value sets."""
+miner dev 0cf29a3 rendered it, for the reference box's values and two dev value sets. That render
+had Phala's gateway on; it is now off by default, so the pins hold with `gateway=True`, and the
+default body differs from them in `gateway_enabled` only."""
 
 from __future__ import annotations
 
@@ -32,13 +34,28 @@ def cases() -> dict[str, dict[str, Any]]:
     }
 
 
+def _body(tmp_path: Path, name: str, gateway: bool = False) -> dict[str, Any]:
+    out = tmp_path / "out"
+    if not out.exists():
+        rel.write_release(
+            cases()[name], out, allow_tags=True, host="phala", release_day=date(2026, 12, 16)
+        )
+    return phala.create_body(out, "box", "b300.4g", "dstack-0.6.7", 2048, gateway=gateway)
+
+
 @pytest.mark.parametrize("name", sorted(PINNED))
 def test_the_phala_create_body_is_byte_identical(tmp_path: Path, name: str) -> None:
-    out = tmp_path / "out"
-    rel.write_release(
-        cases()[name], out, allow_tags=True, host="phala", release_day=date(2026, 12, 16)
-    )
-    body = phala.create_body(out, "box", "b300.4g", "dstack-0.6.7", 2048)
+    body = _body(tmp_path, name, gateway=True)
 
     text = json.dumps(body, sort_keys=True, separators=(",", ":"))
     assert hashlib.sha256(text.encode()).hexdigest() == PINNED[name]
+
+
+@pytest.mark.parametrize("name", sorted(PINNED))
+def test_the_default_body_differs_only_in_the_gateway(tmp_path: Path, name: str) -> None:
+    on = _body(tmp_path, name, gateway=True)
+    off = _body(tmp_path, name)
+
+    assert off["compose_file"]["gateway_enabled"] is False
+    on["compose_file"]["gateway_enabled"] = False
+    assert off == on

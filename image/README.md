@@ -198,9 +198,17 @@ ASCII escaping. `release.py` writes exactly those bytes; **deploy that file unmo
 `no_instance_id false`, `secure_time true`. Note: with GPUs attached dstack 0.6 attests them by
 default (`requirements.gpu_policy`, also measured as `gpu-policy-hash`); we leave it at the default.
 
+## Phala Cloud: gateway off by default
+Phala's gateway is **off** by default: a box only dials out to the hub, so it needs no inbound
+route. Off is measured as `gateway_enabled false`, `tproxy_enabled false`, `features ["kms"]`.
+`phala-provision` sends that; with the Phala CLI pass `--no-gateway`. Only a release that truly
+needs inbound access turns it on (`phala-provision --gateway`, or the CLI without `--no-gateway`),
+and that is a different compose hash.
+
 ## Phala Cloud: gateway ports
 `release.py render` also writes `phala.toml`: a `[port_policy]` that lets Phala's gateway forward
-only 8090 (dstack's guest agent), never 22 and never a port of ours. Run `phala deploy` from the
+only 8090 (dstack's guest agent), never 22 and never a port of ours. The policy is kept with the
+gateway off too (it is measured either way). Run `phala deploy --no-gateway` from the
 render folder so the CLI sends it, on create and on update; without it a new CVM set up for SSH
 opens 22, and an update keeps whatever the CVM had. The policy is measured into Phala's
 app-compose, so predict that compose hash with it. Our own dstack hosts run no gateway; their
@@ -215,7 +223,7 @@ Two things the Phala CLI (1.3.1) does with this file:
   `phala port-policy show --cvm-id <vm_uuid>` reads a CVM's policy.
 
 ## Phala Cloud: register and deploy (one command, one approval)
-Phala measures its own app-compose, not the render's: it adds its fields (gateway, its KMS as
+Phala measures its own app-compose, not the render's: it adds its fields (gateway off, its KMS as
 `key_provider_id`, storage, the port policy), so the render's compose hash is never the hash a Phala
 box boots with. `phala-provision --values` renders for the phala host too, so there is no separate
 `render` and no sources file (image refs as `name:tag@sha256:…`, a committed checkout: see below):
@@ -228,9 +236,9 @@ box boots with. `phala-provision --values` renders for the phala host too, so th
         --phala-key-file KEY --miner-key-file MINER_KEY                            # after approval
 
 A Phala box runs no pre-launch script (as `phala deploy --no-pre-launch-script --no-dev-os`): the
-request drops it; the data-init step in every render makes `/data/models`. It sets secure time, public sysinfo and TCB info on, logs off.
+request drops it; the data-init step in every render makes `/data/models`. It sets secure time, public sysinfo and TCB info on, logs off, and Phala's gateway off (`--gateway` turns it on).
 `phala-provision` asks Phala for the app-compose it would measure, refuses if Phala changed any
-field of ours (compose file, pre-launch script, envs, logs, sysinfo, KMS, port policy) and writes Phala's exact
+field of ours (compose file, pre-launch script, envs, logs, sysinfo, KMS, port policy, the gateway setting) and writes Phala's exact
 text and hash into `release.json`'s `register`. `phala-commit` creates the CVM from that same
 provision, with the Miner Key sealed to the app's env key, so the box boots the registered hash.
 Don't `phala deploy` a registered release: a fresh provision is a new app, and may be a new hash.
