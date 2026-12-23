@@ -1561,6 +1561,20 @@ def _read_values(path: Path) -> dict[str, Any]:
     return values
 
 
+def _phala_command(args: argparse.Namespace) -> str:
+    """phala-provision or phala-commit. Run as `python -m`, this file is `__main__`, and
+    release_phala's errors derive from the package module's ReleaseError, not this one's: turn
+    them into this module's, so the command prints `error: …` and exits 1."""
+    from trishool_miner.bootstrap import release_phala  # it imports this module
+
+    try:
+        if args.cmd == "phala-provision":
+            return _phala_provision(args)
+        return _phala_commit(args)
+    except release_phala.release.ReleaseError as exc:
+        raise ReleaseError(str(exc)) from exc
+
+
 def _phala_provision(args: argparse.Namespace) -> str:
     from trishool_miner.bootstrap import release_phala  # it imports this module
 
@@ -1573,11 +1587,12 @@ def _phala_provision(args: argparse.Namespace) -> str:
             release_day=args.date,
             release_number=args.number,
         )
+    policy = release_phala.port_policy(release_phala.parse_ports(args.ports), args.allow_ssh_port)
     body = release_phala.create_body(
-        args.out, args.name, args.instance_type, args.os_image, args.disk_gb
+        args.out, args.name, args.instance_type, args.os_image, args.disk_gb, policy
     )
     answer = release_phala.provision(body, args.phala_key_file.read_text().strip())
-    chash = release_phala.adopt(args.out, answer)
+    chash = release_phala.adopt(args.out, answer, policy)
     _say_how_to_register(args.out / "release.json", [])
     return chash
 
@@ -1648,6 +1663,18 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--os-image", required=True, help="e.g. dstack-0.6.7")
     pp.add_argument("--disk-gb", type=int, default=60)
     pp.add_argument("--phala-key-file", required=True, type=Path)
+    pp.add_argument(
+        "--ports",
+        default="8090",
+        help="the ports Phala's gateway forwards, comma-separated (default 8090 only, BX-29); "
+        "known: 8090, and 22 with --allow-ssh-port",
+    )
+    pp.add_argument(
+        "--allow-ssh-port",
+        action="store_true",
+        help="accept 22 in --ports (warns: it re-opens the SSH port); only to reproduce a box "
+        "set up before BX-29 exactly",
+    )
     pc = sub.add_parser(
         "phala-commit",
         help="Phala host: create the CVM from the provision that was registered",
@@ -1673,10 +1700,8 @@ def main(argv: list[str] | None = None) -> int:
                     release_number=args.number,
                 )
             )
-        elif args.cmd == "phala-provision":
-            print(_phala_provision(args))
-        elif args.cmd == "phala-commit":
-            print(_phala_commit(args))
+        elif args.cmd in ("phala-provision", "phala-commit"):
+            print(_phala_command(args))
         elif args.cmd == "render-operator":
             text = render_operator(_read_values(args.values), args.date, args.number)
             args.out.mkdir(parents=True, exist_ok=True)

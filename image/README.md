@@ -235,6 +235,11 @@ text and hash into `release.json`'s `register`. `phala-commit` creates the CVM f
 provision, with the Miner Key sealed to the app's env key, so the box boots the registered hash.
 Don't `phala deploy` a registered release: a fresh provision is a new app, and may be a new hash.
 
+`phala-provision` takes the gateway's ports with `--ports` (comma-separated; default `8090`, dstack's
+guest agent, as BX-29). `8090` must always be listed. `22` is accepted only with `--allow-ssh-port`,
+which prints a warning because it re-opens the SSH port; use it only to reproduce a box set up
+before BX-29 exactly. Any other port is refused. The same ports are checked again in Phala's answer.
+
 ## Build images
 From the repo root (linux/amd64). Release images go to the public registry `ghcr.io/trishoolai`, so
 anyone can pull them by digest and check them against this repo (`npx -y @trishool/verify image
