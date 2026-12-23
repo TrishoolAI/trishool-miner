@@ -135,7 +135,8 @@ same-session reconnect, see Joining)
 | `served_model?` | str, what the engine says it serves |
 | `break_glass` | bool |
 | `gpu_setup?` | object, the box's [GPU setup](#gpu-setup) self-report; only with a full GPU proof (the join, a recheck with `full_gpu`), never with a TDX-only one. Absent when the box's `TRISHOOL_GPU_SETUP` is off, and from boxes built before it |
-| `engine?` | `{release_id: str, digest: str}`, binding 2 only (absent otherwise): the engine container the launcher holds, `release_id` `compose` for the compose's own engine, `digest` `sha256:<64 lowercase hex>`, both bound into `report_data`. A box whose launcher cannot name its engine does not prove (`engine_unknown`) |
+| `engine?` | `{release_id: str, digest: str}`, binding 2 only (absent otherwise): the engine container the launcher holds, `release_id` `compose` for the compose's own engine, `digest` `sha256:<64 lowercase hex>`, both bound into `report_data`. A launcher that answers without an engine (training, an emptied box): the box does not prove (`engine_unknown`). A launcher that gives no answer in time: the binding-1 fallback below |
+| `binding_fallback?` | str, binding 2 box only, with no `engine`: why this proof is [binding 1](#evidence-binding) (`launcher_timeout`, `launcher_no_answer`, or the dev drill's `fallback_drill`). Absent on every other proof |
 | `switch_learning?` | object, only on a full GPU proof of a box with NVSwitches when `switch_evidence` is `learn`: `{tried, collected, error?, stopped, took_ms}` (see "PPCIe proof"). Learning data, never a reason to refuse |
 
 Numbers from tools that print decimals are rounded to integers by the box, so no float ever
@@ -1068,6 +1069,15 @@ runs is release `compose` with the compose's digest). The platform recomputes by
 box declared at join: binding 2 without `engine`, or binding 1 with one, is refused. It accepts
 the engine digest when it is the measured compose's engine or the digest of an admin-signed engine
 release for that box. Binding 1 is unchanged.
+
+**Binding-1 fallback (23 Dec 2026).** A binding 2 box whose launcher gives no answer in time (3 s)
+about the engine it runs does not go without a proof: it sends a binding 1 proof (no `engine`,
+`report_data` by binding 1) with `binding_fallback` naming why, and logs
+`proof_binding_fallback`. The platform checks that proof as binding 1 and logs
+`box.proof_binding_fallback`; the proof's checks show it as binding 1 (no engine bound). It is
+never silent and never covers an answer: a launcher that names an engine is bound as it is (an
+engine the platform does not accept stays a refusal), and one that answers with no engine is
+`engine_unknown`. `binding_fallback` with an `engine`, or from a binding 1 box, is `bad_evidence`.
 
 ### Status†
 
@@ -2110,6 +2120,9 @@ which release it names. The platform must recompute it.
   Vectors: `box_state.declared_added.served_aliases?`, `box_state.order_args.load_model.served_aliases?`.
   A hub that refuses unknown declared fields must take `served_aliases` before boxes that send
   it join.
+- Binding-1 fallback (23 Dec 2026): `evidence.binding_fallback`. A binding 2 box whose launcher
+  gives no answer in time proves by binding 1 and says why. See [Evidence binding](#evidence-binding).
+  A hub from before 23 Dec 2026 refuses such a proof (no `engine` from a binding 2 box).
 - Engine log (13 Dec 2026): new box message `engine_log` (session key): the engine's whole
   guarded log, start-up and serving. See [Engine log](#engine-log). Vectors: `engine_log`,
   `contract_engine_log_*` and the `engine_log_*` refusals after the earlier frames.

@@ -155,6 +155,8 @@ class EvidenceObject(Shape):
     switch_learning: dict[str, Any] | None = None
     # Binding 2 only: the engine the report_data binds. Absent on a binding-1 box.
     engine: EngineIdentity | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Binding 2 box only: why this proof is binding 1 (its launcher gave no answer in time).
+    binding_fallback: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_serializer(mode="wrap")
     def _omit_absent_boot_gpu(self, handler: Any, _info: SerializationInfo) -> dict[str, Any]:

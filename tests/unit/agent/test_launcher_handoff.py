@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from trishool_miner.agent.attest.dstack import AttestError
+
 from .stubs import StubLauncher
 from .test_runtime import FakePlatform, MakeBox, Release, do_load, statuses
 
@@ -378,3 +380,81 @@ async def test_the_launcher_status_keeps_a_failed_box_failed(
         "failed",
         "engine_error",
     )
+
+
+# ---- binding 2 fallback (23 Dec, option A) ------------------------------------------------------
+
+
+async def test_the_bound_engine_of_a_launcher_that_does_not_answer_is_silent() -> None:
+    from trishool_miner.agent.attest.collector import EngineSilent
+    from trishool_miner.agent.launcher_watch import LauncherWatch
+
+    watch = LauncherWatch(runtime=None, link=_Answers(None), poll_s=0.0)  # type: ignore[arg-type]
+
+    with pytest.raises(EngineSilent) as caught:
+        await watch.bound_engine()
+
+    assert caught.value.reason == "launcher_no_answer"
+
+
+async def test_the_bound_engine_of_a_launcher_too_slow_to_answer_is_silent() -> None:
+    from trishool_miner.agent.attest.collector import EngineSilent
+    from trishool_miner.agent.launcher_watch import LauncherWatch
+
+    class Slow:
+        async def state(self) -> dict[str, Any] | None:
+            await asyncio.sleep(5)
+            return None
+
+    watch = LauncherWatch(runtime=None, link=Slow(), poll_s=0.0, proof_wait_s=0.05)  # type: ignore[arg-type]
+
+    with pytest.raises(EngineSilent) as caught:
+        await watch.bound_engine()
+
+    assert caught.value.reason == "launcher_timeout"
+
+
+async def test_a_launcher_that_answers_without_an_engine_still_gives_no_proof() -> None:
+    """It answered: not a fallback. No engine runs (training, an emptied box): engine_unknown."""
+    from trishool_miner.agent.launcher_watch import LauncherWatch
+
+    watch = LauncherWatch(runtime=None, link=_Answers({"engine": {}}), poll_s=0.0)  # type: ignore[arg-type]
+
+    with pytest.raises(AttestError) as caught:
+        await watch.bound_engine()
+
+    assert caught.value.code == "engine_unknown"
+
+
+async def test_a_launcher_naming_an_engine_is_bound_whatever_it_names() -> None:
+    """A different engine is never a fallback: it is bound, and the platform judges it."""
+    from trishool_miner.agent.launcher_watch import LauncherWatch
+
+    other = {"engine": {"release_id": "c99", "digest": "sha256:" + "9" * 64}}
+    watch = LauncherWatch(runtime=None, link=_Answers(other), poll_s=0.0)  # type: ignore[arg-type]
+
+    engine = await watch.bound_engine()
+
+    assert (engine.release_id, engine.digest) == ("c99", "sha256:" + "9" * 64)
+
+
+async def test_the_dev_drill_makes_the_launcher_silent_for_its_window_only() -> None:
+    from trishool_miner.agent.attest.collector import EngineSilent
+    from trishool_miner.agent.launcher_watch import LauncherWatch
+
+    now = [100.0]
+    running = {"engine": {"release_id": "compose", "digest": "sha256:" + "1" * 64}}
+    watch = LauncherWatch(
+        runtime=None,  # type: ignore[arg-type]
+        link=_Answers(running, running),
+        poll_s=0.0,
+        fallback_drill=(10.0, 60.0),
+        clock=lambda: now[0],
+    )
+    assert (await watch.bound_engine()).release_id == "compose"  # before the window
+    now[0] = 115.0
+    with pytest.raises(EngineSilent) as caught:
+        await watch.bound_engine()
+    assert caught.value.reason == "fallback_drill"
+    now[0] = 175.0
+    assert (await watch.bound_engine()).release_id == "compose"  # after it
