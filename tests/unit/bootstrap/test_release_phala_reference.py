@@ -5,7 +5,9 @@ app-compose except the release id line (now box-YYYY.MM.DD), the port policy (80
 default, as BX-29), Phala's gateway (off by default; the reference box had it on, so
 gateway_enabled, and the tproxy_enabled and features Phala derives from it, differ) and the fields
 Phala adds itself (features, init_script, key_provider_id, tproxy_enabled). `22,8090` with the SSH
-opt-in plus `--gateway` reproduces the reference exactly."""
+opt-in plus `--gateway` reproduces the reference exactly. The request carries
+`pre_launch_script: ""` (without the key Phala adds its default script); Phala measures it as no
+script, so the measured app-compose has no such key, as the reference."""
 
 from __future__ import annotations
 
@@ -68,6 +70,13 @@ def sent_compose(
     return dict(body["compose_file"])
 
 
+def measured_from(sent: dict[str, Any]) -> dict[str, Any]:
+    """Phala measures the request's empty pre-launch script as no script (provision, 23 Dec)."""
+    measured = dict(sent)
+    assert measured.pop("pre_launch_script") == ""
+    return measured
+
+
 def test_the_fixture_is_the_reference_app_compose() -> None:
     assert hashlib.sha256(rel.canonical_json(reference())).hexdigest() == REFERENCE_HASH
 
@@ -82,6 +91,7 @@ def test_the_request_is_the_reference_app_compose_but_the_release_id_bx29_and_th
     expected["port_policy"] = rel.PHALA_PORT_POLICY
     assert expected["gateway_enabled"] is True
     expected["gateway_enabled"] = False
+    expected["pre_launch_script"] = ""
 
     assert sent_compose(tmp_path) == expected
 
@@ -90,7 +100,8 @@ def test_phala_measures_the_reference_but_the_known_differences(tmp_path: Path) 
     """What Phala measures for the default request (gateway off) differs from the reference app-
     compose in exactly: the release id line, the port policy and the three gateway fields."""
     ref = reference()
-    measured = sent_compose(tmp_path) | {k: ref[k] for k in PHALA_ADDS} | phala.GATEWAY_OFF
+    measured = measured_from(sent_compose(tmp_path)) | {k: ref[k] for k in PHALA_ADDS}
+    measured |= phala.GATEWAY_OFF
     differ = sorted(k for k in ref.keys() | measured.keys() if measured.get(k) != ref.get(k))
 
     assert differ == sorted(("docker_compose_file", "port_policy", *GATEWAY_FIELDS))
@@ -99,7 +110,8 @@ def test_phala_measures_the_reference_but_the_known_differences(tmp_path: Path) 
 
 def test_with_phalas_fields_the_request_measures_the_reference_hash(tmp_path: Path) -> None:
     ref = reference()
-    measured = sent_compose(tmp_path) | {k: ref[k] for k in PHALA_ADDS} | phala.GATEWAY_OFF
+    measured = measured_from(sent_compose(tmp_path)) | {k: ref[k] for k in PHALA_ADDS}
+    measured |= phala.GATEWAY_OFF
     measured["docker_compose_file"] = measured["docker_compose_file"].replace(
         "box-2026.12.16", REFERENCE_RELEASE_ID
     )
@@ -113,7 +125,8 @@ def test_with_phalas_fields_the_request_measures_the_reference_hash(tmp_path: Pa
 def test_no_pre_launch_script_and_the_reference_flags(tmp_path: Path) -> None:
     sent = sent_compose(tmp_path)
 
-    assert "pre_launch_script" not in sent
+    assert sent["pre_launch_script"] == ""
+    assert "pre_launch_script" not in reference()
     assert sent["secure_time"] is True
     assert sent["public_sysinfo"] is True
     assert sent["public_tcbinfo"] is True
@@ -139,7 +152,10 @@ def test_ports_22_8090_with_the_ssh_opt_in_and_the_gateway_on_is_exactly_the_ref
         REFERENCE_RELEASE_ID, "box-2026.12.16"
     )
 
-    assert sent_compose(tmp_path, policy, gateway=True) == expected
+    sent = sent_compose(tmp_path, policy, gateway=True)
+
+    assert measured_from(sent) == expected
+    assert sent == expected | {"pre_launch_script": ""}
     assert "re-opens the SSH port" in capsys.readouterr().err
 
 

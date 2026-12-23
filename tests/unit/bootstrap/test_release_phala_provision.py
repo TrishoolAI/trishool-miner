@@ -143,6 +143,29 @@ def test_refuses_an_answer_where_phala_added_a_pre_launch_script(render: Path) -
         phala.adopt(render, phala_answer(render, pre_launch_script="echo phala default\n"))
 
 
+@pytest.mark.parametrize("gateway", [False, True])
+def test_the_request_sends_an_empty_pre_launch_script_in_both_gateway_modes(
+    render: Path, gateway: bool
+) -> None:
+    """Without the key Phala adds its default pre-launch script (live provision, 23 Dec), which
+    adopt refuses; `""` (as `phala deploy --no-pre-launch-script`) is measured as no script."""
+    body = phala.create_body(render, "rc-cpu", "tdx.xlarge", "dstack-0.6.7", 60, gateway=gateway)
+    compose = body["compose_file"]
+
+    assert "pre_launch_script" in compose
+    assert compose["pre_launch_script"] == ""
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+def test_adopts_an_answer_that_measures_the_empty_script_as_none(
+    render: Path, gateway: bool
+) -> None:
+    answer = phala_answer(render, **phala.gateway_measured(gateway))
+    assert "pre_launch_script" not in json.loads(answer["compose_file"])
+
+    assert phala.adopt(render, answer, gateway=gateway) == answer["compose_hash"]
+
+
 def test_the_create_body_is_the_render_with_the_bx29_port_policy(render: Path) -> None:
     ours = json.loads((render / "app-compose.json").read_text())
 
@@ -154,7 +177,7 @@ def test_the_create_body_is_the_render_with_the_bx29_port_policy(render: Path) -
     assert body["kms"] == "phala"
     assert body["listed"] is False
     assert compose["docker_compose_file"] == ours["docker_compose_file"]
-    assert "pre_launch_script" not in compose
+    assert compose["pre_launch_script"] == ""
     assert compose["allowed_envs"] == ours["allowed_envs"]
     for flag in ("public_logs", "key_provider", "kms_enabled"):
         assert compose[flag] == ours[flag]

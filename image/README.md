@@ -236,7 +236,8 @@ box boots with. `phala-provision --values` renders for the phala host too, so th
         --phala-key-file KEY --miner-key-file MINER_KEY                            # after approval
 
 A Phala box runs no pre-launch script (as `phala deploy --no-pre-launch-script --no-dev-os`): the
-request drops it; the data-init step in every render makes `/data/models`. It sets secure time, public sysinfo and TCB info on, logs off, and Phala's gateway off (`--gateway` turns it on).
+request sends `pre_launch_script: ""`, which Phala measures as no script (a request without the key
+gets Phala's default script, which `phala-provision` refuses); the data-init step in every render makes `/data/models`. It sets secure time, public sysinfo and TCB info on, logs off, and Phala's gateway off (`--gateway` turns it on).
 `phala-provision` asks Phala for the app-compose it would measure, refuses if Phala changed any
 field of ours (compose file, pre-launch script, envs, logs, sysinfo, KMS, port policy, the gateway setting) and writes Phala's exact
 text and hash into `release.json`'s `register`. `phala-commit` creates the CVM from that same
