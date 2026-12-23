@@ -1,7 +1,7 @@
-"""Two dev render options for a sealed box started without the measured pre_launch_script:
-DATA_INIT adds a one-shot root step that creates and owns /data/models (the script's job, without
-which Docker refuses the engine's /weights subpath mount), and ENGINE_NO_PROGRESS_S sets the agent's
-stuck-engine window. Both need --allow-tags; the data-init step must match its one shape exactly."""
+"""Every sealed release prepares its data volume with the one-shot `data-init` step: it creates and
+owns /data/models (without which Docker refuses the engine's /weights subpath mount). Releases
+carry no pre-launch script of ours (14 Dec ruling, 23 Dec), so the step is always there and must
+match its one shape exactly. ENGINE_NO_PROGRESS_S (the agent's stuck-engine window) is dev only."""
 
 from __future__ import annotations
 
@@ -32,23 +32,27 @@ DONE = {"condition": "service_completed_successfully"}
 
 
 def dev_compose(**over: Any) -> dict[str, Any]:
-    return rel.build_compose(values(DATA_INIT=True, **over), allow_tags=True)  # type: ignore[no-any-return]
+    return rel.build_compose(values(**over), allow_tags=True)  # type: ignore[no-any-return]
 
 
-def test_data_init_is_dev_only() -> None:
-    with pytest.raises(rel.ReleaseError, match="DATA_INIT is dev only"):
-        rel.build_compose(values(DATA_INIT=True))
-
-
-def test_no_data_init_by_default() -> None:
+def test_a_release_always_has_the_data_init_step() -> None:
     compose = good_compose()
 
-    assert rel.DATA_INIT not in compose["services"]
-    assert compose["services"][rel.AGENT]["depends_on"] == [rel.ENGINE]
+    assert compose["services"][rel.DATA_INIT] == DATA_INIT_SERVICE
+
+
+@pytest.mark.parametrize("value", [True, "true"])
+def test_data_init_true_is_still_accepted(value: Any) -> None:
+    assert rel.DATA_INIT in rel.build_compose(values(DATA_INIT=value))["services"]
+
+
+def test_data_init_cannot_be_turned_off() -> None:
+    with pytest.raises(rel.ReleaseError, match="DATA_INIT is always on"):
+        rel.build_compose(values(DATA_INIT=False))
 
 
 def test_data_init_adds_the_step_and_both_services_wait_for_it() -> None:
-    compose = dev_compose()
+    compose = good_compose()
 
     assert compose["services"][rel.DATA_INIT] == DATA_INIT_SERVICE
     assert compose["services"][rel.ENGINE]["depends_on"] == {rel.DATA_INIT: DONE}
@@ -58,8 +62,8 @@ def test_data_init_adds_the_step_and_both_services_wait_for_it() -> None:
     }
 
 
-def test_a_dev_render_with_data_init_lints_clean() -> None:
-    text = rel.render(values(DATA_INIT=True), allow_tags=True)
+def test_a_release_render_with_data_init_lints_clean() -> None:
+    text = rel.render(values())
 
     assert '"data-init":' in text
 
@@ -94,11 +98,12 @@ def test_lint_refuses_data_init_when_a_service_does_not_wait_for_it(service: str
         rel.lint_compose(compose, allow_tags=True)
 
 
-def test_lint_refuses_data_init_in_a_release() -> None:
-    compose = dev_compose()
+def test_lint_refuses_a_release_without_data_init() -> None:
+    compose = copy.deepcopy(good_compose())
+    del compose["services"][rel.DATA_INIT]
 
-    with pytest.raises(rel.ReleaseError, match="data-init is dev only"):
-        rel.lint_compose(compose, allow_tags=False)
+    with pytest.raises(rel.ReleaseError, match="data-init: missing"):
+        rel.lint_compose(compose)
 
 
 def test_engine_no_progress_is_dev_only() -> None:
@@ -133,3 +138,31 @@ def test_lint_refuses_engine_no_progress_in_a_release() -> None:
 
     with pytest.raises(rel.ReleaseError, match="TRISHOOL_ENGINE_NO_PROGRESS_S is dev only"):
         rel.lint_compose(compose)
+
+
+def test_the_fault_drill_is_dev_only_and_reaches_the_agent() -> None:
+    with pytest.raises(rel.ReleaseError, match="FAULT_DRILL_AFTER_S is dev only"):
+        rel.build_compose(values(FAULT_DRILL_AFTER_S="5400"))
+    env = rel.build_compose(values(FAULT_DRILL_AFTER_S="5400"), allow_tags=True)["services"][
+        rel.AGENT
+    ]["environment"]
+    assert env["TRISHOOL_FAULT_DRILL_AFTER_S"] == "5400"
+    compose = copy.deepcopy(good_compose())
+    compose["services"][rel.AGENT]["environment"]["TRISHOOL_FAULT_DRILL_AFTER_S"] = "60"
+    with pytest.raises(rel.ReleaseError, match="TRISHOOL_FAULT_DRILL_AFTER_S is dev only"):
+        rel.lint_compose(compose)
+
+
+def test_an_own_host_release_heals_at_container_level() -> None:
+    built = rel.build_release(values())
+    assert '"TRISHOOL_FAULT_HEAL": "container"' in built["docker_compose"]
+
+
+def test_a_phala_render_keeps_the_agents_default_fault_handling(tmp_path: Any) -> None:
+    built = rel.build_release(values(), host="phala")
+    assert "TRISHOOL_FAULT_HEAL" not in built["docker_compose"]
+
+
+def test_fault_heal_takes_only_container() -> None:
+    with pytest.raises(rel.ReleaseError, match="FAULT_HEAL must be"):
+        rel.build_compose(values(FAULT_HEAL="reboot"))

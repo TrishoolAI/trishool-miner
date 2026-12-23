@@ -375,7 +375,7 @@ def test_preload_images_dev_only_and_measured() -> None:
         rel.build_release(values(PRELOAD_IMAGES=PRELOAD))
     dev = values(AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev")
     plain = rel.build_release(dev, allow_tags=True)
-    assert "preload" not in json.loads(plain["app_compose"])["pre_launch_script"]
+    assert json.loads(plain["app_compose"])["pre_launch_script"] == ""
     r = rel.build_release({**dev, "PRELOAD_IMAGES": PRELOAD}, allow_tags=True)
     script = json.loads(r["app_compose"])["pre_launch_script"]
     assert "preload 'a:dev' 'http://10.0.0.1:8446/a.tar' '" + "c" * 64 + "'" in script
@@ -383,18 +383,22 @@ def test_preload_images_dev_only_and_measured() -> None:
     assert r["compose_hash"] != plain["compose_hash"]
 
 
-def test_pre_launch_script_always_has_reboot_helper() -> None:
-    plain = rel.build_release(values())
-    for r in (plain, rel.build_release(values(PRELOAD_IMAGES=PRELOAD), True)):
-        script = json.loads(r["app_compose"])["pre_launch_script"]
-        assert 'mkdir -p "$wm/models"' in script
-        assert 'chown 10001:10001 "$wm" "$wm/models"' in script
-        assert "systemd-run --unit=trishool-reboot-helper --collect" in script
-        assert "dstack_trishool-data" in script
-        assert ".trishool/reboot-request" in script
-        assert "systemctl reboot --force || reboot -f" in script
-    assert "preload" not in json.loads(plain["app_compose"])["pre_launch_script"]
-    assert rel.pre_launch_script([]) == rel.pre_launch_script([])
+def test_a_release_carries_no_pre_launch_script() -> None:
+    """14 Dec ruling, 23 Dec: no start-up script of ours. The data volume is prepared by the
+    data-init step, the boot record is in every proof, and nothing reboots the host."""
+    app = json.loads(rel.build_release(values())["app_compose"])
+
+    assert app["pre_launch_script"] == ""  # dstack and the platform read "" as none
+    assert "reboot" not in app["docker_compose_file"]
+
+
+def test_a_dev_preload_script_only_loads_images() -> None:
+    script = rel.pre_launch_script(PRELOAD)
+
+    assert "reboot" not in script
+    assert "TRISHOOL_QUOTE" not in script and "dstack-util" not in script
+    assert "systemd-run" not in script
+    assert rel.pre_launch_script(PRELOAD) == rel.pre_launch_script(PRELOAD)
 
 
 def test_reboot_after_s_is_dev_only_and_reaches_agent_env() -> None:
@@ -456,10 +460,10 @@ def test_committed_templates_in_sync() -> None:
 # services, 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU
 # XIDs, 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
 # r1.json is a sample record with its own compose hash; this path does not touch it.
-CURRENT_COMPOSE_SHA256 = "01dde119a070f822813c6794c1137ba9d42c51e167dbb7a2bc975fe738dc74cb"
+CURRENT_COMPOSE_SHA256 = "e61be5b89efb9846ab22f9f8cd7904426880c864df75f67d4dcca74a8d53b6c5"
 # Release id box-2026.12.23 (the id is in the measured compose).
 PINNED_DAY = date(2026, 12, 23)
-CURRENT_APP_COMPOSE_HASH = "3617f51662724bb5f8fb42d29cc2838011300e5e068cfea7ee882f6fc69e43fe"
+CURRENT_APP_COMPOSE_HASH = "ca3355408fe46e7f63a32391df0907acb7006066f94e3fe35c3d28fb2a59de6e"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
@@ -527,7 +531,10 @@ def test_the_agent_gets_time_to_drain_and_stops_before_the_engine() -> None:
     agent = good_compose()["services"]["trishool-agent"]
 
     assert agent["stop_grace_period"] == "30s"
-    assert agent["depends_on"] == ["engine"]
+    assert agent["depends_on"] == {
+        "data-init": {"condition": "service_completed_successfully"},
+        "engine": {"condition": "service_started"},
+    }
 
 
 def test_the_engine_may_read_the_kernel_log_and_nothing_more() -> None:

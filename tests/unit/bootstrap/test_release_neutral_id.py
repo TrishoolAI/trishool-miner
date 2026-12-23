@@ -111,7 +111,7 @@ def test_ssh_key_comments_are_left_out_of_the_compose() -> None:
 def test_the_measured_compose_has_no_comment_lines() -> None:
     app = json.loads(rel.build_release(values())["app_compose"])
 
-    for text in (app["docker_compose_file"], app["pre_launch_script"]):
+    for text in (app["docker_compose_file"], app.get("pre_launch_script", "")):
         assert not [line for line in text.splitlines() if line.lstrip().startswith("#")]
 
 

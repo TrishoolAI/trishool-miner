@@ -42,7 +42,9 @@ def test_the_sealed_box_has_agent_engine_launcher_and_training_and_lints_clean(
 
     rel.lint_compose(compose)
 
-    assert sorted(services(compose)) == sorted([rel.AGENT, rel.ENGINE, rel.LAUNCHER, rel.TRAINING])
+    assert sorted(services(compose)) == sorted(
+        [rel.AGENT, rel.ENGINE, rel.LAUNCHER, rel.TRAINING, rel.DATA_INIT]
+    )
 
 
 def test_the_launcher_runs_the_agent_image_with_the_order_key_and_the_measured_engine() -> None:

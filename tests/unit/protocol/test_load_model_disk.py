@@ -54,3 +54,24 @@ def test_protect_names_model_folders(name: str) -> None:
 def test_protect_refuses_anything_that_is_not_a_plain_folder_name(name: str) -> None:
     with pytest.raises(ValidationError):
         LoadModelArgs.model_validate(args(protect=[name]))
+
+
+# ---- served_aliases: the other names a sealed body may give the model (box protocol) ---------
+
+
+def test_an_order_without_served_aliases_has_none() -> None:
+    assert LoadModelArgs.model_validate(args()).served_aliases == []
+
+
+def test_served_aliases_are_served_names() -> None:
+    parsed = LoadModelArgs.model_validate(args(served_aliases=["qwen3.8-27b-cyber-int4"]))
+    assert parsed.served_aliases == ["qwen3.8-27b-cyber-int4"]
+
+
+@pytest.mark.parametrize(
+    "aliases",
+    [[""], ["-dash-first"], ["a b"], ["x" * 129], ["a", "b", "c", "d", "e"], "one", [1]],
+)
+def test_served_aliases_refuse_anything_that_is_not_a_short_list_of_names(aliases: Any) -> None:
+    with pytest.raises(ValidationError):
+        LoadModelArgs.model_validate(args(served_aliases=aliases))

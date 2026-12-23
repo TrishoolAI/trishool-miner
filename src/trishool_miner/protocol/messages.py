@@ -513,7 +513,14 @@ def _check_declared_box_state(declared: dict[str, Any]) -> None:
     """The box-state keys of `hello.declared`, when present: whole numbers >= 0. `box_state` is a
     level (vectors rev 16): 0 means no box state, a newer box may declare more; this box sends
     BOX_STATE_LEVEL. The rest of `declared` is checked by its own shape on each side."""
-    for name in ("box_state", "gpu_fault_xid", "switch_evidence", "binding", "customer_gpu"):
+    for name in (
+        "box_state",
+        "gpu_fault_xid",
+        "switch_evidence",
+        "binding",
+        "customer_gpu",
+        "served_aliases",
+    ):
         if name in declared and not _has_type(declared[name], "int"):
             raise ProtocolError("bad_field", f"declared.{name}")
 
