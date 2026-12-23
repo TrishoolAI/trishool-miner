@@ -54,6 +54,11 @@ INFO_STREAM = b"e2e-stream-v1"
 # v1.1: the sealed stream's end piece has its own key, so the text pieces' numbers are unchanged.
 INFO_STREAM_END = b"e2e-stream-end-v1.1"
 DONE_TEXT = "[DONE]"
+# v1.2: a sealed body with `"e2e_delta": true` asks for delta pieces on a stream. A delta piece's
+# plaintext is this byte, which never starts (or appears in) UTF-8 text, then the compact JSON of
+# `{"delta": {...}, "finish_reason": ...}`. Every other piece is token text, as in v1.
+DELTA_MARK = b"\xff"
+DELTA_FIELD = "e2e_delta"
 
 
 class E2EError(Exception):
@@ -81,6 +86,8 @@ class Opened:
     response_pk: bytes
     customer_salt: str | None
     stream: bool = False
+    # v1.2: the customer asked for delta pieces (reasoning, tool calls, finish) on a stream.
+    delta: bool = False
     # Receipt v2: SHA-256 of the plaintext JSON opened, and the sealed request's proof hashes.
     plain_sha256: str = ""
     proof: dict[str, Any] | None = None
@@ -219,6 +226,9 @@ def open_request(keys: BoxKeys, blob_b64: str, now_ms: int) -> Opened:
         customer = obj.pop("cache_salt")
         if not isinstance(customer, str):
             raise E2EError("e2e_open_failed")
+    delta = obj.pop(DELTA_FIELD, False)
+    if not isinstance(delta, bool):
+        raise E2EError("e2e_open_failed")
     digest = hashlib.sha256(ct).digest()
     if keys.claim_ct(key_text, digest):
         raise E2EError("e2e_replay")
@@ -230,6 +240,7 @@ def open_request(keys: BoxKeys, blob_b64: str, now_ms: int) -> Opened:
         plain_len=plain_len,
         response_pk=response_pk,
         customer_salt=customer,
+        delta=delta,
         plain_sha256=plain_sha256,
         proof=proof,
     )
@@ -281,10 +292,29 @@ def seal_end(key: bytes, end: dict[str, Any]) -> str:
     ).decode()
 
 
-def seal_piece(key: bytes, number: int, text: str) -> str:
+def delta_piece(piece: dict[str, Any]) -> bytes:
+    """A v1.2 delta piece's plaintext: ``DELTA_MARK`` then the compact JSON of ``piece``."""
+    return (
+        DELTA_MARK
+        + json.dumps(piece, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    )
+
+
+def read_piece(plain: bytes) -> str | dict[str, Any]:
+    """An opened piece: token text, or a v1.2 delta piece's object."""
+    if plain[:1] != DELTA_MARK:
+        return plain.decode()
+    piece = json.loads(plain[1:])
+    if not isinstance(piece, dict):
+        raise ValueError("delta piece")
+    return piece
+
+
+def seal_piece(key: bytes, number: int, text: str | bytes) -> str:
     """Seal one stream piece. The nonce is ``number`` as 12 big-endian bytes."""
     nonce = number.to_bytes(NONCE_BYTES, "big")
-    sealed = ChaCha20Poly1305(key).encrypt(nonce, text.encode(), None)
+    plain = text if isinstance(text, bytes) else text.encode()
+    sealed = ChaCha20Poly1305(key).encrypt(nonce, plain, None)
     return base64.b64encode(nonce + sealed).decode()
 
 
@@ -342,8 +372,9 @@ class Opener:
             raise E2EError("e2e_open_failed")
         return obj
 
-    def open_stream(self, pieces: list[dict[str, Any]]) -> list[str]:
-        """Open a sealed stream. A skipped piece number or a missing ``[DONE]`` is refused."""
+    def open_stream(self, pieces: list[dict[str, Any]]) -> list[str | dict[str, Any]]:
+        """Open a sealed stream. A skipped piece number or a missing ``[DONE]`` is refused.
+        Token text comes back as ``str``, a v1.2 delta piece as its object."""
         if not pieces or "e2e_init" not in pieces[0]:
             raise OpenerError("missing_done")
         try:
@@ -355,7 +386,7 @@ class Opener:
         del shared
         key = bytearray(derive_key(bytes(ss), ct, INFO_STREAM))
         _wipe(ss)
-        texts: list[str] = []
+        texts: list[str | dict[str, Any]] = []
         expect = 0
         saw_done = False
         try:
@@ -375,7 +406,7 @@ class Opener:
                 nonce, sealed = raw[:NONCE_BYTES], raw[NONCE_BYTES:]
                 if nonce != expect.to_bytes(NONCE_BYTES, "big"):
                     raise OpenerError("skipped")
-                text = ChaCha20Poly1305(bytes(key)).decrypt(nonce, sealed, None).decode()
+                text = read_piece(ChaCha20Poly1305(bytes(key)).decrypt(nonce, sealed, None))
                 expect += 1
                 if text == DONE_TEXT:
                     saw_done = True
@@ -415,7 +446,7 @@ class Opener:
         return end
 
     def forge_stream(
-        self, pieces: list[tuple[int, str]], end: dict[str, Any] | None = None
+        self, pieces: list[tuple[int, str | bytes]], end: dict[str, Any] | None = None
     ) -> list[dict[str, str]]:
         """Box-shaped stream pieces sealed to this opener's response key; ``end`` puts a v1.1
         end piece before the last piece."""

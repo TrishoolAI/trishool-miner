@@ -384,3 +384,22 @@ def test_the_box_seals_the_stream_end_vector_byte_for_byte() -> None:
     assert seal_end(end_key, vector["end"]) == vector["pieces"][3]["e2e_end"]
     assert seal_piece(key, 1, DONE_TEXT) == vector["pieces"][4]["e2e"]
     assert vector["pieces"][3]["usage"] == vector["end"]["usage"]
+
+
+def test_the_box_seals_the_delta_stream_vector_byte_for_byte() -> None:
+    """v1.2: text pieces as in v1, delta pieces as 0xff + compact JSON, under the same key."""
+    from trishool_miner.protocol.e2e import INFO_STREAM, derive_key, read_piece, seal_piece
+
+    vector = VECTORS["e2e_stream_delta"]
+    ct = base64.b64decode(vector["pieces"][0]["e2e_init"])
+    key = derive_key(bytes.fromhex(vector["shared_secret_hex"]), ct, INFO_STREAM)
+    plains = [bytes.fromhex(text) for text in vector["plaintexts_hex"]]
+
+    assert key.hex() == vector["stream_key_hex"]
+    assert [seal_piece(key, n, plain) for n, plain in enumerate(plains)] == [
+        piece["e2e"] for piece in vector["pieces"][1:]
+    ]
+    assert [read_piece(plain) for plain in plains[:-1]] == vector["opened"]
+    assert plains[-1] == b"[DONE]" and all(
+        plain[:1] == b"\xff" for plain in (plains[0], plains[2], plains[3])
+    )

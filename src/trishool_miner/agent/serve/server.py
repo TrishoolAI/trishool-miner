@@ -362,7 +362,9 @@ class RequestServer:
 
         sealer: AnswerSeal | None = None
         if req.e2e_response_pk is not None:
-            sealer = AnswerSeal(req.e2e_response_pk, req.e2e_stream, send_chunk)
+            sealer = AnswerSeal(
+                req.e2e_response_pk, req.e2e_stream, send_chunk, delta=req.e2e_delta
+            )
             bundler: ChunkBundler | AnswerSeal = sealer
         else:
             # A sealed answer keeps its usage beside the sealed pieces for billing; a plain one
