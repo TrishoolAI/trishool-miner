@@ -309,3 +309,60 @@ def test_adopt_checks_the_port_policy_that_was_sent(render: Path) -> None:
     with pytest.raises(phala.PhalaProvisionError, match="port_policy"):
         phala.adopt(render, answer)
     assert phala.adopt(render, answer, both) == answer["compose_hash"]
+
+
+def _provision_cli(render: Path, tmp_path: Path, *extra: str) -> int:
+    key_file = tmp_path / "phala-key.txt"
+    key_file.write_text(KEY + "\n")
+    return rel.main(
+        [
+            "phala-provision",
+            "--out",
+            str(render),
+            "--name",
+            "rc-cpu",
+            "--instance-type",
+            "tdx.xlarge",
+            "--os-image",
+            "dstack-0.6.7",
+            "--phala-key-file",
+            str(key_file),
+            *extra,
+        ]
+    )
+
+
+def test_the_command_sends_ssh_only_with_the_opt_in_and_warns(
+    render: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    policy = {
+        "restrict_mode": True,
+        "ports": [{"port": 22, "pp": False}, {"port": 8090, "pp": False}],
+    }
+    answer = phala_answer(render, port_policy=policy)
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        phala, "provision", lambda body, key, transport=None: sent.append(body) or answer
+    )
+
+    assert _provision_cli(render, tmp_path, "--ports", "22,8090") == 1
+    assert sent == []
+    assert "--allow-ssh-port" in capsys.readouterr().err
+
+    assert _provision_cli(render, tmp_path, "--ports", "22,8090", "--allow-ssh-port") == 0
+    assert sent[0]["compose_file"]["port_policy"] == policy
+    assert "SSH" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ports", ["8090,443", "x", "22"])
+def test_the_command_refuses_unknown_or_incomplete_ports(
+    render: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ports: str
+) -> None:
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(phala, "provision", lambda body, key, transport=None: sent.append(body))
+
+    assert _provision_cli(render, tmp_path, "--ports", ports, "--allow-ssh-port") == 1
+    assert sent == []
