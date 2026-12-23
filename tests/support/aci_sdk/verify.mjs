@@ -3,7 +3,7 @@
 //   npm i --prefix /tmp/aci @phala/aci-verifier@0.11.1
 //   NODE_PATH=/tmp/aci/node_modules node verify.mjs file out.json      (fake_box.py's output)
 //   NODE_PATH=/tmp/aci/node_modules node verify.mjs vector ../../vectors/aci_receipt.json
-//   ACI_API_KEY=trsk_... NODE_PATH=... node verify.mjs live https://api-dev.trishool.ai rcpt-...
+//   ACI_API_KEY=trsk_... NODE_PATH=... node verify.mjs live https://api.trishool.ai rcpt-...
 //
 // live: fetches the receipt (?format=aci) with your key, then the box's attestation report for a
 // fresh nonce (model and server_id from the receipt), checks the report binds the keyset to its

@@ -46,13 +46,20 @@ from trishool_miner.agent.interfaces import (
 )
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.launcher_link import LauncherLink, relay_code
+from trishool_miner.agent.launcher_watch import (
+    BINDING_FALLBACK_DRILL_S,
+    TRAINING,
+    TRAINING_REFUSED,
+    LauncherWatch,
+)
 from trishool_miner.agent.launcher_watch import POLL_S as LAUNCHER_POLL_S
-from trishool_miner.agent.launcher_watch import TRAINING, TRAINING_REFUSED, LauncherWatch
 from trishool_miner.agent.line.client import LineClient
 from trishool_miner.agent.line.watchdog import (
     FAULT_GPU_BROKEN,
     FAULT_GPU_GONE,
+    HEAL_CONTAINER,
     Watchdog,
+    make_container_heal_fn,
     make_reboot_fn,
     read_boot_id,
 )
@@ -303,7 +310,16 @@ class AgentRuntime:
         if launcher is None and config.launcher_url:
             launcher = LauncherLink(config.launcher_url)
         self.launcher_watch = (
-            LauncherWatch(self, launcher, launcher_poll_s) if launcher is not None else None
+            LauncherWatch(
+                self,
+                launcher,
+                launcher_poll_s,
+                fallback_drill=(config.binding_fallback_drill_after_s, BINDING_FALLBACK_DRILL_S)
+                if config.binding_fallback_drill_after_s > 0
+                else None,
+            )
+            if launcher is not None
+            else None
         )
         # Binding 2: a TEE box whose launcher can swap the engine binds that engine into every
         # quote, so "Update measured and signed" names the engine that runs.
@@ -340,6 +356,8 @@ class AgentRuntime:
         # Whether dstack took the weights RTMR3 event (dstack 0.6.x refuses it: EmitEvent removed).
         self.weights_event_recorded: bool | None = None
         self._key_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        # load_model served_aliases by release: other names a sealed body may give the model.
+        self._served_aliases: dict[str, tuple[str, ...]] = {}
         self._ticket_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._url_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # The Merkle root of the Hugging Face weights being served; None for wenc releases.
@@ -434,11 +452,18 @@ class AgentRuntime:
         self.loader = WeightsLoader(config.data_dir, http=http, progress=self._on_progress)
         self.hf_loader = HfLoader(config.data_dir, http=http, progress=self._on_progress)
         self.cache = ModelCache(config.data_dir)
+        # TRISHOOL_FAULT_HEAL=container (own-host releases): heal a fault by restarting the
+        # engine and agent containers; unset (Phala, older releases): the reboot chain as before.
+        container_heal = config.fault_heal == HEAL_CONTAINER
         self.watchdog = watchdog or Watchdog(
             config.state_file,
             config.restart_after_s,
             config.reboot_after_s,
-            reboot_fn=make_reboot_fn(config.reboot_command, config.data_dir),
+            reboot_fn=make_reboot_fn(
+                config.reboot_command, config.data_dir, host_fallbacks=not container_heal
+            ),
+            heal_fn=make_container_heal_fn(config.launcher_url) if container_heal else None,
+            fault_drill_after_s=config.fault_drill_after_s or None,
             boot_id=read_boot_id(config.boot_id_file) if config.boot_id_file else None,
             expect_gpus=config.expect_gpus,
             busy_probe=self._lifecycle.locked,
@@ -1129,7 +1154,8 @@ class AgentRuntime:
             opened = open_request(self.keys, body["blob"], self._clock_ms())
             served = getattr(self.server, "served_name", None)
             model = await served() if served is not None else None
-            req = accept_e2e(rid, opened, body["headers"], body["trishool"], model)
+            aliases = self._served_aliases.get(self.loaded_release or "", ())
+            req = accept_e2e(rid, opened, body["headers"], body["trishool"], model, aliases)
             req.receipt_context = body.get("receipt")
         except E2EError as exc:
             await self._failed(rid, exc.code)
@@ -1323,6 +1349,8 @@ class AgentRuntime:
             except WeightsError as exc:
                 await self._status(error_code=exc.code)
                 return _order_code(exc.code)
+            # Signed with the order; kept by release so another release's load can't widen them.
+            self._served_aliases[release] = tuple(args.served_aliases)
             if self._gives_up_other(args):
                 # Load class (review U1): the box keeps serving as it was, nothing is deleted,
                 # and the platform re-sends with `gives_up` from the reported serving_release.
@@ -2073,7 +2101,7 @@ class AgentRuntime:
             asyncio.create_task(self._contained("engine_watch", self._watch_engine)),
             asyncio.create_task(self._contained("engine_live", self._watch_engine_live)),
             asyncio.create_task(self._contained("e2e_lifetime", self._e2e_lifetime)),
-            # The engine log goes to the platform always, start-up and serving (Brewhall #97).
+            # The engine log goes to the platform always, start-up and serving.
             asyncio.create_task(self._contained("engine_log", self.engine_log.run)),
         ]
         if self.launcher_watch is not None:

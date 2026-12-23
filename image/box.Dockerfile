@@ -6,8 +6,8 @@
 # the two digests it reports (a container cannot read its own digest, so the box reports the
 # agent + engine images it was built from: the same build record as the two-container compose).
 #   docker buildx build --platform linux/amd64 -f image/box.Dockerfile \
-#     --build-arg ENGINE_IMAGE=REGISTRY/trishool-engine@sha256:<e> --build-arg ENGINE_DIGEST=sha256:<e> \
-#     --build-arg AGENT_DIGEST=sha256:<a> --build-arg BOX_RELEASE_ID=<id> -t REGISTRY/trishool-box:<ver> .
+#     --build-arg ENGINE_IMAGE=ghcr.io/trishoolai/trishool-engine@sha256:<e> --build-arg ENGINE_DIGEST=sha256:<e> \
+#     --build-arg AGENT_DIGEST=sha256:<a> --build-arg BOX_RELEASE_ID=<id> -t ghcr.io/trishoolai/trishool-box:<ver> .
 ARG PYTHON_BASE=python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
 ARG ENGINE_IMAGE=trishool-engine:dev
 

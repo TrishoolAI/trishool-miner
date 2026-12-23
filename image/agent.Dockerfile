@@ -3,7 +3,7 @@
 # trishool-agent image. Build context = repo root (trishool-miner/).
 #   docker buildx build --platform linux/amd64 -f image/agent.Dockerfile \
 #       --build-arg SOURCE_DATE_EPOCH=0 --provenance=false --sbom=false \
-#       --output type=registry,rewrite-timestamp=true,push=true,unpack=false,name=REGISTRY/trishool-agent:ver .
+#       --output type=registry,rewrite-timestamp=true,push=true,unpack=false,name=ghcr.io/trishoolai/trishool-agent:ver .
 # PYTHON_BASE is the linux/amd64 manifest of python:3.12-slim (3.12.16-slim-trixie),
 # the image whose layers this build starts from:
 # sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217

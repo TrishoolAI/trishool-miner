@@ -32,3 +32,8 @@ paths = [
 description = "Published customer card: the Ed25519 receipt public key from the protocol test seed, not a credential"
 paths = ['''docs/box_protocol_v1\.md''']
 regexes = ['''qnTnk-CzPvU0m6mDfdLAzhTf4sIrqaGwwCgxaydER0k''']
+
+[[allowlists]]
+description = "Reference Phala app-compose: key_provider_id is the KMS's public key (SPKI DER, 3059…), published in every proof"
+paths = ['''tests/fixtures/bootstrap/phala-reference-app-compose\.json''']
+regexes = ['''3059301306072a8648ce3d020106082a8648ce3d030107034200[0-9a-f]{130}''']

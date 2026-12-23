@@ -12,6 +12,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -46,15 +48,16 @@ OURS_UNCHANGED = (
 )
 
 
-# What Phala's CLI (1.3.1) sends for a Phala box, proven live on the 20 Dec RC run: its ext4 data
-# disk, its own time and TCB settings, the BX-29 port policy. None of our fields.
+# The reference Phala box's settings (`phala deploy --no-pre-launch-script --no-dev-os`): its ext4
+# data disk, secure time, public sysinfo and TCB info on, logs off, the BX-29 port policy.
 #
-# Phala's gateway is off by default (VarKrishin, 22 Dec, after the dev H200 served and verified
-# with it off): a box only dials out to our hub, so it needs no inbound route. We send only
-# `gateway_enabled` (Phala refuses `tproxy_enabled` on create, ERR-03-041) and Phala derives the
-# rest; off measures as `phala deploy --no-gateway` did: gateway_enabled false, tproxy_enabled
-# false, features ["kms"]. The port policy stays as it is (8090 only, restricted). `--gateway`
-# turns it back on for a release that truly needs inbound access (Phala's CLI default).
+# One difference from the reference box: Phala's gateway is off by default, as a box only dials
+# out to our hub and needs no inbound route.
+# We send only `gateway_enabled` (Phala refuses `tproxy_enabled` on create, ERR-03-041) and Phala
+# derives the rest; off measures as `phala deploy --no-gateway` does: gateway_enabled false,
+# tproxy_enabled false, features ["kms"]. The port policy is kept as is (measured either way).
+# `--gateway` turns it back on (the reference box, Phala's CLI default) for a release that truly
+# needs inbound access.
 GATEWAY_OFF: dict[str, Any] = {
     "gateway_enabled": False,
     "tproxy_enabled": False,
@@ -68,8 +71,9 @@ GATEWAY_ON: dict[str, Any] = {
 PHALA_SETTINGS: dict[str, Any] = {
     "name": "",
     "gateway_enabled": False,
+    "public_sysinfo": True,
     "public_tcbinfo": True,
-    "secure_time": False,
+    "secure_time": True,
     "storage_fs": "ext4",
     "port_policy": release.PHALA_PORT_POLICY,
 }
@@ -84,14 +88,78 @@ class PhalaProvisionError(release.ReleaseError):
     pass
 
 
-def create_body(
-    out: Path, name: str, instance_type: str, os_image: str, disk_gb: int, gateway: bool = False
+# The ports the gateway may forward. 8090 (dstack's guest agent) is always forwarded: Phala reads
+# status and attestation through it. 22 only on an explicit opt-in, to reproduce a box set up
+# before BX-29 exactly; nothing of ours listens on it.
+GUEST_AGENT_PORT = 8090
+SSH_PORT = 22
+KNOWN_PORTS = (SSH_PORT, GUEST_AGENT_PORT)
+SSH_PORT_WARNING = (
+    "warning: --ports includes 22: this re-opens the SSH port on Phala's gateway (BX-29 closes "
+    "it). Use it only to reproduce a box set up before BX-29 exactly."
+)
+
+
+def parse_ports(text: str) -> tuple[int, ...]:
+    """`8090` or `22,8090`: a comma-separated list of port numbers."""
+    try:
+        return tuple(int(part) for part in text.split(","))
+    except ValueError as exc:
+        raise PhalaProvisionError(f"--ports must be comma-separated port numbers: {text}") from exc
+
+
+def port_policy(
+    ports: Sequence[int] = release.PHALA_GATEWAY_PORTS, allow_ssh_port: bool = False
 ) -> dict[str, Any]:
+    """The gateway's port policy for these ports (default 8090 only, as BX-29). Refuses a port
+    that is not known, a list without 8090, and 22 unless `allow_ssh_port`, which warns."""
+    unknown = sorted(set(ports) - set(KNOWN_PORTS))
+    if unknown:
+        known = ", ".join(map(str, KNOWN_PORTS))
+        raise PhalaProvisionError(f"--ports: unknown port(s) {unknown}; known: {known}")
+    if len(set(ports)) != len(ports):
+        raise PhalaProvisionError(f"--ports: a port is listed twice: {list(ports)}")
+    if GUEST_AGENT_PORT not in ports:
+        raise PhalaProvisionError("--ports must include 8090 (dstack's guest agent)")
+    if SSH_PORT in ports:
+        if not allow_ssh_port:
+            raise PhalaProvisionError("--ports 22 re-opens the SSH port: add --allow-ssh-port")
+        print(SSH_PORT_WARNING, file=sys.stderr)
+    return {
+        "restrict_mode": True,
+        "ports": [{"port": port, "pp": False} for port in sorted(ports)],
+    }
+
+
+def phala_compose(
+    out: Path, policy: dict[str, Any] | None = None, gateway: bool = False
+) -> dict[str, Any]:
+    """The render's app-compose as a Phala box runs it: no pre-launch script (the data-init
+    service makes /data/models), and the reference box's settings; `policy` replaces the BX-29
+    port policy (8090 only); Phala's gateway off unless `gateway`."""
     compose = (
         json.loads((out / "app-compose.json").read_text())
         | PHALA_SETTINGS
         | {"gateway_enabled": gateway}
     )
+    if policy is not None:
+        compose["port_policy"] = policy
+    if f'"{release.DATA_INIT}":' not in compose["docker_compose_file"]:
+        raise PhalaProvisionError("render with DATA_INIT: no pre-launch script makes /data/models")
+    del compose["pre_launch_script"]
+    return dict(compose)
+
+
+def create_body(
+    out: Path,
+    name: str,
+    instance_type: str,
+    os_image: str,
+    disk_gb: int,
+    policy: dict[str, Any] | None = None,
+    gateway: bool = False,
+) -> dict[str, Any]:
+    compose = phala_compose(out, policy, gateway)
     return {
         "name": name,
         "instance_type": instance_type,
@@ -132,7 +200,7 @@ def _check(ours: dict[str, Any], answer: dict[str, Any], gateway: bool) -> dict[
         raise PhalaProvisionError("Phala's compose_hash is not the sha256 of its app-compose text")
     measured = json.loads(text)
     changed = [field for field in OURS_UNCHANGED if measured.get(field) != ours.get(field)]
-    if measured.get("port_policy") != release.PHALA_PORT_POLICY:
+    if measured.get("port_policy") != ours.get("port_policy"):
         changed.append("port_policy")
     changed += [
         field for field, value in gateway_measured(gateway).items() if measured.get(field) != value
@@ -142,15 +210,19 @@ def _check(ours: dict[str, Any], answer: dict[str, Any], gateway: bool) -> dict[
     return measured
 
 
-def adopt(out: Path, answer: dict[str, Any], gateway: bool = False) -> str:
-    """Write Phala's app-compose into release.json's `register`; return Phala's compose hash."""
+def adopt(
+    out: Path, answer: dict[str, Any], policy: dict[str, Any] | None = None, gateway: bool = False
+) -> str:
+    """Write Phala's app-compose into release.json's `register`; return Phala's compose hash.
+    `policy` is the port policy the provision sent (default BX-29's), `gateway` the gateway
+    setting (default off): Phala's answer must measure exactly that."""
     record = json.loads((out / "release.json").read_text())
     register = record.get("register")
     if not register:
         raise PhalaProvisionError("release.json has no register object: render with --sources")
     if register.get("host") != "phala":
         raise PhalaProvisionError("release.json registers for another host: set host phala")
-    _check(json.loads((out / "app-compose.json").read_text()), answer, gateway)
+    _check(phala_compose(out, policy, gateway), answer, gateway)
     chash = str(answer["compose_hash"])
     register["compose_hash"] = chash
     register["app_compose"] = answer["compose_file"]

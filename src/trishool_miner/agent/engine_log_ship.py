@@ -1,4 +1,4 @@
-"""Sends the guarded engine log to the platform as `engine_log` messages, always (Brewhall #97).
+"""Sends the guarded engine log to the platform as `engine_log` messages, always.
 
 The supervisor already guarded every line (engine/engine_log.py); this only reads its spool and
 sends it in order, in batches, holding what the line could not take. Never filtered to a window.

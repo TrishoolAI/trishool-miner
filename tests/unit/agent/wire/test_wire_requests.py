@@ -339,3 +339,50 @@ async def test_sealed_request_on_a_box_with_ssh_is_refused(
         "failed",
         {"request_id": "r1", "code": "e2e_not_confidential"},
     )
+
+
+# ---- served aliases: a renamed model's public id in a sealed body ------------------------------
+
+
+def renamed(conn: Any, rid: str, model: str) -> dict[str, Any]:
+    """A sealed request whose body and headers name `model`."""
+    _, msg = sealed(conn, rid, stream=False)
+    opener = Opener(signing.from_text(conn.of("keys")[-1]["e2e_key"]))
+    body = {"model": model, "messages": [{"role": "user", "content": "secret"}], "stream": False}
+    msg["blob"], msg["headers"]["body_bytes"] = opener.seal_blob(body)
+    msg["headers"]["model"] = model
+    return msg
+
+
+@pytest.mark.frames("hello", "e2e_request", "chunk", "done", "failed")
+async def test_a_sealed_body_may_name_the_loads_served_alias(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    box = make_real_box(hub)
+    conn = await hub.wait_admitted()
+    [hello] = conn.of("hello")
+    assert hello["declared"]["served_aliases"] == 1
+    args = {**release.load_args(conn), "served_aliases": ["public-name"]}
+    result = await hub.order_wait(conn, "load_model", args)
+    assert result == {**result, "ok": True, "code": "ok"}, result
+    await hub.wait_for(lambda: len(conn.of("keys")) >= 1)
+
+    await hub.send(conn, "e2e_request", renamed(conn, "r-new", "public-name"))
+    await hub.send(conn, "e2e_request", renamed(conn, "r-old", SERVED))
+    await hub.send(conn, "e2e_request", renamed(conn, "r-other", "someone-else"))
+
+    assert (await hub.wait_ending(conn, "r-new"))[0] == "done"
+    assert (await hub.wait_ending(conn, "r-old"))[0] == "done"
+    assert (await hub.wait_ending(conn, "r-other"))[1].get("code") == "e2e_model_mismatch"
+    assert box is not None
+
+
+@pytest.mark.frames("e2e_request", "failed")
+async def test_without_served_aliases_only_the_served_name_is_accepted(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    _box, conn = await active_box(hub, make_real_box, release)
+
+    await hub.send(conn, "e2e_request", renamed(conn, "r-new", "public-name"))
+
+    assert (await hub.wait_ending(conn, "r-new"))[1].get("code") == "e2e_model_mismatch"

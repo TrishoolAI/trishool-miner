@@ -1,4 +1,4 @@
-"""The box launcher on a real Docker (Brewhall #200): swap by digest with the old engine kept,
+"""The box launcher on a real Docker: swap by digest with the old engine kept,
 rollback of a release that never answers, engine-only restart, training open/close with the
 scratch wiped, D27 and replay refusals, and the counter surviving a new launcher process. The
 engine is a tiny stand-in that answers /v1/models and /v1/completions; images go through a local

@@ -42,7 +42,7 @@ WARM_UP_MAX_TOKENS = 8
 # 2026); a 120 s cut threw that work away every try and the box never left "engine starting".
 # A cut gains nothing: an engine that crashes ends the request at once, and a stuck one is caught
 # by the same start deadline either way (13 Dec 2026).
-# A first 8-wide burst right after ready got no first token in 20 s (13 Dec 2026, H100 TDX): batch
+# A first 8-wide burst right after ready got no first token in 20 s (13 Dec 2026): batch
 # shapes and kernels are compiled on first use. After the one-request warm-up the box also runs its
 # declared width of short streamed requests at once, plus one long prompt of the same fixed word,
 # before it counts the engine ready. Bounded; a failed burst is logged and the box reports anyway

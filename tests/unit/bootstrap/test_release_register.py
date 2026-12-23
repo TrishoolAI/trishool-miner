@@ -60,7 +60,10 @@ def test_register_names_the_agent_and_engine_pair_and_the_release() -> None:
         "agent_digest": name_and_digest(D_AGENT)[1],
         "engine_digest": name_and_digest(D_ENGINE)[1],
     }
-    assert (register["name"], register["host"], register["retire"]) == ("box-1", "own", [])
+    record = rel.build_release(values(), sources=sources())["record"]
+    assert register["name"] == record["box_release_id"]
+    assert register["name"].startswith("box-")
+    assert (register["host"], register["retire"]) == ("own", [])
 
 
 def test_register_carries_the_host_and_the_builds_it_replaces() -> None:

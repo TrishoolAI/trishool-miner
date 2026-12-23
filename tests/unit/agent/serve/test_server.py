@@ -261,7 +261,7 @@ async def test_4xx_error_no_receipt(rig: RigFactory, status: int, body: str, cod
 
 
 # vLLM 0.35 refuses some requests only once streaming has begun: HTTP 200, then this one frame and
-# [DONE]. Captured live 13 Dec 2026 (response_format json_schema with a bad type) on an H100 box.
+# [DONE]. Captured live 13 Dec 2026 (response_format json_schema with a bad type).
 VLLM_STREAM_400 = (
     b'data: {"error":{"message":"Grammar error: Invalid type: not-a-type",'
     b'"type":"BadRequestError","param":null,"code":400}}\n\n'

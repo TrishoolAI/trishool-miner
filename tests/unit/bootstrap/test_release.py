@@ -6,6 +6,7 @@ import importlib.util
 import json
 import re
 import sys
+from datetime import date
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -43,7 +44,6 @@ def values(**over: Any) -> dict[str, Any]:
         "LINE_BACKUP_URL": "wss://backup.example/v1/box/connect",
         "CONTROL_PUBKEY": "ctrlkey",
         "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAA ca1", "ssh-ed25519 BBBB ca2"],
-        "BOX_RELEASE_ID": "box-1",
         "TRAINING_IMAGE": D_TRAINING,
         "LAUNCHER_ORDER_PUBKEY": ORDER_KEY,
     }
@@ -59,7 +59,7 @@ def test_render_fills_placeholders() -> None:
     text = rel.render(values())
     assert "{{" not in text
     assert D_AGENT in text
-    assert "ssh-ed25519 AAAA ca1\\nssh-ed25519 BBBB ca2" in text
+    assert "ssh-ed25519 AAAA\\nssh-ed25519 BBBB" in text
     assert "${TRISHOOL_MINER_KEY}" in text
     assert '"ports"' not in text
 
@@ -91,7 +91,7 @@ def test_tag_refused_without_allow_tags() -> None:
 
 
 def test_dollar_in_value_is_escaped() -> None:
-    assert "a$$b" in rel.render(values(BOX_RELEASE_ID="a$b"))
+    assert "a$$b" in rel.render(values(CONTROL_PUBKEY="a$b"))
 
 
 def test_good_compose_lints() -> None:
@@ -298,7 +298,6 @@ def test_compose_hash_deterministic_and_sensitive() -> None:
     for key, new in [
         ("LINE_URL", "wss://other.example/x"),
         ("CONTROL_PUBKEY", "otherkey"),
-        ("BOX_RELEASE_ID", "box-2"),
         ("AGENT_IMAGE", "r/a@sha256:" + "d" * 64),
         ("SSH_CA_PUBKEYS", ["ssh-ed25519 CCCC ca3"]),
         ("LINE_BACKUP_URL", ""),
@@ -376,7 +375,7 @@ def test_preload_images_dev_only_and_measured() -> None:
         rel.build_release(values(PRELOAD_IMAGES=PRELOAD))
     dev = values(AGENT_IMAGE="a:dev", ENGINE_IMAGE="e:dev")
     plain = rel.build_release(dev, allow_tags=True)
-    assert "preload" not in json.loads(plain["app_compose"])["pre_launch_script"]
+    assert json.loads(plain["app_compose"])["pre_launch_script"] == ""
     r = rel.build_release({**dev, "PRELOAD_IMAGES": PRELOAD}, allow_tags=True)
     script = json.loads(r["app_compose"])["pre_launch_script"]
     assert "preload 'a:dev' 'http://10.0.0.1:8446/a.tar' '" + "c" * 64 + "'" in script
@@ -384,18 +383,22 @@ def test_preload_images_dev_only_and_measured() -> None:
     assert r["compose_hash"] != plain["compose_hash"]
 
 
-def test_pre_launch_script_always_has_reboot_helper() -> None:
-    plain = rel.build_release(values())
-    for r in (plain, rel.build_release(values(PRELOAD_IMAGES=PRELOAD), True)):
-        script = json.loads(r["app_compose"])["pre_launch_script"]
-        assert 'mkdir -p "$wm/models"' in script
-        assert 'chown 10001:10001 "$wm" "$wm/models"' in script
-        assert "systemd-run --unit=trishool-reboot-helper --collect" in script
-        assert "dstack_trishool-data" in script
-        assert ".trishool/reboot-request" in script
-        assert "systemctl reboot --force || reboot -f" in script
-    assert "preload" not in json.loads(plain["app_compose"])["pre_launch_script"]
-    assert rel.pre_launch_script([]) == rel.pre_launch_script([])
+def test_a_release_carries_no_pre_launch_script() -> None:
+    """14 Dec ruling, 23 Dec: no start-up script of ours. The data volume is prepared by the
+    data-init step, the boot record is in every proof, and nothing reboots the host."""
+    app = json.loads(rel.build_release(values())["app_compose"])
+
+    assert app["pre_launch_script"] == ""  # dstack and the platform read "" as none
+    assert "reboot" not in app["docker_compose_file"]
+
+
+def test_a_dev_preload_script_only_loads_images() -> None:
+    script = rel.pre_launch_script(PRELOAD)
+
+    assert "reboot" not in script
+    assert "TRISHOOL_QUOTE" not in script and "dstack-util" not in script
+    assert "systemd-run" not in script
+    assert rel.pre_launch_script(PRELOAD) == rel.pre_launch_script(PRELOAD)
 
 
 def test_reboot_after_s_is_dev_only_and_reaches_agent_env() -> None:
@@ -449,21 +452,25 @@ def test_committed_templates_in_sync() -> None:
     assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
 
 
-# SHA-256 of render(values()) and of its app-compose.json (since training got its own outbound
-# network, 15 Dec; before it: 324e51a2… / cddc43cb…, since the launcher and idle training
-# joined the sealed compose, 15 Dec; before it: 8b3da78f… / bbb4031b…, since the hardware lines
-# left the compose, 14 Dec; before it: 1bf6e4be… / 1548bc4b…, since core dumps off on both services,
-# 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU XIDs,
-# 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
-# r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
-CURRENT_COMPOSE_SHA256 = "121d8ca0056c2d6fedad682519e399988b298cf4895ba39b0b930f84c26043d8"
-CURRENT_APP_COMPOSE_HASH = "a16886794ce3d9f04dd7ea52e5c26831b1c6e7807aa95062bdd62afe1ab35db6"
+# SHA-256 of render(values()) and of its app-compose.json (since the release id is generated and
+# SSH key comments are left out, 23 Dec; before it: 121d8ca0… / a1688679…, since training got its
+# own outbound network, 15 Dec; before it: 324e51a2… / cddc43cb…, since the launcher and idle
+# training joined the sealed compose, 15 Dec; before it: 8b3da78f… / bbb4031b…, since the hardware
+# lines left the compose, 14 Dec; before it: 1bf6e4be… / 1548bc4b…, since core dumps off on both
+# services, 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU
+# XIDs, 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
+# r1.json is a sample record with its own compose hash; this path does not touch it.
+CURRENT_COMPOSE_SHA256 = "e61be5b89efb9846ab22f9f8cd7904426880c864df75f67d4dcca74a8d53b6c5"
+# Release id box-2026.12.23 (the id is in the measured compose).
+PINNED_DAY = date(2026, 12, 23)
+CURRENT_APP_COMPOSE_HASH = "ca3355408fe46e7f63a32391df0907acb7006066f94e3fe35c3d28fb2a59de6e"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
     text = rel.render(values())
     assert hashlib.sha256(text.encode()).hexdigest() == CURRENT_COMPOSE_SHA256
-    assert rel.build_release(values())["compose_hash"] == CURRENT_APP_COMPOSE_HASH
+    built = rel.build_release(values(), release_day=PINNED_DAY)
+    assert built["compose_hash"] == CURRENT_APP_COMPOSE_HASH
     assert rel.render(values(CONFIDENTIAL=False)) == text
     assert "TRISHOOL_CONFIDENTIAL" not in text and "TRISHOOL_ENGINE_LOG" not in text
     assert "TRISHOOL_SSH_CA_PUBKEYS" in text
@@ -510,7 +517,7 @@ def test_dev_values_render_with_tags() -> None:
 
 def test_the_engine_gets_the_cuda_driver_and_nvml() -> None:
     """Without `compute` and `utility` the NVIDIA toolkit mounts neither libcuda nor NVML and
-    vLLM exits with "Failed to infer device type" (found on the 6 Dec H100 test)."""
+    vLLM exits with "Failed to infer device type"."""
     compose = good_compose()
 
     [engine_gpu] = compose["services"]["engine"]["deploy"]["resources"]["reservations"]["devices"]
@@ -524,7 +531,10 @@ def test_the_agent_gets_time_to_drain_and_stops_before_the_engine() -> None:
     agent = good_compose()["services"]["trishool-agent"]
 
     assert agent["stop_grace_period"] == "30s"
-    assert agent["depends_on"] == ["engine"]
+    assert agent["depends_on"] == {
+        "data-init": {"condition": "service_completed_successfully"},
+        "engine": {"condition": "service_started"},
+    }
 
 
 def test_the_engine_may_read_the_kernel_log_and_nothing_more() -> None:
@@ -556,7 +566,7 @@ def test_a_service_that_may_write_a_core_dump_is_refused(service: str, mutate: A
         rel.lint_compose(c)
 
 
-# No hardware in a compose (DECIDED.md, 14 Dec 2026): the agent detects its GPUs, NVSwitches and
+# No hardware in a compose: the agent detects its GPUs, NVSwitches and
 # GPU proof, so one compose serves every machine and nothing in it names the hardware.
 HARDWARE_ENV = (
     "TRISHOOL_DECLARED_PROFILE",

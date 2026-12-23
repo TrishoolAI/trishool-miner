@@ -320,3 +320,38 @@ async def test_a_sealed_request_without_its_own_salt_signs_account(rig: Any) -> 
 
     assert r.engine.seen[0]["cache_salt"] == PLATFORM
     assert rc["cache"] == {"salted": True, "scope": "account"}
+
+
+def test_a_body_naming_one_of_the_loads_served_aliases_is_accepted() -> None:
+    keys = _keys()
+    opener = Opener(signing.from_text(keys.e2e_key))
+    blob, nbytes = opener.seal_blob(_body(model="public-m"))
+    opened = open_request(keys, blob, 0)
+    req = accept_e2e(
+        "r1", opened, _headers(nbytes, model="public-m"), _trishool(), "served-m", ("public-m",)
+    )
+    assert req.request_id == "r1"
+    blob2, nbytes2 = opener.seal_blob(_body(model="other-model"))
+    opened2 = open_request(keys, blob2, 0)
+    with pytest.raises(E2EError) as other:
+        accept_e2e(
+            "r2",
+            opened2,
+            _headers(nbytes2, model="other-model"),
+            _trishool(),
+            "served-m",
+            ("public-m",),
+        )
+    assert other.value.code == "e2e_model_mismatch"
+
+
+def test_aliases_never_stand_in_for_a_loaded_model() -> None:
+    keys = _keys()
+    opener = Opener(signing.from_text(keys.e2e_key))
+    blob, nbytes = opener.seal_blob(_body(model="public-m"))
+    opened = open_request(keys, blob, 0)
+    with pytest.raises(E2EError) as unloaded:
+        accept_e2e(
+            "r1", opened, _headers(nbytes, model="public-m"), _trishool(), None, ("public-m",)
+        )
+    assert unloaded.value.code == "e2e_model_mismatch"

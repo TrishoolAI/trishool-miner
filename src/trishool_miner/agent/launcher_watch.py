@@ -1,4 +1,4 @@
-"""The agent's hand-off with the v1 box launcher (Brewhall #200 F4/F5, #201 B1). Polled each
+"""The agent's hand-off with the v1 box launcher. Polled each
 second, the launcher's state drives the agent:
 - an engine container (re)start (swap, rollback, restart, end of training, host reboot): once
   the engine's supervisor has booted, the agent re-sends its start at once (F4; the supervisor
@@ -15,8 +15,10 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from trishool_miner.agent.attest.collector import EngineSilent
 from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.launcher_link import ACCEPTED, LauncherLink
 from trishool_miner.agent.logs import log_event
@@ -36,13 +38,34 @@ TRAINING_CLOSED_STEP = "training_closed"
 RESTART_STEP = "engine_restart"
 TRAINING_REFUSED = "training_open"
 RELEASE_FAILED = "engine_release_failed"
+# Binding 2: how long a proof waits for the launcher to name its engine before it falls back to
+# binding 1 (23 Dec, option A). Under the link's own call timeout.
+PROOF_WAIT_S = 3.0
+# Dev drill (TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S): how long the launcher counts as silent.
+BINDING_FALLBACK_DRILL_S = 900.0
 
 
 class LauncherWatch:
-    def __init__(self, runtime: AgentRuntime, link: LauncherLink, poll_s: float = POLL_S) -> None:
+    def __init__(
+        self,
+        runtime: AgentRuntime,
+        link: LauncherLink,
+        poll_s: float = POLL_S,
+        proof_wait_s: float = PROOF_WAIT_S,
+        fallback_drill: tuple[float, float] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.rt = runtime
         self.link = link
         self.poll_s = poll_s
+        self.proof_wait_s = proof_wait_s
+        self._clock = clock
+        # Dev only: (after_s, window_s) from now, during which the launcher counts as silent for
+        # proofs, to show the binding-1 fallback live on a box with no shell.
+        self._drill: tuple[float, float] | None = None
+        if fallback_drill is not None:
+            start = clock() + fallback_drill[0]
+            self._drill = (start, start + fallback_drill[1])
         self.digest = ""  # the running engine's digest, as the launcher reads it (F5)
         self._engine_running = False  # at the last look; training or an emptied box: False
         self._release_id = ""  # the engine container's release at the last look
@@ -74,8 +97,17 @@ class LauncherWatch:
 
     async def bound_engine(self) -> binding.Engine:
         """Binding 2: the engine container the launcher holds, read afresh for each proof so the
-        quote names the engine of that moment. A launcher that cannot name one: no proof."""
-        engine = ((await self.link.state()) or {}).get("engine") or {}
+        quote names the engine of that moment. No answer in time: EngineSilent (the proof falls
+        back to binding 1). An answer that names no engine: no proof (engine_unknown)."""
+        if self._drill is not None and self._drill[0] <= self._clock() < self._drill[1]:
+            raise EngineSilent("fallback_drill")
+        try:
+            state = await asyncio.wait_for(self.link.state(), self.proof_wait_s)
+        except TimeoutError:
+            raise EngineSilent("launcher_timeout") from None
+        if state is None:
+            raise EngineSilent("launcher_no_answer")
+        engine = state.get("engine") or {}
         release_id, digest = engine.get("release_id"), engine.get("digest")
         if (
             not isinstance(release_id, str)

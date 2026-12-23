@@ -2,7 +2,7 @@
 
 STDLIB ONLY: copied next to supervisor.py in the engine image; the agent imports it too.
 
-Settled (CLAUDE.md, Brewhall #97): never discard engine output, never cut it to a start-up tail.
+Settled: never discard engine output, never cut it to a start-up tail.
 vLLM runs with request logging off, so its log holds no prompts or answers; this file is the
 guard for the paths that setting does not cover:
 - DROP, by the audited ruleset of the engine's own vLLM version (engine_log_rules): records that

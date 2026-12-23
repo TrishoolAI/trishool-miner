@@ -1,0 +1,145 @@
+{
+  "about": "Synthetic boot capture: a TDX v4 quote header and TD report (no signature) whose RTMR0-3 replay from this event log. Sample values only.",
+  "quote_hex": "04000000810000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a024e1f7f40cf9af81fa9c04c54177ed0c7f63ebba235eb543dc95a34a44bd91c0180b523eb476373ab01f48a1479c7c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002d60a27ec7c04562b9a20bc2d43f3f45576e7403fdf66e4701c2631ab6b36d55a8df859d3f04cdfdddf9277972df26326236128b241f2e516ade91993bd63d5743dabbb560324fc0d5759805566ac9c10d791e8b0ccd0e8435d94edca4ccaa54c1420a9531bc53f82bbf834dada6130aae543328de2dd5f05b47014ff10a956b25e66076ba7cc32f239bd282cd308564097031e694b63f25c1a2e6c9bbf07247efa721ccdf8887b5f1bfdf1d6515698d2bbe552d179db0b95cd405adb81a26a80000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "event_log": [
+    {
+      "imr": 0,
+      "event_type": 2147483649,
+      "digest": "3614195389e6f7b0f4dec2e6c061bd45b417b6f0ac317a19e5b5a8cbd524215adb096148b588aa478938710dcef2ce2e",
+      "event": "",
+      "event_payload": ""
+    },
+    {
+      "imr": 0,
+      "event_type": 2147483649,
+      "digest": "fa7dca3b02d93e1e7ccc335f4f217feb4eb50b473817a04b882bac94f6636c2e1bfbeb375f924cbe99a98b4747e18ddf",
+      "event": "",
+      "event_payload": ""
+    },
+    {
+      "imr": 0,
+      "event_type": 2147483649,
+      "digest": "b69334051c4917122d606873f2dc710bdc86c947913d04e9df1aff1889b512891be9353d3b0ec545f3e6c916984535e4",
+      "event": "",
+      "event_payload": ""
+    },
+    {
+      "imr": 0,
+      "event_type": 2147483649,
+      "digest": "2da8f0435eb4974a2579da81a64fed78aa95297a8344ac80fe46358cd55691b5a1b0214afde1b0f261b70524175b57be",
+      "event": "",
+      "event_payload": ""
+    },
+    {
+      "imr": 1,
+      "event_type": 2147483649,
+      "digest": "a78566e8e33011e4e6d61363199d59a87811f54ed993211e346b0a7c0f541286178e8880d04c5f0b8c299c6204e77d0e",
+      "event": "",
+      "event_payload": ""
+    },
+    {
+      "imr": 1,
+      "event_type": 2147483649,
+      "digest": "56624ea69e6bcc16c4592280aa842a924544ef2a7f0bbd069ce947389b7f8f79f8077891bd5d865433e29af803dd2310",
+      "event": "",
+      "event_payload": ""
+    },
+    {
+      "imr": 1,
+      "event_type": 2147483649,
+      "digest": "dc25a30bcbecdf23c3a1bc33416d80f98dbb141c14a06bf61d8d00644013d1026d866c82494417b2a1e769b6be22f094",
+      "event": "",
+      "event_payload": ""
+    },
+    {
+      "imr": 2,
+      "event_type": 2147483649,
+      "digest": "323fd5fd6058a26df1366f771e1ed5a1dc654beba0fe3904b16cd86b2d811015c4be5c69387caeca32b9d12c19300934",
+      "event": "",
+      "event_payload": ""
+    },
+    {
+      "imr": 2,
+      "event_type": 2147483649,
+      "digest": "e08d1c8ff2564ec276d060a6fa3ec21d90c4c0de8efd318a3d861581068c6d8c285649ef97ad8cbb60b4332d71500e37",
+      "event": "",
+      "event_payload": ""
+    },
+    {
+      "imr": 2,
+      "event_type": 2147483649,
+      "digest": "0969e98288bb5a2bc16ad14f31e82e3108600c12ff161ab6d11934f7f462caf39c1c25ef6b8f3c725bfaa0370f6d9f9a",
+      "event": "",
+      "event_payload": ""
+    },
+    {
+      "imr": 3,
+      "event_type": 134217729,
+      "digest": "f9974020ef507068183313d0ca808e0d1ca9b2d1ad0c61f5784e7157c362c06536f5ddacdad4451693f48fcc72fff624",
+      "event": "system-preparing",
+      "event_payload": ""
+    },
+    {
+      "imr": 3,
+      "event_type": 134217729,
+      "digest": "4927975c6089b25c7aa3e26e81ecf517c6f817d3d4a46ee5e643dc367092ac87e5cd009b9a1a51f1a3e8b79a3e6b5e6c",
+      "event": "app-id",
+      "event_payload": "0e20ebf3bcf6ee350ff2c7f29f5346cfb1cfbcb0"
+    },
+    {
+      "imr": 3,
+      "event_type": 134217729,
+      "digest": "c82b0b148da551abdf574a828c24ed84e470d114cf0b8e1b9c230a61e99f721ab632ae0b078aedf48a26dd3443c865db",
+      "event": "compose-hash",
+      "event_payload": "9fbb5f3c052cf7f4f09a3411b595b91108ff7e0981359e774b61875328de659f"
+    },
+    {
+      "imr": 3,
+      "event_type": 134217729,
+      "digest": "e014e28c462a07419b98407cabf2a3980fc8abbcb8443f754a053017d03ed714db539dddb9c2e19daa4b694fa84d97ac",
+      "event": "instance-id",
+      "event_payload": "cda9d1f9a110a41b8720e09170605d708582bc5d"
+    },
+    {
+      "imr": 3,
+      "event_type": 134217729,
+      "digest": "98bd7e6bd3952720b65027fd494834045d06b4a714bf737a06b874638b3ea00ff402f7f583e3e3b05e921c8570433ac6",
+      "event": "boot-mr-done",
+      "event_payload": ""
+    },
+    {
+      "imr": 3,
+      "event_type": 134217729,
+      "digest": "3f6f48297561197fc2acc2025c4052986fc394cef0def48a9b77cc028c35c64b10e35b7d528a5668f0c0340b4c50e7ae",
+      "event": "key-provider",
+      "event_payload": "7b226e616d65223a202273616d706c65222c20226964223a2022227d"
+    },
+    {
+      "imr": 3,
+      "event_type": 134217729,
+      "digest": "94eb1c817c35f570ca895b48b46e656e696d1a126581e70022f6f93a8c64d026ece224c6bffbe3bfdfe00bb3447adcd0",
+      "event": "storage-fs",
+      "event_payload": "65787434"
+    },
+    {
+      "imr": 3,
+      "event_type": 134217729,
+      "digest": "1a76b2a80a0be71eae59f80945d876351a7a3fb8e9fd1ff1cede5734aa84ea11fd72b4edfbb6f04e5a85edd114c751bd",
+      "event": "system-ready",
+      "event_payload": ""
+    }
+  ],
+  "os_image_hash": "f5a1b9d512b8aea17a8e9afd88528c832fcb451a5e69815ce7486c91583546ab",
+  "vm_size": {
+    "machine_type": "sample-vm-gpu-1",
+    "vcpus": 16,
+    "memory_mb": 131072,
+    "gpus": [
+      {
+        "type": "sample-gpu",
+        "count": 1
+      }
+    ],
+    "disk_gb": 200
+  }
+}

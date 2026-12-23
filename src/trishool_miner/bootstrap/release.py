@@ -21,6 +21,7 @@ import json
 import re
 import sys
 from collections.abc import Mapping
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -48,9 +49,17 @@ REQUIRED_VALUES = (
     "LINE_URL",
     "CONTROL_PUBKEY",
     "SSH_CA_PUBKEYS",
-    "BOX_RELEASE_ID",
 )
-# Hardware is never in a compose (VarKrishin, 14 Dec 2026, DECIDED.md): the agent detects its GPUs,
+# The release id is generated, never typed: `box-YYYY.MM.DD` (the UTC day it is rendered), and
+# `.N` for the day's second release on (`--number N`; the platform refuses an id it already
+# has). A typed id (who built it, where, on what hardware) would sit in the measured compose,
+# public in every proof, for good. The release's identity is its compose hash; the id is a
+# readable label. Lower layers still take BOX_RELEASE_ID so the generated id can be filled in.
+RELEASE_ID_VALUE = "BOX_RELEASE_ID"
+RELEASE_ID_RE = re.compile(r"^box-(\d{4})\.(\d{2})\.(\d{2})(?:\.([2-9]|[1-9][0-9]+))?$")
+# The dstack app name sits in the measured app-compose: one fixed name for every release.
+APP_NAME = "trishool-box"
+# Hardware is never in a compose: the agent detects its GPUs,
 # NVSwitches and GPU proof itself and the platform decides the box type from that evidence, so
 # one compose serves every machine. A values file still naming one of these is refused.
 HARDWARE_VALUES = ("HARDWARE_PROFILE", "EXPECT_GPUS", "GPU_PROOF", "GPU_COUNT", "NVSWITCH_COUNT")
@@ -62,6 +71,7 @@ HARDWARE_ENV = (
     "TRISHOOL_NVSWITCH_COUNT",
 )
 DEFAULT_VALUES: dict[str, str] = {
+    "BOX_RELEASE_ID": "",
     "LINE_BACKUP_URL": "",
     "ALLOW_INSECURE_LINE": "false",
     "TEE_MODE": "dstack",
@@ -69,14 +79,15 @@ DEFAULT_VALUES: dict[str, str] = {
 # Structural / app-compose options (not placeholders).
 DEFAULT_OPTIONS: dict[str, Any] = {
     "GPU": True,  # False -> no GPU reservations (dev CPU-only VM); never for prod
-    "NAME": "trishool-box",
+    "NAME": APP_NAME,  # fixed in a sealed release; an operator-attested box may name its project
     "KEY_PROVIDER": "kms",  # 'kms' | 'local' | 'tpm' (Google TDX has no 'local')
     "DSTACK_OS_IMAGE": "",  # recorded in the release record only (measured via RTMR0-2)
     # Dev only (needs allow_tags): literal Miner Key in the compose, for key providers without
     # encrypted env (tpm). The key becomes part of the measured compose; never for a release.
     "DEV_MINER_KEY": "",
-    # Dev only (needs allow_tags): [{"image", "url", "sha256"}] archives (`docker save`) that the
-    # measured pre_launch_script downloads, checks and `docker load`s, so no registry is needed.
+    # Dev only (needs allow_tags): [{"image", "url", "sha256"}] archives (`docker save`) that a
+    # measured preload-only pre_launch_script downloads, checks and `docker load`s, so no registry
+    # is needed. Without it a release has no pre_launch_script at all.
     "PRELOAD_IMAGES": [],
     # Dev only (needs allow_tags): seconds in the agent environment. RESTART_AFTER_S shortens the
     # offline process restart (agent default 300). REBOOT_AFTER_S is still passed through so an
@@ -91,13 +102,25 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # move before it counts the engine as stuck. A large model's first steps move none for
     # minutes. "" = the agent's default (CPU boxes set their own, below).
     "ENGINE_NO_PROGRESS_S": "",
+    # How the agent heals a local fault (TRISHOOL_FAULT_HEAL). build_release sets "container" for
+    # an own-host release (no host helper: the engine and agent containers restart); "" leaves the
+    # agent's reboot chain (Phala, and any render for another host). Only "" or "container".
+    "FAULT_HEAL": "",
+    # Dev only (needs allow_tags): seconds after the box first comes up on a boot until the agent's
+    # watchdog fires one synthetic local fault and heals it (engine + agent container restart), to
+    # prove self-heal live on a box with no shell. "" = never.
+    "FAULT_DRILL_AFTER_S": "",
+    # Dev only (needs allow_tags): seconds after the agent starts until, for 15 minutes, its
+    # proofs treat the launcher as silent and fall back to binding 1 (shown live). "" = never.
+    "BINDING_FALLBACK_DRILL_AFTER_S": "",
     # Dev only (needs allow_tags): the chats the agent declares and takes at once (agent default
     # 64, at most 256). A 4-GPU dev box still scaled at 64; declaring more leaves the engine's own
     # limit as the knob. Replaces a CPU box's 4. "" = the agent's default.
     "MAX_IN_FLIGHT": "",
-    # Dev only (needs allow_tags): the data-init step (DATA_INIT_SERVICE), for a box deployed
-    # without the measured pre_launch_script, which otherwise creates /data/models.
-    "DATA_INIT": False,
+    # The data-init step (DATA_INIT_SERVICE) prepares /data/models in every sealed release: no
+    # release carries a start-up script of ours (14 Dec ruling, 23 Dec). Always on; kept as an
+    # option so older values files still render, and False is refused.
+    "DATA_INIT": True,
     # True only on a release with no engineer shell. False leaves the compose unchanged.
     "CONFIDENTIAL": False,
 }
@@ -106,8 +129,13 @@ DEV_TIMER_ENV = {
     "REBOOT_AFTER_S": "TRISHOOL_REBOOT_AFTER_S",
     "WARM_UP_FIRST_TRY_S": "TRISHOOL_WARM_UP_FIRST_TRY_S",
     "ENGINE_NO_PROGRESS_S": "TRISHOOL_ENGINE_NO_PROGRESS_S",
+    "FAULT_DRILL_AFTER_S": "TRISHOOL_FAULT_DRILL_AFTER_S",
+    "BINDING_FALLBACK_DRILL_AFTER_S": "TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S",
 }
 MAX_IN_FLIGHT_ENV = "TRISHOOL_MAX_IN_FLIGHT"
+FAULT_HEAL_ENV = "TRISHOOL_FAULT_HEAL"
+FAULT_HEALS = ("", "container")
+OWN_HOST = "own"
 KEY_PROVIDERS = ("kms", "local", "tpm")
 STOP_GRACE_PERIOD = "30s"
 
@@ -354,6 +382,8 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
     ssh = merged.get("SSH_CA_PUBKEYS")
     if isinstance(ssh, list):
         merged["SSH_CA_PUBKEYS"] = "\n".join(str(x).strip() for x in ssh if str(x).strip())
+    if isinstance(merged.get("SSH_CA_PUBKEYS"), str):
+        merged["SSH_CA_PUBKEYS"] = _without_key_comments(merged["SSH_CA_PUBKEYS"])
     if isinstance(merged.get("ALLOW_INSECURE_LINE"), bool):
         merged["ALLOW_INSECURE_LINE"] = "true" if merged["ALLOW_INSECURE_LINE"] else "false"
     merged["CONFIDENTIAL"] = _option_bool(merged.get("CONFIDENTIAL", False))
@@ -376,11 +406,21 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
         options[key] = str(options[key] or "").strip()
         if options[key] and not re.fullmatch(r"[0-9]+(\.[0-9]+)?", options[key]):
             raise ReleaseError(f"{key} must be a number of seconds")
+    options["FAULT_HEAL"] = str(options["FAULT_HEAL"] or "").strip()
+    if options["FAULT_HEAL"] not in FAULT_HEALS:
+        raise ReleaseError("FAULT_HEAL must be empty or container")
     options["MAX_IN_FLIGHT"] = str(options["MAX_IN_FLIGHT"] or "").strip()
     given = options["MAX_IN_FLIGHT"]
     if given and not (given.isdigit() and 1 <= int(given) <= MAX_IN_FLIGHT_LIMIT):
         raise ReleaseError(f"MAX_IN_FLIGHT must be a whole number from 1 to {MAX_IN_FLIGHT_LIMIT}")
     return placeholders, options
+
+
+def _without_key_comments(keys: str) -> str:
+    """Each SSH public key as `type base64` only: a key's comment is free text (often a person or
+    a machine) and the keys are measured into the compose."""
+    lines = keys.replace(";", "\n").splitlines()
+    return "\n".join(" ".join(line.split()[:2]) for line in lines if line.strip())
 
 
 PRELOAD_URL_RE = re.compile(r"^https?://[A-Za-z0-9.\-:/_%]+$")
@@ -403,70 +443,22 @@ def _preload_images(raw: Any) -> list[dict[str, str]]:
     return out
 
 
-# The agent (uid 10001, no caps) cannot reboot the VM; it drops a request file on the data volume
-# and this root helper, started from the measured pre_launch_script, reboots the host.
-REBOOT_HELPER_LOOP = (
-    "while :; do "
-    'm=$(docker volume inspect -f "{{.Mountpoint}}" dstack_' + DATA_VOLUME + " 2>/dev/null) || m=; "
-    'f="$m/.trishool/reboot-request"; '
-    'if [ -n "$m" ] && [ -e "$f" ]; then '
-    'rm -f "$f"; sync; systemctl reboot --force || reboot -f; '
-    "fi; sleep 5; done"
-)
-
-
 def pre_launch_script(images: list[dict[str, str]]) -> str:
-    """dstack 0.6 sources this under `set -euo pipefail` after dockerd, before compose up."""
+    """Dev only (PRELOAD_IMAGES): dstack 0.6 sources this under `set -euo pipefail` after dockerd,
+    before compose up. It only loads the listed image archives; a release has no script at all.
+    The volume is prepared by the data-init step, and nothing here reboots the host."""
     lines = [
-        # The read-only /weights mount is the volume subpath `models`. Docker refuses the
-        # mount when that directory does not exist yet, which is before the first download.
-        "docker volume create dstack_" + DATA_VOLUME + " >/dev/null 2>&1 || true",
-        "wm=$(docker volume inspect -f '{{.Mountpoint}}' dstack_"
-        + DATA_VOLUME
-        + " 2>/dev/null) || wm=",
-        # docker volume create plus this directory makes the volume non-empty, so Docker
-        # does not copy the agent image's /data (uid 10001). chown restores that owner;
-        # the engine runs as root and can still create its cache under /data.
-        'if [ -n "$wm" ]; then mkdir -p "$wm/models" || true; '
-        'chown 10001:10001 "$wm" "$wm/models" || true; fi',
-        f"trishool_reboot_loop='{REBOOT_HELPER_LOOP}'",
-        "if command -v systemd-run >/dev/null 2>&1; then",
-        '  systemd-run --unit=trishool-reboot-helper --collect sh -c "$trishool_reboot_loop"'
-        " >/dev/null 2>&1 || true",
-        "else",
-        '  setsid nohup sh -c "$trishool_reboot_loop" >/dev/null 2>&1 &',
-        "fi",
+        "preload() {",
+        '  if docker image inspect "$1" >/dev/null 2>&1; then return 0; fi',
+        '  f="/tmp/preload-$3.tar"',
+        '  curl -fsSL --retry 5 --retry-delay 2 "$2" -o "$f"',
+        '  echo "$3  $f" | sha256sum -c -',
+        '  docker load -i "$f"',
+        '  rm -f "$f"',
+        '  docker image inspect "$1" >/dev/null',
+        "}",
     ]
-    if images:
-        lines += [
-            "preload() {",
-            '  if docker image inspect "$1" >/dev/null 2>&1; then return 0; fi',
-            '  f="/tmp/preload-$3.tar"',
-            '  curl -fsSL --retry 5 --retry-delay 2 "$2" -o "$f"',
-            '  echo "$3  $f" | sha256sum -c -',
-            '  docker load -i "$f"',
-            '  rm -f "$f"',
-            '  docker image inspect "$1" >/dev/null',
-            "}",
-        ]
     lines += [f"preload '{i['image']}' '{i['url']}' '{i['sha256']}'" for i in images]
-    # The quote is extended before this script runs. Printing it here is how a
-    # release boot is recorded: the guest has no login, and the measured file
-    # cannot grow a second channel. Markers keep the serial log parseable.
-    lines += [
-        "echo TRISHOOL_QUOTE_B64_BEGIN",
-        "( dd if=/dev/zero bs=64 count=1 status=none | "
-        "/bin/dstack-util quote | base64 -w 76 ) || true",
-        "echo TRISHOOL_QUOTE_B64_END",
-        "echo TRISHOOL_EVENTLOG_B64_BEGIN",
-        "( /bin/dstack-util eventlog | base64 -w 76 ) || true",
-        "echo TRISHOOL_EVENTLOG_B64_END",
-        "echo TRISHOOL_SHOW_BEGIN",
-        "/bin/dstack-util show || true",
-        "echo TRISHOOL_SHOW_END",
-        "echo TRISHOOL_NPROC $(nproc 2>/dev/null || echo 0)",
-        "echo TRISHOOL_MEMKB $(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)",
-    ]
     return "\n".join(lines) + "\n"
 
 
@@ -534,10 +526,14 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         if not allow_tags:
             raise ReleaseError("MAX_IN_FLIGHT is dev only (needs --allow-tags)")
         compose["services"][AGENT]["environment"][MAX_IN_FLIGHT_ENV] = options["MAX_IN_FLIGHT"]
-    if options["DATA_INIT"]:
-        if not allow_tags:
-            raise ReleaseError("DATA_INIT is dev only (needs --allow-tags)")
-        _add_data_init(compose)
+    if options["FAULT_HEAL"]:
+        compose["services"][AGENT]["environment"][FAULT_HEAL_ENV] = options["FAULT_HEAL"]
+    if not options["DATA_INIT"]:
+        raise ReleaseError(
+            "DATA_INIT is always on: a release carries no pre-launch script, so data-init "
+            "prepares the data volume; remove DATA_INIT from the values"
+        )
+    _add_data_init(compose)
     if options["CONFIDENTIAL"]:
         _make_confidential(compose)
     return compose  # type: ignore[no-any-return]
@@ -616,13 +612,13 @@ SEALED_TOP_KEYS = frozenset({"services", "networks", "volumes"})
 
 
 def _data_init_violations(compose: Mapping[str, Any], allow_tags: bool) -> list[str]:
-    """The data-init step is dev only and has exactly one shape; both services wait for it."""
+    """Every sealed release has the data-init step, in exactly one shape; both services wait
+    for it. `allow_tags` no longer matters: dev and release composes are the same here."""
+    del allow_tags
     services = compose.get("services") or {}
     if DATA_INIT not in services:
-        return []
+        return [f"{DATA_INIT}: missing (it prepares the data volume; no pre-launch script does)"]
     errors: list[str] = []
-    if not allow_tags:
-        errors.append(f"{DATA_INIT} is dev only")
     agent_image = str((services.get(AGENT) or {}).get("image", ""))
     if services[DATA_INIT] != _data_init_service(agent_image):
         errors.append(f"{DATA_INIT}: must be exactly the one-shot /data/models step")
@@ -828,7 +824,7 @@ DATA_INIT_AGENT_WAIT = {
     DATA_INIT: dict(PREPARE_DONE),
     ENGINE: {"condition": "service_started"},
 }
-# v1 box (D24, launcher decided on Brewhall #155): agent, launcher, engine, training in this one
+# v1 box (D24): agent, launcher, engine, training in this one
 # compose. The launcher runs the agent image as root with no capabilities: the Docker socket is
 # root's. Training idles until a claim opens it; the real training image comes with the training
 # build, until then the engine image waits in it.
@@ -1169,7 +1165,7 @@ TRAINING_KEYS = frozenset(
 def _launcher_box_violations(
     compose: Mapping[str, Any], sealed: bool = False, allow_tags: bool = False
 ) -> list[str]:
-    """The launcher and training rules (Brewhall #155 conditions, D24-D27). `sealed`: the dstack
+    """The launcher and training rules (D24-D27). `sealed`: the dstack
     compose, which has no seccomp file, no project name and pins the measured engine instead."""
     errors = hardening.launcher_violations(dict(compose), seccomp=not sealed)
     services = compose.get("services") or {}
@@ -1296,8 +1292,12 @@ def render_operator_template() -> str:
     )
 
 
-def render_operator(values: Mapping[str, Any]) -> str:
-    """The operator-attested box's docker-compose.yml text (linted)."""
+def render_operator(
+    values: Mapping[str, Any], release_day: date | None = None, release_number: int = 1
+) -> str:
+    """The operator-attested box's docker-compose.yml text (linted), with its generated release
+    id."""
+    values = _with_release_id(values, release_day, release_number)
     compose = build_operator_compose(values)
     lint_operator_compose(compose)
     name = compose["name"]
@@ -1325,8 +1325,11 @@ def allowed_envs(options: Mapping[str, Any]) -> list[str]:
 
 def app_compose_dict(compose_yaml: str, options: Mapping[str, Any]) -> dict[str, Any]:
     provider = options["KEY_PROVIDER"]
+    # Empty: no script (dstack and the platform read "" as none; the Phala provision drops the
+    # field). Only a dev render with PRELOAD_IMAGES carries one, and it only loads images.
+    script = pre_launch_script(options["PRELOAD_IMAGES"]) if options["PRELOAD_IMAGES"] else ""
     return {
-        "pre_launch_script": pre_launch_script(options["PRELOAD_IMAGES"]),
+        "pre_launch_script": script,
         "manifest_version": MANIFEST_VERSION,
         "name": options["NAME"],
         "runner": "docker-compose",
@@ -1354,6 +1357,55 @@ def compose_hash(app_compose_bytes: bytes) -> str:
     return hashlib.sha256(app_compose_bytes).hexdigest()
 
 
+def release_id_for(day: date, number: int = 1) -> str:
+    """`box-YYYY.MM.DD` for the day's first release, `box-YYYY.MM.DD.N` for the N-th."""
+    if number < 1:
+        raise ReleaseError(f"the release number must be 1 or more, not {number}")
+    base = f"box-{day:%Y.%m.%d}"
+    return base if number == 1 else f"{base}.{number}"
+
+
+def is_release_id(text: str) -> bool:
+    """True for a generated release id: the date form, on a real calendar day."""
+    found = RELEASE_ID_RE.match(text)
+    if not found:
+        return False
+    try:
+        date(int(found.group(1)), int(found.group(2)), int(found.group(3)))
+    except ValueError:
+        return False
+    return True
+
+
+def _with_release_id(
+    values: Mapping[str, Any], release_day: date | None, release_number: int
+) -> dict[str, Any]:
+    """`values` with BOX_RELEASE_ID set to the generated id (today in UTC unless a day is
+    given). A typed id is refused."""
+    if str(values.get(RELEASE_ID_VALUE) or "").strip():
+        raise ReleaseError(
+            "BOX_RELEASE_ID is generated (box-YYYY.MM.DD, .N with --number for the day's N-th "
+            "release); remove it from the values"
+        )
+    day = release_day or datetime.now(UTC).date()
+    return {**values, RELEASE_ID_VALUE: release_id_for(day, release_number)}
+
+
+def _sealed_app_bytes(values: Mapping[str, Any], allow_tags: bool) -> bytes:
+    _, options = normalize_values(values)
+    return canonical_json(app_compose_dict(render(values, allow_tags), options))
+
+
+def _refuse_free_text(app: Mapping[str, Any]) -> None:
+    """The measured app-compose carries no comment line and a generated release id only."""
+    texts = (str(app["docker_compose_file"]), str(app.get("pre_launch_script", "")))
+    if any(line.lstrip().startswith("#") for text in texts for line in text.splitlines()):
+        raise ReleaseError("the measured compose may not carry comment lines")
+    found = re.search(r'"TRISHOOL_BOX_RELEASE_ID": "([^"]*)"', str(app["docker_compose_file"]))
+    if not found or not is_release_id(found.group(1)):
+        raise ReleaseError("the measured compose must set a generated box-YYYY.MM.DD release id")
+
+
 def build_release(
     values: Mapping[str, Any],
     allow_tags: bool = False,
@@ -1362,14 +1414,29 @@ def build_release(
     host: str = "own",
     source_commit: str | None = None,
     source_commit_missing: str = "the miner checkout's commit is not known",
+    release_day: date | None = None,
+    release_number: int = 1,
 ) -> dict[str, Any]:
     """Return {'docker_compose', 'app_compose' (bytes), 'compose_hash', 'record'}. `sources`
     (each image's commit and tag) fills the record's `register` object; without it, the tags in
     the image refs and `source_commit` do."""
     values, tags = release_register.split_image_tags(values)
+    values = _with_release_id(values, release_day, release_number)
+    # Own-host boxes have no host helper to reboot them: the agent heals at container level.
+    # Phala (and any other host) keeps the agent's default, so its render is unchanged.
+    target = sources.get("host", host) if isinstance(sources, Mapping) else host
+    if target == OWN_HOST and "FAULT_HEAL" not in values:
+        values = {**values, "FAULT_HEAL": "container"}
     placeholders, options = normalize_values(values)
+    if options["NAME"] != APP_NAME:
+        raise ReleaseError(
+            f"NAME is fixed ({APP_NAME}) in a sealed release: the app name is measured and public "
+            "in every proof; remove NAME from the values"
+        )
     compose_yaml = render(values, allow_tags)
-    app_bytes = canonical_json(app_compose_dict(compose_yaml, options))
+    app = app_compose_dict(compose_yaml, options)
+    _refuse_free_text(app)
+    app_bytes = canonical_json(app)
     chash = compose_hash(app_bytes)
     register_missing: list[str] = []
     if sources is None:
@@ -1401,6 +1468,8 @@ def build_release(
         "reboot_after_s": options["REBOOT_AFTER_S"],
         "warm_up_first_try_s": options["WARM_UP_FIRST_TRY_S"],
         "engine_no_progress_s": options["ENGINE_NO_PROGRESS_S"],
+        "fault_drill_after_s": options["FAULT_DRILL_AFTER_S"],
+        "binding_fallback_drill_after_s": options["BINDING_FALLBACK_DRILL_AFTER_S"],
         "max_in_flight": options["MAX_IN_FLIGHT"],
         "manifest_version": MANIFEST_VERSION,
         "register": register,
@@ -1422,8 +1491,8 @@ def build_release(
 # through its own outbound line, never an inbound port. 8090 is dstack's guest agent, which Phala
 # Cloud reads status and attestation through (logs stay off: `public_logs` is false); none of our
 # containers serve on it. `phala deploy` reads `phala.toml` from the folder it runs in and sends
-# this table on create and on update. Phala's gateway itself is off by default (22 Dec: boxes only
-# dial out to our hub): pass `--no-gateway`; the policy is kept as is, measured either way.
+# this table on create and on update. Phala's gateway itself is off by default (boxes only dial out
+# to our hub): pass `--no-gateway`; the policy is kept as is, measured either way.
 PHALA_GATEWAY_PORTS = (8090,)
 PHALA_PORT_POLICY: dict[str, Any] = {
     "restrict_mode": True,
@@ -1431,7 +1500,7 @@ PHALA_PORT_POLICY: dict[str, Any] = {
 }
 PHALA_TOML = (
     "# Written by `release.py render` (BX-29). Run `phala deploy --no-gateway` from this folder:\n"
-    "# Phala's gateway is off by default (22 Dec), and the policy still forwards only dstack's\n"
+    "# Phala's gateway is off by default, and the policy still forwards only dstack's\n"
     "# guest agent (8090) should it be turned on: never 22, never a port of ours.\n"
     "[port_policy]\n"
     "restrict_mode = true\n"
@@ -1447,6 +1516,8 @@ def write_release(
     allow_tags: bool = False,
     sources: Mapping[str, Any] | None = None,
     host: str = "own",
+    release_day: date | None = None,
+    release_number: int = 1,
 ) -> str:
     """Without `sources`, the image refs' tags and this checkout's commit fill `register`."""
     _, tags = release_register.split_image_tags(values)
@@ -1459,6 +1530,8 @@ def write_release(
         host=host,
         source_commit=commit,
         source_commit_missing=why,
+        release_day=release_day,
+        release_number=release_number,
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "docker-compose.yml").write_text(rel["docker_compose"])
@@ -1495,16 +1568,38 @@ def _read_values(path: Path) -> dict[str, Any]:
     return values
 
 
+def _phala_command(args: argparse.Namespace) -> str:
+    """phala-provision or phala-commit. Run as `python -m`, this file is `__main__`, and
+    release_phala's errors derive from the package module's ReleaseError, not this one's: turn
+    them into this module's, so the command prints `error: …` and exits 1."""
+    from trishool_miner.bootstrap import release_phala  # it imports this module
+
+    try:
+        if args.cmd == "phala-provision":
+            return _phala_provision(args)
+        return _phala_commit(args)
+    except release_phala.release.ReleaseError as exc:
+        raise ReleaseError(str(exc)) from exc
+
+
 def _phala_provision(args: argparse.Namespace) -> str:
     from trishool_miner.bootstrap import release_phala  # it imports this module
 
     if args.values:
-        write_release(_read_values(args.values), args.out, args.allow_tags, host="phala")
+        write_release(
+            _read_values(args.values),
+            args.out,
+            args.allow_tags,
+            host="phala",
+            release_day=args.date,
+            release_number=args.number,
+        )
+    policy = release_phala.port_policy(release_phala.parse_ports(args.ports), args.allow_ssh_port)
     body = release_phala.create_body(
-        args.out, args.name, args.instance_type, args.os_image, args.disk_gb, args.gateway
+        args.out, args.name, args.instance_type, args.os_image, args.disk_gb, policy, args.gateway
     )
     answer = release_phala.provision(body, args.phala_key_file.read_text().strip())
-    chash = release_phala.adopt(args.out, answer, args.gateway)
+    chash = release_phala.adopt(args.out, answer, policy, args.gateway)
     _say_how_to_register(args.out / "release.json", [])
     return chash
 
@@ -1515,6 +1610,29 @@ def _phala_commit(args: argparse.Namespace) -> str:
     env = {MINER_KEY_ENV: args.miner_key_file.read_text().strip()}
     created = release_phala.commit(args.out, env, args.phala_key_file.read_text().strip())
     return str(created.get("id") or created.get("vm_uuid"))
+
+
+def _day(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a date (YYYY-MM-DD): {text}") from exc
+
+
+def _release_id_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--number",
+        type=int,
+        default=1,
+        help="the release id's N for the day's N-th release: box-YYYY.MM.DD.N (default 1: none)",
+    )
+    parser.add_argument(
+        "--date",
+        type=_day,
+        default=None,
+        help="the release id's day, YYYY-MM-DD (default today in UTC; to render a past release "
+        "again)",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1553,6 +1671,18 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--disk-gb", type=int, default=60)
     pp.add_argument("--phala-key-file", required=True, type=Path)
     pp.add_argument(
+        "--ports",
+        default="8090",
+        help="the ports Phala's gateway forwards, comma-separated (default 8090 only, BX-29); "
+        "known: 8090, and 22 with --allow-ssh-port",
+    )
+    pp.add_argument(
+        "--allow-ssh-port",
+        action="store_true",
+        help="accept 22 in --ports (warns: it re-opens the SSH port); only to reproduce a box "
+        "set up before BX-29 exactly",
+    )
+    pp.add_argument(
         "--gateway",
         action="store_true",
         help="turn Phala's gateway on (default off: a box only dials out to the hub); "
@@ -1565,19 +1695,28 @@ def main(argv: list[str] | None = None) -> int:
     pc.add_argument("--out", required=True, type=Path, help="the folder `phala-provision` wrote")
     pc.add_argument("--phala-key-file", required=True, type=Path)
     pc.add_argument("--miner-key-file", required=True, type=Path)
+    for parser in (r, rs, pp):
+        _release_id_options(parser)
     t = sub.add_parser("template", help="(re)generate the committed compose templates")
     t.add_argument("--dir", required=True, type=Path)
     args = p.parse_args(argv)
     try:
         if args.cmd == "render":
             sources = _read_values(args.sources) if args.sources else None
-            print(write_release(_read_values(args.values), args.out, args.allow_tags, sources))
-        elif args.cmd == "phala-provision":
-            print(_phala_provision(args))
-        elif args.cmd == "phala-commit":
-            print(_phala_commit(args))
+            print(
+                write_release(
+                    _read_values(args.values),
+                    args.out,
+                    args.allow_tags,
+                    sources,
+                    release_day=args.date,
+                    release_number=args.number,
+                )
+            )
+        elif args.cmd in ("phala-provision", "phala-commit"):
+            print(_phala_command(args))
         elif args.cmd == "render-operator":
-            text = render_operator(_read_values(args.values))
+            text = render_operator(_read_values(args.values), args.date, args.number)
             args.out.mkdir(parents=True, exist_ok=True)
             (args.out / "docker-compose.yml").write_text(text)
             (args.out / hardening.SECCOMP_FILE_NAME).write_text(STRICT_SECCOMP.read_text())

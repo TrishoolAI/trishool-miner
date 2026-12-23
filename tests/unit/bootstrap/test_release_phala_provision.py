@@ -26,12 +26,12 @@ KEY = "phak_test_not_a_real_key"
 @pytest.fixture
 def render(tmp_path: Path) -> Path:
     out = tmp_path / "out"
-    rel.write_release(values(), out, sources=sources(host="phala"))
+    rel.write_release(values(DATA_INIT=True), out, allow_tags=True, sources=sources(host="phala"))
     return out
 
 
 def phala_answer(render: Path, **change: Any) -> dict[str, Any]:
-    ours = json.loads((render / "app-compose.json").read_text())
+    ours = phala.phala_compose(render)
     measured = {
         "allowed_envs": ours["allowed_envs"],
         "docker_compose_file": ours["docker_compose_file"],
@@ -46,9 +46,8 @@ def phala_answer(render: Path, **change: Any) -> dict[str, Any]:
         "name": "",
         "no_instance_id": False,
         "port_policy": phala.release.PHALA_PORT_POLICY,
-        "pre_launch_script": ours["pre_launch_script"],
         "public_logs": False,
-        "public_sysinfo": False,
+        "public_sysinfo": True,
         "public_tcbinfo": False,
         "runner": "docker-compose",
         "secure_time": True,
@@ -96,7 +95,7 @@ def test_refuses_when_phala_changed_a_field_of_ours(render: Path, field: str, va
 
 def test_refuses_a_render_with_nothing_to_register(tmp_path: Path) -> None:
     out = tmp_path / "out"
-    rel.write_release(values(), out)
+    rel.write_release(values(DATA_INIT=True), out, allow_tags=True)
 
     with pytest.raises(phala.PhalaProvisionError, match="register"):
         phala.adopt(out, phala_answer(out))
@@ -104,7 +103,7 @@ def test_refuses_a_render_with_nothing_to_register(tmp_path: Path) -> None:
 
 def test_refuses_a_render_registered_for_our_own_host(tmp_path: Path) -> None:
     out = tmp_path / "out"
-    rel.write_release(values(), out, sources=sources())
+    rel.write_release(values(DATA_INIT=True), out, allow_tags=True, sources=sources())
 
     with pytest.raises(phala.PhalaProvisionError, match="another host"):
         phala.adopt(out, phala_answer(out))
@@ -127,6 +126,23 @@ def test_adopt_registers_phalas_exact_app_compose_for_the_phala_host(render: Pat
     assert (render / "compose-hash.txt").read_text().strip() == answer["compose_hash"]
 
 
+def test_refuses_a_render_without_the_data_init_service(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    rel.write_release(values(), out, sources=sources(host="phala"))
+    # Every render has data-init now (23 Dec); an older render without it is still refused.
+    app = json.loads((out / "app-compose.json").read_text())
+    app["docker_compose_file"] = app["docker_compose_file"].replace('"data-init":', '"old-step":')
+    (out / "app-compose.json").write_text(json.dumps(app))
+
+    with pytest.raises(phala.PhalaProvisionError, match="DATA_INIT"):
+        phala.create_body(out, "rc-cpu", "tdx.xlarge", "dstack-0.6.7", 60)
+
+
+def test_refuses_an_answer_where_phala_added_a_pre_launch_script(render: Path) -> None:
+    with pytest.raises(phala.PhalaProvisionError, match="pre_launch_script"):
+        phala.adopt(render, phala_answer(render, pre_launch_script="echo phala default\n"))
+
+
 def test_the_create_body_is_the_render_with_the_bx29_port_policy(render: Path) -> None:
     ours = json.loads((render / "app-compose.json").read_text())
 
@@ -138,16 +154,16 @@ def test_the_create_body_is_the_render_with_the_bx29_port_policy(render: Path) -
     assert body["kms"] == "phala"
     assert body["listed"] is False
     assert compose["docker_compose_file"] == ours["docker_compose_file"]
-    assert compose["pre_launch_script"] == ours["pre_launch_script"]
+    assert "pre_launch_script" not in compose
     assert compose["allowed_envs"] == ours["allowed_envs"]
-    for flag in ("public_logs", "public_sysinfo", "key_provider", "kms_enabled"):
+    for flag in ("public_logs", "key_provider", "kms_enabled"):
         assert compose[flag] == ours[flag]
     assert compose["port_policy"] == phala.release.PHALA_PORT_POLICY
     assert compose["storage_fs"] == "ext4"
 
 
 def test_the_create_body_turns_phalas_gateway_off_by_default(render: Path) -> None:
-    """22 Dec (VarKrishin): boxes only dial out to the hub, so no inbound route. Only
+    """Boxes only dial out to the hub, so no inbound route. Only
     gateway_enabled is sent: Phala refuses tproxy_enabled on create (ERR-03-041) and derives it
     and features. The port policy is unchanged."""
     compose = phala.create_body(render, "rc-cpu", "tdx.xlarge", "dstack-0.6.7", 60)["compose_file"]
@@ -158,8 +174,8 @@ def test_the_create_body_turns_phalas_gateway_off_by_default(render: Path) -> No
     assert compose["port_policy"] == phala.release.PHALA_PORT_POLICY
 
 
-def test_gateway_off_is_what_the_dev_h200_measured() -> None:
-    """`phala deploy --no-gateway` on the dev H200 (22 Dec, hash 01e8b432…) measured these."""
+def test_gateway_off_is_what_phala_measures_for_no_gateway() -> None:
+    """`phala deploy --no-gateway` measures these."""
     assert phala.gateway_measured(False) == {
         "gateway_enabled": False,
         "tproxy_enabled": False,
@@ -346,3 +362,69 @@ def test_the_commit_command_seals_the_miner_key_from_its_file(
     printed = capsys.readouterr()
     assert printed.out.strip() == "cvm_x"
     assert "trmk_test" not in printed.out + printed.err
+
+
+def test_adopt_checks_the_port_policy_that_was_sent(render: Path) -> None:
+    both = phala.port_policy((22, 8090), allow_ssh_port=True)
+    answer = phala_answer(render, port_policy=both)
+
+    with pytest.raises(phala.PhalaProvisionError, match="port_policy"):
+        phala.adopt(render, answer)
+    assert phala.adopt(render, answer, both) == answer["compose_hash"]
+
+
+def _provision_cli(render: Path, tmp_path: Path, *extra: str) -> int:
+    key_file = tmp_path / "phala-key.txt"
+    key_file.write_text(KEY + "\n")
+    return rel.main(
+        [
+            "phala-provision",
+            "--out",
+            str(render),
+            "--name",
+            "rc-cpu",
+            "--instance-type",
+            "tdx.xlarge",
+            "--os-image",
+            "dstack-0.6.7",
+            "--phala-key-file",
+            str(key_file),
+            *extra,
+        ]
+    )
+
+
+def test_the_command_sends_ssh_only_with_the_opt_in_and_warns(
+    render: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    policy = {
+        "restrict_mode": True,
+        "ports": [{"port": 22, "pp": False}, {"port": 8090, "pp": False}],
+    }
+    answer = phala_answer(render, port_policy=policy)
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        phala, "provision", lambda body, key, transport=None: sent.append(body) or answer
+    )
+
+    assert _provision_cli(render, tmp_path, "--ports", "22,8090") == 1
+    assert sent == []
+    assert "--allow-ssh-port" in capsys.readouterr().err
+
+    assert _provision_cli(render, tmp_path, "--ports", "22,8090", "--allow-ssh-port") == 0
+    assert sent[0]["compose_file"]["port_policy"] == policy
+    assert "SSH" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ports", ["8090,443", "x", "22"])
+def test_the_command_refuses_unknown_or_incomplete_ports(
+    render: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ports: str
+) -> None:
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(phala, "provision", lambda body, key, transport=None: sent.append(body))
+
+    assert _provision_cli(render, tmp_path, "--ports", ports, "--allow-ssh-port") == 1
+    assert sent == []

@@ -36,6 +36,17 @@ _TPM_KEYS = ("tpm", "vtpm")
 log = logging.getLogger("trishool_miner.agent.attest")
 
 
+class EngineSilent(Exception):  # noqa: N818 - a state, not an error to show
+    """Binding 2: the launcher gave no answer in time about the engine it runs (23 Dec,
+    option A). The proof falls back to binding 1 (the path older boxes use), says so in
+    `evidence.binding_fallback` and logs `proof_binding_fallback`. A launcher that answered is
+    never a fallback: no engine is `engine_unknown`, another engine is bound as it is."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class DstackLike(Protocol):
     async def attest(self, report_data64: bytes) -> dict[str, Any]: ...
 
@@ -46,7 +57,7 @@ class GpuSetupSource(Protocol):
 
 # How the box proves its GPUs: dstack's boot record (CC on, the default), or fresh GPU +
 # NVSwitch evidence over our nonce (ppcie.py). `auto` picks one from what the box measures
-# (detect_gpu_plan); a compose never says which (DECIDED.md, 14 Dec 2026).
+# (detect_gpu_plan); a compose never says which.
 GPU_PROOFS = ("auto", "boot_record", "ppcie")
 NO_GPU = "none"
 # The NVSwitch device nodes the container was given: nvattest can only reach these.
@@ -388,7 +399,14 @@ class EvidenceCollector:
         `switch_learning` (box_protocol_v1.md "PPCIe proof"). The GPU setup
         self-report goes with a full proof only, on every box kind."""
         self.check_nonce(nonce, expires_at)
-        engine = await self._engine() if self._engine is not None else None
+        engine: binding.Engine | None = None
+        fallback: str | None = None
+        if self._engine is not None:
+            try:
+                engine = await self._engine()
+            except EngineSilent as silent:
+                fallback = silent.reason
+                log_event(log, "proof_binding_fallback", level=logging.WARNING, reason=fallback)
         digest = binding.report_data(nonce, self._keys.session_pubkey, model_release_id, engine)
         tdx_digest = binding.tdx_report_data(digest)
         cpu_resp, attest_text = await self._attest(tdx_digest)
@@ -426,6 +444,7 @@ class EvidenceCollector:
             engine=EngineIdentity(release_id=engine.release_id, digest=engine.digest)
             if engine is not None
             else None,
+            binding_fallback=fallback,
         )
         dumped = without_floats(evidence.model_dump(mode="json"))
         if boot_gpu is None:

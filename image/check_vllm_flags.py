@@ -1,5 +1,5 @@
 """Image build check: the installed vLLM is the pinned version, has an audited engine-log ruleset
-(engine_log_rules.py, Brewhall #175), and defines every flag the engine command needs (request
+(engine_log_rules.py), and defines every flag the engine command needs (request
 and access logging off, media fetching closed). STDLIB ONLY; never imports vLLM (its help screen
 must find a GPU, the build machine has none): it reads vLLM's installed source.
 
