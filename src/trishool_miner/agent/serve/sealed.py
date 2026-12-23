@@ -22,6 +22,7 @@ from trishool_miner.protocol.e2e import (
     E2EError,
     Opened,
     canonical,
+    delta_piece,
     seal_end,
     seal_piece,
     seal_whole,
@@ -109,6 +110,7 @@ def accept_e2e(
     request = parse_request(request_id, json.dumps(opened.body))
     request.e2e_response_pk = opened.response_pk
     request.e2e_stream = opened.stream
+    request.e2e_delta = opened.delta
     request.received_sha256 = opened.plain_sha256
     request.e2ee_proof = opened.proof
     request.cache_scope = scope
@@ -144,6 +146,41 @@ def _token_text(obj: dict[str, Any]) -> str | None:
     return "".join(parts)
 
 
+# The answer fields a v1.2 delta piece carries, under the engine's own names (as a plain answer).
+DELTA_KEYS = ("content", "reasoning_content", "reasoning", "tool_calls")
+REASONING_KEYS = ("reasoning_content", "reasoning")
+
+
+def _delta_piece(obj: dict[str, Any]) -> str | bytes | None:
+    """A v1.2 stream's piece for one engine event: plain token text when choice 0 carries only
+    text, else a delta piece with its text, reasoning, tool calls and finish reason. None when
+    it carries none of them (the role-only first event, a usage event)."""
+    choices = obj.get("choices")
+    delta: dict[str, Any] = {}
+    finish: str | None = None
+    for choice in choices if isinstance(choices, list) else []:
+        if not isinstance(choice, dict) or choice.get("index", 0) != 0:
+            continue
+        step = choice.get("delta")
+        if isinstance(step, dict):
+            for key in DELTA_KEYS:
+                value = step.get(key)
+                if key == "tool_calls" and isinstance(value, list) and value:
+                    delta.setdefault(key, []).extend(value)
+                elif key != "tool_calls" and isinstance(value, str) and value:
+                    delta[key] = delta.get(key, "") + value
+        if isinstance(choice.get("finish_reason"), str):
+            finish = choice["finish_reason"]
+    if finish is None and set(delta) == {"content"}:
+        return delta["content"]
+    if finish is None and not delta:
+        return None
+    piece: dict[str, Any] = {"delta": delta}
+    if finish is not None:
+        piece["finish_reason"] = finish
+    return delta_piece(piece)
+
+
 def _merge_tools(dst: dict[int, dict[str, Any]], calls: Any) -> None:
     if not isinstance(calls, list):
         return
@@ -173,6 +210,7 @@ def assemble(events: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, An
     """Build one chat.completion from the engine's stream, plus the usage object."""
     content: dict[int, list[str]] = {}
     role: dict[int, str] = {}
+    thought: dict[int, dict[str, list[str]]] = {}
     finish: dict[int, str | None] = {}
     tools: dict[int, dict[int, dict[str, Any]]] = {}
     usage: dict[str, Any] = {}
@@ -201,16 +239,23 @@ def assemble(events: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, An
             text = delta.get("content")
             if isinstance(text, str) and text:
                 content.setdefault(index, []).append(text)
+            for key in REASONING_KEYS:
+                part = delta.get(key)
+                if isinstance(part, str) and part:
+                    thought.setdefault(index, {}).setdefault(key, []).append(part)
             _merge_tools(tools.setdefault(index, {}), delta.get("tool_calls"))
             if isinstance(choice.get("finish_reason"), str):
                 finish[index] = choice["finish_reason"]
-    indexes = sorted(set(content) | set(role) | set(finish) | set(tools)) or [0]
+    indexes = sorted(set(content) | set(role) | set(finish) | set(tools) | set(thought)) or [0]
     built: list[dict[str, Any]] = []
     for index in indexes:
         message: dict[str, Any] = {
             "role": role.get(index, "assistant"),
             "content": "".join(content.get(index, [])),
         }
+        # The reasoning under the engine's own field name, as a plain whole answer has it.
+        for key, parts in (thought.get(index) or {}).items():
+            message[key] = "".join(parts)
         merged = tools.get(index) or {}
         if merged:
             message["tool_calls"] = [merged[i] for i in sorted(merged)]
@@ -254,9 +299,12 @@ class AnswerSeal:
     A finished stream ends with one sealed end piece (v1.1) before the sealed ``[DONE]``: the
     finish reason, usage, and the whole answer's proof when one was made."""
 
-    def __init__(self, response_pk: bytes, stream: bool, send_chunk: SendChunk) -> None:
+    def __init__(
+        self, response_pk: bytes, stream: bool, send_chunk: SendChunk, delta: bool = False
+    ) -> None:
         self._pk = response_pk
         self._stream = stream
+        self._delta = delta
         self._send = send_chunk
         self._events: list[dict[str, Any]] = []
         self._index = 0
@@ -280,7 +328,7 @@ class AnswerSeal:
         if isinstance(obj.get("proof"), dict):
             self._proof = obj["proof"]
         self._finish = _finish_reason(obj) or self._finish
-        text = _token_text(obj)
+        text = _delta_piece(obj) if self._delta else _token_text(obj)
         if text is not None:
             await self._send_piece(text)
         usage = obj.get("usage")
@@ -346,7 +394,7 @@ class AnswerSeal:
             end["toploc_commitment"] = proof_commitment(self._proof)
         await self._emit({"usage": self._usage, "e2e_end": seal_end(bytes(self._end_key), end)})
 
-    async def _send_piece(self, text: str) -> None:
+    async def _send_piece(self, text: str | bytes) -> None:
         if self._key is None:
             return
         payload = seal_piece(bytes(self._key), self._piece, text)

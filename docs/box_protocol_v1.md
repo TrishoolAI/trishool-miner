@@ -1310,6 +1310,30 @@ with `usage` and no `e2e`, so it still opens the stream, and the gateway bills a
 stream from a v1 box has no end piece: the customer reads that as no proof, never a failure.
 The vector `e2e_stream_end` has every byte.
 
+**Delta pieces (v1.2).** A text piece carries only the answer text, so a v1 stream has no
+reasoning and no tool calls. A customer that wants them adds `"e2e_delta": true` to the sealed
+body of a streamed request. The box removes it before the engine sees it (any value other than
+`true` or `false` is `e2e_open_failed`). It is inside the seal, so the hub and gateway cannot
+tell who asked, and a box older than v1.2 drops it as an unknown field and sends text pieces as
+before. When asked, a v1.2 box sends each engine event of choice 0 as one piece:
+
+- only answer text and no finish reason: a text piece, exactly as in v1;
+- anything else it carries (`reasoning_content`, `reasoning`, `tool_calls`, a finish reason):
+  a delta piece. Its plaintext is the byte `0xff`, which UTF-8 text never contains, then the
+  compact JSON (no spaces, UTF-8) of `{"delta": {...}, "finish_reason": "..."}`. `delta` holds
+  only the fields that event carries, under the engine's own names (`content`,
+  `reasoning_content`, `reasoning`, `tool_calls`), the way a plain stream's chunk has them;
+  `finish_reason` is present only on the event that has one;
+- an event with none of them (the role-only first event, a usage event): no piece.
+
+Piece numbers, the end piece and the sealed `[DONE]` are unchanged. A customer reads a piece whose
+first byte is `0xff` as a delta piece and any other as text, so the same reader opens a v1 box's
+stream and a v1.2 box's. Without `e2e_delta` a v1.2 box sends text pieces only. A whole
+(non-streamed) sealed answer needs no ask: its message carries `reasoning_content` and/or
+`reasoning` (the engine's names, as a plain whole answer) beside `content` and `tool_calls`.
+The receipt's `resp_sha256` is unchanged: answer text and tool calls, never reasoning
+([Receipts](#receipts)). The vector `e2e_stream_delta` has every byte.
+
 A box whose process has SSH CA keys does not open the blob. It answers `failed`
 `e2e_not_confidential`. The platform does not retry `e2e_replay`, `e2e_model_mismatch`,
 `e2e_header_mismatch`, `e2e_open_failed`, or `e2e_not_confidential`, and it does not count them

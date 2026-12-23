@@ -355,3 +355,149 @@ def test_aliases_never_stand_in_for_a_loaded_model() -> None:
             "r1", opened, _headers(nbytes, model="public-m"), _trishool(), None, ("public-m",)
         )
     assert unloaded.value.code == "e2e_model_mismatch"
+
+
+# v1.2 delta pieces: a sealed answer carries the model's reasoning and tool calls, as a plain one.
+def _step(**fields: Any) -> dict[str, Any]:
+    return {"choices": [{"index": 0, "delta": fields, "finish_reason": None}]}
+
+
+THINKING = [
+    *sse(
+        ROLE,
+        _step(reasoning_content="Think "),
+        _step(reasoning_content="hard."),
+        delta("Hel"),
+        delta("lo"),
+        finish("stop"),
+        usage(),
+    )
+]
+CALL = {"index": 0, "id": "c1", "type": "function", "function": {"name": "f", "arguments": ""}}
+TOOLS = [
+    *sse(
+        ROLE,
+        _step(reasoning="Use f."),
+        _step(tool_calls=[CALL]),
+        _step(tool_calls=[{"index": 0, "function": {"arguments": '{"x":1}'}}]),
+        finish("tool_calls"),
+        usage(),
+    )
+]
+
+
+async def _stream(rig: Any, parts: list[Any], **body: Any) -> tuple[Opener, list[dict[str, Any]]]:
+    r: Rig = rig(Engine(parts=parts))
+    opener = Opener(signing.from_text(r.keys.e2e_key))
+    req = _accept(r.keys, opener, _body(stream=True, **body), stream=True)
+    sink = Sink()
+    await r.server.handle(req, sink)
+    assert sink.types[-1] == "done"
+    return opener, [json.loads(chunk["data"]) for chunk in sink.of("chunk")]
+
+
+async def test_a_delta_stream_carries_reasoning_text_and_the_finish(rig: Any) -> None:
+    opener, pieces = await _stream(rig, THINKING, e2e_delta=True)
+
+    assert opener.open_stream(pieces) == [
+        {"delta": {"reasoning_content": "Think "}},
+        {"delta": {"reasoning_content": "hard."}},
+        "Hel",
+        "lo",
+        {"delta": {}, "finish_reason": "stop"},
+    ]
+    assert opener.open_stream_end(pieces)["finish_reason"] == "stop"
+
+
+async def test_a_delta_stream_carries_tool_calls_and_reasoning_under_the_engines_name(
+    rig: Any,
+) -> None:
+    opener, pieces = await _stream(rig, TOOLS, e2e_delta=True)
+
+    assert opener.open_stream(pieces) == [
+        {"delta": {"reasoning": "Use f."}},
+        {"delta": {"tool_calls": [CALL]}},
+        {"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '{"x":1}'}}]}},
+        {"delta": {}, "finish_reason": "tool_calls"},
+    ]
+
+
+async def test_a_stream_that_did_not_ask_for_deltas_is_text_only_as_before(rig: Any) -> None:
+    for asked in ({}, {"e2e_delta": False}):
+        opener, pieces = await _stream(rig, THINKING, **asked)
+
+        assert opener.open_stream(pieces) == ["Hel", "lo"]
+
+
+def test_a_delta_piece_starts_with_a_byte_utf8_text_never_has() -> None:
+    from trishool_miner.protocol.e2e import DELTA_MARK, delta_piece, read_piece
+
+    plain = delta_piece({"delta": {"content": "ÿ"}, "finish_reason": "stop"})
+
+    assert plain[:1] == DELTA_MARK == b"\xff"
+    assert plain[1:] == b'{"delta":{"content":"\xc3\xbf"},"finish_reason":"stop"}'
+    assert read_piece(plain) == {"delta": {"content": "ÿ"}, "finish_reason": "stop"}
+    assert read_piece(b'{"delta":{}}') == '{"delta":{}}'
+    with pytest.raises(UnicodeDecodeError):
+        b"\xff".decode()
+
+
+def test_a_non_bool_delta_ask_does_not_open() -> None:
+    keys = _keys()
+    opener = Opener(signing.from_text(keys.e2e_key))
+    blob, _ = opener.seal_blob(_body(stream=True, e2e_delta="yes"))
+
+    with pytest.raises(E2EError) as refused:
+        open_request(keys, blob, 0)
+    assert refused.value.code == "e2e_open_failed"
+
+
+async def test_the_delta_ask_never_reaches_the_engine(rig: Any) -> None:
+    r: Rig = rig(Engine(parts=THINKING))
+    opener = Opener(signing.from_text(r.keys.e2e_key))
+    req = _accept(r.keys, opener, _body(stream=True, e2e_delta=True), stream=True)
+    await r.server.handle(req, Sink())
+
+    assert "e2e_delta" not in r.engine.seen[0]
+
+
+async def test_a_whole_sealed_answer_carries_reasoning_and_tool_calls(rig: Any) -> None:
+    for parts, key, text in (
+        (THINKING, "reasoning_content", "Think hard."),
+        (TOOLS, "reasoning", "Use f."),
+    ):
+        r: Rig = rig(Engine(parts=parts))
+        opener = Opener(signing.from_text(r.keys.e2e_key))
+        req = _accept(r.keys, opener, _body())
+        sink = Sink()
+        await r.server.handle(req, sink)
+
+        message = opener.open_answer(json.loads(sink.of("chunk")[0]["data"]))["choices"][0][
+            "message"
+        ]
+        assert message[key] == text
+    assert message["tool_calls"] == [{**CALL, "function": {"name": "f", "arguments": '{"x":1}'}}]
+
+
+async def test_the_receipt_answer_hash_still_covers_text_and_tool_calls_only(rig: Any) -> None:
+    from trishool_miner.protocol.receipt_v2 import AnswerHash
+
+    want = AnswerHash()
+    for event in (delta("Hel"), delta("lo")):
+        want.add(event)
+    for asked in ({}, {"e2e_delta": True}):
+        r: Rig = rig(Engine(parts=THINKING))
+        opener = Opener(signing.from_text(r.keys.e2e_key))
+        blob, nbytes = opener.seal_blob(_body(stream=True, **asked))
+        req = accept_e2e(
+            "r1",
+            open_request(r.keys, blob, 0),
+            _headers(nbytes, stream=True),
+            _trishool(),
+            "served-m",
+        )
+        req.receipt_context = {"receipt_id": "rcpt-SEALED", "endpoint": "/v1/e2e/chat/completions"}
+        sink = Sink()
+        await r.server.handle(req, sink)
+
+        assert sink.of("done")[0]["receipt"]["resp_sha256"] == want.hexdigest()
