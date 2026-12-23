@@ -12,7 +12,8 @@ import pytest
 from trishool_miner.bootstrap import hardening
 
 ROOT = Path(__file__).resolve().parents[3]
-DOCS = [ROOT / "README.md", ROOT / "image" / "README.md"]
+# The short root README (#180) no longer carries the box command; image/README.md publishes it.
+DOCS = [ROOT / "image" / "README.md"]
 # Docker takes one capability per --cap-add: a comma list is refused ("unknown capability").
 SUPERVISOR_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"]
 
