@@ -125,7 +125,7 @@ def test_old_variables_still_work_and_are_named_once(tmp_path: Path) -> None:
             "TRISHOOL_DEFAULTS_DIR": d,
             "TRISHOOL_TEE_MODE": "operator",
             "TRISHOOL_ENGINE_URL": "http://elsewhere:8000",
-            "TRISHOOL_DECLARED_PROFILE": "dev-h100x1",
+            "TRISHOOL_DECLARED_PROFILE": "sample-gpu-x1",
         }
     )
     assert cfg.engine_url == "http://elsewhere:8000"

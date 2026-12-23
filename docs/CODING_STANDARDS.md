@@ -128,7 +128,7 @@ We write the test first. Tests are the executable form of our requirements.
 | Area | Language | Key tools |
 |---|---|---|
 | Services and libraries | Python 3.12 | uv, Ruff, pytest; FastAPI for HTTP services |
-| Web front end | TypeScript (strict) | Next.js on Cloudflare Workers, pnpm |
+| Web front end | TypeScript (strict) | Next.js, pnpm |
 
 Another language only when a measurement proves Python can't keep up. Using
 libraries written in Rust or C (tokenizers, crypto, attestation verifiers) is fine.
@@ -163,13 +163,11 @@ libraries written in Rust or C (tokenizers, crypto, attestation verifiers) is fi
   unchanged (e.g. psycopg). Not allowed in code we import: GPL, AGPL, and
   "source-available" licences (SSPL, BSL, RSAL, Elastic, Commons Clause).
   Check the licence before asking for a yes, and say it in the pull request.
-- **Every service we run must be self-hostable.** We may use a managed version
-  (Cloud SQL, Memorystore), but only of software we could run ourselves
-  (Postgres, Redis), and our code talks to it through the standard protocol,
-  never a vendor-only API. Approved outside services, which we don't self-host:
-  Stripe, Google (sign-in), Clerk, the Bittensor chain, GPU providers, Discord,
-  Telegram, Google Secret Manager and Cloud KMS. Each sits behind one module so
-  it can be swapped. Any other outside service needs a human yes first.
+- **Every service we run must be self-hostable.** We may use a managed version,
+  but only of software we could run ourselves (e.g. Postgres, Redis), and our
+  code talks to it through the standard protocol, never a vendor-only API. Any
+  outside service we don't self-host sits behind one module so it can be
+  swapped, and needs a human yes first.
 
 ### Web front end
 
@@ -177,7 +175,7 @@ libraries written in Rust or C (tokenizers, crypto, attestation verifiers) is fi
 - **pnpm**, lockfile committed; ESLint and Prettier with their defaults.
 - **No secrets in client code.** Anything prefixed `NEXT_PUBLIC_` is public.
 - **Server components by default**; client components only for interaction.
-- **Keep Node-only APIs out of edge code** (Cloudflare Workers).
+- **Keep Node-only APIs out of edge code.**
 
 ## 4. Layout principle
 

@@ -152,7 +152,7 @@ default `1`); switch it off once dstack reports these facts itself.
 {"v": 1, "source": "nvml", "read_ms": 412, "driver": "580.196.07", "gpu_count": 8,
  "cc": {"environment": "production", "feature": "off", "devtools": "off",
         "multi_gpu": "protected_pcie", "ready": true},
- "gpus": [{"index": 0, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-…",
+ "gpus": [{"index": 0, "name": "NVIDIA <GPU model>", "uuid": "GPU-…",
            "serial": "1653923037162", "pdi": "7B834255D9F59F77", "module_id": 8,
            "board_part_number": "692-2G520-0200-000", "memory_mib": 81559,
            "vbios": "96.00.DB.00.02", "pci_bus_id": "00000000:04:00.0", "nvlinks_up": 18,
@@ -170,7 +170,7 @@ default `1`); switch it off once dstack reports these facts itself.
 | `cc` | `null` when the driver has no CC query at all |
 | `gpus[].pdi` | the chip's platform data identifier, 16 upper-case hex digits; `null` when NVML can't say (driver before 580) |
 | `gpus[].serial`, `gpus[].module_id` | board serial and baseboard slot; `null` when NVML can't say |
-| `gpus[].board_part_number` | `null` when NVML can't say. The suffix after the board code varies between GPUs of one box (`692-2G520-0200-000` and `965-2G520-6300-0R1` side by side on one Google 8×H100), so only the board code (`G520`) is compared |
+| `gpus[].board_part_number` | `null` when NVML can't say. The suffix after the board code varies between GPUs of one box (`692-2G520-0200-000` and `965-2G520-6300-0R1` side by side on one 8-GPU box), so only the board code (`G520`) is compared |
 | `gpus[].nvlinks_up` | NVLink links up on that GPU (0 on a GPU without NVLink) |
 | `gpus[].fabric` | NVSwitch fabric registration; `null` on a GPU with none |
 | `nvswitch_count` | distinct NVSwitches the GPUs' links reach, by their PCI bus id. A cloud VM may hide switches behind the links; then the platform reads this as "not reported", never as proof |
@@ -179,7 +179,7 @@ default `1`); switch it off once dstack reports these facts itself.
 truth: the GPU count and model come from the signed reports. Each NVML GPU is tied to exactly one
 signed GPU report by its `pdi`; a GPU in one list and missing from the other is recorded, never
 refused. Seen
-on a Google confidential H100 (driver 580.196.07, 13 Dec 2026):
+on a confidential-computing GPU (driver 580.196.07):
 
 | NVML field | Signed field | How they match |
 |---|---|---|
@@ -190,7 +190,7 @@ on a Google confidential H100 (driver 580.196.07, 13 Dec 2026):
 | `cc.feature`, `cc.environment` | the signed report's CC claims | `on` / `production` on a CC box |
 | `uuid`, `serial`, `module_id`, `pci_bus_id` | none | shown to people, never matched |
 
-`nvswitch_count` is information only: it reads 1 on Google's 1-, 2-, 4- and 8-GPU VMs, which hide
+`nvswitch_count` is information only: it reads 1 on VMs that hide
 their switches. Switches are proven only by signed switch evidence.
 
 Unknown enum values come as `unknown_<n>`. Integers, text, booleans and `null` only. When NVML
@@ -499,7 +499,7 @@ box logs it as `hardware_detected` (GPU count and model, NVSwitches, proof, boot
 A fresh-evidence box whose dstack also wrote a boot record (dstack's default GPU policy) sends
 that record too, so a platform that checks it on the single-GPU path can still use it on a
 plain recheck. The box never refuses itself on a count: the platform holds the evidence to the
-layout of the shape NVIDIA proves. An 8-GPU H200 box with 4 NVSwitches in Protected PCIe mode
+layout of the shape NVIDIA proves. An 8-GPU box with 4 NVSwitches in Protected PCIe mode
 (its GPUs report CC off) boots with exactly `{"attest_gpu": false}` as its
 `requirements.gpu_policy` (nothing else in it).
 
@@ -691,8 +691,8 @@ rate-limits it. The boot record above stays the GPU proof of every other attest.
   `report_data` is unchanged.
 - **One GPU collection at a time on the box**, across customer attests and [PPCIe](#ppcie-proof)
   `full_gpu` rechecks. No quiet moment is waited for: a customer must not be able to pause
-  serving. (AttestGpu on a serving 1×H100 took about 50 ms, 286 ms at worst, and did not slow
-  serving; PL-109, 19 Dec.)
+  serving. (AttestGpu on a serving single-GPU box took about 50 ms, 286 ms at worst, and did not
+  slow serving.)
 - **Budgets.** AttestGpu gets at most 5 s. An attest that carries `gpu_evidence` is answered
   within 17 s of arriving (the 12 s above plus 5 s), waiting included; the queue rules above are
   unchanged.
@@ -1418,7 +1418,7 @@ without `signature` (no prefix line).
 `served.tee` states only what the box's own last evidence proved: `dstack-` plus the versioned
 attestation's `platform.kind` (`dstack-tdx`, `dstack-gcp-tdx`), then `+nvidia-cc` only when that
 evidence carries the boot GPU record (`boot_gpu_evidence`). For example a CPU-only bare-metal TDX
-box writes `dstack-tdx`, a Google H100 box `dstack-gcp-tdx+nvidia-cc`. It never comes from config
+box writes `dstack-tdx`, a GPU box on the `dstack-gcp-tdx` platform kind `dstack-gcp-tdx+nvidia-cc`. It never comes from config
 or a constant, and GPU count and model are not in it. A TEE box whose evidence names no platform
 kind (or that has not proved yet) signs no v2 receipt. Boxes before 12 Dec wrote `tdx+h100-cc`;
 checkers read that as TDX plus a GPU claim, which needs a passed GPU proof.
@@ -1720,7 +1720,7 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
 > `training_keys`, not `trishool-train` certificates; and there is no box-key swap and no reboot
 > after a job, so `key_rotated`, the `reboot` step and automatic re-approval are not built.
 >
-> **Staff order (15 Dec, TS7).** The launcher alone starts and stops the training container, on
+> **Staff order (15 Dec).** The launcher alone starts and stops the training container, on
 > admin-signed orders (Launcher order relay), so a job runs in this order: `claim` (the box takes
 > it whatever the launcher says, and reports `claimed`), the launcher's `training_open` (the box
 > reports `training_open`), `open` (needs the launcher open: otherwise `training_unavailable`, and
@@ -1783,7 +1783,7 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
 
 ### Training access (`box_state.training.rev2`, training_rev 2)
 
-Added 14 Dec 2026 (training design of 12–13 Dec, decisions D1–D27 approved 14 Dec; §8 there).
+Added 14 Dec 2026.
 Our own team reaches a non-TEE box's training container with plain `ssh`, through an SSH door in
 the hub, over this line. The box passes the sealed SSH bytes to an OpenSSH server inside the
 training container; it never opens them. Two locks: the door checks the person's key against live
@@ -1834,7 +1834,7 @@ keys, a host certificate, and the box's rules as `cases`).
 
 ### Training flow control (`box_state.training.rev3`, training_rev 3)
 
-Added 15 Dec 2026 (Brewhall #157, after the SSH door). A training session's bytes from the box to
+Added 15 Dec 2026. A training session's bytes from the box to
 the laptop now move only as fast as the laptop takes them. Before this, a laptop reading slower
 than the box sent (a big `scp` over a slow link) filled the hub's buffer for the session, and the
 hub closed it with reason `limit`. Everything in training_rev 2 is unchanged. Vectors: the `tr3_*`
@@ -1857,7 +1857,7 @@ numbers and the box's sending rule as `cases`).
 
 ### Launcher order relay (`box_state.launcher_order`)
 
-Added 15 Dec 2026 (Brewhall #159, after TS4). A v1 box's launcher starts and stops the training
+Added 15 Dec 2026. A v1 box's launcher starts and stops the training
 container, and swaps or restarts the engine, only on an order an admin signed with one of the
 launcher order keys pinned in the box's compose (a comma-separated list, so more than one admin
 can sign and a new key is a new release). Until now that order reached the launcher only through
@@ -1883,7 +1883,7 @@ and the two orders those frames carry).
 
 ### Launcher view in status (`box_state.launcher_view`)
 
-Added 15 Dec 2026 (Phala test). A signed launcher order names the launcher it is for (`to`, the
+Added 15 Dec 2026. A signed launcher order names the launcher it is for (`to`, the
 launcher's id, made at random the first time it starts) and carries a `seq` above the last one it
 accepted. Neither was visible outside the box, so on a sealed box (no shell) staff could not build
 an order. The box now says both.
@@ -2095,7 +2095,7 @@ which release it names. The platform must recompute it.
   [Evidence binding](#evidence-binding). Vectors: `report_data_binding2`, `box_state` status
   frames `bs_status_engine_digest*`, `declared_added.binding?`. A hub that refuses unknown status
   fields must take `engine_digest` before boxes that send it join.
-- Fresh GPU evidence on request (20 Dec 2026, BX-27): `hello.declared.customer_gpu`,
+- Fresh GPU evidence on request (20 Dec 2026): `hello.declared.customer_gpu`,
   `attest.gpu_evidence` and `attest_result.gpu_error`. See [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request).
   A hub that refuses unknown declared fields must take `customer_gpu` before boxes that send
   it join.

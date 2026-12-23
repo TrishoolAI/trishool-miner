@@ -3247,7 +3247,7 @@
     ]
   },
   "aci": {
-    "about": "BX-20 customer attestation. The hub copies card, statement, report_data and gpu_nonce and does not rebuild them. The end-to-end private key is ML-KEM-768 from SHA-512 of e2e_seed_text. The receipt private key is Ed25519 from SHA-256 of receipt_seed_text. Neither private key is a release key.",
+    "about": "Customer attestation. The hub copies card, statement, report_data and gpu_nonce and does not rebuild them. The end-to-end private key is ML-KEM-768 from SHA-512 of e2e_seed_text. The receipt private key is Ed25519 from SHA-256 of receipt_seed_text. Neither private key is a release key.",
     "e2e_seed_text": "trishool box protocol v1 test e2e",
     "receipt_seed_text": "trishool box protocol v1 test receipt",
     "nonce": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -3773,7 +3773,7 @@
     ]
   },
   "box_state": {
-    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Slow vs stuck (13 Dec, approved D1-D3): failure code engine_hung (a serving engine stuck: work in flight and no token for 30 s, or 3 failed health checks; reuses the engine_crash path: out of routing, self-heal, ready check) and N5 live (engine_start_stalled after one restart); see n5_rule. Revision 16 (10 Dec): box_state is a level (bsr-review #409 condition; bsr-miner agreed) - 1 = target_gen, clean and the status fields; 2 = also clean with reset (staff Empty this box). A box declares the highest level it supports, >= 1; the platform and hub send clean reset only to a box that declared >= 2. Revision 15 (10 Dec): engine crash report (operator: no engine log at all; the crash report is the only debug signal) - new crash reasons, phase, numbers, after-ready crashes, crash_reasons lookup, and engine restarted after a crash (operator (b)). Revision 14 (10 Dec): progress for every step (operator; out-of-step \u00a71b-3 N1-N5): job_gen, bytes_hashed/bytes_to_hash/files_hashed/files_to_hash, engine_phase(+done/total), gpu_mem_loaded_bytes/gpu_mem_total_bytes, idle_s, heartbeat progress, engine_start_stalled (names from the box owner). Revision 13 (10 Dec): training block, training_rev 1 (bsr-training; see box_state.training.rev1). Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch (review U1), order_unsendable (review U2) and clean reset for staff \"Empty this box\" (operator). Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
+    "about": "Box state + reconcile, step 0 (10 Dec 2026). Additive to box protocol v1; spec section 'Box state and reconcile'. From stage 1 each side's message table is `messages` with `box_state.messages` laid over it (new optional fields added to existing types). `valid` and `invalid` run through the same incoming/outgoing checks as the main lists. `training` is not part of stage 1. Slow vs stuck (13 Dec): failure code engine_hung (a serving engine stuck: work in flight and no token for 30 s, or 3 failed health checks; reuses the engine_crash path: out of routing, self-heal, ready check) and N5 live (engine_start_stalled after one restart); see n5_rule. Revision 16 (10 Dec): box_state is a level - 1 = target_gen, clean and the status fields; 2 = also clean with reset (staff Empty this box). A box declares the highest level it supports, >= 1; the platform and hub send clean reset only to a box that declared >= 2. Revision 15 (10 Dec): engine crash report (no engine log at all; the crash report is the only debug signal) - new crash reasons, phase, numbers, after-ready crashes, crash_reasons lookup, and engine restarted after a crash (operator (b)). Revision 14 (10 Dec): progress for every step: job_gen, bytes_hashed/bytes_to_hash/files_hashed/files_to_hash, engine_phase(+done/total), gpu_mem_loaded_bytes/gpu_mem_total_bytes, idle_s, heartbeat progress, engine_start_stalled (names from the box owner). Revision 13 (10 Dec): training block, training_rev 1 (see box_state.training.rev1). Revision 12.1 (10 Dec): gpu_fault_xid = the FIRST severe XID this boot; absent at join = cannot tell (Miner). Revision 12 (10 Dec): operator \"include them now\" - draining step, loading retired, gpu_fault_xid in heartbeat and declared, order answer gpu_fault. Revision 11 (10 Dec): order of the gives_up_mismatch messages (hub review). Revision 10 (10 Dec): gives_up_mismatch, order_unsendable and clean reset for staff \"Empty this box\". Revision 9 (10 Dec 04:30 UTC): operator Q6 - line_dropped_during_proof, spawn_failed, weights_key_timeout are load. Revision 8 (10 Dec 04:05 UTC): rows for the watchdog held faults (Miner). Revision 7 (10 Dec 03:50 UTC): design \u00a712 (every recovery reuses the same target_gen) - a same-gen re-send after a failed job runs again, decided by content. Revision 6 (10 Dec 03:25 UTC): Miner M1, M3, M4 and box code rows; retry vs correction rule. Revision 5 (10 Dec 03:10 UTC): wrong-type frames for proof_kind and serving_release (hub review). Revision 4 (10 Dec 02:45 UTC): platform reasons recheck_refused and load_failed get rows. Revision 3 (10 Dec 02:30 UTC): reliability review R2, R3, R7, R8, R10 answered. Revision 2 (10 Dec 02:15 UTC): Miner chat input folded in (capability flag, in_progress, steps table, gen bound to server_id, sweep age).",
     "messages": {
       "status": {
         "from": "box",
@@ -5031,7 +5031,7 @@
         {
           "code": "engine_start_stalled",
           "class": "load",
-          "source": "out-of-step \u00a71b-3 N5, 10 Dec",
+          "source": "10 Dec",
           "emitted_by": "box",
           "label": "Engine start stalled",
           "meaning": "No sign of life from the starting engine for 10 minutes (memory, use, power, CPU time or phase)"
@@ -5095,7 +5095,7 @@
         {
           "code": "engine_release_failed",
           "class": "load",
-          "source": "box launcher, 14 Dec (#201)",
+          "source": "box launcher, 14 Dec",
           "emitted_by": "box",
           "label": "New engine release failed",
           "meaning": "A v1 box's launcher swapped the engine to a new release, it failed its first answer or a restart cut the swap off, and the launcher rolled back to the kept release (the box serves the kept one)"
@@ -5252,9 +5252,9 @@
       ],
       "rollout": "Hubs accept loading, verifying and engine_starting; a box built from rev 12 never sends loading. Mapping (operator \u00a79 Q4): weights_verified, weights_reused -> verifying; engine_starting, engine_adopted, engine_settings, engine_restart -> engine_starting."
     },
-    "gpu_fault_rule": "After a confirmed GPU fault the box refuses load_model, restart_engine and clean without reset: order_result gpu_fault (ok false), deletes nothing, sends status failed with error_code gpu_broken or gpu_gone. Its own watchdog may reboot it at most once per hour (operator 10 Dec, \u00a712a); the platform never orders a reload, return or restart for it.",
+    "gpu_fault_rule": "After a confirmed GPU fault the box refuses load_model, restart_engine and clean without reset: order_result gpu_fault (ok false), deletes nothing, sends status failed with error_code gpu_broken or gpu_gone. Its own watchdog may reboot it at most once per hour (10 Dec); the platform never orders a reload, return or restart for it.",
     "progress": {
-      "about": "Progress for every step (operator 10 Dec: the next box image reports progress for every step; out-of-step doc \u00a71b-3 N1-N5). The platform compares VALUES, not arrivals: the 30 s ticker re-sends the latest values even when nothing moved. A signal that is absent (older agent, NVML read missed) means 'no progress information': the platform then uses only the computed outer limit, and passing it gives one alert, never an order.",
+      "about": "Progress for every step (10 Dec: the box image reports progress for every step). The platform compares VALUES, not arrivals: the 30 s ticker re-sends the latest values even when nothing moved. A signal that is absent (older agent, NVML read missed) means 'no progress information': the platform then uses only the computed outer limit, and passing it gives one alert, never an order.",
       "status_added": {
         "job_gen?": "int >= 0, top level: the target_gen of the model job running now; present on every status while a job runs, left out when none does (N4 / Q11). Strict: the hub must accept it before any box sends it."
       },
@@ -5281,7 +5281,7 @@
       "unknown_rule": "'Unknown' is always shown by leaving a field out, never by a sentinel: every wire integer is >= 0 (a -1 is refused). A box that cannot read its GPU fault latch leaves gpu_fault_xid out, in the heartbeat and at join."
     },
     "crash": {
-      "about": "Engine crash report (operator 10 Dec: 'no full log \u2026 we will not read the customer requests'). There is no engine log; status failed / engine_crash carries detail.crash and nothing else. Every reason is a sub-cause of error_code engine_crash (class load per \u00a76), so reasons do not change a server's class; people read them through crash_reasons.",
+      "about": "Engine crash report (10 Dec: no full log, so customer requests are never read). There is no engine log; status failed / engine_crash carries detail.crash and nothing else. Every reason is a sub-cause of error_code engine_crash (class load per \u00a76), so reasons do not change a server's class; people read them through crash_reasons.",
       "reasons_added": [
         "cuda_error",
         "nccl_error",
@@ -5387,7 +5387,7 @@
           "next_step": "Ended by a signal with no known line (often the host OOM killer): compare host_mem_peak_mib with host RAM, and GPU memory"
         }
       ],
-      "restarted_after_crash": "Operator 10 Dec (b): when the engine crashes while serving and the engine supervisor's own automatic restart brings it back (ready again), the box sends ONE status per such restart: state active, step engine_restarted, error_code \"\" (not a failure; no failure-cause class), detail.crash = the crash report of the crash it came back from (phase api_up; codes and numbers only), detail.restart_id = str matching ^[0-9a-f:]{1,40}$, '<engine start generation>:<supervisor run id>', always sent by a rev 15 box, and optional detail.restarts (int >= 1). Delivery: a written frame is not a delivered one, so the box RE-SENDS its last engine_restarted once after every admitted while it is still active and that restart is still on record (as it re-sends its last failure code). The platform therefore counts DISTINCT (server, restart_id, restarts) and drops repeats: no second bell, not counted twice. The agent's own heal after an engine exit is a separate, unchanged path (engine_crash -> heal -> engine_ready, or engine_heal_gave_up). The platform raises a staff bell / Telegram line 'engine restarted after a crash: <label>' with the next step and keeps its own per-box count of distinct restarts over 24 h (authoritative; the out-of-step caps read it)."
+      "restarted_after_crash": "Operator 10 Dec (b): when the engine crashes while serving and the engine supervisor's own automatic restart brings it back (ready again), the box sends ONE status per such restart: state active, step engine_restarted, error_code \"\" (not a failure; no failure-cause class), detail.crash = the crash report of the crash it came back from (phase api_up; codes and numbers only), detail.restart_id = str matching ^[0-9a-f:]{1,40}$, '<engine start generation>:<supervisor run id>', always sent by a rev 15 box, and optional detail.restarts (int >= 1). Delivery: a written frame is not a delivered one, so the box RE-SENDS its last engine_restarted once after every admitted while it is still active and that restart is still on record (as it re-sends its last failure code). The platform therefore counts DISTINCT (server, restart_id, restarts) and drops repeats: no second bell, not counted twice. The agent's own heal after an engine exit is a separate, unchanged path (engine_crash -> heal -> engine_ready, or engine_heal_gave_up). The platform raises a staff bell / Telegram line 'engine restarted after a crash: <label>' with the next step and keeps its own per-box count of distinct restarts over 24 h (authoritative; the restart caps read it)."
     },
     "valid": [
       {
@@ -6065,7 +6065,7 @@
       ],
       "rev1": {
         "training_rev": 1,
-        "about": "Training stage (design \u00a74a/\u00a74b), its own counter so it never clashes with the box_state revisions. Revision 1 (10 Dec 2026, bsr-training): declared flag, the training order, steps, codes, the SSH principal and key_rotated in the message table. Every frame here runs through the same incoming/outgoing checks as the main lists. Codes in `platform_codes` are the platform's checks (the hub cannot know the old box key) and are not hub refusals.",
+        "about": "Training stage (design \u00a74a/\u00a74b), its own counter so it never clashes with the box_state revisions. Revision 1 (10 Dec 2026): declared flag, the training order, steps, codes, the SSH principal and key_rotated in the message table. Every frame here runs through the same incoming/outgoing checks as the main lists. Codes in `platform_codes` are the platform's checks (the hub cannot know the old box key) and are not hub refusals.",
         "declared_added": {
           "training?": "int; 1 = this box has the training container and understands the training order and key_rotated. Only an operator-attested (non-TEE) box declares it until P2 (SSH on TEE) passes. The platform claims only boxes that declared it; the hub sends the training order only to them."
         },
@@ -6330,7 +6330,7 @@
       },
       "rev2": {
         "training_rev": 2,
-        "about": "Training access through the hub (design TRAINING-DESIGN-12dec \u00a78, D1-D27 approved 14 Dec 2026; Brewhall #156, TS1). ssh_open.to, training_keys, training_host_key, training_host_cert. The four messages are in the main messages table and their frames in the main valid/invalid lists (tr2_* and contract_* names). This object holds the box's own accept/ignore/refuse rules as cases each side can read, and the test SSH keys.",
+        "about": "Training access through the hub (14 Dec 2026). ssh_open.to, training_keys, training_host_key, training_host_cert. The four messages are in the main messages table and their frames in the main valid/invalid lists (tr2_* and contract_* names). This object holds the box's own accept/ignore/refuse rules as cases each side can read, and the test SSH keys.",
         "declared_added": {
           "training?": "int; 2 = this box understands training_rev 2 (the four messages and the rules below). The door sends ssh_open {to: training}, training_keys and training_host_cert only to a box that declared 2 or more; a box that declared less gets no training sessions."
         },
@@ -6697,7 +6697,7 @@
       },
       "rev3": {
         "training_rev": 3,
-        "about": "Flow control for training sessions (Brewhall #157, TS2 follow-up, 15 Dec 2026): the box sends a training session's bytes only as fast as the laptop takes them, so a slow laptop slows the box instead of being cut. New platform message ssh_window (line key, like ssh_data); its frames are in the main valid/invalid lists (tr3_* and contract_ssh_window_* names). Everything in rev2 is unchanged.",
+        "about": "Flow control for training sessions (15 Dec 2026): the box sends a training session's bytes only as fast as the laptop takes them, so a slow laptop slows the box instead of being cut. New platform message ssh_window (line key, like ssh_data); its frames are in the main valid/invalid lists (tr3_* and contract_ssh_window_* names). Everything in rev2 is unchanged.",
         "declared_added": {
           "training?": "int; 3 = training_rev 2 plus this window. The hub sends ssh_window only to a box that declared 3 or more, and only for to: training sessions. A box that declared 2 gets no ssh_window, and the hub's buffer cap alone protects it (a slow laptop is cut with reason limit)."
         },
