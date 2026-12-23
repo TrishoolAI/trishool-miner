@@ -455,7 +455,7 @@ def test_committed_templates_in_sync() -> None:
 # left the compose, 14 Dec; before it: 1bf6e4be… / 1548bc4b…, since core dumps off on both services,
 # 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU XIDs,
 # 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
-# r1's compose hash stays 71ad2975… because this path is unchanged and r1.json is not rewritten.
+# r1.json is a sample record with its own compose hash; this path does not touch it.
 CURRENT_COMPOSE_SHA256 = "121d8ca0056c2d6fedad682519e399988b298cf4895ba39b0b930f84c26043d8"
 CURRENT_APP_COMPOSE_HASH = "a16886794ce3d9f04dd7ea52e5c26831b1c6e7807aa95062bdd62afe1ab35db6"
 

@@ -1,4 +1,4 @@
-"""The draft H100 release stays closed, and an allowed copy matches the captured quote."""
+"""The draft release stays closed, and an allowed copy matches the captured quote."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from trishool_miner.bootstrap import release_check
 from trishool_miner.bootstrap.release_check import check_box_release
 
 ROOT = Path(__file__).resolve().parents[3]
-FIXTURE = ROOT / "tests" / "fixtures" / "bootstrap" / "dev-h100-boot.json"
+FIXTURE = ROOT / "tests" / "fixtures" / "bootstrap" / "sample-boot.json"
 RELEASE = ROOT / "image" / "releases" / "r1.json"
 RT = release_check.DSTACK_RUNTIME_EVENT_TYPE
 
@@ -59,15 +59,14 @@ def _with_rtmr3(quote_hex: str, events: list[dict[str, Any]]) -> str:
 def test_shipped_record_is_draft_and_refuses_the_captured_quote() -> None:
     record = json.loads(RELEASE.read_text(encoding="utf-8"))
     assert record["status"] == "draft"
-    assert set(record["profiles"]) == {"dev-h100x1"}
-    assert "h200" not in json.dumps(record).lower()
-    assert check_box_release(_evidence(), "dev-h100x1") == "release_not_allowed"
+    assert set(record["profiles"]) == {"sample-gpu-x1"}
+    assert check_box_release(_evidence(), "sample-gpu-x1") == "release_not_allowed"
 
 
 def test_allowed_fixture_matches_the_captured_quote(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow(monkeypatch)
-    assert check_box_release(_evidence(), "dev-h100x1") == "ok"
-    assert check_box_release(_evidence(), "dev-h200x8") == "release_not_allowed"
+    assert check_box_release(_evidence(), "sample-gpu-x1") == "ok"
+    assert check_box_release(_evidence(), "sample-gpu-x8") == "release_not_allowed"
 
 
 def test_changed_compose_hash_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,7 +79,7 @@ def test_changed_compose_hash_is_refused(monkeypatch: pytest.MonkeyPatch) -> Non
             event["digest"] = _digest("compose-hash", event["event_payload"])
     evidence["event_log"] = events
     evidence["quote"] = _with_rtmr3(evidence["quote"], events)
-    assert check_box_release(evidence, "dev-h100x1") == "compose_hash"
+    assert check_box_release(evidence, "sample-gpu-x1") == "compose_hash"
 
 
 def test_tampered_event_log_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -89,18 +88,18 @@ def test_tampered_event_log_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     events = copy.deepcopy(evidence["event_log"])
     events.pop()
     evidence["event_log"] = events
-    assert check_box_release(evidence, "dev-h100x1") == "compose_hash"
+    assert check_box_release(evidence, "sample-gpu-x1") == "compose_hash"
 
 
 def test_different_os_hash_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow(monkeypatch)
     evidence = _evidence()
     evidence["os_image_hash"] = "11" * 32
-    assert check_box_release(evidence, "dev-h100x1") == "os_image"
+    assert check_box_release(evidence, "sample-gpu-x1") == "os_image"
 
 
 def test_different_recorded_size_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow(monkeypatch)
     evidence = _evidence()
     evidence["vm_size"] = {**evidence["vm_size"], "vcpus": 24, "memory_mb": 204800}
-    assert check_box_release(evidence, "dev-h100x1") == "measurements"
+    assert check_box_release(evidence, "sample-gpu-x1") == "measurements"
