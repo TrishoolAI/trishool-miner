@@ -26,12 +26,12 @@ KEY = "phak_test_not_a_real_key"
 @pytest.fixture
 def render(tmp_path: Path) -> Path:
     out = tmp_path / "out"
-    rel.write_release(values(), out, sources=sources(host="phala"))
+    rel.write_release(values(DATA_INIT=True), out, allow_tags=True, sources=sources(host="phala"))
     return out
 
 
 def phala_answer(render: Path, **change: Any) -> dict[str, Any]:
-    ours = json.loads((render / "app-compose.json").read_text())
+    ours = phala.phala_compose(render)
     measured = {
         "allowed_envs": ours["allowed_envs"],
         "docker_compose_file": ours["docker_compose_file"],
@@ -46,9 +46,8 @@ def phala_answer(render: Path, **change: Any) -> dict[str, Any]:
         "name": "",
         "no_instance_id": False,
         "port_policy": phala.release.PHALA_PORT_POLICY,
-        "pre_launch_script": ours["pre_launch_script"],
         "public_logs": False,
-        "public_sysinfo": False,
+        "public_sysinfo": True,
         "public_tcbinfo": False,
         "runner": "docker-compose",
         "secure_time": True,
@@ -93,7 +92,7 @@ def test_refuses_when_phala_changed_a_field_of_ours(render: Path, field: str, va
 
 def test_refuses_a_render_with_nothing_to_register(tmp_path: Path) -> None:
     out = tmp_path / "out"
-    rel.write_release(values(), out)
+    rel.write_release(values(DATA_INIT=True), out, allow_tags=True)
 
     with pytest.raises(phala.PhalaProvisionError, match="register"):
         phala.adopt(out, phala_answer(out))
@@ -101,7 +100,7 @@ def test_refuses_a_render_with_nothing_to_register(tmp_path: Path) -> None:
 
 def test_refuses_a_render_registered_for_our_own_host(tmp_path: Path) -> None:
     out = tmp_path / "out"
-    rel.write_release(values(), out, sources=sources())
+    rel.write_release(values(DATA_INIT=True), out, allow_tags=True, sources=sources())
 
     with pytest.raises(phala.PhalaProvisionError, match="another host"):
         phala.adopt(out, phala_answer(out))
@@ -124,6 +123,19 @@ def test_adopt_registers_phalas_exact_app_compose_for_the_phala_host(render: Pat
     assert (render / "compose-hash.txt").read_text().strip() == answer["compose_hash"]
 
 
+def test_refuses_a_render_without_the_data_init_service(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    rel.write_release(values(), out, sources=sources(host="phala"))
+
+    with pytest.raises(phala.PhalaProvisionError, match="DATA_INIT"):
+        phala.create_body(out, "rc-cpu", "tdx.xlarge", "dstack-0.6.7", 60)
+
+
+def test_refuses_an_answer_where_phala_added_a_pre_launch_script(render: Path) -> None:
+    with pytest.raises(phala.PhalaProvisionError, match="pre_launch_script"):
+        phala.adopt(render, phala_answer(render, pre_launch_script="echo phala default\n"))
+
+
 def test_the_create_body_is_the_render_with_the_bx29_port_policy(render: Path) -> None:
     ours = json.loads((render / "app-compose.json").read_text())
 
@@ -135,9 +147,9 @@ def test_the_create_body_is_the_render_with_the_bx29_port_policy(render: Path) -
     assert body["kms"] == "phala"
     assert body["listed"] is False
     assert compose["docker_compose_file"] == ours["docker_compose_file"]
-    assert compose["pre_launch_script"] == ours["pre_launch_script"]
+    assert "pre_launch_script" not in compose
     assert compose["allowed_envs"] == ours["allowed_envs"]
-    for flag in ("public_logs", "public_sysinfo", "key_provider", "kms_enabled"):
+    for flag in ("public_logs", "key_provider", "kms_enabled"):
         assert compose[flag] == ours[flag]
     assert compose["port_policy"] == phala.release.PHALA_PORT_POLICY
     assert compose["gateway_enabled"] is True

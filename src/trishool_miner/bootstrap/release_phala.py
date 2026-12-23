@@ -45,14 +45,15 @@ OURS_UNCHANGED = (
 )
 
 
-# What Phala's CLI (1.3.1) sends for a Phala box, proven live on the 20 Dec RC run: Phala's gateway
-# on (it is how Phala reaches dstack's guest agent on 8090, and the only port the BX-29 policy
-# forwards), its ext4 data disk, its own time and TCB settings. None of our fields.
+# The reference Phala box's settings (`phala deploy --no-pre-launch-script --no-dev-os`): Phala's
+# gateway on (it is how Phala reaches dstack's guest agent on 8090, and the only port the BX-29
+# policy forwards), its ext4 data disk, secure time, public sysinfo and TCB info on, logs off.
 PHALA_SETTINGS: dict[str, Any] = {
     "name": "",
     "gateway_enabled": True,
+    "public_sysinfo": True,
     "public_tcbinfo": True,
-    "secure_time": False,
+    "secure_time": True,
     "storage_fs": "ext4",
     "port_policy": release.PHALA_PORT_POLICY,
 }
@@ -62,10 +63,20 @@ class PhalaProvisionError(release.ReleaseError):
     pass
 
 
+def phala_compose(out: Path) -> dict[str, Any]:
+    """The render's app-compose as a Phala box runs it: no pre-launch script (the data-init
+    service makes /data/models), and the reference box's settings."""
+    compose = json.loads((out / "app-compose.json").read_text()) | PHALA_SETTINGS
+    if f'"{release.DATA_INIT}":' not in compose["docker_compose_file"]:
+        raise PhalaProvisionError("render with DATA_INIT: no pre-launch script makes /data/models")
+    del compose["pre_launch_script"]
+    return dict(compose)
+
+
 def create_body(
     out: Path, name: str, instance_type: str, os_image: str, disk_gb: int
 ) -> dict[str, Any]:
-    compose = json.loads((out / "app-compose.json").read_text()) | PHALA_SETTINGS
+    compose = phala_compose(out)
     return {
         "name": name,
         "instance_type": instance_type,
@@ -121,7 +132,7 @@ def adopt(out: Path, answer: dict[str, Any]) -> str:
         raise PhalaProvisionError("release.json has no register object: render with --sources")
     if register.get("host") != "phala":
         raise PhalaProvisionError("release.json registers for another host: set host phala")
-    _check(json.loads((out / "app-compose.json").read_text()), answer)
+    _check(phala_compose(out), answer)
     chash = str(answer["compose_hash"])
     register["compose_hash"] = chash
     register["app_compose"] = answer["compose_file"]

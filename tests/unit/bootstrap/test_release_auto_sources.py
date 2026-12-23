@@ -142,7 +142,7 @@ def test_phala_provision_renders_for_the_phala_host_in_the_same_command(
     from .test_release_phala_provision import KEY, phala_answer
 
     values_file = tmp_path / "v.json"
-    values_file.write_text(json.dumps(tagged_values()))
+    values_file.write_text(json.dumps(tagged_values() | {"DATA_INIT": True}))
     key_file = tmp_path / "phala-key.txt"
     key_file.write_text(KEY)
     out = tmp_path / "out"
@@ -154,6 +154,7 @@ def test_phala_provision_renders_for_the_phala_host_in_the_same_command(
             "phala-provision",
             "--values",
             str(values_file),
+            "--allow-tags",
             "--out",
             str(out),
             "--name",

@@ -1,0 +1,39 @@
+{
+  "allowed_envs": [
+    "TRISHOOL_MINER_KEY"
+  ],
+  "docker_compose_file": "\"services\":\n  \"trishool-agent\":\n    \"image\": \"ghcr.io/trishoolai/trishool-agent@sha256:2c11cda0a922ef8ed2509499b084360d6f3f173a63cedc42d469d842d928fc61\"\n    \"restart\": \"always\"\n    \"read_only\": true\n    \"tmpfs\":\n      - \"/tmp\"\n    \"cap_drop\":\n      - \"ALL\"\n    \"security_opt\":\n      - \"no-new-privileges:true\"\n    \"ulimits\":\n      \"core\": 0\n    \"environment\":\n      \"TRISHOOL_LINE_URL\": \"wss://api.trishool.ai/v1/box/connect\"\n      \"TRISHOOL_LINE_BACKUP_URL\": \"\"\n      \"TRISHOOL_CONTROL_PUBKEY\": \"nJs33gOoXNSNX4lnZSFroB9UP5XY-HIW7SMLiIocJQ4\"\n      \"TRISHOOL_SSH_CA_PUBKEYS\": \"\"\n      \"TRISHOOL_BOX_RELEASE_ID\": \"box-prod-tee-d16\"\n      \"TRISHOOL_ALLOW_INSECURE_LINE\": \"false\"\n      \"TRISHOOL_TEE_MODE\": \"dstack\"\n      \"TRISHOOL_DATA_DIR\": \"/data\"\n      \"TRISHOOL_DSTACK_SOCKET\": \"/var/run/dstack.sock\"\n      \"TRISHOOL_ENGINE_URL\": \"http://engine:8000\"\n      \"TRISHOOL_MINER_KEY\": \"${TRISHOOL_MINER_KEY}\"\n      \"TRISHOOL_LAUNCHER_URL\": \"http://launcher:8080\"\n      \"TRISHOOL_TRAINING_SSHD\": \"training:2222\"\n      \"TRISHOOL_WARM_UP_FIRST_TRY_S\": \"900\"\n      \"TRISHOOL_ENGINE_NO_PROGRESS_S\": \"1800\"\n      \"TRISHOOL_MAX_IN_FLIGHT\": \"256\"\n      \"TRISHOOL_CONFIDENTIAL\": \"true\"\n    \"volumes\":\n      - \"trishool-data:/data\"\n      - \"/var/run/dstack.sock:/var/run/dstack.sock\"\n      - \"training-access:/run/trishool-training\"\n      - \"training-sshd-log:/run/trishool-training-log:ro\"\n    \"networks\":\n      - \"egress\"\n      - \"box\"\n      - \"launcher_net\"\n      - \"training_net\"\n    \"logging\":\n      \"driver\": \"json-file\"\n      \"options\":\n        \"max-size\": \"10m\"\n        \"max-file\": \"2\"\n    \"stop_grace_period\": \"30s\"\n    \"depends_on\":\n      \"data-init\":\n        \"condition\": \"service_completed_successfully\"\n      \"engine\":\n        \"condition\": \"service_started\"\n    \"deploy\":\n      \"resources\":\n        \"reservations\":\n          \"devices\":\n            - \"driver\": \"nvidia\"\n              \"count\": \"all\"\n              \"capabilities\":\n                - \"gpu\"\n                - \"utility\"\n  \"engine\":\n    \"image\": \"ghcr.io/trishoolai/trishool-engine@sha256:ef4e9720cb1cad2bd1ee1bc2239b5fecfc5d196bf2f45b9407246f506feca19c\"\n    \"restart\": \"always\"\n    \"tmpfs\":\n      - \"/tmp\"\n    \"security_opt\":\n      - \"no-new-privileges:true\"\n    \"ulimits\":\n      \"core\": 0\n    \"environment\":\n      \"TRISHOOL_DATA_DIR\": \"/data\"\n      \"TRISHOOL_ENGINE_HEALTH_URL\": \"http://127.0.0.1:8000/health\"\n      \"TRISHOOL_ENGINE_LOG\": \"memory\"\n    \"volumes\":\n      - \"trishool-data:/data\"\n      - \"type\": \"volume\"\n        \"source\": \"trishool-data\"\n        \"target\": \"/weights\"\n        \"read_only\": true\n        \"volume\":\n          \"subpath\": \"models\"\n    \"networks\":\n      - \"box\"\n    \"shm_size\": \"16gb\"\n    \"logging\":\n      \"driver\": \"json-file\"\n      \"options\":\n        \"max-size\": \"10m\"\n        \"max-file\": \"2\"\n    \"deploy\":\n      \"resources\":\n        \"reservations\":\n          \"devices\":\n            - \"driver\": \"nvidia\"\n              \"count\": \"all\"\n              \"capabilities\":\n                - \"gpu\"\n                - \"compute\"\n                - \"utility\"\n    \"cap_add\":\n      - \"SYSLOG\"\n    \"devices\":\n      - \"/dev/kmsg:/dev/kmsg:r\"\n    \"depends_on\":\n      \"data-init\":\n        \"condition\": \"service_completed_successfully\"\n  \"launcher\":\n    \"image\": \"ghcr.io/trishoolai/trishool-agent@sha256:2c11cda0a922ef8ed2509499b084360d6f3f173a63cedc42d469d842d928fc61\"\n    \"user\": \"0:0\"\n    \"entrypoint\":\n      - \"python\"\n      - \"-m\"\n      - \"trishool_miner.launcher\"\n    \"restart\": \"always\"\n    \"ulimits\":\n      \"core\": 0\n    \"environment\":\n      \"TRISHOOL_LAUNCHER_ORDER_PUBKEY\": \"Zc9hP1bdvJX6pdu-IPHiYihmxtjo2sniRtsUiDQJWNY,ty_dRccWXE12IRP-tUcmkToW5ROweYYgRAmMtgRDtvg,EEzU79YYTaRrRAvEMFXb4yeZP16jHHkzAFJfCAF2cYo,AvU8wQQh1oXk2XOtAe-jTDBUuI7tvDVKPHIZepudZzg\"\n    \"volumes\":\n      - \"/var/run/docker.sock:/var/run/docker.sock\"\n    \"networks\":\n      - \"launcher_net\"\n    \"logging\":\n      \"driver\": \"json-file\"\n      \"options\":\n        \"max-size\": \"10m\"\n        \"max-file\": \"2\"\n    \"read_only\": true\n    \"tmpfs\": []\n    \"cap_drop\":\n      - \"ALL\"\n    \"security_opt\":\n      - \"no-new-privileges:true\"\n  \"training\":\n    \"image\": \"ghcr.io/trishoolai/trishool-training@sha256:981fdd894189a4c01971dc3b6a3110a30d975b03079c477a26e7645abe78eeef\"\n    \"user\": \"20001:20001\"\n    \"init\": true\n    \"restart\": \"always\"\n    \"tmpfs\":\n      - \"/tmp:mode=1777\"\n    \"ulimits\":\n      \"core\": 0\n    \"volumes\":\n      - \"training-scratch:/scratch\"\n      - \"training-access:/run/trishool-training:ro\"\n      - \"training-sshd-log:/run/trishool-training-log\"\n    \"networks\":\n      - \"training_net\"\n      - \"training_egress\"\n    \"shm_size\": \"1gb\"\n    \"logging\":\n      \"driver\": \"json-file\"\n      \"options\":\n        \"max-size\": \"10m\"\n        \"max-file\": \"2\"\n    \"deploy\":\n      \"resources\":\n        \"reservations\":\n          \"devices\":\n            - \"driver\": \"nvidia\"\n              \"count\": \"all\"\n              \"capabilities\":\n                - \"gpu\"\n                - \"compute\"\n                - \"utility\"\n    \"read_only\": true\n    \"cap_drop\":\n      - \"ALL\"\n    \"security_opt\":\n      - \"no-new-privileges:true\"\n  \"data-init\":\n    \"image\": \"ghcr.io/trishoolai/trishool-agent@sha256:2c11cda0a922ef8ed2509499b084360d6f3f173a63cedc42d469d842d928fc61\"\n    \"user\": \"0:0\"\n    \"entrypoint\":\n      - \"/bin/sh\"\n      - \"-c\"\n      - \"mkdir -p /data/models && chown 10001:10001 /data /data/models\"\n    \"restart\": \"no\"\n    \"network_mode\": \"none\"\n    \"read_only\": true\n    \"cap_drop\":\n      - \"ALL\"\n    \"cap_add\":\n      - \"CHOWN\"\n      - \"DAC_OVERRIDE\"\n    \"security_opt\":\n      - \"no-new-privileges:true\"\n    \"volumes\":\n      - \"trishool-data:/data\"\n\"networks\":\n  \"egress\":\n    \"driver\": \"bridge\"\n  \"box\":\n    \"driver\": \"bridge\"\n    \"internal\": true\n  \"launcher_net\":\n    \"driver\": \"bridge\"\n    \"internal\": true\n  \"training_net\":\n    \"driver\": \"bridge\"\n    \"internal\": true\n  \"training_egress\":\n    \"driver\": \"bridge\"\n\"volumes\":\n  \"trishool-data\": {}\n  \"training-scratch\": {}\n  \"training-access\":\n    \"driver\": \"local\"\n    \"driver_opts\":\n      \"type\": \"tmpfs\"\n      \"device\": \"tmpfs\"\n      \"o\": \"size=1m,uid=10001,gid=10001,mode=0755\"\n  \"training-sshd-log\":\n    \"driver\": \"local\"\n    \"driver_opts\":\n      \"type\": \"tmpfs\"\n      \"device\": \"tmpfs\"\n      \"o\": \"size=16m,uid=20001,gid=20001,mode=0755\"\n",
+  "features": [
+    "kms",
+    "tproxy-net"
+  ],
+  "gateway_enabled": true,
+  "init_script": [],
+  "key_provider": "kms",
+  "key_provider_id": "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee",
+  "kms_enabled": true,
+  "local_key_provider_enabled": false,
+  "manifest_version": "3",
+  "name": "",
+  "no_instance_id": false,
+  "port_policy": {
+    "ports": [
+      {
+        "port": 22,
+        "pp": false
+      },
+      {
+        "port": 8090,
+        "pp": false
+      }
+    ],
+    "restrict_mode": true
+  },
+  "public_logs": false,
+  "public_sysinfo": true,
+  "public_tcbinfo": true,
+  "runner": "docker-compose",
+  "secure_time": true,
+  "storage_fs": "ext4",
+  "tproxy_enabled": true
+}
