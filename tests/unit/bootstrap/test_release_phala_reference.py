@@ -1,8 +1,9 @@
 """`phala-provision` sends the app-compose of the reference Phala box (compose a6a49960…): no
 pre-launch script, Phala's secure time on, public sysinfo and TCB info on, logs off, gateway on,
 ext4, name "". Rendered from the reference box's own values, the request equals the recorded
-app-compose except the release id line (now box-YYYY.MM.DD), the BX-29 port policy (8090 only)
-and the fields Phala adds itself (features, init_script, key_provider_id, tproxy_enabled)."""
+app-compose except the release id line (now box-YYYY.MM.DD), the port policy (8090 only by
+default, as BX-29; `22,8090` with the SSH opt-in reproduces the reference exactly) and the fields
+Phala adds itself (features, init_script, key_provider_id, tproxy_enabled)."""
 
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import json
 from datetime import date
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from trishool_miner.bootstrap import release_phala as phala
 
@@ -50,12 +53,13 @@ def reference() -> dict[str, Any]:
     return dict(json.loads(REFERENCE.read_text()))
 
 
-def sent_compose(tmp_path: Path) -> dict[str, Any]:
+def sent_compose(tmp_path: Path, policy: dict[str, Any] | None = None) -> dict[str, Any]:
     out = tmp_path / "out"
     rel.write_release(
         REFERENCE_VALUES, out, allow_tags=True, host="phala", release_day=date(2026, 12, 16)
     )
-    return dict(phala.create_body(out, "box", "b300.4g", "dstack-0.6.7", 2048)["compose_file"])
+    body = phala.create_body(out, "box", "b300.4g", "dstack-0.6.7", 2048, policy)
+    return dict(body["compose_file"])
 
 
 def test_the_fixture_is_the_reference_app_compose() -> None:
@@ -95,3 +99,44 @@ def test_no_pre_launch_script_and_the_reference_flags(tmp_path: Path) -> None:
     assert sent["public_logs"] is False
     assert sent["gateway_enabled"] is True
     assert sent["name"] == ""
+
+
+def test_by_default_the_gateway_forwards_8090_only(tmp_path: Path) -> None:
+    expected = {"restrict_mode": True, "ports": [{"port": 8090, "pp": False}]}
+
+    assert sent_compose(tmp_path)["port_policy"] == expected
+    assert phala.port_policy() == expected
+    assert phala.port_policy(phala.parse_ports("8090")) == expected
+
+
+def test_ports_22_8090_with_the_ssh_opt_in_is_exactly_the_reference(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    policy = phala.port_policy(phala.parse_ports("22,8090"), allow_ssh_port=True)
+    expected = {k: v for k, v in reference().items() if k not in PHALA_ADDS}
+    expected["docker_compose_file"] = expected["docker_compose_file"].replace(
+        REFERENCE_RELEASE_ID, "box-2026.12.16"
+    )
+
+    assert sent_compose(tmp_path, policy) == expected
+    assert "re-opens the SSH port" in capsys.readouterr().err
+
+
+def test_ports_order_does_not_matter() -> None:
+    assert phala.port_policy((8090, 22), allow_ssh_port=True) == reference()["port_policy"]
+
+
+@pytest.mark.parametrize(
+    ("text", "allow_ssh", "why"),
+    [
+        ("22,8090", False, "--allow-ssh-port"),
+        ("8090,443", False, "unknown port"),
+        ("8000", False, "unknown port"),
+        ("22", True, "must include 8090"),
+        ("8090,8090", False, "listed twice"),
+        ("8090,ssh", False, "comma-separated"),
+    ],
+)
+def test_other_ports_are_refused(text: str, allow_ssh: bool, why: str) -> None:
+    with pytest.raises(phala.PhalaProvisionError, match=why):
+        phala.port_policy(phala.parse_ports(text), allow_ssh_port=allow_ssh)
