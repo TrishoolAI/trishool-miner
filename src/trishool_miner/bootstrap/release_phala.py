@@ -134,7 +134,7 @@ def port_policy(
 def phala_compose(
     out: Path, policy: dict[str, Any] | None = None, gateway: bool = False
 ) -> dict[str, Any]:
-    """The render's app-compose as a Phala box runs it: no pre-launch script (the data-init
+    """The render's app-compose as sent to Phala: an empty pre-launch script (the data-init
     service makes /data/models), and the reference box's settings; `policy` replaces the BX-29
     port policy (8090 only); Phala's gateway off unless `gateway`."""
     compose = (
@@ -146,7 +146,9 @@ def phala_compose(
         compose["port_policy"] = policy
     if f'"{release.DATA_INIT}":' not in compose["docker_compose_file"]:
         raise PhalaProvisionError("render with DATA_INIT: no pre-launch script makes /data/models")
-    del compose["pre_launch_script"]
+    # Sent as "" (as `phala deploy --no-pre-launch-script`): a request without the key gets
+    # Phala's default pre-launch script. Phala measures "" as no script (the key is absent).
+    compose["pre_launch_script"] = ""
     return dict(compose)
 
 
@@ -199,7 +201,11 @@ def _check(ours: dict[str, Any], answer: dict[str, Any], gateway: bool) -> dict[
     if hashlib.sha256(text.encode()).hexdigest() != answer.get("compose_hash"):
         raise PhalaProvisionError("Phala's compose_hash is not the sha256 of its app-compose text")
     measured = json.loads(text)
-    changed = [field for field in OURS_UNCHANGED if measured.get(field) != ours.get(field)]
+    changed = [
+        field
+        for field in OURS_UNCHANGED
+        if _as_measured(measured, field) != _as_measured(ours, field)
+    ]
     if measured.get("port_policy") != ours.get("port_policy"):
         changed.append("port_policy")
     changed += [
@@ -208,6 +214,14 @@ def _check(ours: dict[str, Any], answer: dict[str, Any], gateway: bool) -> dict[
     if changed:
         raise PhalaProvisionError(f"Phala changed fields of ours: {', '.join(changed)}")
     return measured
+
+
+def _as_measured(compose: dict[str, Any], field: str) -> Any:
+    """A field as Phala measures it: an empty pre-launch script is no script."""
+    value = compose.get(field)
+    if field == "pre_launch_script" and value == "":
+        return None
+    return value
 
 
 def adopt(
