@@ -220,8 +220,11 @@ box boots with. `phala-provision --values` renders for the phala host too, so th
     python -m trishool_miner.bootstrap.release phala-commit --out OUT \
         --phala-key-file KEY --miner-key-file MINER_KEY                            # after approval
 
+A Phala box runs no pre-launch script (as `phala deploy --no-pre-launch-script --no-dev-os`): the
+request drops it, so the values need `"DATA_INIT": true` (and so `--allow-tags`) for the step that
+makes `/data/models`; it sets secure time, public sysinfo and TCB info on, logs off.
 `phala-provision` asks Phala for the app-compose it would measure, refuses if Phala changed any
-field of ours (compose file, pre-launch script, envs, logs, KMS, port policy) and writes Phala's exact
+field of ours (compose file, pre-launch script, envs, logs, sysinfo, KMS, port policy) and writes Phala's exact
 text and hash into `release.json`'s `register`. `phala-commit` creates the CVM from that same
 provision, with the Miner Key sealed to the app's env key, so the box boots the registered hash.
 Don't `phala deploy` a registered release: a fresh provision is a new app, and may be a new hash.
