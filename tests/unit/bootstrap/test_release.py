@@ -43,7 +43,6 @@ def values(**over: Any) -> dict[str, Any]:
         "LINE_BACKUP_URL": "wss://backup.example/v1/box/connect",
         "CONTROL_PUBKEY": "ctrlkey",
         "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAA ca1", "ssh-ed25519 BBBB ca2"],
-        "BOX_RELEASE_ID": "box-1",
         "TRAINING_IMAGE": D_TRAINING,
         "LAUNCHER_ORDER_PUBKEY": ORDER_KEY,
     }
@@ -59,7 +58,7 @@ def test_render_fills_placeholders() -> None:
     text = rel.render(values())
     assert "{{" not in text
     assert D_AGENT in text
-    assert "ssh-ed25519 AAAA ca1\\nssh-ed25519 BBBB ca2" in text
+    assert "ssh-ed25519 AAAA\\nssh-ed25519 BBBB" in text
     assert "${TRISHOOL_MINER_KEY}" in text
     assert '"ports"' not in text
 
@@ -91,7 +90,7 @@ def test_tag_refused_without_allow_tags() -> None:
 
 
 def test_dollar_in_value_is_escaped() -> None:
-    assert "a$$b" in rel.render(values(BOX_RELEASE_ID="a$b"))
+    assert "a$$b" in rel.render(values(CONTROL_PUBKEY="a$b"))
 
 
 def test_good_compose_lints() -> None:
@@ -298,7 +297,6 @@ def test_compose_hash_deterministic_and_sensitive() -> None:
     for key, new in [
         ("LINE_URL", "wss://other.example/x"),
         ("CONTROL_PUBKEY", "otherkey"),
-        ("BOX_RELEASE_ID", "box-2"),
         ("AGENT_IMAGE", "r/a@sha256:" + "d" * 64),
         ("SSH_CA_PUBKEYS", ["ssh-ed25519 CCCC ca3"]),
         ("LINE_BACKUP_URL", ""),
@@ -449,15 +447,16 @@ def test_committed_templates_in_sync() -> None:
     assert (d / "docker-compose.cpu.template.yml").read_text() == rel.render_template(False)
 
 
-# SHA-256 of render(values()) and of its app-compose.json (since training got its own outbound
-# network, 15 Dec; before it: 324e51a2… / cddc43cb…, since the launcher and idle training
-# joined the sealed compose, 15 Dec; before it: 8b3da78f… / bbb4031b…, since the hardware lines
-# left the compose, 14 Dec; before it: 1bf6e4be… / 1548bc4b…, since core dumps off on both services,
-# 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU XIDs,
-# 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
+# SHA-256 of render(values()) and of its app-compose.json (since the release id is generated and
+# SSH key comments are left out, 23 Dec; before it: 121d8ca0… / a1688679…, since training got its
+# own outbound network, 15 Dec; before it: 324e51a2… / cddc43cb…, since the launcher and idle
+# training joined the sealed compose, 15 Dec; before it: 8b3da78f… / bbb4031b…, since the hardware
+# lines left the compose, 14 Dec; before it: 1bf6e4be… / 1548bc4b…, since core dumps off on both
+# services, 10 Dec; before it: dc733ba7… / f69a68d4…, since the engine's kernel-log grant for GPU
+# XIDs, 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
 # r1.json is a sample record with its own compose hash; this path does not touch it.
-CURRENT_COMPOSE_SHA256 = "121d8ca0056c2d6fedad682519e399988b298cf4895ba39b0b930f84c26043d8"
-CURRENT_APP_COMPOSE_HASH = "a16886794ce3d9f04dd7ea52e5c26831b1c6e7807aa95062bdd62afe1ab35db6"
+CURRENT_COMPOSE_SHA256 = "01dde119a070f822813c6794c1137ba9d42c51e167dbb7a2bc975fe738dc74cb"
+CURRENT_APP_COMPOSE_HASH = "e12f17919d37d0bf3ad09d1d0b488e9c178eb9a89085b1f073d56632b24fc928"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
