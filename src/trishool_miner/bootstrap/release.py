@@ -20,7 +20,7 @@ import hashlib
 import json
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -48,8 +48,15 @@ REQUIRED_VALUES = (
     "LINE_URL",
     "CONTROL_PUBKEY",
     "SSH_CA_PUBKEYS",
-    "BOX_RELEASE_ID",
 )
+# The release id is generated, never typed: `rel-` and the first 12 hex of the SHA-256 of the
+# app-compose built with the id left empty. A typed id (who built it, where, on what hardware)
+# would sit in the measured compose, public in every proof, for good. Lower layers still take
+# BOX_RELEASE_ID so the generated id can be filled in.
+RELEASE_ID_VALUE = "BOX_RELEASE_ID"
+RELEASE_ID_RE = re.compile(r"^rel-[0-9a-f]{12}$")
+# The dstack app name sits in the measured app-compose: one fixed name for every release.
+APP_NAME = "trishool-box"
 # Hardware is never in a compose: the agent detects its GPUs,
 # NVSwitches and GPU proof itself and the platform decides the box type from that evidence, so
 # one compose serves every machine. A values file still naming one of these is refused.
@@ -62,6 +69,7 @@ HARDWARE_ENV = (
     "TRISHOOL_NVSWITCH_COUNT",
 )
 DEFAULT_VALUES: dict[str, str] = {
+    "BOX_RELEASE_ID": "",
     "LINE_BACKUP_URL": "",
     "ALLOW_INSECURE_LINE": "false",
     "TEE_MODE": "dstack",
@@ -69,7 +77,7 @@ DEFAULT_VALUES: dict[str, str] = {
 # Structural / app-compose options (not placeholders).
 DEFAULT_OPTIONS: dict[str, Any] = {
     "GPU": True,  # False -> no GPU reservations (dev CPU-only VM); never for prod
-    "NAME": "trishool-box",
+    "NAME": APP_NAME,  # fixed in a sealed release; an operator-attested box may name its project
     "KEY_PROVIDER": "kms",  # 'kms' | 'local' | 'tpm' (Google TDX has no 'local')
     "DSTACK_OS_IMAGE": "",  # recorded in the release record only (measured via RTMR0-2)
     # Dev only (needs allow_tags): literal Miner Key in the compose, for key providers without
@@ -354,6 +362,8 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
     ssh = merged.get("SSH_CA_PUBKEYS")
     if isinstance(ssh, list):
         merged["SSH_CA_PUBKEYS"] = "\n".join(str(x).strip() for x in ssh if str(x).strip())
+    if isinstance(merged.get("SSH_CA_PUBKEYS"), str):
+        merged["SSH_CA_PUBKEYS"] = _without_key_comments(merged["SSH_CA_PUBKEYS"])
     if isinstance(merged.get("ALLOW_INSECURE_LINE"), bool):
         merged["ALLOW_INSECURE_LINE"] = "true" if merged["ALLOW_INSECURE_LINE"] else "false"
     merged["CONFIDENTIAL"] = _option_bool(merged.get("CONFIDENTIAL", False))
@@ -381,6 +391,13 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
     if given and not (given.isdigit() and 1 <= int(given) <= MAX_IN_FLIGHT_LIMIT):
         raise ReleaseError(f"MAX_IN_FLIGHT must be a whole number from 1 to {MAX_IN_FLIGHT_LIMIT}")
     return placeholders, options
+
+
+def _without_key_comments(keys: str) -> str:
+    """Each SSH public key as `type base64` only: a key's comment is free text (often a person or
+    a machine) and the keys are measured into the compose."""
+    lines = keys.replace(";", "\n").splitlines()
+    return "\n".join(" ".join(line.split()[:2]) for line in lines if line.strip())
 
 
 PRELOAD_URL_RE = re.compile(r"^https?://[A-Za-z0-9.\-:/_%]+$")
@@ -1297,7 +1314,9 @@ def render_operator_template() -> str:
 
 
 def render_operator(values: Mapping[str, Any]) -> str:
-    """The operator-attested box's docker-compose.yml text (linted)."""
+    """The operator-attested box's docker-compose.yml text (linted), with its generated release
+    id (from the compose built with the id empty)."""
+    values = _with_release_id(values, lambda v: to_yaml(build_operator_compose(v)).encode())
     compose = build_operator_compose(values)
     lint_operator_compose(compose)
     name = compose["name"]
@@ -1354,6 +1373,36 @@ def compose_hash(app_compose_bytes: bytes) -> str:
     return hashlib.sha256(app_compose_bytes).hexdigest()
 
 
+def _with_release_id(
+    values: Mapping[str, Any], content: Callable[[Mapping[str, Any]], bytes]
+) -> dict[str, Any]:
+    """`values` with BOX_RELEASE_ID set to `rel-` + the first 12 hex of the SHA-256 of
+    `content(values with the id empty)`. A typed id is refused."""
+    if str(values.get(RELEASE_ID_VALUE) or "").strip():
+        raise ReleaseError(
+            "BOX_RELEASE_ID is generated from the release's content (rel-<12 hex>); "
+            "remove it from the values"
+        )
+    blank = content({**values, RELEASE_ID_VALUE: ""})
+    release_id = "rel-" + hashlib.sha256(blank).hexdigest()[:12]
+    return {**values, RELEASE_ID_VALUE: release_id}
+
+
+def _sealed_app_bytes(values: Mapping[str, Any], allow_tags: bool) -> bytes:
+    _, options = normalize_values(values)
+    return canonical_json(app_compose_dict(render(values, allow_tags), options))
+
+
+def _refuse_free_text(app: Mapping[str, Any]) -> None:
+    """The measured app-compose carries no comment line and a generated release id only."""
+    texts = (str(app["docker_compose_file"]), str(app["pre_launch_script"]))
+    if any(line.lstrip().startswith("#") for text in texts for line in text.splitlines()):
+        raise ReleaseError("the measured compose may not carry comment lines")
+    found = re.search(r'"TRISHOOL_BOX_RELEASE_ID": "([^"]*)"', str(app["docker_compose_file"]))
+    if not found or not RELEASE_ID_RE.match(found.group(1)):
+        raise ReleaseError("the measured compose must set a generated rel-<12 hex> release id")
+
+
 def build_release(
     values: Mapping[str, Any],
     allow_tags: bool = False,
@@ -1367,9 +1416,17 @@ def build_release(
     (each image's commit and tag) fills the record's `register` object; without it, the tags in
     the image refs and `source_commit` do."""
     values, tags = release_register.split_image_tags(values)
+    values = _with_release_id(values, lambda v: _sealed_app_bytes(v, allow_tags))
     placeholders, options = normalize_values(values)
+    if options["NAME"] != APP_NAME:
+        raise ReleaseError(
+            f"NAME is fixed ({APP_NAME}) in a sealed release: the app name is measured and public "
+            "in every proof; remove NAME from the values"
+        )
     compose_yaml = render(values, allow_tags)
-    app_bytes = canonical_json(app_compose_dict(compose_yaml, options))
+    app = app_compose_dict(compose_yaml, options)
+    _refuse_free_text(app)
+    app_bytes = canonical_json(app)
     chash = compose_hash(app_bytes)
     register_missing: list[str] = []
     if sources is None:

@@ -7,11 +7,9 @@
   "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAAREPLACE_WITH_SSH_CA_PUBKEY trishool-ssh-ca-dev"],
   "TRAINING_IMAGE": "trishool-training:dev",
   "LAUNCHER_ORDER_PUBKEY": "pmGvfDpkRpOavi7vk6R4DIIm1-7GBWTqeua_BIaz3_0",
-  "BOX_RELEASE_ID": "box-dev-0",
   "ALLOW_INSECURE_LINE": "false",
   "TEE_MODE": "dstack",
   "GPU": true,
-  "NAME": "trishool-box-dev",
   "KEY_PROVIDER": "kms",
   "DSTACK_OS_IMAGE": "dstack-nvidia-dev-0.6.x"
 }
