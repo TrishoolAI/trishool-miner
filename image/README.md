@@ -317,11 +317,14 @@ ruleset here only stops new builds of that vLLM; do it once no pool needs a rebu
 
 **The release id is generated, never typed.** The measured app-compose is public inside every
 proof and its text can never change, so nothing free-form goes into it. `BOX_RELEASE_ID` is
-`rel-` and the first 12 hex of the SHA-256 of the app-compose built with the id left empty (same
-content, same id); a values file that sets it is refused. The app name is always `trishool-box`
-(`NAME` is refused in a sealed release), SSH keys go in as `type base64` without their comment,
-and the compose carries no comment lines. `render-operator` generates its id the same way, from
-its compose text.
+`box-` and the UTC day it is rendered, `box-YYYY.MM.DD`; the day's second release on adds `.N`
+(`--number 2` gives `box-YYYY.MM.DD.2`). The platform refuses an id it already has, so pick the
+next number if registration says so. To render a past release again byte for byte, give its day
+and number (`--date YYYY-MM-DD --number N`). The id is a readable label: the release's identity
+is its compose hash. A values file that sets the id is refused. The app name is always
+`trishool-box` (`NAME` is refused in a sealed release), SSH keys go in as `type base64` without
+their comment, and the compose carries no comment lines. `render-operator` and
+`phala-provision --values` take the same `--date` and `--number`.
 
 **Register it in one approval.** No extra file is needed when the values give each image as
 `name:tag@sha256:…` (the line `docker buildx build --push` prints) and the checkout has no

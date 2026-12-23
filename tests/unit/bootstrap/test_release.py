@@ -6,6 +6,7 @@ import importlib.util
 import json
 import re
 import sys
+from datetime import date
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -456,13 +457,16 @@ def test_committed_templates_in_sync() -> None:
 # XIDs, 8 Dec; e1a205aa… / 79814ef0…, since the 30 s stop grace, 7 Dec).
 # r1.json is a sample record with its own compose hash; this path does not touch it.
 CURRENT_COMPOSE_SHA256 = "01dde119a070f822813c6794c1137ba9d42c51e167dbb7a2bc975fe738dc74cb"
-CURRENT_APP_COMPOSE_HASH = "e12f17919d37d0bf3ad09d1d0b488e9c178eb9a89085b1f073d56632b24fc928"
+# Release id box-2026.12.23 (the id is in the measured compose).
+PINNED_DAY = date(2026, 12, 23)
+CURRENT_APP_COMPOSE_HASH = "3617f51662724bb5f8fb42d29cc2838011300e5e068cfea7ee882f6fc69e43fe"
 
 
 def test_non_confidential_render_is_byte_identical() -> None:
     text = rel.render(values())
     assert hashlib.sha256(text.encode()).hexdigest() == CURRENT_COMPOSE_SHA256
-    assert rel.build_release(values())["compose_hash"] == CURRENT_APP_COMPOSE_HASH
+    built = rel.build_release(values(), release_day=PINNED_DAY)
+    assert built["compose_hash"] == CURRENT_APP_COMPOSE_HASH
     assert rel.render(values(CONFIDENTIAL=False)) == text
     assert "TRISHOOL_CONFIDENTIAL" not in text and "TRISHOOL_ENGINE_LOG" not in text
     assert "TRISHOOL_SSH_CA_PUBKEYS" in text

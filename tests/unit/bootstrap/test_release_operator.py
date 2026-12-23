@@ -22,6 +22,7 @@ from .test_release import (
     CURRENT_COMPOSE_SHA256,
     D_AGENT,
     D_ENGINE,
+    PINNED_DAY,
     ROOT,
     rel,
     values,
@@ -305,7 +306,9 @@ def test_the_dstack_compose_bytes_are_unchanged() -> None:
     text = rel.render(values())
 
     assert hashlib.sha256(text.encode()).hexdigest() == CURRENT_COMPOSE_SHA256
-    assert rel.build_release(values())["compose_hash"] == CURRENT_APP_COMPOSE_HASH
+    assert rel.build_release(values(), release_day=PINNED_DAY)["compose_hash"] == (
+        CURRENT_APP_COMPOSE_HASH
+    )
 
 
 def test_the_sealed_lint_still_refuses_an_operator_compose() -> None:
