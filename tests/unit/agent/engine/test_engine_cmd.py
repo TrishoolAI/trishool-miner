@@ -473,7 +473,7 @@ def vllm_at(tmp_path: Path, version: str) -> Path:
 
 
 def test_the_image_build_refuses_a_vllm_with_no_audited_log_ruleset(tmp_path: Path) -> None:
-    """Brewhall #175: a vLLM bump fails the build until its engine-log ruleset is audited."""
+    """A vLLM bump fails the build until its engine-log ruleset is audited."""
     problems = _flag_check().ruleset_problems(vllm_at(tmp_path, "0.36.0"), RULES_FILE)
 
     assert problems == ["vLLM 0.36.0 has no audited engine-log ruleset in engine_log_rules.py"]

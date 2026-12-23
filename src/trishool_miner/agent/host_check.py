@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-# The oldest upstream long-term kernel line our box hosts run (Ubuntu 22.04's 5.15).
+# The oldest upstream long-term kernel line a box host is expected to run (Ubuntu 22.04's 5.15).
 MIN_TRAINING_KERNEL = (5, 15)
 _VERSION_RE = re.compile(r"^(\d+)\.(\d+)")
 

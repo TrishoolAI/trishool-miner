@@ -316,7 +316,7 @@ MESSAGES: dict[str, MessageSpec] = {
         "platform", {"target_gen": "int", "cert": "str", "to": "str"}
     ),
     "cache_report": MessageSpec("box", {"held": "str_list", "dropped": "str_list"}),
-    # The engine's guarded log, all of it, start-up and serving (Brewhall #97): lines `seq`,
+    # The engine's guarded log, all of it, start-up and serving: lines `seq`,
     # `seq`+1, ... of supervisor run `run`.
     "engine_log": MessageSpec("box", {"run": "str", "seq": "int", "lines": "str_list"}),
     # Customer attestation. `keys` follows an end-to-end rotation. `attest` is a hub message

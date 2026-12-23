@@ -22,7 +22,7 @@ DEFAULT_STATE_RELPATH = Path(".trishool") / "line-state.json"
 DEFAULTS_DIR = Path("/etc/trishool")
 _ENV_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _SETTING = re.compile(r"TRISHOOL_[A-Z0-9_]+")
-# Hardware the agent detects itself (VarKrishin, 14 Dec 2026, DECIDED.md): never read from the
+# Hardware the agent detects itself: never read from the
 # environment. An old compose that still sets one starts; the value is logged and the measured
 # hardware wins (`hardware_env`).
 HARDWARE_ENV = (

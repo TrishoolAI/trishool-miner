@@ -1,4 +1,4 @@
-"""Signed launcher orders (box launcher, Brewhall #200). An order is a JSON object signed with the
+"""Signed launcher orders (box launcher). An order is a JSON object signed with the
 admin order key (Ed25519 over its canonical bytes, `sig` left out). The launcher obeys one only
 when it is signed by one of the keys pinned in its compose (a comma-separated list), names this
 launcher, is fresh, has a seq higher than any obeyed before, and carries exactly the fields its

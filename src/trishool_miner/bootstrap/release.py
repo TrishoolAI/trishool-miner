@@ -50,7 +50,7 @@ REQUIRED_VALUES = (
     "SSH_CA_PUBKEYS",
     "BOX_RELEASE_ID",
 )
-# Hardware is never in a compose (VarKrishin, 14 Dec 2026, DECIDED.md): the agent detects its GPUs,
+# Hardware is never in a compose: the agent detects its GPUs,
 # NVSwitches and GPU proof itself and the platform decides the box type from that evidence, so
 # one compose serves every machine. A values file still naming one of these is refused.
 HARDWARE_VALUES = ("HARDWARE_PROFILE", "EXPECT_GPUS", "GPU_PROOF", "GPU_COUNT", "NVSWITCH_COUNT")
@@ -828,7 +828,7 @@ DATA_INIT_AGENT_WAIT = {
     DATA_INIT: dict(PREPARE_DONE),
     ENGINE: {"condition": "service_started"},
 }
-# v1 box (D24, launcher decided on Brewhall #155): agent, launcher, engine, training in this one
+# v1 box (D24): agent, launcher, engine, training in this one
 # compose. The launcher runs the agent image as root with no capabilities: the Docker socket is
 # root's. Training idles until a claim opens it; the real training image comes with the training
 # build, until then the engine image waits in it.
@@ -1169,7 +1169,7 @@ TRAINING_KEYS = frozenset(
 def _launcher_box_violations(
     compose: Mapping[str, Any], sealed: bool = False, allow_tags: bool = False
 ) -> list[str]:
-    """The launcher and training rules (Brewhall #155 conditions, D24-D27). `sealed`: the dstack
+    """The launcher and training rules (D24-D27). `sealed`: the dstack
     compose, which has no seccomp file, no project name and pins the measured engine instead."""
     errors = hardening.launcher_violations(dict(compose), seccomp=not sealed)
     services = compose.get("services") or {}

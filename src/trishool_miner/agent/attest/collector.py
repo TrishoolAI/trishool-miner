@@ -46,7 +46,7 @@ class GpuSetupSource(Protocol):
 
 # How the box proves its GPUs: dstack's boot record (CC on, the default), or fresh GPU +
 # NVSwitch evidence over our nonce (ppcie.py). `auto` picks one from what the box measures
-# (detect_gpu_plan); a compose never says which (DECIDED.md, 14 Dec 2026).
+# (detect_gpu_plan); a compose never says which.
 GPU_PROOFS = ("auto", "boot_record", "ppcie")
 NO_GPU = "none"
 # The NVSwitch device nodes the container was given: nvattest can only reach these.

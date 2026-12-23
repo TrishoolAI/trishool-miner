@@ -18,7 +18,7 @@ ENV VLLM_LOGGING_LEVEL=INFO \
     VLLM_CACHE_ROOT=/data/engine/cache
 
 # The installed vLLM must be 0.35.0 with an audited engine-log ruleset (engine_log_rules.py,
-# Brewhall #175), and the flags that keep request and access logging off and
+# vLLM upgrade review), and the flags that keep request and access logging off and
 # media fetching closed (engine_cmd.py IMAGE_CHECKED_FLAGS; a unit test keeps this list equal to
 # it) must exist in it, or the build fails. Read
 # from vLLM's source: its help screen needs a GPU, the build machine has none. Not left in the image.
@@ -31,7 +31,7 @@ RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_fl
 
 # TOPLOC on a CPU engine: vLLM 0.35's hidden-states connector copies with CUDA streams, events and
 # pinned memory only, so on a CPU engine the first finished request killed the engine
-# ("pin_memory=True requires a CUDA ... backend", Phala tdx.large, 13 Dec 2026). The patch adds a
+# ("pin_memory=True requires a CUDA ... backend"). The patch adds a
 # CPU branch (copy inline); the GPU path is unchanged. It fails the build if vLLM's source differs.
 RUN --mount=type=bind,source=image/patch_hidden_states_cpu.py,target=/tmp/patch_hidden_states_cpu.py \
     python3 /tmp/patch_hidden_states_cpu.py
