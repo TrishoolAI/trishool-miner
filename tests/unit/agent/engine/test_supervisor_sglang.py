@@ -316,3 +316,50 @@ def test_an_sglang_image_refuses_a_vllm_start(rig: Callable[..., Rig]) -> None:
 
     assert st["error"] == "engine_file_failed"
     assert r.runs() == []
+
+
+def test_the_kill9_drill_crashes_a_ready_engine_once_and_it_restarts(
+    rig: Callable[..., Rig],
+) -> None:
+    """Dev only: proves the automatic restart on a box nobody can get a shell on."""
+    r = rig(TRISHOOL_ENGINE_DRILL="kill9_after_s=0.5")
+    gen = r.request()
+
+    st = r.wait_for(
+        lambda st: st.get("state") == cf.READY and st.get("restarts", {}).get("count") == 1
+    )
+    out = r.stop()
+    notes = [rec["line"] for rec in SpoolReader(r.control).read()]
+
+    assert len(r.runs()) == 2
+    assert st["generation"] == gen
+    assert st["restarts"]["crash"]["signal"] == "sigkill"
+    assert out.count("engine_drill fired=kill9") == 1
+    assert any("engine_drill fired=kill9" in line for line in notes)
+    assert "engine_drill armed=kill9 after_s=0.5" in out
+
+
+def test_no_drill_setting_means_no_drill(rig: Callable[..., Rig]) -> None:
+    r = rig()
+    gen = r.request()
+
+    r.wait_state(gen, "ready")
+    out = r.stop()
+
+    assert "engine_drill" not in out
+    assert len(r.runs()) == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs Linux /proc")
+def test_the_child_drill_kills_an_sglang_child_and_the_engine_restarts(
+    rig: Callable[..., Rig],
+) -> None:
+    r = rig(TRISHOOL_ENGINE_DRILL="child_after_s=0.5")
+    gen = r.request("with_detokenizer")
+
+    r.wait_for(lambda st: st.get("state") == cf.READY and st.get("restarts", {}).get("count") == 1)
+    out = r.stop()
+
+    assert len(r.runs()) == 2
+    assert out.count("engine_drill fired=child") == 1
+    assert f"engine_child_died generation={gen}" in out

@@ -13,7 +13,8 @@ FAKE_SGLANG_PORT (overrides --port), FAKE_SGLANG_ENV_FILE (write the environment
 context_too_long (SGLang's real line, exit 1) | kv_too_small (its real line, exit 137) |
 child_died_at_start_once (first run: the dead-child line, then /health 503 for ever, as in the
 TEE test; later runs serve) | child_died_after_ready_once (first run: ready, then the line and
-/health 503; later runs serve) | slow_start (stop after the first shard and wait `<model_dir>/hold`
+/health 503; later runs serve) | with_detokenizer (a child named sglang::detokenizer; when it
+dies the dead-child line and /health 503, Linux only) | slow_start (stop after the first shard and wait `<model_dir>/hold`
 seconds).
 """
 
@@ -116,6 +117,20 @@ if mode == "child_died_after_ready_once" and n == 0:
         HEALTHY = False
 
     threading.Thread(target=child_dies_after_ready, daemon=True).start()
+
+if mode == "with_detokenizer":
+    import subprocess
+
+    named = ["/bin/bash", "-c", "exec -a sglang::detokenizer sleep 600"]
+    detokenizer = subprocess.Popen(named)  # noqa: S603 - a fixed test command
+
+    def detokenizer_dies():
+        global HEALTHY
+        detokenizer.wait()
+        say(CHILD_DIED)
+        HEALTHY = False
+
+    threading.Thread(target=detokenizer_dies, daemon=True).start()
 
 METRICS = f"""# HELP sglang:token_usage The token usage.
 # TYPE sglang:token_usage gauge

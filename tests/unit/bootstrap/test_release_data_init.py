@@ -175,3 +175,32 @@ def test_the_binding_fallback_drill_is_dev_only() -> None:
         "services"
     ][rel.AGENT]["environment"]
     assert env["TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S"] == "2400"
+
+
+def test_the_engine_drill_is_dev_only_and_reaches_the_engine() -> None:
+    with pytest.raises(rel.ReleaseError, match="ENGINE_DRILL is dev only"):
+        rel.build_compose(values(ENGINE_DRILL="kill9_after_s=600"))
+    built = rel.build_compose(values(ENGINE_DRILL="kill9_after_s=600"), allow_tags=True)
+
+    assert built["services"][rel.ENGINE]["environment"]["TRISHOOL_ENGINE_DRILL"] == (
+        "kill9_after_s=600"
+    )
+    assert "TRISHOOL_ENGINE_DRILL" not in built["services"][rel.AGENT]["environment"]
+
+
+@pytest.mark.parametrize("drill", ["kill9", "reboot_after_s=5", "child_after_s=-1"])
+def test_a_malformed_engine_drill_is_refused(drill: str) -> None:
+    with pytest.raises(rel.ReleaseError, match="ENGINE_DRILL must be"):
+        rel.build_compose(values(ENGINE_DRILL=drill), allow_tags=True)
+
+
+def test_lint_refuses_the_engine_drill_in_a_release() -> None:
+    compose = copy.deepcopy(good_compose())
+    compose["services"][rel.ENGINE]["environment"]["TRISHOOL_ENGINE_DRILL"] = "child_after_s=5"
+
+    with pytest.raises(rel.ReleaseError, match="TRISHOOL_ENGINE_DRILL is dev only"):
+        rel.lint_compose(compose)
+
+
+def test_no_engine_drill_by_default() -> None:
+    assert "TRISHOOL_ENGINE_DRILL" not in good_compose()["services"][rel.ENGINE]["environment"]

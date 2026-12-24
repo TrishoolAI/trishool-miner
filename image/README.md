@@ -181,6 +181,11 @@ Dev only (all need `--allow-tags`): `RESTART_AFTER_S` shortens the offline proce
 up on a boot, to show the heal on a box with no shell. `ENGINE_NO_PROGRESS_S` sets the agent's
 stuck-engine window in seconds (a large model's first steps move no token counter for minutes; CPU
 boxes already render 1800).
+`ENGINE_DRILL` sets `TRISHOOL_ENGINE_DRILL` in the engine container: `kill9_after_s=N` SIGKILLs
+the engine's process group, `child_after_s=N` one SGLang child (`sglang::detokenizer`, else a
+`sglang::scheduler`), N seconds after the engine is ready, once per engine container run. The
+engine log says `engine_drill armed=…` at start and `engine_drill fired=…` when it fires. A
+release's lint refuses the setting.
 
 ## Agent concurrency (dev only)
 `MAX_IN_FLIGHT` (1 to 256, needs `--allow-tags`) is the number of chats the agent declares and

@@ -110,6 +110,10 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # watchdog fires one synthetic local fault and heals it (engine + agent container restart), to
     # prove self-heal live on a box with no shell. "" = never.
     "FAULT_DRILL_AFTER_S": "",
+    # Dev only (needs allow_tags): the engine supervisor's fault drill, kill9_after_s=N (SIGKILL
+    # the engine) or child_after_s=N (SIGKILL one SGLang child), N seconds after the engine is
+    # ready, once per engine container run: proves the automatic restart live. "" = never.
+    "ENGINE_DRILL": "",
     # Dev only (needs allow_tags): seconds after the agent starts until, for 15 minutes, its
     # proofs treat the launcher as silent and fall back to binding 1 (shown live). "" = never.
     "BINDING_FALLBACK_DRILL_AFTER_S": "",
@@ -133,6 +137,8 @@ DEV_TIMER_ENV = {
     "BINDING_FALLBACK_DRILL_AFTER_S": "TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S",
 }
 MAX_IN_FLIGHT_ENV = "TRISHOOL_MAX_IN_FLIGHT"
+ENGINE_DRILL_ENV = "TRISHOOL_ENGINE_DRILL"
+ENGINE_DRILL_RE = re.compile(r"(kill9|child)_after_s=[0-9]+(\.[0-9]+)?")
 FAULT_HEAL_ENV = "TRISHOOL_FAULT_HEAL"
 FAULT_HEALS = ("", "container")
 OWN_HOST = "own"
@@ -406,6 +412,9 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
         options[key] = str(options[key] or "").strip()
         if options[key] and not re.fullmatch(r"[0-9]+(\.[0-9]+)?", options[key]):
             raise ReleaseError(f"{key} must be a number of seconds")
+    options["ENGINE_DRILL"] = str(options["ENGINE_DRILL"] or "").strip()
+    if options["ENGINE_DRILL"] and not ENGINE_DRILL_RE.fullmatch(options["ENGINE_DRILL"]):
+        raise ReleaseError("ENGINE_DRILL must be kill9_after_s=N or child_after_s=N")
     options["FAULT_HEAL"] = str(options["FAULT_HEAL"] or "").strip()
     if options["FAULT_HEAL"] not in FAULT_HEALS:
         raise ReleaseError("FAULT_HEAL must be empty or container")
@@ -526,6 +535,10 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         if not allow_tags:
             raise ReleaseError("MAX_IN_FLIGHT is dev only (needs --allow-tags)")
         compose["services"][AGENT]["environment"][MAX_IN_FLIGHT_ENV] = options["MAX_IN_FLIGHT"]
+    if options["ENGINE_DRILL"]:
+        if not allow_tags:
+            raise ReleaseError("ENGINE_DRILL is dev only (needs --allow-tags)")
+        compose["services"][ENGINE]["environment"][ENGINE_DRILL_ENV] = options["ENGINE_DRILL"]
     if options["FAULT_HEAL"]:
         compose["services"][AGENT]["environment"][FAULT_HEAL_ENV] = options["FAULT_HEAL"]
     if not options["DATA_INIT"]:
@@ -762,6 +775,9 @@ def _release_violations(compose: Mapping[str, Any]) -> list[str]:
     for env_name in DEV_TIMER_ENV.values():
         if env_name in agent_env:
             errors.append(f"{env_name} is dev only")
+    engine = (compose.get("services") or {}).get(ENGINE) or {}
+    if ENGINE_DRILL_ENV in (engine.get("environment") or {}):
+        errors.append(f"{ENGINE_DRILL_ENV} is dev only")
     if str(agent_env.get("TRISHOOL_ALLOW_INSECURE_LINE")).lower() == "true":
         errors.append("TRISHOOL_ALLOW_INSECURE_LINE must be false in a release")
     agent = (compose.get("services") or {}).get(AGENT, {})
@@ -784,7 +800,7 @@ ENGINE_DIGEST_ENV = "TRISHOOL_ENGINE_IMAGE_DIGEST"
 OPERATOR_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 OPERATOR_TOP_KEYS = frozenset({"name", "services", "networks", "volumes", "secrets"})
 OPERATOR_SERVICE_KEYS = ALLOWED_SERVICE_KEYS | {"secrets"}
-OPERATOR_DEV_ONLY = ("DEV_MINER_KEY", "PRELOAD_IMAGES", *DEV_TIMER_ENV)
+OPERATOR_DEV_ONLY = ("DEV_MINER_KEY", "PRELOAD_IMAGES", "ENGINE_DRILL", *DEV_TIMER_ENV)
 # The engine's user: the agent's uid, which owns the data volume. Separate containers, so the engine
 # still cannot see the agent's processes or its Miner Key secret.
 ENGINE_USER = "10001:10001"

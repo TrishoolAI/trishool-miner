@@ -51,7 +51,9 @@ import importlib.metadata
 import json
 import logging
 import logging.handlers
+import math
 import os
+import re
 import resource
 import secrets
 import signal
@@ -178,6 +180,14 @@ KMSG_PATH = "/dev/kmsg"
 # stays the backstop.
 CHILD_DIED_CONFIRM_S = 3.0
 CHILD_DIED_WINDOW_S = 30.0
+# Dev only (the release render and lint refuse it in a release): TRISHOOL_ENGINE_DRILL=
+# kill9_after_s=N SIGKILLs the engine's process group, child_after_s=N one SGLang child process,
+# N seconds after the engine is ready, once per supervisor run. It proves the automatic restart
+# and the dead-child path live on a box nobody can get a shell on.
+ENGINE_DRILL_ENV = "TRISHOOL_ENGINE_DRILL"
+_DRILL = re.compile(r"(kill9|child)_after_s=([0-9]+(?:\.[0-9]+)?)")
+# The child the drill kills, by the name SGLang gives it (setproctitle), first match wins.
+DRILL_CHILDREN = ("sglang::detokenizer", "sglang::scheduler")
 # Never printed: the root logger has no handler here and Python's last-resort one starts at WARNING.
 log = logging.getLogger("trishool_supervisor.xid")
 
@@ -229,6 +239,7 @@ ENGINE_ENV_DROPPED_KNOWN = frozenset(
         "VLLM_BUILD_URL",
         "VLLM_IMAGE_TAG",
         "TRISHOOL_ENGINE",  # read by this supervisor, never the engine's
+        ENGINE_DRILL_ENV,  # read by this supervisor, never the engine's
         # The vLLM CPU base's compiler and build-cache settings (12 Dec): build-time only.
         "CC",
         "CXX",
@@ -399,8 +410,12 @@ class Supervisor:
         eager: bool = False,
         loopback: bool = False,
         engine: str = "vllm",
+        drill: tuple[str, float] | None = None,
+        proc_root: Path = Path("/proc"),
     ) -> None:
         self.engine = engine
+        self.drill, self.proc_root = drill, proc_root
+        self._drill_fired = False  # once per supervisor run
         self.data_dir, self.control_dir, self.log_dir = data_dir, control_dir, log_dir
         self.engine_file, self.weights_dir = engine_file, weights_dir
         self.health_url, self.poll_s, self.kill_after_s = health_url, poll_s, kill_after_s
@@ -639,6 +654,29 @@ class Supervisor:
             with contextlib.suppress(ProcessLookupError):
                 proc.send_signal(sig)
 
+    def say_drill_armed(self) -> None:
+        assert self.drill is not None  # noqa: S101
+        kind, after_s = self.drill
+        self._say(f"engine_drill armed={kind} after_s={after_s:g} (dev only)")
+
+    def _drill_after_s(self) -> float:
+        return math.inf if self.drill is None or self._drill_fired else self.drill[1]
+
+    def _fire_drill(self, gen: int) -> None:
+        """The dev-only engine drill, once per supervisor run."""
+        assert self.drill is not None and self._proc is not None  # noqa: S101
+        self._drill_fired = True
+        kind = self.drill[0]
+        if kind == "kill9":
+            self._say(f"engine_drill fired=kill9 generation={gen} pid={self._proc.pid}")
+            self._signal(self._proc, signal.SIGKILL)
+            return
+        pid = fire_child_drill(self.proc_root, self._proc.pid)
+        if pid is None:
+            self._say(f"engine_drill no_target=child generation={gen}")
+        else:
+            self._say(f"engine_drill fired=child generation={gen} pid={pid}")
+
     def _memory_peak_mib(self) -> int | None:
         try:
             return int(self.memory_peak_file.read_text().strip()) // (1024 * 1024)
@@ -724,6 +762,7 @@ class Supervisor:
                 self._say(f"engine_state=exited generation={gen} error=spawn_failed")
                 return
             ready = False
+            ready_at = 0.0
             child_died = False
             progress_at = 0.0
             while not self._stop:
@@ -741,11 +780,13 @@ class Supervisor:
                     child_died = True
                     self._say(f"engine_child_died generation={gen}")
                     break
+                if ready and time.monotonic() - ready_at >= self._drill_after_s():
+                    self._fire_drill(gen)
                 if not ready and time.monotonic() - progress_at >= self.progress_s:
                     progress_at = time.monotonic()
                     self._state(gen, cf.STARTING, progress=self._progress())
                 if not ready and self._ready():
-                    ready = True
+                    ready, ready_at = True, time.monotonic()
                     self._watch.ready()  # from here on no engine line is read for a reason
                     before = self._phase.report()
                     self._phase.ready()
@@ -781,6 +822,62 @@ class Supervisor:
             retried = True  # one automatic restart
 
 
+def drill_from_env(environ: dict[str, str]) -> tuple[str, float] | None:
+    """The dev-only engine drill: (kind, seconds after ready), or None (absent or malformed)."""
+    match = _DRILL.fullmatch(environ.get(ENGINE_DRILL_ENV, "").strip())
+    return (match[1], float(match[2])) if match else None
+
+
+def _processes(proc_root: Path) -> dict[int, tuple[int, str]]:
+    """pid -> (parent pid, first word of its command line), read from /proc."""
+    table: dict[int, tuple[int, str]] = {}
+    with contextlib.suppress(OSError):
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat = (entry / "stat").read_text()
+                name = (entry / "cmdline").read_bytes().split(b"\0", 1)[0]
+            except OSError:
+                continue  # gone meanwhile
+            parent = int(stat.rsplit(")", 1)[1].split()[1])
+            table[int(entry.name)] = (parent, name.decode("utf-8", "replace").strip())
+    return table
+
+
+def drill_child(proc_root: Path, engine_pid: int) -> int | None:
+    """The SGLang child the child drill kills: a descendant of the engine named in
+    DRILL_CHILDREN (the detokenizer first), or None."""
+    table = _processes(proc_root)
+
+    def below_engine(pid: int) -> bool:
+        seen: set[int] = set()
+        while pid not in seen and pid in table:
+            seen.add(pid)
+            pid = table[pid][0]
+            if pid == engine_pid:
+                return True
+        return False
+
+    for wanted in DRILL_CHILDREN:
+        for pid in sorted(table):
+            name = table[pid][1]
+            exact = name == wanted
+            scheduler = wanted.endswith("scheduler") and name.startswith(wanted)
+            if (exact or scheduler) and below_engine(pid):
+                return pid
+    return None
+
+
+def fire_child_drill(proc_root: Path, engine_pid: int) -> int | None:
+    """SIGKILL the drill's SGLang child; its pid, or None when there is none."""
+    pid = drill_child(proc_root, engine_pid)
+    if pid is not None:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    return pid
+
+
 def eager_from_env(environ: dict[str, str]) -> bool:
     """TRISHOOL_ENGINE_EAGER=1 is set by the CPU compose (measured), never by a release."""
     return environ.get("TRISHOOL_ENGINE_EAGER", "").strip() == "1"
@@ -812,7 +909,10 @@ def main() -> int:
         eager=eager_from_env(dict(os.environ)),
         loopback=loopback_from_env(dict(os.environ)),
         engine=image_engine(dict(os.environ)),
+        drill=drill_from_env(dict(os.environ)),
     )
+    if sup.drill is not None:
+        sup.say_drill_armed()
     signal.signal(signal.SIGTERM, lambda *_: sup.stop())
     signal.signal(signal.SIGINT, lambda *_: sup.stop())
     return sup.run()

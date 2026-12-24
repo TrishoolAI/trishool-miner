@@ -354,3 +354,8 @@ def test_the_render_operator_help_says_confidential_is_refused(
 
     out = " ".join(capsys.readouterr().out.split())
     assert "CONFIDENTIAL=true is refused here" in out
+
+
+def test_an_operator_box_refuses_the_engine_drill() -> None:
+    with pytest.raises(rel.ReleaseError, match="ENGINE_DRILL is dev only"):
+        rel.build_operator_compose(operator_values(ENGINE_DRILL="kill9_after_s=60"))
