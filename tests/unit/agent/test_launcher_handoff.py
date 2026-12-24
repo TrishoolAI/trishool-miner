@@ -199,6 +199,61 @@ async def test_training_close_brings_the_engine_back_with_a_ready_status(
     assert box.runtime.state == "active"
 
 
+WIPE_FAILED = {"job_id": "job-1", "scratch_files": 3}
+
+
+def wipe_failures(conn: Any) -> list[dict[str, Any]]:
+    return [s for s in statuses(conn) if s["error_code"] == "training_wipe_failed"]
+
+
+async def test_a_failed_wipe_seen_as_it_happens_is_said_once(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    _, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.value["wipe_failed"] = WIPE_FAILED
+    launcher.event("training_wipe_failed", scratch_files=3)
+    launcher.container_started()
+    await plat.wait_for(lambda: ready_after(conn, "training_closed"), timeout=2)
+    await asyncio.sleep(0.1)
+
+    [said] = wipe_failures(conn)
+    assert (said["step"], said["detail"]["scratch_files"]) == ("training_closed", 3)
+
+
+async def test_an_agent_that_missed_a_failed_wipe_says_so_when_it_starts(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    launcher.value["wipe_failed"] = WIPE_FAILED  # no event: the launcher restarted since
+    box = make_box(plat, http=release.server.client(), launcher=launcher, launcher_poll_s=0.01)
+    conn = await plat.wait_admitted()
+
+    await plat.wait_for(lambda: wipe_failures(conn), timeout=2)
+    await asyncio.sleep(0.1)
+
+    [said] = wipe_failures(conn)
+    assert (said["step"], said["detail"]["scratch_files"]) == ("training_closed", 3)
+    assert said["state"] == box.runtime.state
+    # The platform reads a last step of training_closed as the launcher still holding the engine.
+    assert statuses(conn)[-1]["step"] != "training_closed"
+
+
+async def test_a_new_training_job_is_not_interrupted_by_an_old_failed_wipe(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher(training="open")
+    launcher.value["wipe_failed"] = WIPE_FAILED
+    make_box(plat, http=release.server.client(), launcher=launcher, launcher_poll_s=0.01)
+    conn = await plat.wait_admitted()
+
+    await plat.wait_for(lambda: any(s["state"] == "training" for s in statuses(conn)), timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert wipe_failures(conn) == []
+
+
 async def test_an_agent_started_during_training_says_training(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

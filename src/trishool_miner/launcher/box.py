@@ -196,6 +196,7 @@ class Launcher:
             "kept_release": _release(kept) if kept else None,
             "admin_list_version": version_of(self.counter.memory.admin_list),
             "engine_list_version": version_of(self.counter.memory.engine_list),
+            "wipe_failed": self.counter.memory.wipe_failed,
             "events": self.events[-12:],
         }
 
@@ -403,7 +404,7 @@ class Launcher:
     # ---- training ---------------------------------------------------------------------------
 
     def training_open_now(self, order: dict[str, Any]) -> None:
-        self.counter.set_training(True)  # D27 holds from here, also across a launcher restart
+        self.counter.open_training()  # D27 holds from here, also across a launcher restart
         engine = self._engine()
         self.docker.set_restart(engine["Id"], "no")  # stays stopped across a host reboot
         self.docker.stop(engine["Id"], STOP_TIMEOUT_S)
@@ -439,8 +440,11 @@ class Launcher:
         for network, aliases in extra.items():
             self.docker.connect(network, fresh, aliases)
         self.docker.start(fresh)
-        self.log("training_closed" if files == 0 else "training_wipe_failed", scratch_files=files)
-        self.counter.set_training(False)
+        is_clean = files == 0
+        # A hand-signed close names no job.
+        failure = {"job_id": order.get("job_id", ""), "scratch_files": files}
+        self.counter.close_training(None if is_clean else failure)
+        self.log("training_closed" if is_clean else "training_wipe_failed", scratch_files=files)
         engine = self._engine()
         started = self._monotonic()
         self.docker.start(engine["Id"])

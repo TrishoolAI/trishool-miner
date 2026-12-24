@@ -197,3 +197,28 @@ async def test_a_re_sent_end_still_reports_a_failed_wipe() -> None:
 
     assert await box.order(6, "end") == "training_wipe_failed"
     assert box.ended == 1
+
+
+async def test_a_failed_wipe_is_reported_after_the_agent_and_launcher_restart() -> None:
+    """Neither saw it happen: the launcher's kept mark is all that is left."""
+    box = Box()
+    box.launcher = {
+        "training": "closed",
+        "events": [],
+        "wipe_failed": {"job_id": "job-1", "scratch_files": 3},
+    }
+
+    assert await box.order(6, "end") == "training_wipe_failed"
+    assert await box.order(6, "end") == "training_wipe_failed"
+
+
+async def test_a_later_successful_wipe_ends_ok() -> None:
+    box = Box()
+    await box.order(5, "claim")
+    box.launcher = {
+        "training": "closed",
+        "events": [{"n": 2, "event": "training_wipe_failed"}, {"n": 5, "event": "training_closed"}],
+        "wipe_failed": None,
+    }
+
+    assert await box.order(6, "end") == "ok"

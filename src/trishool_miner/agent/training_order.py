@@ -79,13 +79,16 @@ class TrainingOrders:
         return await self._ended()
 
     async def _ended(self) -> str:
-        """Done once the launcher has closed training; its last wipe event says how it went."""
+        """Done once the launcher has closed training. It keeps a failed wipe until one succeeds,
+        across restarts; one from before it did so has only its last wipe event."""
         state = await self._launcher_state()
         if state is None or state.get("training") != "closed":
             return "in_progress"
         self._step = "end"
         wipes = [e for e in state.get("events") or [] if e.get("event") in WIPE_EVENTS]
-        is_failed = bool(wipes) and wipes[-1]["event"] == "training_wipe_failed"
+        is_failed = bool(state.get("wipe_failed")) or (
+            bool(wipes) and wipes[-1]["event"] == "training_wipe_failed"
+        )
         self._end_code = "training_wipe_failed" if is_failed else "ok"
         return self._end_code
 

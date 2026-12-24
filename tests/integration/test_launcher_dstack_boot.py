@@ -166,7 +166,7 @@ def test_an_engine_the_boot_starts_after_the_launcher_recovered_is_held_for_trai
     `compose up`, which then starts the stopped engine. The hold watch stops it again."""
     project, file = idle_box
     a = api(project)
-    a.launcher.counter.set_training(True)
+    a.launcher.counter.open_training()
     engine_id = inspect(f"{project}-engine-1")["Id"]
     docker("update", "--restart", "no", engine_id)
     docker("stop", "-t", "5", engine_id)
