@@ -22,6 +22,7 @@ from trishool_miner.launcher.box import Launcher
 from trishool_miner.launcher.counter import Counter
 from trishool_miner.launcher.docker_api import DockerApi
 from trishool_miner.launcher.orders import make_order
+from trishool_miner.launcher.orders_v2 import Pins
 from trishool_miner.launcher.server import Api
 from trishool_miner.protocol import signing
 
@@ -152,7 +153,7 @@ def box(images: dict[str, str]) -> Iterator[str]:
 def api(project: str) -> Api:
     dock = DockerApi()
     launcher = Launcher(dock, Counter(dock, project, BASE), project, BASE, ready_timeout_s=60)
-    return Api(launcher, (signing.public_key_text(ADMIN),), spawn=lambda work: work())
+    return Api(launcher, Pins((signing.public_key_text(ADMIN),)), spawn=lambda work: work())
 
 
 def order(a: Api, kind: str, seq: int, **extra: Any) -> bytes:

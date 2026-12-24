@@ -1,10 +1,12 @@
 """What the launcher must remember across its own restart, a compose recreate and a host reboot
 (F3, 14 Dec): the highest order seq it obeyed, its own id (orders name it in `to`), and whether
-training is open (D27 must hold after a restart). The launcher may hold no volume, so this lives
-in the labels of a marker container it owns: created, never started, outside the compose project
-(so `docker compose up/down` never touch it). A new marker is written before the old one goes;
-on reading, the highest seq wins, so a crash in between loses nothing."""
+training is open (D27 must hold after a restart), which training jobs ended for good, which
+engine permits were used, and the list of admins whose passkeys count. The launcher may hold no
+volume, so this lives in the labels of a marker container it owns: created, never started,
+outside the compose project (so `docker compose up/down` never touch it). A new marker is written
+before the old one goes; on reading, the highest seq wins, so a crash in between loses nothing."""
 
+import json
 import secrets
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
@@ -13,6 +15,10 @@ MARKER_LABEL = "trishool.launcher.state"
 SEQ_LABEL = "trishool.launcher.seq"
 ID_LABEL = "trishool.launcher.id"
 TRAINING_LABEL = "trishool.launcher.training"
+ENDED_JOBS_LABEL = "trishool.launcher.ended-jobs"
+ENDED_BEFORE_LABEL = "trishool.launcher.ended-before"
+USED_PERMITS_LABEL = "trishool.launcher.used-permits"
+ADMIN_LIST_LABEL = "trishool.launcher.admin-list"
 
 
 class MarkerDocker(Protocol):
@@ -26,6 +32,10 @@ class Memory:
     launcher_id: str
     seq: int
     training_open: bool
+    ended_jobs: tuple[str, ...] = ()
+    ended_before: int = 0  # unix ms: no permit issued up to here opens training again
+    used_permits: tuple[str, ...] = ()
+    admin_list: dict[str, Any] | None = None
 
 
 class Counter:
@@ -57,6 +67,10 @@ class Counter:
                     ID_LABEL: memory.launcher_id,
                     SEQ_LABEL: str(memory.seq),
                     TRAINING_LABEL: "open" if memory.training_open else "closed",
+                    ENDED_JOBS_LABEL: json.dumps(memory.ended_jobs),
+                    ENDED_BEFORE_LABEL: str(memory.ended_before),
+                    USED_PERMITS_LABEL: json.dumps(memory.used_permits),
+                    ADMIN_LIST_LABEL: json.dumps(memory.admin_list),
                 },
                 "HostConfig": {"NetworkMode": "none"},
             },
@@ -66,8 +80,9 @@ class Counter:
         self.memory = memory
         return memory
 
-    def take_seq(self, seq: int) -> None:
-        self._write(replace(self.memory, seq=seq))
+    def remember(self, memory: Memory) -> None:
+        """One write, so a crash never keeps an order's seq without the rest of what it changed."""
+        self._write(memory)
 
     def set_training(self, is_open: bool) -> None:
         self._write(replace(self.memory, training_open=is_open))
@@ -79,6 +94,11 @@ def _memory(labels: dict[str, str]) -> Memory | None:
             launcher_id=labels[ID_LABEL],
             seq=int(labels[SEQ_LABEL]),
             training_open=labels[TRAINING_LABEL] == "open",
+            # A marker from before these labels has none of them.
+            ended_jobs=tuple(json.loads(labels.get(ENDED_JOBS_LABEL, "[]"))),
+            ended_before=int(labels.get(ENDED_BEFORE_LABEL, "0")),
+            used_permits=tuple(json.loads(labels.get(USED_PERMITS_LABEL, "[]"))),
+            admin_list=json.loads(labels.get(ADMIN_LIST_LABEL, "null")),
         )
-    except (KeyError, ValueError):
+    except (KeyError, TypeError, ValueError):
         return None

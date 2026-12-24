@@ -1921,6 +1921,48 @@ and the two orders those frames carry).
   `launcher_unavailable` when the box has no launcher or it did not answer. A box from before this
   relay answers `refused` (an unknown action).
 
+### Launcher orders, version 2
+
+Added 24 Dec 2026. `launcher_order` also carries a second kind of order: an admin approves with a
+passkey, and the platform signs the order itself when it sends it. The launcher obeys only when it
+sees both. The relay is unchanged. Hand-signed orders (above) keep working as they are.
+Vectors: `tests/vectors/launcher_order_v2.json`, written by the script beside it.
+
+- **Which keys:** the box's compose pins one root key (`TRISHOOL_LAUNCHER_ROOT_PUBKEY`) and the
+  platform's order keys (`TRISHOOL_LAUNCHER_PLATFORM_PUBKEY`, comma-separated), all Ed25519. A
+  launcher missing either refuses every version 2 order (`v2_not_configured`).
+- **The order:** `{v: 2, order, sig, permit?}`. `sig` is the platform's signature over `order`'s
+  canonical bytes. `order` has `kind`, `seq`, `to` and `expires_at` as a hand-signed order has,
+  with one `seq` shared by both kinds, plus:
+
+| `kind` | More fields | Permit |
+|---|---|---|
+| `training_open` | `job_id`, `permit_hash` | `training_permit` |
+| `training_close` | `job_id`, `final` (bool), and with `final: true` also `permit_issued_at` (unix ms) | none |
+| `engine_release` | `release_id`, `image`, `permit_hash`, `ready_timeout_s?` | `engine_permit`, `action: release` |
+| `engine_restart` | `permit_hash` | `engine_permit`, `action: restart` |
+
+- **The permit:** `{body, webauthn}`. `body` names the box (`to`), the job (`job_id`, `owner`) or
+  the engine change (`action`, `release_id`, `image`), the admin (`admin_id`, `list_version`) and
+  its life (`issued_at` to `not_after`: at most 7 days for training, 60 minutes for an engine).
+  It is accepted from 120 000 ms before `issued_at`, so a box whose clock runs a little behind
+  does not refuse a new permit; `not_after` has no allowance.
+  `permit_hash` is the SHA-256 (hex) of its canonical bytes; the same 32 bytes are the passkey's
+  challenge. `webauthn` is the ES256 assertion: `authenticator_data`, `client_data_json`,
+  `signature` (DER), each base64url with no padding. User presence and verification are required.
+  Client data with `crossOrigin: true` (signed inside another site's page) is `permit_bad_origin`.
+- **Once or many times:** a training permit opens its job as often as needed while it lives. A
+  `training_close` with `final: true` ends the job for good (`job_ended` afterwards), and is
+  accepted even when training is not open. Its `permit_issued_at` is the `issued_at` of that job's
+  permit. The box keeps the last 64 ended job ids and the highest `permit_issued_at` it has seen; a
+  `training_open` whose permit was issued at or before that time is `job_ended` too. So the
+  permit for a new job must be issued after the last job on the box ended.
+  An engine permit is obeyed once (`permit_used`).
+- **Refusals:** as above, plus `v2_not_configured`, `permit_mismatch`, `permit_expired`,
+  `admin_list_behind`, `admin_unknown`, `permit_bad_challenge`, `permit_bad_origin`,
+  `permit_bad_rp`, `permit_no_user_check`, `permit_bad_signature`, `job_ended`, `permit_used`.
+  They reach the platform as `launcher_<code>`.
+
 ### Launcher view in status (`box_state.launcher_view`)
 
 Added 15 Dec 2026. A signed launcher order names the launcher it is for (`to`, the

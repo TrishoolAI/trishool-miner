@@ -2,6 +2,7 @@
 restart, training open/close, D27, the durable counter (F3) and recovery after a restart."""
 
 import copy
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -100,7 +101,7 @@ def test_training_open_survives_a_launcher_restart(docker: FakeDocker) -> None:
 
 def test_the_seq_and_launcher_id_survive_a_launcher_restart(docker: FakeDocker) -> None:
     first = launcher(docker)
-    first.counter.take_seq(7)
+    first.counter.remember(replace(first.counter.memory, seq=7))
 
     again = launcher(docker)
 
@@ -121,7 +122,7 @@ def test_the_counter_marker_is_outside_the_compose_project(docker: FakeDocker) -
 
 def test_a_crash_between_marker_writes_keeps_the_highest_seq(docker: FakeDocker) -> None:
     box = launcher(docker)
-    box.counter.take_seq(3)
+    box.counter.remember(replace(box.counter.memory, seq=3))
     docker.create(
         "box-launcher-state-old",
         {

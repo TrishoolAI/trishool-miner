@@ -196,13 +196,14 @@ class Launcher:
             "events": self.events[-12:],
         }
 
-    def check_allowed(self, kind: str) -> None:
-        """D27 and step order, checked before an order is accepted."""
+    def check_allowed(self, kind: str, *, ends_job: bool = False) -> None:
+        """D27 and step order, checked before an order is accepted. A close that ends its job for
+        good is taken even when training is not open: the job must still never open again."""
         if kind in (ENGINE_RELEASE, ENGINE_RESTART) and self.training_open:
             raise RefusedError("training_open")
         if kind == TRAINING_OPEN and self.training_open:
             raise RefusedError("training_open")
-        if kind == TRAINING_CLOSE and not self.training_open:
+        if kind == TRAINING_CLOSE and not self.training_open and not ends_job:
             raise RefusedError("training_not_open")
 
     def run(self, order: dict[str, Any]) -> None:
@@ -405,6 +406,9 @@ class Launcher:
         self.log("training_opened")
 
     def training_close_now(self, order: dict[str, Any]) -> None:
+        if not self.training_open:
+            self.log("training_job_ended", job_id=order["job_id"])
+            return
         training = self.docker.inspect(self.training_name)
         if training is None:
             raise DockerError(f"no training container {self.training_name}")

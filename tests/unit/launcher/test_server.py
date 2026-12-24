@@ -9,6 +9,7 @@ import pytest
 from tests.unit.launcher.fake_docker import FakeDocker
 from tests.unit.launcher.test_box import NEW, OLD, SELF, P, launcher
 from trishool_miner.launcher.orders import make_order
+from trishool_miner.launcher.orders_v2 import Pins
 from trishool_miner.launcher.server import Api
 from trishool_miner.protocol import signing
 
@@ -44,7 +45,7 @@ def api(
     t = clock if clock is not None else [0.0]
     return Api(
         launcher(docker),
-        (signing.public_key_text(ADMIN),),
+        Pins((signing.public_key_text(ADMIN),)),
         spawn=spawner or Spawner(),
         now_ms=lambda: NOW_MS,
         monotonic=lambda: t[0],
