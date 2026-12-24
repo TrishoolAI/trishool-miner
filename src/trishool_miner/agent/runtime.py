@@ -645,6 +645,8 @@ class AgentRuntime:
             body["detail"] = {**body["detail"], "launcher": dict(self.launcher_watch.info)}
         if body["state"] == ACTIVE and self.weights_root:
             body["detail"] = {**body["detail"], "weights_root": self.weights_root}
+        if self.config.deletes_at_ms:
+            body["detail"] = {**body["detail"], "deletes_at": self.config.deletes_at_ms}
         if body["state"] == STARTING and step:
             self._step = step
         if body["state"] == FAILED and error_code:
