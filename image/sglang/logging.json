@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "disable_existing_loggers": false,
+  "formatters": {
+    "trishool": {
+      "format": "[%(asctime)s %(processName)s] %(levelname)s [%(filename)s:%(lineno)d] %(message)s",
+      "datefmt": "%Y-%m-%d %H:%M:%S"
+    }
+  },
+  "handlers": {
+    "stdout": {"class": "logging.StreamHandler", "formatter": "trishool", "stream": "ext://sys.stdout"}
+  },
+  "root": {"level": "INFO", "handlers": ["stdout"]}
+}

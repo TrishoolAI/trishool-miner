@@ -4,6 +4,8 @@ Deployed next to controlfile.py and engine_cmd.py in the engine image. Waits for
 the control dir (shared encrypted data volume), validates it, writes the checked settings to
 `engine.json`, runs the command that engine_cmd builds from that file (never one from start.json)
 and keeps `state.json` current. Ready = /health is 200 and /v1/models lists the served model name.
+The image says which engine it holds (TRISHOOL_ENGINE: vllm, the default, or sglang); a start
+for the other engine is refused, so the log guard always matches the engine that runs.
 
 Privacy: the VM console is host-readable, so this process prints ONLY state lines
 (`engine_state=...`, `engine_exit code=N`). vLLM runs at INFO with request logging forced off
@@ -32,6 +34,7 @@ TRISHOOL_ENGINE_LOG_DIR (<data>/engine/logs), TRISHOOL_ENGINE_LOG (unset: the fi
 TRISHOOL_MEMORY_PEAK_FILE (/sys/fs/cgroup/memory.peak: the container's host-RAM peak, if any),
 TRISHOOL_ENGINE_EAGER (unset; `1`, set by the CPU compose: run vLLM with --enforce-eager),
 TRISHOOL_ENGINE_LOOPBACK (unset; `1`, set by the one-container box: vLLM listens on 127.0.0.1),
+TRISHOOL_ENGINE (vllm; `sglang`, set by the SGLang engine image),
 TRISHOOL_WEIGHTS_DIR (/weights; read-only mount of <data>/models), TRISHOOL_AGENT_UID /
 TRISHOOL_AGENT_GID (10001; owner of the control dir, so the non-root agent can write `start.json`).
 
@@ -44,6 +47,7 @@ and GPU ids to `xid.json` for the agent. Nothing from the kernel log is printed 
 from __future__ import annotations
 
 import contextlib
+import importlib.metadata
 import json
 import logging
 import logging.handlers
@@ -124,6 +128,20 @@ ENGINE_ENV_FIXED = {
     "PYTHONUNBUFFERED": "1",
     # Media URLs are refused anyway (engine_cmd.MEDIA_FLAGS); no redirect may lead elsewhere.
     "VLLM_MEDIA_URL_ALLOW_REDIRECTS": "0",
+}
+# SGLang (1.0.1, read in its environ.py): its switches are SGLANG_*, left out unless named here.
+# Its crash diagnostics are on by default and are switched off: a py-spy dump of every scheduler
+# and a GPU core dump trigger when a scheduler crashes (GPU memory holds prompts). Our logging
+# config puts `[file.py:line]` on every line (the log guard matches on it); the folder on
+# PYTHONPATH holds only sitecustomize.py (SGLang 1.0.0 crashed with a logging config without it).
+SGLANG_LOGGING_CONFIG = "/opt/trishool/sglang/logging.json"
+SGLANG_SITE_DIR = "/opt/trishool/sglang/site"
+SGLANG_ENV_FIXED = {
+    "SGLANG_LOGGING_CONFIG_PATH": SGLANG_LOGGING_CONFIG,
+    "PYTHONPATH": SGLANG_SITE_DIR,
+    "SGLANG_PYSPY_DUMP_BEFORE_CRASH": "0",
+    "SGLANG_CUDA_COREDUMP_BEFORE_CRASH": "0",
+    "SGLANG_CUDA_COREDUMP": "0",
 }
 # Where compiled code goes, under <data>/engine/cache, whatever the image or compose says: the
 # engine's /tmp is a noexec tmpfs, so code compiled there cannot be loaded (the CPU engine crashed
@@ -210,6 +228,7 @@ ENGINE_ENV_DROPPED_KNOWN = frozenset(
         "VLLM_BUILD_PIPELINE",
         "VLLM_BUILD_URL",
         "VLLM_IMAGE_TAG",
+        "TRISHOOL_ENGINE",  # read by this supervisor, never the engine's
         # The vLLM CPU base's compiler and build-cache settings (12 Dec): build-time only.
         "CC",
         "CXX",
@@ -240,6 +259,7 @@ def unreviewed_env(image_env: dict[str, str]) -> list[str]:
     """Names in the image's environment nobody reviewed: neither kept, fixed nor known to be
     dropped. The image build fails on any (a new base image must be looked at first)."""
     reviewed = ENGINE_ENV_KEPT | set(ENGINE_ENV_FIXED) | ENGINE_ENV_DROPPED_KNOWN
+    reviewed |= set(SGLANG_ENV_FIXED)
     reviewed |= set(ENGINE_COMPILE_CACHES)
     reviewed |= set(_pinned_values(image_env))
     return sorted(name for name in image_env if name not in reviewed)
@@ -254,7 +274,9 @@ def _pinned_values(environ: dict[str, str]) -> dict[str, str]:
     }
 
 
-def engine_env(environ: dict[str, str], *, cache_root: str = DEFAULT_CACHE_ROOT) -> dict[str, str]:
+def engine_env(
+    environ: dict[str, str], *, cache_root: str = DEFAULT_CACHE_ROOT, engine: str = "vllm"
+) -> dict[str, str]:
     """The engine's environment: the allow-listed names it was given, then the fixed ones, with
     every compiled-code cache under `cache_root`."""
     kept = {name: value for name, value in environ.items() if name in ENGINE_ENV_KEPT}
@@ -262,7 +284,34 @@ def engine_env(environ: dict[str, str], *, cache_root: str = DEFAULT_CACHE_ROOT)
         name: str(Path(cache_root) / sub) if sub else cache_root
         for name, sub in ENGINE_COMPILE_CACHES.items()
     }
-    return {**kept, **_pinned_values(environ), **caches, **ENGINE_ENV_FIXED}
+    fixed = {**ENGINE_ENV_FIXED, **(SGLANG_ENV_FIXED if engine == engine_cmd.SGLANG else {})}
+    return {**kept, **_pinned_values(environ), **caches, **fixed}
+
+
+def image_engine(environ: dict[str, str]) -> str:
+    """The engine this image holds: TRISHOOL_ENGINE, set by the image (measured), never a release.
+    Anything but `sglang` is vLLM."""
+    return engine_cmd.SGLANG if environ.get("TRISHOOL_ENGINE", "").strip() == "sglang" else "vllm"
+
+
+def installed_engine_version(engine: str) -> str | None:
+    """The engine's version from its package metadata (never imported), build label dropped."""
+    if engine == engine_cmd.VLLM:
+        return engine_log.installed_vllm_version()
+    try:
+        version = importlib.metadata.version(engine)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    return version.split("+", 1)[0]
+
+
+def log_ruleset(engine: str, version: str | None) -> Any:
+    """The audited log ruleset for this engine and version, or None (every line withheld).
+    `ruleset_for_engine` comes with the SGLang log audit; until then SGLang has none."""
+    pick = getattr(engine_log, "ruleset_for_engine", None)
+    if pick is not None:
+        return pick(engine, version)
+    return engine_log.ruleset_for(version) if engine == engine_cmd.VLLM else None
 
 
 def no_core_dumps() -> None:
@@ -349,14 +398,16 @@ class Supervisor:
         progress_s: float = 5.0,
         eager: bool = False,
         loopback: bool = False,
+        engine: str = "vllm",
     ) -> None:
+        self.engine = engine
         self.data_dir, self.control_dir, self.log_dir = data_dir, control_dir, log_dir
         self.engine_file, self.weights_dir = engine_file, weights_dir
         self.health_url, self.poll_s, self.kill_after_s = health_url, poll_s, kill_after_s
         self.log_memory, self.eager, self.loopback = log_memory, eager, loopback
         self.memory_peak_file = memory_peak_file
         self._watch = crash_reason.StartupWatch()
-        self._phase = start_phase.StartPhase()
+        self._phase = start_phase.StartPhase(engine)
         self.progress_s = progress_s
         # The crash the engine was last restarted from by this process, for this generation.
         self._last_crash: dict[str, Any] | None = None
@@ -379,12 +430,12 @@ class Supervisor:
         self._child_died_at: float | None = None
         self._unhealthy_since: float | None = None
         self._logger = self._make_logger(log_max_bytes)
-        # The guard's rules are those audited for this engine's own vLLM; with
+        # The guard's rules are those audited for this engine's own version; with
         # none, every line is withheld. The image build already refuses an unaudited vLLM.
-        self.vllm_version = engine_log.installed_vllm_version()
+        self.engine_version = installed_engine_version(engine)
         self.engine_log = engine_log.EngineLog(
             engine_log.SpoolWriter(control_dir, self._run),
-            engine_log.LogGuard(engine_log.ruleset_for(self.vllm_version)),
+            engine_log.LogGuard(log_ruleset(engine, self.engine_version)),
         )
 
     # ---- helpers ----------------------------------------------------------------------------
@@ -464,9 +515,11 @@ class Supervisor:
     def _write_engine_file(self, start: dict[str, Any]) -> list[str] | None:
         """Write engine.json for this generation and return the command read back from it."""
         weights = self._weights_path(start["model_dir"])
-        if weights is None:
+        if weights is None or engine_cmd.engine_of(start.get("engine")) != self.engine:
             return None
         body: dict[str, Any] = {"model_dir": str(weights), "settings": start["settings"]}
+        if self.engine != engine_cmd.VLLM:
+            body["engine"] = self.engine
         if start.get("cache_events") is True:
             body["cache_events"] = True
         if self.eager:
@@ -499,7 +552,11 @@ class Supervisor:
         self._say("toploc=started")
 
     def _spawn(self, argv: list[str]) -> subprocess.Popen[bytes]:
-        env = engine_env(dict(os.environ), cache_root=str(self.data_dir / "engine" / "cache"))
+        env = engine_env(
+            dict(os.environ),
+            cache_root=str(self.data_dir / "engine" / "cache"),
+            engine=self.engine,
+        )
         proc = subprocess.Popen(  # noqa: S603
             argv,
             env=env,
@@ -511,7 +568,7 @@ class Supervisor:
         assert proc.stdout is not None  # noqa: S101
         stream = proc.stdout
         watch = self._watch = crash_reason.StartupWatch()
-        phase = self._phase = start_phase.StartPhase()
+        phase = self._phase = start_phase.StartPhase(self.engine)
         self._child_died_at = self._unhealthy_since = None
 
         self._phase_changed(phase.report())
@@ -615,10 +672,11 @@ class Supervisor:
         handled = int(stale["generation"]) if stale else -1
         cf.write_state(self.control_dir, max(handled, 0), cf.IDLE)
         self.engine_log.start()
-        if engine_log.ruleset_for(self.vllm_version) is None:
-            unaudited = f"vLLM {self.vllm_version} has no audited log ruleset"
+        if log_ruleset(self.engine, self.engine_version) is None:
+            name = "SGLang" if self.engine == engine_cmd.SGLANG else "vLLM"
+            unaudited = f"{name} {self.engine_version} has no audited log ruleset"
             self.engine_log.note(
-                f"{unaudited if self.vllm_version else 'vLLM version unknown'}: "
+                f"{unaudited if self.engine_version else name + ' version unknown'}: "
                 "every engine line is withheld"
             )
         self._say("engine_state=idle")
@@ -689,8 +747,10 @@ class Supervisor:
                 if not ready and self._ready():
                     ready = True
                     self._watch.ready()  # from here on no engine line is read for a reason
+                    before = self._phase.report()
                     self._phase.ready()
-                    self._phase_changed(self._phase.report())
+                    if self._phase.report() != before:  # SGLang already said api_up
+                        self._phase_changed(self._phase.report())
                     retried = False  # recovered: a later crash gets a fresh automatic restart
                     if self._last_crash is not None and self._last_crash_gen == gen:
                         count = self._restarts["count"] if self._restarts_gen == gen else 0
@@ -751,6 +811,7 @@ def main() -> int:
         progress_s=float(os.environ.get("TRISHOOL_ENGINE_PROGRESS_S", "5.0")),
         eager=eager_from_env(dict(os.environ)),
         loopback=loopback_from_env(dict(os.environ)),
+        engine=image_engine(dict(os.environ)),
     )
     signal.signal(signal.SIGTERM, lambda *_: sup.stop())
     signal.signal(signal.SIGINT, lambda *_: sup.stop())

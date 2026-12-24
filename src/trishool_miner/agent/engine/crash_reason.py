@@ -91,6 +91,25 @@ _PATTERNS: list[tuple[str, re.Pattern[str], tuple[tuple[str, int, str], ...]]] =
         (("max_model_len", 1, "int"), ("derived_max_len", 2, "int")),
     ),
     (
+        # SGLang (TEE test 24 Dec): its name for the setting is context_length.
+        "max_model_len_too_large",
+        re.compile(
+            r"context_length \(" + _INT + r"\) is greater than the derived "
+            r"context_length \(" + _INT + r"\)"
+        ),
+        (("max_model_len", 1, "int"), ("derived_max_len", 2, "int")),
+    ),
+    (
+        # SGLang: its static memory share leaves no room for the KV cache (TEE test 24 Dec; it
+        # exits 137, killed by its own clean-up) or too little (pool_configurator.py, 1.0.1).
+        "kv_cache_too_small",
+        re.compile(
+            r"Loaded weights leave no GPU memory for the KV cache"
+            r"|Not enough memory\. Please try to increase --mem-fraction-static"
+        ),
+        (),
+    ),
+    (
         "max_model_len_too_large",
         re.compile(r"max_model_len\D{0,40}\(" + _INT + r"\)[^.]{0,80}(?:greater|larger) than"),
         (("max_model_len", 1, "int"),),
@@ -158,6 +177,12 @@ _FACTS: list[tuple[re.Pattern[str], tuple[tuple[str, int, str], ...]]] = [
     (re.compile(r"Model loading took " + _MEMORY), (("weights_mib", 1, "mib"),)),
     (re.compile(r"Available KV cache memory: " + _MEMORY), (("kv_cache_mib", 1, "mib"),)),
     (re.compile(r"GPU KV cache size: " + _INT + r" tokens"), (("kv_tokens", 1, "int"),)),
+    # SGLang prints GB for bytes / 2**30.
+    (
+        re.compile(r"Load weight end\..*?mem usage=([0-9]+(?:\.[0-9]+)?) (GB)"),
+        (("weights_mib", 1, "mib"),),
+    ),
+    (re.compile(r"KV Cache is allocated\..*?#tokens: " + _INT), (("kv_tokens", 1, "int"),)),
 ]
 
 # No known line, but the engine was ended by a signal (the host's OOM killer, a kill).
@@ -215,7 +240,7 @@ def _number(text: str | None, unit: str | None, kind: str) -> int | None:
         value = float(text.replace(",", ""))
     except ValueError:
         return None
-    if kind == "mib" and unit == "GiB":
+    if kind == "mib" and unit in ("GiB", "GB"):
         value *= 1024
     return round(value)
 

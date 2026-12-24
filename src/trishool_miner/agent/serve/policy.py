@@ -36,14 +36,29 @@ def safe_params(params: dict[str, Any]) -> dict[str, Any]:
 # times writes an invented call after </think> anyway; vLLM's tool parser strips it, leaving an
 # empty answer (B5, 13 Dec). Barring the marker makes the model answer in text. Models without it
 # as one token are only barred from writing it literally, which they have no reason to do.
+# SGLang has no `bad_words` (it accepts and ignores it, TEE test 24 Dec): there the marker's one
+# token gets the lowest logit bias instead; a model where it is several tokens gets no guard.
 TOOL_CALL_MARKER = "<tool_call>"
+NEVER = -100.0
+
+
+def offers_tools(params: dict[str, Any]) -> bool:
+    return bool(params.get("tools")) and params.get("tool_choice") != "none"
 
 
 def tool_markup_guard(params: dict[str, Any]) -> dict[str, Any]:
-    """Engine fields that keep a request offering no tools from opening a tool call."""
-    if params.get("tools") and params.get("tool_choice") != "none":
+    """Engine fields (vLLM) that keep a request offering no tools from opening a tool call."""
+    if offers_tools(params):
         return {}
     return {"bad_words": [TOOL_CALL_MARKER]}
+
+
+def marker_bias_guard(params: dict[str, Any], marker_token: int | None) -> dict[str, Any]:
+    """The same guard for SGLang: the customer's logit_bias plus the marker's token at the floor."""
+    if offers_tools(params) or marker_token is None:
+        return {}
+    own = params.get("logit_bias")
+    return {"logit_bias": {**(own if isinstance(own, dict) else {}), str(marker_token): NEVER}}
 
 
 def engine_stream_options(params: dict[str, Any]) -> dict[str, Any]:

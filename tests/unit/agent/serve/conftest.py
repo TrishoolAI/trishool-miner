@@ -79,11 +79,16 @@ class Engine:
     models_calls: int = 0
     connect_error: bool = False
     error: Exception | None = None
+    marker_tokens: list[int] = field(default_factory=lambda: [151657])  # /tokenize "<tool_call>"
+    tokenized: list[dict[str, Any]] = field(default_factory=list)
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         if req.url.path == "/v1/models":
             self.models_calls += 1
             return httpx.Response(200, json={"data": [{"id": "served-m"}]})
+        if req.url.path == "/tokenize":
+            self.tokenized.append(json.loads(req.content))
+            return httpx.Response(200, json={"tokens": self.marker_tokens})
         assert req.url.path == "/v1/chat/completions"
         if self.connect_error:
             raise httpx.ConnectError("down")

@@ -6,7 +6,9 @@ leaves the box is a word from a fixed list and two counter numbers, never engine
 supervisor writes only this, never the line. The engine runs at INFO, so vLLM 0.34.0's own
 start-up lines are seen (wording read in its source at the tag): the weight-shard and CUDA-graph
 bars, "Model loading took", the torch.compile lines and "KV cache size". Unknown lines keep the
-phase.
+phase. SGLang (`StartPhase(engine="sglang")`) has its own wording, read from its real start-up in
+the TEE test of 24 Dec: weights, then the KV pool, then two counted graph bars, then the API.
+Each engine reads only its own list, so vLLM's phases never change because of SGLang's.
 
     {"phase": "loading_weights", "done": 9, "total": 20}
 """
@@ -32,9 +34,21 @@ _PATTERNS: list[tuple[str, re.Pattern[str], bool]] = [
     ("kv_cache_ready", re.compile(r"KV cache size|# GPU blocks"), False),
 ]
 
+_SGLANG_PATTERNS: list[tuple[str, re.Pattern[str], bool]] = [
+    ("loading_weights", re.compile(r"Multi-thread loading shards" + _COUNTER), True),
+    ("loading_weights", re.compile(r"Multi-thread loading shards|Load weight begin"), False),
+    ("weights_loaded", re.compile(r"Load weight end\."), False),
+    ("kv_cache_ready", re.compile(r"KV Cache is allocated\."), False),
+    ("capturing_graphs", re.compile(r"Capturing (?:prefill shape|batches) \(" + _COUNTER), True),
+    ("capturing_graphs", re.compile(r"Capture target \w+ CUDA graph begin"), False),
+    ("api_up", re.compile(r"Uvicorn running on "), False),
+]
+_ENGINE_PATTERNS = {"vllm": _PATTERNS, "sglang": _SGLANG_PATTERNS}
+
 
 class StartPhase:
-    def __init__(self) -> None:
+    def __init__(self, engine: str = "vllm") -> None:
+        self._patterns = _ENGINE_PATTERNS[engine]
         self._phase = "process_started"
         self._counter: tuple[int, int] | None = None
         self._ready = False
@@ -47,7 +61,7 @@ class StartPhase:
         if self._ready:
             return
         line = line[:MAX_LINE]
-        for phase, pattern, counted in _PATTERNS:
+        for phase, pattern, counted in self._patterns:
             match = pattern.search(line)
             if match:
                 self._phase, self._counter = phase, _counter(match) if counted else None

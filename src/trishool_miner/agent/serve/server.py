@@ -48,7 +48,15 @@ from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
-from .policy import engine_stream_options, safe_params, tool_markup_guard, wants_usage
+from .policy import (
+    TOOL_CALL_MARKER,
+    engine_stream_options,
+    marker_bias_guard,
+    offers_tools,
+    safe_params,
+    tool_markup_guard,
+    wants_usage,
+)
 from .receipts import ReceiptBuilder
 from .sealed import AnswerSeal, proof_commitment
 from .sse import DONE, iter_sse
@@ -208,6 +216,8 @@ class RequestServer:
         self._idle = asyncio.Event()
         self._idle.set()
         self._model: tuple[str, float] | None = None
+        # SGLang: the tool-call marker's token per served model (None: not one token).
+        self._marker_tokens: dict[str, int | None] = {}
         self._seq = 0
         self.cache = cache or CacheReporter(self.base, self._http, events_url=kv_events_url)
 
@@ -333,9 +343,14 @@ class RequestServer:
             code = "e2e_model_mismatch" if req.e2e_response_pk is not None else "engine_unavailable"
             await self._error(send, req.request_id, code)
             return
+        if settings.get("engine") == engine_cmd.SGLANG:
+            marker = None if offers_tools(req.params) else await self._marker_token(model)
+            guard = marker_bias_guard(req.params, marker)
+        else:
+            guard = tool_markup_guard(req.params)
         payload = {
             **safe_params(req.params),
-            **tool_markup_guard(req.params),
+            **guard,
             "model": model,
             "messages": list(req.messages),
             "stream": True,
@@ -605,6 +620,21 @@ class RequestServer:
         self._model = (name, time.monotonic())
         return name
 
+    async def _marker_token(self, model: str) -> int | None:
+        """The tool-call marker as one token of this model, asked of the engine once."""
+        if model in self._marker_tokens:
+            return self._marker_tokens[model]
+        body = {"model": model, "prompt": TOOL_CALL_MARKER, "add_special_tokens": False}
+        try:
+            r = await self._http.post(f"{self.base}/tokenize", json=body, timeout=5.0)
+            r.raise_for_status()
+            tokens = r.json().get("tokens")
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None  # asked again next time
+        single = isinstance(tokens, list) and len(tokens) == 1 and isinstance(tokens[0], int)
+        self._marker_tokens[model] = tokens[0] if single else None
+        return self._marker_tokens[model]
+
     async def served_name(self) -> str | None:
         """The loaded model name, or None when nothing is loaded."""
         return await self._model_name(self._settings() or {})
@@ -617,6 +647,7 @@ class RequestServer:
         self.cache.configure(
             block_tokens=block if isinstance(block, int) else 0,
             enabled=bool(info.get("cache_events")),
+            engine="sglang" if info.get("name") == "sglang" else "vllm",
         )
 
     def cache_joined(self) -> None:

@@ -88,6 +88,7 @@ class CacheReporter:
         self.interval_s = interval_s
         self.enabled = False
         self.block_tokens = 0
+        self.engine = "vllm"
         self.index = BlockIndex()
         self.held: set[str] = set()
         self._remembered: dict[str, list[bytes]] = {}
@@ -103,8 +104,9 @@ class CacheReporter:
     def bind(self, send: SendFn) -> None:
         self._send = send
 
-    def configure(self, *, block_tokens: int, enabled: bool) -> None:
+    def configure(self, *, block_tokens: int, enabled: bool, engine: str = "vllm") -> None:
         self.block_tokens = block_tokens
+        self.engine = engine
         self.enabled = enabled and block_tokens > 0
         if self.enabled:
             self._ensure_loop()
@@ -211,8 +213,12 @@ class CacheReporter:
             "model": model,
             "messages": messages,
             "add_generation_prompt": False,
-            "continue_final_message": True,
         }
+        # vLLM leaves the cut message open. SGLang refuses that without a generation prompt
+        # (TEE test 24 Dec), so it renders the message closed: its few closing tokens sit at
+        # the end, inside _MARGIN.
+        if self.engine != "sglang":
+            body["continue_final_message"] = True
         if tools:
             body["tools"] = tools
         try:

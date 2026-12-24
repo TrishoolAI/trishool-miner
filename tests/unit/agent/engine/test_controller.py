@@ -962,3 +962,58 @@ def test_the_supervisor_counts_as_booted_only_once_it_wrote_idle_after_the_start
     assert ctl.booted_since(started) is True
     cf.write_state(ctl.control_dir, 4, cf.STARTING)
     assert ctl.booted_since(started) is False
+
+
+SGLANG_METRICS = (
+    'sglang:token_usage{model_name="m"} 0.5\n'
+    'sglang:num_queue_reqs{model_name="m"} 0\n'
+    'sglang:page_size{model_name="m"} 16\n'
+    'sglang:max_total_num_tokens{model_name="m"} 573712\n'
+)
+
+
+def sglang_http() -> httpx.AsyncClient:
+    """SGLang 1.0.1 has no /version; its version is in /get_server_info (TEE test 24 Dec)."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/metrics":
+            return httpx.Response(200, text=SGLANG_METRICS)
+        if req.url.path == "/get_server_info":
+            return httpx.Response(200, json={"version": "1.0.1", "tp_size": 1})
+        return httpx.Response(404, json={"detail": "Not Found"})
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://engine:8000")
+
+
+async def test_an_sglang_start_names_its_engine_in_the_start_file(tmp_path: Path) -> None:
+    c = make(tmp_path)
+    md = tmp_path / "data" / "models" / "rel"
+
+    await c.start(md, "rel", {**SETTINGS, "engine": "sglang"})
+    start = cf.read_start(c.control_dir)
+
+    assert start is not None
+    assert start["engine"] == "sglang"
+    assert start["settings"] == SETTINGS
+    assert cf.validate_start(start, tmp_path / "data") is None
+
+
+async def test_an_sglang_engine_describes_its_room_and_version(tmp_path: Path) -> None:
+    """Without a version the box reports no room and is sent no requests."""
+    c = EngineController(
+        tmp_path / "data" / "engine" / "control",
+        "http://engine:8000",
+        tmp_path / "data",
+        http=sglang_http(),
+    )
+    await c.start(tmp_path / "data" / "models" / "rel", "rel", {**SETTINGS, "engine": "sglang"})
+
+    info = await c.describe()
+
+    assert info == {
+        "name": "sglang",
+        "version": "1.0.1",
+        "block_tokens": 16,
+        "capacity_tokens": 573712,
+        "cache_events": False,
+    }

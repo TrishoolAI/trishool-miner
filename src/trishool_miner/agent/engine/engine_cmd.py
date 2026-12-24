@@ -1,8 +1,10 @@
-"""The one place that turns checked engine settings into the vLLM command line.
+"""The one place that turns checked engine settings into the engine's command line.
 
 STDLIB ONLY and no package imports: this file is also copied next to supervisor.py inside the
-engine image. Anything not listed in VLLM_KEYS is refused, `trust_remote_code` in every spelling.
-`engine.json` (what the supervisor reads back) is `{"model_dir": str, "settings": {...}}`.
+engine images. Two engines: vLLM (the default) and SGLang, chosen per release by the `engine`
+key. Anything not listed in that engine's keys (VLLM_KEYS, SGLANG_KEYS) is refused,
+`trust_remote_code` in every spelling. `engine.json` (what the supervisor reads back) is
+`{"model_dir": str, "settings": {...}}`, plus `"engine": "sglang"` for an SGLang release.
 """
 
 from __future__ import annotations
@@ -122,6 +124,104 @@ _TEMPLATE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$")
 
 
+VLLM, SGLANG = "vllm", "sglang"
+ENGINES = (VLLM, SGLANG)
+
+# ---- SGLang (1.0.1, read in its source at the tag) ---------------------------------------------
+# Same key names as vLLM where the meaning is the same; SGLang's own names where it differs
+# (its memory fraction is the static pool's share, not the GPU's, so it is not
+# gpu_memory_utilization). Multimodal, speculative and TOPLOC settings are not offered yet.
+SGLANG_KEYS = frozenset(
+    {
+        "served_model_name",
+        "tensor_parallel_size",
+        "max_model_len",
+        "mem_fraction_static",
+        "dtype",
+        "quantization",
+        "kv_cache_dtype",
+        "enable_prefix_caching",
+        "max_num_seqs",
+        "chunked_prefill_size",
+        "page_size",
+        "tool_call_parser",
+        "reasoning_parser",
+        "enable_auto_tool_choice",
+        "chat_template",
+    }
+)
+SGLANG_QUANTIZATIONS = (
+    "awq",
+    "gptq",
+    "fp8",
+    "compressed-tensors",
+    "bitsandbytes",
+    "modelopt",
+    "modelopt_fp4",
+)
+SGLANG_KV_CACHE_DTYPES = ("auto", "fp8_e4m3", "fp8_e5m2", "nvfp4")
+# Our parser names (the vLLM vocabulary releases use) to the names SGLang 1.0.1 registers
+# (function_call/parser_names.py, parser/reasoning_parser.py). A name with no checked match
+# (granite, internlm) is refused rather than guessed.
+SGLANG_TOOL_CALL_PARSERS = {
+    "hermes": "hermes",
+    "llama3_json": "llama3",
+    "mistral": "mistral",
+    "pythonic": "pythonic",
+    "qwen3_xml": "qwen3_coder",
+    "qwen3_coder": "qwen3_coder",
+    "deepseek_v3": "deepseekv3",
+    "openai": "gpt-oss",
+    "glm47": "glm47",
+}
+SGLANG_REASONING_PARSERS = {
+    "deepseek_r1": "deepseek-r1",
+    "deepseek_v3": "deepseek-v3",
+    "glm45": "glm45",
+    "glm47": "glm45",  # SGLang's GLM-4.5 detector also reads GLM-4.7 / GLM-5.x thinking
+    "mistral": "mistral",
+    "qwen3": "qwen3",
+}
+# SGLang's default page is 1 token, so the cache map would get one event per token: a release
+# that names none gets 16 (vLLM's block size).
+SGLANG_PAGE_SIZES = (16, 32, 64)
+SGLANG_DEFAULT_PAGE_SIZE = 16
+# Always on: routing reads /metrics (off by default in SGLang); usage carries
+# prompt_tokens_details.cached_tokens for billing (TEE test 24 Dec: the same place as vLLM).
+# Request logging (`--log-requests`) and crash dumps (`--crash-dump-folder`) are off by default
+# and no setting can turn them on. The uvicorn access log names paths and statuses only, but is
+# off too: every path starts with `/`.
+SGLANG_ALWAYS = ("--enable-metrics", "--enable-cache-report", "--log-level", "info")
+SGLANG_ACCESS_LOG_OFF = ("--uvicorn-access-log-exclude-prefixes", "/")
+# Every flag the box passes to SGLang: the SGLang image build checks each exists in the pinned
+# SGLang's source (image/check_sglang_flags.py).
+SGLANG_IMAGE_CHECKED_FLAGS: tuple[str, ...] = (
+    "--model-path",
+    "--host",
+    "--port",
+    "--served-model-name",
+    "--enable-metrics",
+    "--enable-cache-report",
+    "--log-level",
+    "--page-size",
+    "--uvicorn-access-log-exclude-prefixes",
+    "--kv-events-config",
+    "--tp-size",
+    "--context-length",
+    "--mem-fraction-static",
+    "--dtype",
+    "--quantization",
+    "--kv-cache-dtype",
+    "--max-running-requests",
+    "--chunked-prefill-size",
+    "--disable-radix-cache",
+    "--tool-call-parser",
+    "--reasoning-parser",
+    "--chat-template",
+    "--disable-cuda-graph",
+)
+
+
 class SettingsError(ValueError):
     """The settings are not on the allow-list (or have a bad value)."""
 
@@ -217,6 +317,103 @@ def _compact(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
 
+def engine_of(value: Any) -> str:
+    """The engine a release names (`engine` key); none named is vLLM."""
+    if value is None:
+        return VLLM
+    return _enum(value, ENGINES)
+
+
+def _mem_fraction_static(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0.3 <= value <= 0.95:
+        raise SettingsError("bad_setting")
+    return float(value)
+
+
+def sglang_kv_events_config(host: str) -> str:
+    # `bind`: SGLang connects instead of binding when the endpoint names a concrete address.
+    return _compact(
+        {
+            "bind": True,
+            "endpoint": f"tcp://{host}:{KV_EVENTS_PORT}",
+            "publisher": "zmq",
+            "topic": "kv-events",
+        }
+    )
+
+
+def _sglang_argv(
+    directory: Path,
+    settings: dict[str, Any],
+    *,
+    cache_events: bool,
+    eager: bool,
+    loopback: bool,
+) -> list[str]:
+    if any(key not in SGLANG_KEYS for key in settings):
+        raise SettingsError("setting_not_allowed")
+    args = ["--served-model-name", served_model_name(settings)]
+
+    def put(flag: str, value: Any) -> None:
+        args.extend([flag, str(value)])
+
+    if "tensor_parallel_size" in settings:
+        put("--tp-size", _int(settings["tensor_parallel_size"], 1, 8))
+    if "max_model_len" in settings:
+        put("--context-length", _int(settings["max_model_len"], 128, 4_000_000))
+    if "mem_fraction_static" in settings:
+        put("--mem-fraction-static", _mem_fraction_static(settings["mem_fraction_static"]))
+    if "dtype" in settings:
+        put("--dtype", _enum(settings["dtype"], DTYPES))
+    if settings.get("quantization") is not None:
+        put("--quantization", _enum(settings["quantization"], SGLANG_QUANTIZATIONS))
+    if "kv_cache_dtype" in settings:
+        put("--kv-cache-dtype", _enum(settings["kv_cache_dtype"], SGLANG_KV_CACHE_DTYPES))
+    if "enable_prefix_caching" in settings and not _bool(settings["enable_prefix_caching"]):
+        args.append("--disable-radix-cache")
+    if "max_num_seqs" in settings:
+        put("--max-running-requests", _int(settings["max_num_seqs"], 1, 4096))
+    if "chunked_prefill_size" in settings:
+        put("--chunked-prefill-size", _int(settings["chunked_prefill_size"], 128, 4_000_000))
+    page = settings.get("page_size", SGLANG_DEFAULT_PAGE_SIZE)
+    if isinstance(page, bool) or page not in SGLANG_PAGE_SIZES:
+        raise SettingsError("bad_setting")
+    put("--page-size", page)
+    if "tool_call_parser" in settings:
+        tool_parser = _enum(settings["tool_call_parser"], tuple(SGLANG_TOOL_CALL_PARSERS))
+        put("--tool-call-parser", SGLANG_TOOL_CALL_PARSERS[tool_parser])
+    if "reasoning_parser" in settings:
+        reasoning = _enum(settings["reasoning_parser"], tuple(SGLANG_REASONING_PARSERS))
+        put("--reasoning-parser", SGLANG_REASONING_PARSERS[reasoning])
+    if "enable_auto_tool_choice" in settings:
+        _bool(settings["enable_auto_tool_choice"])  # checked; SGLang has no such flag
+    if "chat_template" in settings:
+        put("--chat-template", _chat_template(settings["chat_template"], directory))
+
+    host = LOOPBACK_HOST if loopback else VLLM_HOST
+    argv = [
+        "python3",
+        "-m",
+        "sglang.launch_server",
+        "--model-path",
+        str(directory),
+        "--host",
+        host,
+        "--port",
+        str(VLLM_PORT),
+        *SGLANG_ALWAYS,
+        *args,
+        *SGLANG_ACCESS_LOG_OFF,
+    ]
+    if cache_events:
+        argv.extend(
+            ["--kv-events-config", sglang_kv_events_config("*" if host == VLLM_HOST else host)]
+        )
+    if eager:
+        argv.append("--disable-cuda-graph")
+    return argv
+
+
 def kv_events_config(host: str) -> str:
     return _compact(
         {
@@ -232,14 +429,22 @@ def build_argv(
     model_dir: str | Path,
     settings: dict[str, Any],
     *,
+    engine: str = VLLM,
     cache_events: bool = False,
     eager: bool = False,
     loopback: bool = False,
 ) -> list[str]:
-    """`vllm serve <model_dir> --host .. --port .. <allowed flags>`; raises SettingsError."""
-    if not isinstance(settings, dict) or any(key not in VLLM_KEYS for key in settings):
+    """`vllm serve <model_dir> --host .. --port .. <allowed flags>` (or SGLang's launch
+    command for `engine="sglang"`); raises SettingsError."""
+    if not isinstance(settings, dict):
         raise SettingsError("setting_not_allowed")
     directory = Path(model_dir)
+    if _enum(engine, ENGINES) == SGLANG:
+        return _sglang_argv(
+            directory, settings, cache_events=cache_events, eager=eager, loopback=loopback
+        )
+    if any(key not in VLLM_KEYS for key in settings):
+        raise SettingsError("setting_not_allowed")
     args = ["--served-model-name", served_model_name(settings)]
 
     def put(flag: str, value: Any) -> None:
@@ -349,19 +554,23 @@ def build_argv(
 
 def load_engine_file(path: Path) -> tuple[str, dict[str, Any]]:
     """Read `engine.json`; raises SettingsError if it is missing, malformed or not allowed."""
-    model_dir, settings, _switches = _read_engine_file(path)
+    model_dir, settings, _engine, _switches = _read_engine_file(path)
     return model_dir, settings
 
 
+def engine_from_file(path: Path) -> str:
+    return _read_engine_file(path)[2]
+
+
 def argv_from_file(path: Path) -> list[str]:
-    model_dir, settings, switches = _read_engine_file(path)
-    return build_argv(model_dir, settings, **switches)
+    model_dir, settings, engine, switches = _read_engine_file(path)
+    return build_argv(model_dir, settings, engine=engine, **switches)
 
 
 BOX_SWITCHES = ("cache_events", "eager", "loopback")
 
 
-def _read_engine_file(path: Path) -> tuple[str, dict[str, Any], dict[str, bool]]:
+def _read_engine_file(path: Path) -> tuple[str, dict[str, Any], str, dict[str, bool]]:
     try:
         with open(path, encoding="utf-8") as handle:
             body = json.load(handle)
@@ -375,5 +584,6 @@ def _read_engine_file(path: Path) -> tuple[str, dict[str, Any], dict[str, bool]]
     switches = {name: body.get(name, False) for name in BOX_SWITCHES}
     if not all(isinstance(value, bool) for value in switches.values()):
         raise SettingsError("bad_setting")
-    build_argv(body["model_dir"], settings)
-    return body["model_dir"], settings, switches
+    engine = engine_of(body.get("engine"))
+    build_argv(body["model_dir"], settings, engine=engine)
+    return body["model_dir"], settings, engine, switches

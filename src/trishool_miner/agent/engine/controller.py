@@ -119,6 +119,7 @@ class EngineController:
                 model_release_id,
                 parsed.engine_settings,
                 cache_events=parsed.cache_events,
+                engine=parsed.engine,
             )
         except OSError as e:
             raise EngineError("engine_control_unwritable") from e
@@ -429,8 +430,12 @@ class EngineController:
         return response.text if response.status_code == 200 else None
 
     async def _version(self) -> str:
+        # SGLang has no /version route; /get_server_info carries it (with the whole server
+        # config, of which only the version is read).
+        sglang = self.parsed is not None and self.parsed.engine == "sglang"
+        path = "/get_server_info" if sglang else "/version"
         try:
-            response = await self._http.get(f"{self.base_url}/version")
+            response = await self._http.get(f"{self.base_url}{path}")
             response.raise_for_status()
             version = response.json().get("version")
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
@@ -584,4 +589,5 @@ def _same_start(
         and start.get("model_release_id") == model_release_id
         and start.get("settings") == wanted
         and bool(start.get("cache_events")) == parsed.cache_events
+        and start.get("engine", "vllm") == parsed.engine
     )

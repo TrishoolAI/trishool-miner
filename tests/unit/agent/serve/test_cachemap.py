@@ -172,3 +172,52 @@ async def test_a_drop_is_reported_on_the_next_tick() -> None:
 def _reporter() -> CacheReporter:
     http = httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(200)))
     return CacheReporter("http://engine:8000", http)
+
+
+def test_sglang_s_event_batch_decodes_with_its_signed_hashes_and_extra_fields() -> None:
+    """SGLang 1.0.1 (TEE test 24 Dec): `[ts, events, dp_rank]`, block hashes are signed int64
+    (about half negative) and BlockStored carries cache_salt, medium and more."""
+    stored = {
+        "type": "BlockStored",
+        "block_hashes": [-6_917_529_027_641_081_856],
+        "parent_block_hash": 4_611_686_018_427_387_904,
+        "token_ids": [1, 2, 3, 4],
+        "block_size": 4,
+        "lora_id": None,
+        "medium": "GPU",
+        "cache_salt": "salt-1",
+        "session_id": None,
+        "lora_name": None,
+    }
+    removed = {
+        "type": "BlockRemoved",
+        "block_hashes": [-6_917_529_027_641_081_856],
+        "medium": "GPU",
+    }
+
+    events = decode_batch([1735000000.5, [stored, removed], 0])
+
+    assert len(events) == 2
+    digest = (-6_917_529_027_641_081_856).to_bytes(8, "big", signed=True)
+    assert events[0].blocks == ((digest, (1, 2, 3, 4)),)  # type: ignore[union-attr]
+    assert events[1].hashes == (digest,)  # type: ignore[union-attr]
+
+
+async def test_an_sglang_box_tokenizes_the_covered_part_without_continuing_it() -> None:
+    """SGLang refuses continue_final_message without add_generation_prompt (TEE test 24 Dec).
+    Rendered closed instead: the closing tokens fall inside the margin."""
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"tokens": [1, 2, 3], "count": 3})
+
+    reporter = CacheReporter(
+        "http://engine", httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    reporter.configure(block_tokens=BLOCK, enabled=False, engine="sglang")
+
+    await reporter._tokens("m", [{"role": "user", "content": "hi"}], None)
+
+    assert bodies[0]["add_generation_prompt"] is False
+    assert "continue_final_message" not in bodies[0]

@@ -16,14 +16,18 @@ vLLM (0.34):
   unix start time of the serving process
 - cache events: `--kv-events-config` with `enable_kv_cache_events`, bound on the box network
 
-SGLang:
+SGLang (1.0.1, metrics_collector.py; on with `--enable-metrics`):
 - cache salt: request field `cache_salt`, kept separate from `extra_key`
 - cache use: `sglang:token_usage` (0 to 1)
-- waiting: `sglang:num_queue_reqs`
+- waiting: `sglang:num_queue_reqs`; running: `sglang:num_running_reqs`
+- pre-emptions: `sglang:num_retracted_requests_total` (SGLang retracts a running request when
+  the KV pool is full, its nearest match)
 - stuck check: `sglang:prompt_tokens_total`, `sglang:generation_tokens_total`
 - cached tokens: `cached_tokens` on the usage object, and the counter `sglang:cached_tokens_total`
-- block size: `sglang:page_size`; capacity: `sglang:max_total_num_tokens`
-- cache events: `--enable-kv-cache-events` (and `--kv-events-config` when the build has it)
+- block size: `sglang:page_size` (one setting, the largest any rank reports);
+  capacity: `sglang:max_total_num_tokens`
+- no `process_start_time_seconds` (TEE test 24 Dec)
+- cache events: `--kv-events-config`, bound on the box network
 - eviction deletes radix leaves, so a chain loses its tail before the blocks it opens with
 """
 
@@ -96,9 +100,10 @@ def parse_metrics(text: str) -> EngineSample | None:
             "sglang",
             _percent(samples, "sglang:token_usage"),
             _sum_ints(samples, "sglang:num_queue_reqs"),
-            _sum_ints(samples, "sglang:page_size"),
+            _max_int(samples, "sglang:page_size"),
             _sum_ints(samples, "sglang:max_total_num_tokens"),
             _sum_ints(samples, "sglang:num_running_reqs"),
+            _sum_ints(samples, "sglang:num_retracted_requests_total"),
             generation_tokens_total=_sum_ints(samples, "sglang:generation_tokens_total"),
             started_at=_started(samples),
             prompt_tokens_total=_sum_ints(samples, "sglang:prompt_tokens_total"),
@@ -156,6 +161,11 @@ def _sum_ints(samples: dict[str, list[tuple[dict[str, str], float]]], name: str)
             return None
         total += round(value)
     return total
+
+
+def _max_int(samples: dict[str, list[tuple[dict[str, str], float]]], name: str) -> int | None:
+    values = [round(value) for _labels, value in samples.get(name, ()) if value > 0]
+    return max(values) if values else None
 
 
 def _info_ints(

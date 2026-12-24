@@ -467,3 +467,38 @@ def test_our_own_kill_is_no_cause() -> None:
         "exit_code": 137,
         "signal": "sigkill",
     }
+
+
+@pytest.mark.parametrize(
+    ("line", "code", "reason", "numbers"),
+    [
+        (
+            "CONTEXT_TOO_LONG",
+            1,
+            "max_model_len_too_large",
+            {"max_model_len": 4000000, "derived_max_len": 40960},
+        ),
+        ("KV_TOO_SMALL", 137, "kv_cache_too_small", None),
+        ("NOT_ENOUGH_MEMORY", 1, "kv_cache_too_small", None),
+        ("UNKNOWN_FLAG", 2, "unknown_setting", None),
+    ],
+)
+def test_sglang_s_real_crash_lines_map_to_existing_reasons(
+    line: str, code: int, reason: str, numbers: dict[str, int] | None
+) -> None:
+    """TEE test 24 Dec, deliberate bad settings. Codes the protocol already lists, no text."""
+    from tests.unit.agent.engine import sglang_lines
+
+    report = watch_of(getattr(sglang_lines, line), sglang_lines.DEAD_CHILD).result(code)
+
+    assert report["reason"] == reason
+    assert report["exit_code"] == code
+    assert report.get("numbers") == numbers
+
+
+def test_sglang_s_start_up_facts_ride_along() -> None:
+    from tests.unit.agent.engine.sglang_lines import NOT_ENOUGH_MEMORY, STARTUP
+
+    report = watch_of(*STARTUP[:8], NOT_ENOUGH_MEMORY).result(1)
+
+    assert report["numbers"] == {"weights_mib": 3359, "kv_tokens": 573712}

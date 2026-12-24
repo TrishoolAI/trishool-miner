@@ -963,3 +963,63 @@ async def test_vllms_opening_role_chunk_is_not_a_token_so_a_stall_after_it_times
 
     rc = sink.of("done")[0]["receipt"]
     assert rc["outcome"] == "interrupted" and rc["times"]["first_token_at"] is None
+
+
+SGLANG = {"served_model_name": "served-m", "engine": "sglang"}
+
+
+async def test_an_sglang_engine_is_barred_from_the_tool_call_marker_by_logit_bias(
+    rig: RigFactory,
+) -> None:
+    """SGLang has no `bad_words` and ignores it silently (TEE test 24 Dec); the marker is one
+    token in the Qwen family, so its logit is pushed to the floor instead. Looked up once."""
+    r = rig(Engine(parts=GOOD), settings=SGLANG)
+
+    await r.server.handle(make_req(params={"temperature": 0.2}), Sink())
+    await r.server.handle(make_req("r2", params={"temperature": 0.2}), Sink())
+
+    assert [body.get("logit_bias") for body in r.engine.seen] == [{"151657": -100}] * 2
+    assert all("bad_words" not in body for body in r.engine.seen)
+    assert r.engine.tokenized == [
+        {"model": "served-m", "prompt": "<tool_call>", "add_special_tokens": False}
+    ]
+
+
+async def test_the_marker_bias_keeps_the_customer_s_own_logit_bias(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD), settings=SGLANG)
+
+    await r.server.handle(make_req(params={"logit_bias": {"42": 3.0}}), Sink())
+
+    assert r.engine.seen[0]["logit_bias"] == {"42": 3.0, "151657": -100}
+
+
+async def test_a_marker_of_several_tokens_is_left_alone_on_sglang(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD, marker_tokens=[27, 14172, 29]), settings=SGLANG)
+
+    await r.server.handle(make_req(), Sink())
+
+    assert "logit_bias" not in r.engine.seen[0]
+    assert "bad_words" not in r.engine.seen[0]
+
+
+async def test_an_sglang_engine_offering_tools_gets_no_marker_bias(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD), settings=SGLANG)
+    tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {}}}]
+
+    await r.server.handle(make_req(params={"tools": tools}), Sink())
+
+    assert "logit_bias" not in r.engine.seen[0]
+    assert r.engine.tokenized == []
+
+
+@pytest.mark.parametrize("reason", ["abort", "server_interrupted"])
+async def test_an_sglang_abort_is_an_interrupted_answer(rig: RigFactory, reason: str) -> None:
+    """SGLang's own finish reasons for a request it gave up on are never signed completed."""
+    r = rig(Engine(parts=sse(ROLE, delta("Hel"), finish(reason), usage())), settings=SGLANG)
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+    rc = sink.of("done")[0]["receipt"]
+
+    assert rc["outcome"] == "interrupted"
+    assert rc["finish_reason"] is None

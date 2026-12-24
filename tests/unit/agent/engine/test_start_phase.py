@@ -136,3 +136,44 @@ def test_the_phase_lists_agree_everywhere() -> None:
     said = {phase for phase, _, _ in _PATTERNS} | {"process_started", "weights_loaded", "api_up"}
 
     assert said == set(ENGINE_PHASES) == set(crash_reason.PHASES)
+
+
+def sglang_phases(lines: list[str]) -> list[dict[str, object]]:
+    phase = StartPhase(engine="sglang")
+    seen: list[dict[str, object]] = []
+    for line in lines:
+        phase.feed(line)
+        if not seen or seen[-1] != phase.report():
+            seen.append(phase.report())
+    return seen
+
+
+def test_sglang_s_real_start_up_gives_its_phases_and_shard_counter() -> None:
+    """TEE test 24 Dec: weights (n/N), KV pool, two counted graph bars, then the API."""
+    from tests.unit.agent.engine.sglang_lines import STARTUP
+
+    assert sglang_phases(STARTUP) == [
+        {"phase": "process_started"},
+        {"phase": "loading_weights"},
+        {"phase": "loading_weights", "done": 0, "total": 2},
+        {"phase": "loading_weights", "done": 1, "total": 2},
+        {"phase": "weights_loaded", "done": 2, "total": 2},
+        {"phase": "weights_loaded"},
+        {"phase": "kv_cache_ready"},
+        {"phase": "capturing_graphs"},
+        {"phase": "capturing_graphs", "done": 0, "total": 58},
+        {"phase": "capturing_graphs", "done": 21, "total": 58},
+        {"phase": "capturing_graphs"},
+        {"phase": "capturing_graphs", "done": 1, "total": 36},
+        {"phase": "api_up"},
+    ]
+
+
+def test_vllm_does_not_read_sglang_s_lines() -> None:
+    """vLLM's phases stay exactly as they were: SGLang's wording is read only for SGLang."""
+    phase = StartPhase()
+
+    phase.feed("[2026-12-24 00:29:05] INFO:     Uvicorn running on http://0.0.0.0:8000")
+    phase.feed("Multi-thread loading shards:  50% Completed | 1/2")
+
+    assert phase.report() == {"phase": "process_started"}

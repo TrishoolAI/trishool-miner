@@ -1,6 +1,8 @@
-"""vLLM cache-event batches, decoded inside the box. Tokens never leave this module's caller
+"""Engine cache-event batches, decoded inside the box. Tokens never leave this module's caller
 except as the block index the cache map walks. The wire format is the msgpack batch vLLM 0.34
-publishes: `[timestamp, events]`, each event a dict tagged with `type`.
+publishes: `[timestamp, events]`, each event a dict tagged with `type`. SGLang 1.0.1 sends
+`[timestamp, events, dp_rank]` with extra fields (ignored here) and signed 64-bit block hashes,
+read as their 8 two's-complement bytes.
 """
 
 from __future__ import annotations
@@ -107,6 +109,8 @@ def normalize_hash(value: Any) -> bytes | None:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         width = max(1, (value.bit_length() + 7) // 8)
         return value.to_bytes(width, "big")
+    if isinstance(value, int) and not isinstance(value, bool) and value >= -(2**63):
+        return value.to_bytes(8, "big", signed=True)
     if isinstance(value, str) and value:
         try:
             return bytes.fromhex(value)

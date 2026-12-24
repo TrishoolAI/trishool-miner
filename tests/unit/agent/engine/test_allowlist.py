@@ -246,3 +246,35 @@ def test_chat_template_symlinked_subfolder_escape_rejected(tmp_path: Path) -> No
     (d / "tokenizer-compat").symlink_to(tmp_path / "elsewhere")
     with pytest.raises(EngineError):
         parse_settings({"chat_template": "tokenizer-compat/chat_template.jinja"}, d, REL)
+
+
+def test_an_sglang_release_is_checked_against_sglang_s_keys(tmp_path: Path) -> None:
+    """The engine is a signed setting: it picks the allow-list and stays out of the engine's
+    own settings (the supervisor gets it in start.json)."""
+    parsed = parse_settings(
+        {"engine": "sglang", "mem_fraction_static": 0.8, "cache_events": True}, tmp_path, REL
+    )
+
+    assert parsed.engine == "sglang"
+    assert parsed.engine_settings == {"mem_fraction_static": 0.8, "served_model_name": REL}
+    assert build_argv(tmp_path, parsed)[:3] == ["python3", "-m", "sglang.launch_server"]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"engine": "sglang", "gpu_memory_utilization": 0.9},
+        {"engine": "vllm", "mem_fraction_static": 0.8},
+        {"mem_fraction_static": 0.8},
+        {"engine": "tgi"},
+        {"engine": None},
+        {"engine": "sglang", "trust_remote_code": False},
+    ],
+)
+def test_a_setting_of_the_other_engine_is_refused(tmp_path: Path, settings: dict[str, Any]) -> None:
+    with pytest.raises(EngineError):
+        parse_settings(settings, tmp_path, REL)
+
+
+def test_a_release_without_an_engine_runs_vllm(tmp_path: Path) -> None:
+    assert parse_settings({}, tmp_path, REL).engine == "vllm"

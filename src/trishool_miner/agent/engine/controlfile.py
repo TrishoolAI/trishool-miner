@@ -4,7 +4,8 @@ STDLIB ONLY: this file is also copied next to supervisor.py inside the engine im
 
 Files in the control dir (on the shared encrypted data volume):
   start.json  written atomically by the agent:
-              {generation, model_dir, settings, model_release_id, ts}
+              {generation, model_dir, settings, model_release_id, ts}, plus
+              `engine: "sglang"` for an SGLang release (absent: vLLM, as before).
               `settings` is the checked settings dict; the supervisor builds the command from it
               (through engine_cmd), never from a command line in this file.
               A restart request = same content with generation + 1.
@@ -82,8 +83,9 @@ def write_start(
     settings: dict[str, Any],
     *,
     cache_events: bool = False,
+    engine: str = engine_cmd.VLLM,
 ) -> dict[str, Any]:
-    start = {
+    start: dict[str, Any] = {
         "generation": generation,
         "model_dir": model_dir,
         "model_release_id": model_release_id,
@@ -91,6 +93,8 @@ def write_start(
         "cache_events": cache_events,
         "ts": time.time(),
     }
+    if engine != engine_cmd.VLLM:
+        start["engine"] = engine
     write_json_atomic(control_dir / START_FILE, start)
     return start
 
@@ -161,7 +165,8 @@ def validate_start(start: dict[str, Any], data_dir: Path) -> str | None:
     if isinstance(settings, dict) and any("trust_remote_code" in key for key in settings):
         return "trust_remote_code"
     try:
-        engine_cmd.build_argv(model_dir, settings)  # type: ignore[arg-type]
+        engine = engine_cmd.engine_of(start.get("engine"))
+        engine_cmd.build_argv(model_dir, settings, engine=engine)  # type: ignore[arg-type]
     except engine_cmd.SettingsError:
         return "bad_settings"
     return None
