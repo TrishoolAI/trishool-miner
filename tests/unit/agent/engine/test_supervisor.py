@@ -789,6 +789,69 @@ def test_an_engine_dead_exit_0_while_serving_is_one_crash_restart(rig: Callable[
     }
 
 
+def test_an_engine_whose_child_died_at_start_is_restarted_in_seconds(
+    rig: Callable[..., Rig],
+) -> None:
+    """TEE test 24 Dec: SGLang's detokenizer died at start; the engine lived on with /health
+    failing for 12 minutes, then exited 0. The supervisor ends it at the line instead: one
+    automatic restart, ready again well inside the agent's 30 s."""
+    r = rig()
+    t0 = time.monotonic()
+    gen = r.request("child_died_at_start_once")
+
+    ready_again = wait_for_state(
+        r, lambda st: st.get("state") == cf.READY and st.get("restarts", {}).get("count", 0) >= 1
+    )
+    took = time.monotonic() - t0
+    runs = r.runs()
+    out = r.stop()
+
+    assert took < 15
+    assert len(runs) == 2
+    assert ready_again["generation"] == gen
+    assert ready_again["restarts"]["crash"]["reason"] == "unknown"  # our kill, not the host's
+    assert ready_again["restarts"]["crash"]["exit_code"] == 137
+    assert f"engine_child_died generation={gen}" in out
+
+
+def test_an_engine_whose_child_died_while_serving_is_restarted_in_seconds(
+    rig: Callable[..., Rig],
+) -> None:
+    """After ready the line counts once /health fails too (CHILD_DIED_CONFIRM_S, 3 s)."""
+    r = rig()
+    gen = r.request("child_died_after_ready_once")
+    r.wait_state(gen, "ready")
+    t0 = time.monotonic()
+
+    ready_again = wait_for_state(
+        r, lambda st: st.get("state") == cf.READY and st.get("restarts", {}).get("count", 0) >= 1
+    )
+    took = time.monotonic() - t0
+    runs = r.runs()
+    r.stop()
+
+    assert took < 15
+    assert len(runs) == 2
+    assert ready_again["restarts"]["crash"]["phase"] == "api_up"
+    assert ready_again["restarts"]["crash"]["reason"] == "unknown"
+
+
+def test_a_child_died_line_with_health_still_ok_ends_nothing(rig: Callable[..., Rig]) -> None:
+    """A customer who makes the engine print the line cannot restart a healthy engine."""
+    r = rig()
+    gen = r.request("child_line_after_ready")
+    r.wait_state(gen, "ready")
+
+    time.sleep(6)  # the line (at 1.5 s) plus twice the confirm time
+    st = cf.read_state(r.control) or {}
+    runs = r.runs()
+    out = r.stop()
+
+    assert len(runs) == 1
+    assert st["state"] == cf.READY and "last_crash" not in st
+    assert "engine_child_died" not in out
+
+
 def wait_for_state(r: Rig, done: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
     end = time.time() + 20
     while time.time() < end:

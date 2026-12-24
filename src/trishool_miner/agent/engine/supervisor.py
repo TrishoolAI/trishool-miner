@@ -16,6 +16,9 @@ The start-up phase each line maps to (`phase=loading_weights 9/20`, an allow-lis
 start_phase) also goes to a size-capped rotating file `<data>/engine/logs/engine.log` on the
 encrypted disk; `TRISHOOL_ENGINE_LOG=memory` (a confidential release) keeps those in a
 size-capped memory buffer and opens no file there.
+An engine that says a child of it died but lives on (crash_reason.child_died; SGLang hung 12
+minutes that way in the TEE test of 24 Dec) is ended at once before ready, and after ready once
+/health also fails (CHILD_DIED_CONFIRM_S): the usual crash path and automatic restart follow.
 Start-up lines (never one after ready) also go through crash_reason, so a start-up crash leaves
 a safe reason (codes and numbers only) in `state.json`, and through start_phase, so a start in
 progress shows its phase, counter and the engine's CPU time there (`progress`, every
@@ -149,6 +152,14 @@ SIGNALS = {
     signal.SIGINT: "SIGINT",
 }
 KMSG_PATH = "/dev/kmsg"
+# A child of the engine died (crash_reason.child_died) but the engine lives on. Before ready
+# nothing a customer sent has reached it, so the line is taken at its word and the engine is
+# ended at once. After ready a customer might make it print such a line, so it counts only when
+# /health has also failed for CHILD_DIED_CONFIRM_S; a line /health never backs within
+# CHILD_DIED_WINDOW_S is dropped. Either way the agent's own check (/health failing 3 times, 30 s)
+# stays the backstop.
+CHILD_DIED_CONFIRM_S = 3.0
+CHILD_DIED_WINDOW_S = 30.0
 # Never printed: the root logger has no handler here and Python's last-resort one starts at WARNING.
 log = logging.getLogger("trishool_supervisor.xid")
 
@@ -363,6 +374,10 @@ class Supervisor:
         self._proc: subprocess.Popen[bytes] | None = None
         self._toploc: subprocess.Popen[bytes] | None = None
         self._reader: threading.Thread | None = None
+        # When this run's engine last said a child of it died (set by the reader thread), and
+        # since when /health has failed after it.
+        self._child_died_at: float | None = None
+        self._unhealthy_since: float | None = None
         self._logger = self._make_logger(log_max_bytes)
         # The guard's rules are those audited for this engine's own vLLM; with
         # none, every line is withheld. The image build already refuses an unaudited vLLM.
@@ -414,6 +429,30 @@ class Supervisor:
             return any(entry["id"] == self._served_name for entry in listed)
         except (OSError, ValueError, KeyError, TypeError):  # down, not JSON, or not the API shape
             return False
+
+    def _healthy(self) -> bool:
+        try:
+            with urllib.request.urlopen(self.health_url, timeout=2) as r:  # noqa: S310
+                return bool(r.status == 200)
+        except OSError:
+            return False
+
+    def _child_gone(self, ready: bool) -> bool:
+        """The engine said a child of it died: end it now? (CHILD_DIED_CONFIRM_S)"""
+        said_at = self._child_died_at
+        if said_at is None:
+            return False
+        if not ready:
+            return True
+        now = time.monotonic()
+        if self._healthy():
+            self._unhealthy_since = None
+            if now - said_at > CHILD_DIED_WINDOW_S:
+                self._child_died_at = None  # /health never backed it: not a dead child
+            return False
+        if self._unhealthy_since is None:
+            self._unhealthy_since = now
+        return now - self._unhealthy_since >= CHILD_DIED_CONFIRM_S
 
     def _weights_path(self, model_dir: str) -> Path | None:
         try:
@@ -473,6 +512,7 @@ class Supervisor:
         stream = proc.stdout
         watch = self._watch = crash_reason.StartupWatch()
         phase = self._phase = start_phase.StartPhase()
+        self._child_died_at = self._unhealthy_since = None
 
         self._phase_changed(phase.report())
 
@@ -482,6 +522,8 @@ class Supervisor:
             line = raw.decode("utf-8", "replace")
             if line:
                 self.engine_log.take(line, ending)
+                if crash_reason.child_died(line):
+                    self._child_died_at = time.monotonic()
                 watch.feed(line)
                 before = phase.report()
                 phase.feed(line)
@@ -511,10 +553,15 @@ class Supervisor:
                 report["cpu_ticks"] = start_phase.engine_cpu_ticks(self._proc.pid)
         return report
 
-    def _terminate(self) -> int | None:
+    def _terminate(self, now: bool = False) -> int | None:
+        """End the engine: SIGTERM, SIGKILL after kill_after_s; `now`: SIGKILL at once (an
+        engine whose child died has nothing left to finish)."""
         proc = self._proc
         if proc is None:
             return None
+        if proc.poll() is None and now:
+            self._signal(proc, signal.SIGKILL)
+            proc.wait()
         if proc.poll() is None:
             self._signal(proc, signal.SIGTERM)
             try:
@@ -619,6 +666,7 @@ class Supervisor:
                 self._say(f"engine_state=exited generation={gen} error=spawn_failed")
                 return
             ready = False
+            child_died = False
             progress_at = 0.0
             while not self._stop:
                 cur = cf.read_start(self.control_dir)
@@ -630,6 +678,10 @@ class Supervisor:
                     return
                 code = self._proc.poll()
                 if code is not None:
+                    break
+                if self._child_gone(ready):
+                    child_died = True
+                    self._say(f"engine_child_died generation={gen}")
                     break
                 if not ready and time.monotonic() - progress_at >= self.progress_s:
                     progress_at = time.monotonic()
@@ -654,11 +706,13 @@ class Supervisor:
                 time.sleep(self.poll_s)
             else:
                 return
-            code = self._terminate()
+            code = self._terminate(now=child_died)
             self._say(exit_line(code))
             # Codes and numbers only, also for a crash while serving (crash markers only are read
             # after ready); the phase reached says which.
-            crash = self._watch.result(code, self._memory_peak_mib(), self._phase.report())
+            crash = self._watch.result(
+                code, self._memory_peak_mib(), self._phase.report(), ended_by_us=child_died
+            )
             if retried:
                 self._state(gen, cf.EXITED, exit_code=code, crash=crash)
                 self._say(f"engine_state=exited generation={gen}")

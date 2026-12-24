@@ -16,7 +16,12 @@ exit 3) | oom_after_ready (every run: ready, then a CUDA error with a prompt-lik
 exit 1) | engine_dead_after_ready_once (first run: ready, then vLLM's EngineDeadError line and
 exit 0, as the API server does after its EngineCore is killed; later runs serve) |
 slow_start (a weight-shard bar redrawn with carriage returns, then a wait in `<model_dir>/hold`
-seconds before serving).
+seconds before serving) |
+child_died_at_start_once (first run: SGLang's dead-child lines before ready, then /health 503
+for ever without exiting, as SGLang 1.0 did in the TEE test of 24 Dec; later runs serve) |
+child_died_after_ready_once (first run: ready, then the same lines and /health 503 for ever;
+later runs serve) | child_line_after_ready (ready, then the line, but /health stays 200: a line a
+customer made the engine print).
 It prints a start-up line (`STARTUP_LINE`) and, after each answer, a serving line
 (`SERVING_LINE`), as vLLM does at INFO; the engine-log canary looks for both.
 It never prints prompts or answers, except with FAKE_VLLM_LOG_REQUESTS (a leak test).
@@ -91,6 +96,29 @@ if mode == "engine_dead_after_ready_once" and n == 0:
 
     threading.Thread(target=engine_core_killed, daemon=True).start()
 
+HEALTHY = True
+CHILD_DIED_LINES = (
+    "[2026-12-24 00:01:22 MainProcess] ERROR [watchdog.py:236] Subprocess detokenizer (pid=152) "
+    "crashed with exit code 1. Triggering SIGQUIT for cleanup...",
+    "[2026-12-24 00:01:22 MainProcess] ERROR [engine.py:2147] Received sigquit from a child "
+    "process. It usually means the child failed.",
+)
+if mode == "child_died_at_start_once" and n == 0:
+    for line in CHILD_DIED_LINES:
+        print(line, flush=True)
+    HEALTHY = False
+if mode in ("child_died_after_ready_once", "child_line_after_ready") and n == 0:
+
+    def child_dies_after_ready():
+        global HEALTHY
+        time.sleep(1.5)
+        for line in CHILD_DIED_LINES:
+            print(line, flush=True)
+        if mode == "child_died_after_ready_once":
+            HEALTHY = False
+
+    threading.Thread(target=child_dies_after_ready, daemon=True).start()
+
 if mode == "slow_start":
     sys.stderr.write("Loading safetensors checkpoint shards:   0% Completed | 0/2 [00:00<?]\r")
     sys.stderr.write("Loading safetensors checkpoint shards:  50% Completed | 1/2 [00:01<00:01]\r")
@@ -113,6 +141,11 @@ def delay() -> float:
 
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/health" and not HEALTHY:
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         body = json.dumps({"data": [{"id": served}]}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
