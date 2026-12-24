@@ -440,7 +440,7 @@ def test_the_engine_image_build_checks_exactly_the_logging_flags_the_code_passes
     checks each one in vLLM's own source (a help screen needs a GPU to start, the build machine
     has none), so a vLLM bump that drops one fails the build."""
     dockerfile = (Path(__file__).parents[4] / "image" / "engine.Dockerfile").read_text()
-    run = dockerfile[dockerfile.index("python3 /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
+    run = dockerfile[dockerfile.index("python3 -B /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
     listed = [word for word in run.split() if word.startswith("--") and "=" not in word]
 
     assert listed == ["--vllm-version", "--log-rules", *engine_cmd.IMAGE_CHECKED_FLAGS]
@@ -453,7 +453,7 @@ def test_the_engine_image_is_vllm_0_35_0_pinned_by_digest() -> None:
     says 0.35.0."""
     dockerfile = (Path(__file__).parents[4] / "image" / "engine.Dockerfile").read_text()
     default = next(line for line in dockerfile.splitlines() if line.startswith("ARG VLLM_IMAGE="))
-    run = dockerfile[dockerfile.index("python3 /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
+    run = dockerfile[dockerfile.index("python3 -B /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
 
     assert default == (
         "ARG VLLM_IMAGE=vllm/vllm-openai@sha256:"
@@ -503,7 +503,7 @@ def test_the_image_build_loads_a_ruleset_that_defines_dataclasses(tmp_path: Path
 
 def test_the_engine_image_build_checks_the_log_ruleset_and_ships_it() -> None:
     dockerfile = (Path(__file__).parents[4] / "image" / "engine.Dockerfile").read_text()
-    run = dockerfile[dockerfile.index("python3 /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
+    run = dockerfile[dockerfile.index("python3 -B /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
 
     assert run.split()[run.split().index("--log-rules") + 1] == "/tmp/engine_log_rules.py"  # noqa: S108 - a build mount
     assert (
