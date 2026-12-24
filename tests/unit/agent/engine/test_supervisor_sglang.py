@@ -83,12 +83,12 @@ class Rig:
 def rig(tmp_path: Path) -> Iterator[Callable[..., Rig]]:
     made: list[Rig] = []
 
-    def make(**extra: str) -> Rig:
+    def make(version: str = "1.0.1", **extra: str) -> Rig:
         data = tmp_path / "data"
         site = tmp_path / "site"
-        info = site / "sglang-1.0.1.dist-info"
+        info = site / f"sglang-{version}.dist-info"
         info.mkdir(parents=True)
-        (info / "METADATA").write_text("Metadata-Version: 2.1\nName: sglang\nVersion: 1.0.1\n")
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: sglang\nVersion: {version}\n")
         model_dir = data / "models" / "rel"
         model_dir.mkdir(parents=True)
         bin_dir = tmp_path / "bin"
@@ -294,7 +294,20 @@ def test_sglang_runs_with_its_privacy_switches_fixed_and_our_logging_config(
 def test_an_sglang_image_without_an_audited_ruleset_withholds_every_line_and_says_why(
     rig: Callable[..., Rig],
 ) -> None:
-    """Until the SGLang log audit lands, nothing SGLang prints leaves the box."""
+    """An SGLang version with no audited ruleset: nothing it prints leaves the box."""
+    r = rig(version="0.9.9")
+    gen = r.request()
+
+    r.wait_state(gen, "ready")
+    r.stop()
+    lines = [rec["line"] for rec in SpoolReader(r.control).read()]
+
+    assert any("SGLang 0.9.9 has no audited log ruleset" in line for line in lines)
+    assert not any("Load weight end" in line for line in lines)
+
+
+def test_an_audited_sglang_streams_its_start_up_lines(rig: Callable[..., Rig]) -> None:
+    """SGLang 1.0.1 has an audited ruleset: start-up lines pass the guard."""
     r = rig()
     gen = r.request()
 
@@ -302,8 +315,8 @@ def test_an_sglang_image_without_an_audited_ruleset_withholds_every_line_and_say
     r.stop()
     lines = [rec["line"] for rec in SpoolReader(r.control).read()]
 
-    assert any("SGLang 1.0.1 has no audited log ruleset" in line for line in lines)
-    assert not any("Load weight end" in line for line in lines)
+    assert not any("has no audited log ruleset" in line for line in lines)
+    assert any("Load weight end" in line for line in lines)
 
 
 def test_an_sglang_image_refuses_a_vllm_start(rig: Callable[..., Rig]) -> None:
