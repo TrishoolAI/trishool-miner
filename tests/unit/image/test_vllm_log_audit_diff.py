@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 SCRIPT = Path(__file__).parents[3] / "image" / "vllm_log_audit_diff.py"
 
 
@@ -126,3 +128,34 @@ def test_a_file_that_does_not_parse_is_listed_for_a_hand_read(tmp_path: Path) ->
     sites = audit().changed_sites(old, new)
 
     assert [(site.path, site.kind) for site in sites] == [("broken.py", "unparsed")]
+
+
+# SGLang: the same review, for the `sglang` package (its 1.x releases are not on PyPI).
+
+
+def test_a_progress_bar_built_from_request_values_is_listed(tmp_path: Path) -> None:
+    old = tree(tmp_path / "a", {"m.py": "x = 1\n"})
+    new = tree(tmp_path / "b", {"m.py": "for r in tqdm(reqs, desc=f'{req.text}'):\n    pass\n"})
+
+    sites = audit().changed_sites(old, new)
+
+    assert [(site.kind, site.request_like) for site in sites] == [("progress", ["req", "text"])]
+
+
+def test_the_sglang_package_is_found_in_a_source_checkout(tmp_path: Path) -> None:
+    checkout = tree(tmp_path / "sglang-src", {"python/sglang/__init__.py": ""})
+
+    root = audit().source_root(str(checkout), tmp_path, engine="sglang")
+
+    assert root == checkout / "python" / "sglang"
+
+
+def test_an_sglang_version_number_alone_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="SGLang: give a source folder or a wheel"):
+        audit().source_root("1.0.2", tmp_path, engine="sglang")
+
+
+def test_the_checklist_names_the_engine(tmp_path: Path) -> None:
+    report = audit().checklist([], "1.0.1", "1.0.2", removed=0, engine="sglang")
+
+    assert report.startswith("# SGLang log audit: 1.0.1 → 1.0.2\n")
