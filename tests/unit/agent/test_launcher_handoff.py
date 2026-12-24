@@ -337,6 +337,36 @@ async def test_a_failed_wipe_never_replaces_a_failed_boxs_own_failure(
     assert wipes_said(conn) == [("active", "training_wipe_failed")]
 
 
+async def test_a_failed_wipe_with_no_mark_beside_it_is_never_said_clean(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    _, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.event("training_wipe_failed", scratch_files=-1, again=True)
+    await plat.wait_for(lambda: wipes_said(conn), timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert wipes_said(conn) == [("active", "training_wipe_failed")]
+
+
+async def test_a_close_that_failed_with_training_still_open_leaves_the_box_in_training(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+    launcher.value["training"] = "open"
+    launcher.event("training_opened")
+    await plat.wait_for(lambda: box.runtime.state == "training", timeout=2)
+
+    launcher.value["wipe_failed"] = {"job_id": "job-1", "scratch_files": -1}
+    launcher.event("training_wipe_failed", scratch_files=-1, still_open=True)
+    await asyncio.sleep(0.1)
+
+    assert box.runtime.state == "training"
+    assert wipes_said(conn) == []
+
+
 async def test_a_clean_result_that_waited_is_not_said_after_a_newer_failure(
     plat: FakePlatform, make_box: MakeBox, release: Release
 ) -> None:

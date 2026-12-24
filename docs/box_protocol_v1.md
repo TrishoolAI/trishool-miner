@@ -1786,7 +1786,10 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
   again. The launcher keeps a failed wipe (its `/state`: `wipe_failed`, `{job_id, scratch_files}`
   or `null`; `job_id` is `""` after a hand-signed close) across launcher and agent restarts. Every
   `end` answers `training_wipe_failed` until a later training close or `training_wipe` succeeds; the staff
-  full reset does not touch training scratch, so it does not clear it.
+  full reset does not touch training scratch, so it does not clear it. A close that broke while
+  users may still be inside leaves training open and the engine stopped: `end` answers
+  `training_wipe_failed`, `training_wipe` is refused (`training_open_now`), and a new
+  `training_close` is what tries again.
   - `claim` → status `state: "training"`, steps `claimed` → `emptying` → `empty` (engine stopped,
     every model folder deleted, as the staff full reset does; `inventory` empty).
   - `open` (after `empty`) → `access_open`: SSH certificates with principal **`trishool-train`** land
@@ -1973,7 +1976,9 @@ Vectors: `tests/vectors/launcher_order_v2.json`, written by the script beside it
   engine's start after a close included. A box from before `training_wipe` has no such rule: only
   a clean status after an accepted `training_wipe` proves a clean wipe.
   A box in state `failed` says a clean result with its own `error_code`, and a failed one only
-  once it has left that state. No result: the wipe did not finish, or the agent restarted
+  once it has left that state. A wipe that broke or was cut off by a restart is a
+  failed one too, with `scratch_files` `-1` (not known). Deleting a large scratch may take up to 30
+  minutes, and the launcher answers `busy` meanwhile. No result after that: the agent restarted
   meanwhile; send the order again.
 - **Refusals:** as above, plus `v2_not_configured`, `permit_mismatch`, `permit_expired`,
   `admin_list_behind`, `admin_unknown`, `permit_bad_challenge`, `permit_bad_origin`,

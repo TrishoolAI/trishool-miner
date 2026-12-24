@@ -42,7 +42,7 @@ class Memory:
     admin_list: dict[str, Any] | None = None
     engine_list: dict[str, Any] | None = None
     root_key: str = ""  # the root key both lists were checked against
-    wipe_failed: dict[str, Any] | None = None  # job_id, scratch_files: files may remain
+    wipe_failed: dict[str, Any] | None = None  # job_id, scratch_files (-1: not known)
 
 
 class Counter:
@@ -102,6 +102,10 @@ class Counter:
 
     def open_training(self) -> None:
         self._write(replace(self.memory, training_open=True))
+
+    def wipe_started(self, unknown: dict[str, Any]) -> None:
+        """Written before a wipe touches anything: one that never ends stays a failed one."""
+        self._write(replace(self.memory, wipe_failed=unknown))
 
     def close_training(self, wipe_failed: dict[str, Any] | None) -> None:
         """One write, so training never reads closed without how its wipe went."""

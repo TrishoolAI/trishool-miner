@@ -120,6 +120,16 @@ def test_one_order_at_a_time(docker: FakeDocker) -> None:
     assert code(a.handle("POST", "/order", signed(a, "engine_restart", 2))) == (409, "busy")
 
 
+@pytest.mark.parametrize("running", ["training_wipe", "training_close", "engine_release"])
+def test_a_second_order_is_busy_while_a_wipe_close_or_swap_runs(
+    docker: FakeDocker, running: str
+) -> None:
+    a = api(docker, Spawner(run_now=False))
+    a._start(lambda: {"kind": running, "seq": 1})
+
+    assert code(a.handle("POST", "/order", signed(a, "training_open", 2))) == (409, "busy")
+
+
 def test_the_agent_restart_needs_no_signature_but_is_spaced(docker: FakeDocker) -> None:
     clock = [0.0]
     a = api(docker, clock=clock)

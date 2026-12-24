@@ -79,7 +79,7 @@ class LauncherWatch:
         self._resend: asyncio.Task[None] | None = None
         self.wipe_failed: dict[str, Any] | None = None  # as the launcher last said
         self._told_wipe: dict[str, Any] | None = None  # the failed wipe the platform was told of
-        self._wiped_again = False  # a wipe ordered again ended, and its result is not told yet
+        self._wiped_again: dict[str, Any] | None = None  # that wipe's event, until it is told
         self.info: dict[str, Any] | None = None  # as the launcher last said
 
     # ---- what the rest of the agent asks ------------------------------------------------------
@@ -194,11 +194,13 @@ class LauncherWatch:
         for event in events:
             self._event_n = int(event["n"])
             if event.get("event") in WIPE_EVENTS and event.get("again"):
-                self._wiped_again = True
+                self._wiped_again = event
                 continue
+            if event.get("still_open"):
+                continue  # training goes on; the answer to `end` says that its close failed
             await self._on_event(event)
             if event.get("event") in WIPE_EVENTS:
-                self._wiped_again, self._told_wipe = False, state.get("wipe_failed")
+                self._wiped_again, self._told_wipe = None, self.wipe_failed
         await self._tell_wipe(state)
         started = engine.get("started_epoch")
         if (
@@ -246,8 +248,10 @@ class LauncherWatch:
         or a failure the launcher still holds whose event came while the agent was down. Waits
         while another state's step must stand. What the launcher holds now is the result, so a
         clean one that waited is never said after a newer failure."""
-        rt, failure = self.rt, self.wipe_failed
-        if not self._wiped_again and (not failure or failure == self._told_wipe):
+        rt, failure, again = self.rt, self.wipe_failed, self._wiped_again
+        if again and again["event"] == "training_wipe_failed":
+            failure = failure or again  # never clean on the word of the mark alone
+        if not again and (not failure or failure == self._told_wipe):
             return
         if state.get("training") == "open" or rt.state in ("starting", "draining", TRAINING):
             return
@@ -258,7 +262,7 @@ class LauncherWatch:
             code = rt._failure
         detail = {"scratch_files": failure.get("scratch_files") if failure else 0}
         if await rt._status(step=TRAINING_CLOSED_STEP, error_code=code, detail=detail):
-            self._wiped_again, self._told_wipe = False, failure
+            self._wiped_again, self._told_wipe = None, self.wipe_failed
             # Its usual step again: a last step of training_closed says the launcher is at work.
             await rt.report_launcher()
 
