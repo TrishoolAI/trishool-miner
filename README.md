@@ -47,6 +47,15 @@ build it to mine.
 - Taking a box offline from the miner site before you stop it means no pay for that time, and
   no penalty.
 - Your boxes, health and pay history are on the miner site.
+- The exact rules are public: the pay calculator and its documentation are in
+  [trishool-validator](https://github.com/TrishoolAI/trishool-validator/blob/main/docs/PAY_CALCULATOR.md).
+  Validators re-run it every epoch before they set weights.
+
+## Anyone can check your box
+
+Customers do not take your word, or ours, for what a box runs. With
+[trishool-verify](https://github.com/TrishoolAI/trishool-verify) anyone can check a live box's
+hardware proof, release and model from their own machine.
 
 ## Help
 
