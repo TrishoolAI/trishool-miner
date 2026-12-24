@@ -1167,7 +1167,9 @@ re-sends after `admitted`: the box repeats the code of its last failure. Codes a
 box stays failed until an order), `line_dropped_during_proof` (the line dropped while the box sent
 its proof), and the engine supervisor's own refusals of a start in place of a bare
 `engine_crash` (`spawn_failed`, `engine_file_failed`, `bad_generation`, `bad_model_dir`,
-`model_dir_outside_data`, `trust_remote_code`, `bad_settings`). A box whose engine misses
+`model_dir_outside_data`, `trust_remote_code`, `bad_settings`). `wrong_engine` (added 24 Dec) is a
+load failure: the start named another engine than the image's; the platform offers the load again
+once the box reports the engine the release names. A box whose engine misses
 `engine_start_timeout` stops it, so it never turns ready later unreported.
 
 When the engine exits during start-up (before it is ready), the `failed` status with

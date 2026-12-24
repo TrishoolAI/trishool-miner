@@ -52,10 +52,11 @@ class Rig:
     proc: subprocess.Popen[str]
     gen: int = 0
 
-    def request(self, mode: str = "ok") -> int:
+    def request(self, mode: str = "ok", engine: str | None = None) -> int:
         (self.model_dir / "mode").write_text(mode)
         self.gen += 1
-        cf.write_start(self.control, self.gen, str(self.model_dir), "rel", SETTINGS)
+        extra = {} if engine is None else {"engine": engine}
+        cf.write_start(self.control, self.gen, str(self.model_dir), "rel", SETTINGS, **extra)
         return self.gen
 
     def wait_state(self, gen: int, state: str, timeout: float = 20.0) -> dict[str, object]:
@@ -1233,3 +1234,16 @@ def test_a_base_image_setting_a_compile_cache_still_builds() -> None:
     image_env = dict.fromkeys(COMPILE_CACHES, "/root/.cache/x")
 
     assert sup.unreviewed_env(image_env) == []
+
+
+def test_a_vllm_image_refuses_an_sglang_start_as_wrong_engine(rig: Callable[..., Rig]) -> None:
+    """A release naming another engine is refused by its cause, `wrong_engine` (a load failure the
+    platform retries once the box runs that engine), never a trust failure like a bad file."""
+    r = rig()
+    gen = r.request(engine="sglang")
+
+    st = r.wait_state(gen, "exited")
+    r.stop()
+
+    assert st["error"] == "wrong_engine"
+    assert r.runs() == []

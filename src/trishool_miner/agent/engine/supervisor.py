@@ -527,6 +527,12 @@ class Supervisor:
             return None
         return self.weights_dir / relative
 
+    def _names_another_engine(self, start: dict[str, Any]) -> bool:
+        try:
+            return engine_cmd.engine_of(start.get("engine")) != self.engine
+        except engine_cmd.SettingsError:
+            return False  # an engine no image knows is a bad start file, refused as one
+
     def _write_engine_file(self, start: dict[str, Any]) -> list[str] | None:
         """Write engine.json for this generation and return the command read back from it."""
         weights = self._weights_path(start["model_dir"])
@@ -742,6 +748,12 @@ class Supervisor:
         if err is not None:
             self._state(gen, cf.EXITED, error=err)
             self._say(f"engine_state=exited generation={gen} error={err}")
+            return
+        if self._names_another_engine(start):
+            # Its own cause, a load failure: the platform offers the load again once the box
+            # runs the engine the release names (a launcher engine swap), never a trust failure.
+            self._state(gen, cf.EXITED, error="wrong_engine")
+            self._say(f"engine_state=exited generation={gen} error=wrong_engine")
             return
         try:
             argv = self._write_engine_file(start)

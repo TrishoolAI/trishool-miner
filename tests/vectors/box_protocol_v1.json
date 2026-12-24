@@ -4662,6 +4662,14 @@
           "meaning": "The supervisor could not write the engine's file"
         },
         {
+          "code": "wrong_engine",
+          "class": "load",
+          "source": "engine swap proof, 24 Dec",
+          "emitted_by": "box",
+          "label": "Wrong engine for release",
+          "meaning": "The box runs another engine than the release names; it is offered the load again once it runs that engine"
+        },
+        {
           "code": "bad_generation",
           "class": "trust",
           "source": "fail_closed_default",

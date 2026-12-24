@@ -307,14 +307,16 @@ def test_an_sglang_image_without_an_audited_ruleset_withholds_every_line_and_say
 
 
 def test_an_sglang_image_refuses_a_vllm_start(rig: Callable[..., Rig]) -> None:
-    """The log guard is the image's engine's: an image never runs the other engine."""
+    """The log guard is the image's engine's: an image never runs the other engine. The refusal
+    names its cause (`wrong_engine`, a load failure), so the platform offers the load again once
+    the box runs the release's engine."""
     r = rig()
     gen = r.request(engine="vllm")
 
     st = r.wait_state(gen, "exited")
     r.stop()
 
-    assert st["error"] == "engine_file_failed"
+    assert st["error"] == "wrong_engine"
     assert r.runs() == []
 
 
