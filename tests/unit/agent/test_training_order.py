@@ -185,3 +185,15 @@ async def test_end_reports_a_scratch_the_launcher_could_not_empty() -> None:
     }
 
     assert await box.order(6, "end") == "training_wipe_failed"
+
+
+async def test_a_re_sent_end_still_reports_a_failed_wipe() -> None:
+    """The platform re-sends the last step when a box rejoins; "ok" would call the box clean."""
+    box = Box()
+    await box.order(5, "claim")
+    box.launcher = {"training": "closed", "events": [{"n": 3, "event": "training_wipe_failed"}]}
+    await box.order(6, "end")
+    box.launcher = {"training": "closed", "events": []}  # the launcher shows only its last few
+
+    assert await box.order(6, "end") == "training_wipe_failed"
+    assert box.ended == 1
