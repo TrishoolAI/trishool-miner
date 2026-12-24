@@ -490,7 +490,7 @@ def test_an_unreviewed_name_in_the_image_environment_is_found() -> None:
         "VLLM_NO_USAGE_STATS": "1",
         "DEBIAN_FRONTEND": "noninteractive",
         "VLLM_BUILD_COMMIT": "abc",
-        "LIBRARY_PATH": "/usr/local/cuda/lib64/stubs",
+        "LIBRARY_PATH": "/opt/other/lib",  # pinned, but not to this value
         "NCCL_SOCKET_IFNAME": "eth0",
     }
 
