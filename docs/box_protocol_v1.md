@@ -1941,6 +1941,7 @@ Vectors: `tests/vectors/launcher_order_v2.json`, written by the script beside it
 | `training_close` | `job_id`, `final` (bool), and with `final: true` also `permit_issued_at` (unix ms) | none |
 | `engine_release` | `release_id`, `image`, `permit_hash`, `ready_timeout_s?` | `engine_permit`, `action: release` |
 | `engine_restart` | `permit_hash` | `engine_permit`, `action: restart` |
+| `admin_list`, `engine_list` | `list` | none: the list carries its own signature |
 
 - **The permit:** `{body, webauthn}`. `body` names the box (`to`), the job (`job_id`, `owner`) or
   the engine change (`action`, `release_id`, `image`), the admin (`admin_id`, `list_version`) and
@@ -1962,6 +1963,22 @@ Vectors: `tests/vectors/launcher_order_v2.json`, written by the script beside it
   `admin_list_behind`, `admin_unknown`, `permit_bad_challenge`, `permit_bad_origin`,
   `permit_bad_rp`, `permit_no_user_check`, `permit_bad_signature`, `job_ended`, `permit_used`.
   They reach the platform as `launcher_<code>`.
+- **The admin list** `{kind, version, prev_hash, admins, signed_by}` names the admins whose
+  passkeys count (at most 16), each `{id, name, alg: "ES256", public_key, rp_id, origins}`.
+  `signed_by` is `{root}` (the root key's signature over the list without `signed_by`) or
+  `{admin_id, webauthn}` (a passkey assertion over the same bytes by an admin on the list the box
+  holds). The root signs version 1 and may skip versions; an admin's list is exactly one version
+  up, names the held list by `prev_hash` and keeps at least 2 admins. `prev_hash` is the SHA-256
+  (hex) of the list before without `signed_by`, 64 zeros in version 1; on a list the root signed
+  only its form is checked.
+- **The engine list** `{kind, version, engines: [{release_id, image}], sig}` (at most 64) is signed
+  by the root alone. On a box that pins a root key, an `engine_release` of an image that is not on
+  it is refused, **hand-signed or not**.
+- **List refusals:** `engine_not_listed`, `engine_list_missing`, `admin_list_bad_signature`,
+  `admin_list_bad_version`, `admin_list_bad_prev_hash`, `admin_list_too_small`,
+  `engine_list_bad_signature`, `engine_list_bad_version`.
+- **New root key:** a launcher whose compose pins another root key drops both lists and waits for
+  new ones.
 
 ### Launcher view in status (`box_state.launcher_view`)
 
@@ -1970,15 +1987,19 @@ launcher's id, made at random the first time it starts) and carries a `seq` abov
 accepted. Neither was visible outside the box, so on a sealed box (no shell) staff could not build
 an order. The box now says both.
 
-- **Where:** `status.detail.launcher`, an object `{id, seq, phase}`, on every status of a box with
+- **Where:** `status.detail.launcher`, an object `{id, seq, phase}` (and, from 24 Dec 2026,
+  `admin_list_version` and `engine_list_version`), on every status of a box with
   a launcher, from its first look at the launcher on. A box without a launcher (or before its
   first look) leaves the key out. No new message field: `detail` is already a free object, so a
   platform from before this section accepts it unchanged.
   - `id` (string): the launcher's id, the `to` of an order for it, e.g. `launcher-1a2b3c4d5e6f7a8b`.
   - `seq` (int >= 0): the last order seq the launcher accepted; a new order must carry a larger one.
   - `phase` (string): what the launcher is doing: `idle`, or the order it is running.
+  - `admin_list_version`, `engine_list_version` (int >= 0): the lists it holds, 0 for none. The
+    platform sends a missing list before an order that needs it. A hub that takes exactly three
+    fields must take these before boxes that send them join.
 - **When:** with every status the box sends anyway (after joining, after each step), and at once
-  in a status of its own when any of the three changes (an accepted order, a phase change, a new
+  in a status of its own when any of them changes (an accepted order, a phase change, a new
   launcher after a reset). That status repeats the box's current `state`, `step` and `error_code`
   unchanged.
 - **Trust:** the values are the box's report of its own launcher, for addressing orders only. The

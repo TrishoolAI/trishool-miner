@@ -28,6 +28,7 @@ from typing import Any
 from trishool_miner.agent.config import MAX_IN_FLIGHT_LIMIT
 from trishool_miner.bootstrap import hardening, release_register
 from trishool_miner.launcher.orders import order_keys
+from trishool_miner.launcher.orders_v2 import read_pins
 from trishool_miner.protocol.errors import ProtocolError
 
 AGENT = "trishool-agent"
@@ -510,6 +511,7 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
     left = _find_placeholders(compose)
     if left:
         raise ReleaseError(f"unreplaced placeholders: {sorted(set(left))}")
+    _pin_v2_keys(compose, values)
     if options["PRELOAD_IMAGES"] and not allow_tags:
         raise ReleaseError("PRELOAD_IMAGES is dev only (needs --allow-tags)")
     if options["DEV_MINER_KEY"]:
@@ -835,6 +837,9 @@ LAUNCHER_USER = "0:0"
 LAUNCHER_URL_ENV = "TRISHOOL_LAUNCHER_URL"
 LAUNCHER_URL = f"http://{LAUNCHER}:{LAUNCHER_PORT}"
 LAUNCHER_KEY_ENV = "TRISHOOL_LAUNCHER_ORDER_PUBKEY"
+LAUNCHER_ROOT_ENV = "TRISHOOL_LAUNCHER_ROOT_PUBKEY"
+LAUNCHER_PLATFORM_ENV = "TRISHOOL_LAUNCHER_PLATFORM_PUBKEY"
+LAUNCHER_V2_ENV = {LAUNCHER_ROOT_ENV, LAUNCHER_PLATFORM_ENV}
 LAUNCHER_PROJECT_ENV = "TRISHOOL_LAUNCHER_PROJECT"
 # Training (training design §5.3, D18): its own image (the engine's plus OpenSSH), run as the
 # training user; its entrypoint starts sshd once the agent has written the job's host key and
@@ -1016,6 +1021,27 @@ def _order_keys(values: Mapping[str, Any]) -> str:
     return ",".join(keys)
 
 
+def _pin_v2_keys(compose: dict[str, Any], values: Mapping[str, Any]) -> None:
+    """The root and platform keys, for orders approved with a passkey. A release that names
+    neither renders without them (its launcher takes only hand-signed orders); one alone would
+    refuse every engine or every order, so it is an error."""
+    given = {
+        LAUNCHER_ROOT_ENV: values.get("LAUNCHER_ROOT_PUBKEY"),
+        LAUNCHER_PLATFORM_ENV: values.get("LAUNCHER_PLATFORM_PUBKEY"),
+    }
+    if all(value is None for value in given.values()):
+        return
+    environment = compose["services"][LAUNCHER]["environment"]
+    environment |= {name: str(value or "").strip() for name, value in given.items()}
+    try:
+        read_pins(environment)
+    except (ValueError, ProtocolError):
+        raise ReleaseError(
+            "LAUNCHER_ROOT_PUBKEY (one key) and LAUNCHER_PLATFORM_PUBKEY (comma-separated) go"
+            " together: Ed25519 public keys, base64url, none a test key or used twice"
+        ) from None
+
+
 def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     placeholders, options = normalize_values(values)
     for key in ("AGENT_IMAGE", "ENGINE_IMAGE"):
@@ -1056,6 +1082,7 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     left = _find_placeholders(compose)
     if left:
         raise ReleaseError(f"unreplaced placeholders: {sorted(set(left))}")
+    _pin_v2_keys(compose, values)
     return compose  # type: ignore[no-any-return]
 
 
@@ -1195,13 +1222,15 @@ def _launcher_box_violations(
     if launcher.get("user") != LAUNCHER_USER:
         errors.append(f"{LAUNCHER}: user must be {LAUNCHER_USER} (the Docker socket is root's)")
     env = launcher.get("environment") or {}
-    if sealed and set(env) != {LAUNCHER_KEY_ENV}:
-        errors.append(f"{LAUNCHER}: environment must be exactly the order key")
-    if not sealed and (
-        set(env) != {LAUNCHER_KEY_ENV, LAUNCHER_PROJECT_ENV}
-        or env.get(LAUNCHER_PROJECT_ENV) != compose.get("name")
+    wanted = {LAUNCHER_KEY_ENV} if sealed else {LAUNCHER_KEY_ENV, LAUNCHER_PROJECT_ENV}
+    if set(env) not in (wanted, wanted | LAUNCHER_V2_ENV) or (
+        not sealed and env.get(LAUNCHER_PROJECT_ENV) != compose.get("name")
     ):
-        errors.append(f"{LAUNCHER}: environment must be exactly the order key and project name")
+        errors.append(
+            f"{LAUNCHER}: environment must be exactly the order key"
+            + ("" if sealed else " and project name")
+            + ", with the root and platform keys both or neither"
+        )
     if (agent.get("environment") or {}).get(LAUNCHER_URL_ENV) != LAUNCHER_URL:
         errors.append(f"{LAUNCHER_URL_ENV} must be {LAUNCHER_URL}")
     training_image = str(training.get("image", ""))

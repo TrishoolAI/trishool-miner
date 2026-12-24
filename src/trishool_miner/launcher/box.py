@@ -20,6 +20,7 @@ from typing import Any, Protocol
 
 from trishool_miner.launcher.counter import Counter
 from trishool_miner.launcher.docker_api import DockerError
+from trishool_miner.launcher.lists import ADMIN_LIST, ENGINE_LIST, version_of
 from trishool_miner.launcher.orders import (
     ENGINE_RELEASE,
     ENGINE_RESTART,
@@ -193,6 +194,8 @@ class Launcher:
             "training": "open" if self.training_open else "closed",
             "engine": _container_view(engine),
             "kept_release": _release(kept) if kept else None,
+            "admin_list_version": version_of(self.counter.memory.admin_list),
+            "engine_list_version": version_of(self.counter.memory.engine_list),
             "events": self.events[-12:],
         }
 
@@ -215,9 +218,15 @@ class Launcher:
                 ENGINE_RESTART: self.engine_restart,
                 TRAINING_OPEN: self.training_open_now,
                 TRAINING_CLOSE: self.training_close_now,
+                ADMIN_LIST: self.list_taken,
+                ENGINE_LIST: self.list_taken,
             }[kind](order)
         finally:
             self.phase = "idle"
+
+    def list_taken(self, order: dict[str, Any]) -> None:
+        """The list was stored with the order's seq; no container changes."""
+        self.log("list_taken", kind=order["kind"], version=order["list"]["version"])
 
     # ---- engine -----------------------------------------------------------------------------
 

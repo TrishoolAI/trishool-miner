@@ -41,6 +41,8 @@ def box_in(state: dict[str, Any]) -> Api:
             ended_before=state["ended_before"],
             used_permits=tuple(state["used_permits"]),
             admin_list=state["admin_list"],
+            engine_list=state["engine_list"],
+            root_key="".join(state["root_keys"]),
         )
     )
     return api
@@ -55,22 +57,14 @@ def answer(api: Api, text: str) -> tuple[int, str]:
     return status, body.get("error", {}).get("code", "ok")
 
 
-def needs_lists(name: str) -> bool:
-    """Cases about the lists themselves: the launcher learns those in the next change."""
-    return '"kind":"admin_list"' in CASES[name]["order"].split('"permit"')[0] or (
-        CASES[name]["expect"].startswith("engine_") or '"engine_list"' in CASES[name]["order"]
-    )
-
-
-CASES_NOW = [name for name in CASES if not needs_lists(name)]
-REFUSED_NOW = [name for name in CASES_NOW if CASES[name]["expect"] != "ok"]
+REFUSED = [name for name, case in CASES.items() if case["expect"] != "ok"]
 
 
 def test_the_file_is_what_its_script_writes() -> None:
     assert WRITER["document"]() == FILE.read_text()
 
 
-@pytest.mark.parametrize("name", CASES_NOW)
+@pytest.mark.parametrize("name", CASES)
 def test_the_launcher_gives_the_shared_answer(name: str) -> None:
     expected = CASES[name]["expect"]
 
@@ -79,7 +73,7 @@ def test_the_launcher_gives_the_shared_answer(name: str) -> None:
     assert found == (202 if expected == "ok" else STATUS[expected], expected)
 
 
-@pytest.mark.parametrize("name", REFUSED_NOW)
+@pytest.mark.parametrize("name", REFUSED)
 def test_a_refused_order_changes_nothing_the_launcher_remembers(name: str) -> None:
     api = box_of(name)
     before = api.launcher.counter.memory
@@ -89,6 +83,6 @@ def test_a_refused_order_changes_nothing_the_launcher_remembers(name: str) -> No
     assert api.launcher.counter.memory == before
 
 
-@pytest.mark.parametrize("code", sorted({CASES[name]["expect"] for name in REFUSED_NOW}))
+@pytest.mark.parametrize("code", VECTORS["refusal_codes"])
 def test_the_agent_passes_every_refusal_on_by_name(code: str) -> None:
     assert relay_code(code) == f"launcher_{code}"

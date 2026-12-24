@@ -18,6 +18,8 @@ from .test_runtime import FakePlatform, MakeBox, Release, do_load, statuses
 
 NEW = "sha256:" + "2" * 64
 
+NO_LISTS = {"admin_list_version": 0, "engine_list_version": 0}
+
 
 @pytest.fixture
 def release(tmp_path: Path, plat: FakePlatform) -> Release:
@@ -137,7 +139,7 @@ async def test_a_rollback_says_engine_release_failed_and_keeps_serving_the_kept_
     assert last["detail"] == {
         "release_id": "bad",
         "engine_digest": "sha256:" + "1" * 64,
-        "launcher": {"id": "launcher-test", "seq": 0, "phase": "idle"},
+        "launcher": {"id": "launcher-test", "seq": 0, "phase": "idle", **NO_LISTS},
     }
 
 
@@ -330,6 +332,24 @@ async def test_a_launcher_that_does_not_answer_does_not_end_a_heal_try() -> None
     assert link.polls == 4
 
 
+async def test_a_new_list_sends_a_status_naming_its_version(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """The platform sends the lists a box is missing before an order that needs them."""
+    launcher = StubLauncher()
+    _, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.value |= {"admin_list_version": 3, "engine_list_version": 7}
+
+    await plat.wait_for(
+        lambda: (
+            launcher_views(conn)[-1].items()
+            >= {"admin_list_version": 3, "engine_list_version": 7}.items()
+        ),
+        timeout=2,
+    )
+
+
 def launcher_views(conn: Any) -> list[dict[str, Any]]:
     return [s["detail"]["launcher"] for s in statuses(conn) if "launcher" in s["detail"]]
 
@@ -342,7 +362,7 @@ async def test_every_status_says_the_launcher_id_seq_and_phase(
     launcher = StubLauncher()
     _, conn = await loaded(plat, make_box, release, launcher)
 
-    want = {"id": "launcher-test", "seq": 0, "phase": "idle"}
+    want = {"id": "launcher-test", "seq": 0, "phase": "idle", **NO_LISTS}
     await plat.wait_for(lambda: want in launcher_views(conn), timeout=2)
 
     assert statuses(conn)[-1]["detail"]["launcher"] == want
@@ -358,7 +378,10 @@ async def test_a_new_seq_or_phase_sends_a_status_at_once(
     launcher.value["seq"] = 7
     launcher.value["phase"] = "swapping"
     await plat.wait_for(
-        lambda: {"id": "launcher-test", "seq": 7, "phase": "swapping"} in launcher_views(conn),
+        lambda: (
+            {"id": "launcher-test", "seq": 7, "phase": "swapping", **NO_LISTS}
+            in launcher_views(conn)
+        ),
         timeout=2,
     )
 

@@ -36,6 +36,14 @@ REFUSALS = frozenset(
         "admin_unknown",
         "admin_list_behind",
         "job_ended",
+        "engine_not_listed",
+        "engine_list_missing",
+        "admin_list_bad_signature",
+        "admin_list_bad_version",
+        "admin_list_bad_prev_hash",
+        "admin_list_too_small",
+        "engine_list_bad_signature",
+        "engine_list_bad_version",
     }
 )
 

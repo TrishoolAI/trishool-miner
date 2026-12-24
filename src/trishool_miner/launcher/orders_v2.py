@@ -1,7 +1,7 @@
 """Orders a person approved with a passkey and the platform signed (v2). The platform signs the
 order; an admin's permit (permits.py) goes with it when the order starts or changes what runs.
-Closing training needs the platform alone. A launcher whose compose pins no root key or no
-platform key refuses every v2 order."""
+Closing training needs the platform alone; a new list (lists.py) carries its own signatures. A
+launcher whose compose pins no root key or no platform key refuses every v2 order."""
 
 import re
 from collections.abc import Mapping, Sequence
@@ -10,6 +10,15 @@ from typing import Any
 
 from trishool_miner.launcher.counter import Memory
 from trishool_miner.launcher.known_test_keys import trusted_order_keys
+from trishool_miner.launcher.lists import (
+    ADMIN_LIST,
+    ENGINE_LIST,
+    SHA256_RE,
+    check_admin_list,
+    check_engine_list,
+    check_engine_listed,
+    version_of,
+)
 from trishool_miner.launcher.orders import (
     ENGINE_RELEASE,
     ENGINE_RESTART,
@@ -27,7 +36,6 @@ from trishool_miner.protocol import signing
 from trishool_miner.protocol.errors import ProtocolError
 
 VERSION = 2
-SHA256_RE = re.compile(r"[0-9a-f]{64}")
 KEEP = 64  # ended jobs and used permits, newest kept; a box starts at most 6 jobs a day
 KIND_FIELDS: dict[str, Fields] = {
     TRAINING_OPEN: (frozenset({"job_id", "permit_hash"}), frozenset()),
@@ -37,6 +45,8 @@ KIND_FIELDS: dict[str, Fields] = {
         frozenset({"ready_timeout_s"}),
     ),
     ENGINE_RESTART: (frozenset({"permit_hash"}), frozenset()),
+    ADMIN_LIST: (frozenset({"list"}), frozenset()),
+    ENGINE_LIST: (frozenset({"list"}), frozenset()),
 }
 
 
@@ -70,12 +80,17 @@ def is_v2(signed: Any) -> bool:
 
 
 def check(signed: Any, pins: Pins, memory: Memory, now_ms: int) -> dict[str, Any]:
-    """The order, hand-signed (v1) or v2, if the launcher may obey it; else OrderError."""
+    """The order, hand-signed (v1) or v2, if the launcher may obey it; else OrderError. With a
+    root key pinned, neither kind can run an engine the root did not list."""
     if is_v2(signed):
-        return _check_v2(signed, pins, memory, now_ms)
-    return check_order(
-        signed, pins.order_keys, memory.launcher_id, last_seq=memory.seq, now_ms=now_ms
-    )
+        order = _check_v2(signed, pins, memory, now_ms)
+    else:
+        order = check_order(
+            signed, pins.order_keys, memory.launcher_id, last_seq=memory.seq, now_ms=now_ms
+        )
+    if order["kind"] == ENGINE_RELEASE and pins.root_key:
+        check_engine_listed(order["image"], memory.engine_list)
+    return order
 
 
 def after(memory: Memory, order: Mapping[str, Any]) -> Memory:
@@ -89,6 +104,10 @@ def after(memory: Memory, order: Mapping[str, Any]) -> Memory:
         )
     if order["kind"] in (ENGINE_RELEASE, ENGINE_RESTART) and "permit_hash" in order:
         memory = replace(memory, used_permits=_add(memory.used_permits, order["permit_hash"]))
+    if order["kind"] == ADMIN_LIST:
+        memory = replace(memory, admin_list=order["list"])
+    if order["kind"] == ENGINE_LIST:
+        memory = replace(memory, engine_list=order["list"])
     return memory
 
 
@@ -110,10 +129,12 @@ def _check_v2(envelope: dict[str, Any], pins: Pins, memory: Memory, now_ms: int)
     _check_platform(order, envelope["sig"], pins.platform_keys)
     check_address(order, memory.launcher_id, last_seq=memory.seq, now_ms=now_ms)
     if needs_permit:
-        admin_list = memory.admin_list or {"version": 0, "admins": []}
-        check_permit(
-            envelope["permit"], order, admins_in(admin_list), admin_list["version"], now_ms
-        )
+        admins = admins_in(memory.admin_list) if memory.admin_list else {}
+        check_permit(envelope["permit"], order, admins, version_of(memory.admin_list), now_ms)
+    if order["kind"] == ADMIN_LIST:
+        check_admin_list(order["list"], memory.admin_list, pins.root_key)
+    if order["kind"] == ENGINE_LIST:
+        check_engine_list(order["list"], memory.engine_list, pins.root_key)
     if order["kind"] == TRAINING_OPEN and (
         order["job_id"] in memory.ended_jobs
         # The list forgets its oldest job; this one number never goes back.

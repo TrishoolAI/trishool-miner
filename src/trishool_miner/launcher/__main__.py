@@ -40,7 +40,9 @@ def main() -> None:
         raise SystemExit("launcher: cannot find its own container")
     project = project_name(os.environ, me)
     self_image = me["Config"]["Image"]
-    launcher = Launcher(docker, Counter(docker, project, self_image), project, self_image)
+    counter = Counter(docker, project, self_image)
+    counter.trust_root(pins.root_key)
+    launcher = Launcher(docker, counter, project, self_image)
     launcher.recover()
     # recover() holds the engine once; dstack's boot `compose up` may start it later (D23).
     threading.Thread(target=watch_hold, args=(launcher, docker), daemon=True).start()

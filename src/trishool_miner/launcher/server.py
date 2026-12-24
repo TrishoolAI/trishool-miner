@@ -47,6 +47,14 @@ STATUS = {
     "admin_list_behind": 409,
     "job_ended": 409,
     "permit_used": 409,
+    "engine_not_listed": 403,
+    "engine_list_missing": 409,
+    "admin_list_bad_signature": 403,
+    "admin_list_bad_version": 409,
+    "admin_list_bad_prev_hash": 409,
+    "admin_list_too_small": 403,
+    "engine_list_bad_signature": 403,
+    "engine_list_bad_version": 409,
 }
 
 
