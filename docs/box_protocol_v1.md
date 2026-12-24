@@ -1782,7 +1782,8 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
   "end" | "reboot"}`; anything else is `bad_field`. Answers `ok`, `refused` (no training container,
   step out of order), `stale` (lower gen), `in_progress`, `busy`, and `training_network_open`,
   `training_unavailable`, `key_rotation_failed`, `training_wipe_failed`; a same-gen re-send of a
-  step already done is answered at once.
+  step already done is answered at once, an `end` whose wipe failed with `training_wipe_failed`
+  again.
   - `claim` → status `state: "training"`, steps `claimed` → `emptying` → `empty` (engine stopped,
     every model folder deleted, as the staff full reset does; `inventory` empty).
   - `open` (after `empty`) → `access_open`: SSH certificates with principal **`trishool-train`** land
