@@ -102,6 +102,13 @@ _V0_35_0_SAFE_MESSAGES = (
 
 RULESETS: dict[str, Ruleset] = {
     "0.35.0": Ruleset(_compile(_V0_35_0_DROP), _compile(_V0_35_0_SAFE_MESSAGES)),
+    # The GLM-5.4 day-0 build (vllm/vllm-openai@sha256:bde579c2..., commit 3f71d086c, 24 Dec), used
+    # only by the GLM-5.4 engine image (ENGINE_PROFILE glm54-tp4). Audit vs 0.35.0
+    # (image/vllm_log_audit_diff.py): 193 new or changed calls, 14 flagged request-like; none is
+    # on this image's path (KV-transfer connectors mooncake/moriio/nixl/umbp, the weight-cache
+    # daemon, molmo2, the MiniCPM5 tool parser are never started; GLM Loop's all-reduce warning
+    # carries a kernel error, not a request). So 0.35.0's rules apply unchanged.
+    "0.1.dev26450+g3f71d086c": Ruleset(_compile(_V0_35_0_DROP), _compile(_V0_35_0_SAFE_MESSAGES)),
 }
 
 

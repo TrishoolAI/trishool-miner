@@ -170,7 +170,7 @@ def test_a_language_model_only_release_needs_no_media_limits() -> None:
 
 def test_the_engine_image_build_checks_the_media_flags_exist() -> None:
     dockerfile = (Path(__file__).parents[4] / "image" / "engine.Dockerfile").read_text()
-    run = dockerfile[dockerfile.index("python3 /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
+    run = dockerfile[dockerfile.index("python3 -B /tmp/check_vllm_flags.py") :].split("\n", 1)[0]
 
     assert "--allowed-media-domains" in run.split()
     assert "--limit-mm-per-prompt" in run.split()

@@ -126,6 +126,114 @@ class SettingsError(ValueError):
     """The settings are not on the allow-list (or have a bad value)."""
 
 
+# ---- Image profile -----------------------------------------------------------------------------
+# An engine image built for one model family may carry `engine_profile.json` next to this file
+# (image/profiles/*.json, copied in by engine.Dockerfile's ENGINE_PROFILE). It adds the vLLM flags
+# that family needs and that are the same on every box running that image, so they are pinned by
+# the image digest (and the measured compose) instead of being signed settings. The agent's own
+# copy of this file has no profile next to it: its checks of the signed settings are unchanged.
+# Every value is an exact one from the lists below; an unknown key or value fails the image build
+# (engine.Dockerfile loads it) and the supervisor (it refuses to start the engine).
+PROFILE_FILE = Path(__file__).with_name("engine_profile.json")
+PROFILE_KEYS = frozenset(
+    {"name", "text_only", "attention_backend", "kernel_config", "draft", "ready_timeout_s"}
+)
+# FLASHINFER_MLA_SPARSE: GLM-5.4's sparse MLA on SM100, measured 24 Dec.
+ATTENTION_BACKENDS = ("FLASHINFER_MLA_SPARSE",)
+# {"sparse_indexer_topk_backend": "flashinfer_gvr2"}: GLM-5.4's top-k indexer kernel.
+KERNEL_CONFIGS = ({"sparse_indexer_topk_backend": "flashinfer_gvr2"},)
+DRAFT_KEYS = frozenset(
+    {"dir", "method", "num_speculative_tokens", "attention_backend", "kv_cache_dtype"}
+)
+DRAFT_METHODS = ("dflash",)
+DRAFT_TOKENS = (1, 8)
+# The draft is a small GQA model: it must not inherit the target's sparse-MLA backend and MLA-only
+# KV dtype (vLLM then fails at start with "not enough values to unpack", 24 Dec).
+DRAFT_ATTENTION_BACKENDS = ("FLASH_ATTN",)
+DRAFT_KV_CACHE_DTYPES = ("auto",)
+# The draft lives inside the pinned weights (same Merkle root): one plain folder name.
+_DRAFT_DIR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def parse_profile(body: Any) -> dict[str, Any]:
+    """The checked profile; raises SettingsError on anything not listed above."""
+    if not isinstance(body, dict) or any(key not in PROFILE_KEYS for key in body):
+        raise SettingsError("bad_profile")
+    out: dict[str, Any] = {}
+    if "name" in body:
+        if not isinstance(body["name"], str) or not _TEMPLATE_RE.fullmatch(body["name"]):
+            raise SettingsError("bad_profile")
+        out["name"] = body["name"]
+    if "text_only" in body:
+        out["text_only"] = _bool(body["text_only"])
+    if "attention_backend" in body:
+        out["attention_backend"] = _enum(body["attention_backend"], ATTENTION_BACKENDS)
+    if "kernel_config" in body:
+        if body["kernel_config"] not in KERNEL_CONFIGS:
+            raise SettingsError("bad_profile")
+        out["kernel_config"] = dict(body["kernel_config"])
+    if "ready_timeout_s" in body:
+        out["ready_timeout_s"] = _int(body["ready_timeout_s"], 600, 7200)
+    if "draft" in body:
+        draft = body["draft"]
+        if not isinstance(draft, dict) or set(draft) != DRAFT_KEYS:
+            raise SettingsError("bad_profile")
+        if not isinstance(draft["dir"], str) or not _DRAFT_DIR_RE.fullmatch(draft["dir"]):
+            raise SettingsError("bad_profile")
+        out["draft"] = {
+            "dir": draft["dir"],
+            "method": _enum(draft["method"], DRAFT_METHODS),
+            "num_speculative_tokens": _int(draft["num_speculative_tokens"], *DRAFT_TOKENS),
+            "attention_backend": _enum(draft["attention_backend"], DRAFT_ATTENTION_BACKENDS),
+            "kv_cache_dtype": _enum(draft["kv_cache_dtype"], DRAFT_KV_CACHE_DTYPES),
+        }
+    return out
+
+
+def load_profile(path: Path = PROFILE_FILE) -> dict[str, Any] | None:
+    """The image's profile, or None when the image has none."""
+    if not path.exists():
+        return None
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SettingsError("bad_profile") from error
+    return parse_profile(body)
+
+
+def profile_env(profile: dict[str, Any] | None) -> dict[str, str]:
+    """vLLM's own start-up limits for a slow-starting family: how long its front end waits for
+    the engine to be ready, and its RPC limit (ms). GLM-5.4 at TP4 needs ~17-34 min (weights,
+    compile, FlashInfer MoE autotune, CUDA graphs; 24 Dec); vLLM's defaults give up at ~10 min.
+    Numbers only."""
+    if not profile or "ready_timeout_s" not in profile:
+        return {}
+    seconds = profile["ready_timeout_s"]
+    return {
+        "VLLM_ENGINE_READY_TIMEOUT_S": str(seconds),
+        "VLLM_RPC_TIMEOUT": str(seconds * 1000 // 6),
+    }
+
+
+def draft_config(profile: dict[str, Any], model_dir: Path) -> dict[str, Any] | None:
+    """vLLM's --speculative-config for the profile's draft, when the weights carry it: the
+    folder must sit at exactly `model_dir/<dir>` after symlinks and hold a config.json."""
+    draft = profile.get("draft")
+    if not draft:
+        return None
+    root = model_dir.resolve()
+    folder = (model_dir / draft["dir"]).resolve()
+    if folder != root / draft["dir"] or not (folder / "config.json").is_file():
+        return None
+    return {
+        "method": draft["method"],
+        "model": str(folder),
+        "num_speculative_tokens": draft["num_speculative_tokens"],
+        "attention_backend": draft["attention_backend"],
+        "kv_cache_dtype": draft["kv_cache_dtype"],
+    }
+
+
 def _int(value: Any, low: int, high: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         raise SettingsError("bad_setting")
@@ -235,10 +343,13 @@ def build_argv(
     cache_events: bool = False,
     eager: bool = False,
     loopback: bool = False,
+    profile: dict[str, Any] | None = None,
 ) -> list[str]:
-    """`vllm serve <model_dir> --host .. --port .. <allowed flags>`; raises SettingsError."""
+    """`vllm serve <model_dir> --host .. --port .. <allowed flags>`; raises SettingsError.
+    `profile` is the engine image's own (load_profile), never a release's."""
     if not isinstance(settings, dict) or any(key not in VLLM_KEYS for key in settings):
         raise SettingsError("setting_not_allowed")
+    profile = profile or {}
     directory = Path(model_dir)
     args = ["--served-model-name", served_model_name(settings)]
 
@@ -292,7 +403,15 @@ def build_argv(
             raise SettingsError("bad_setting")
         args.append("--language-model-only")
     else:
+        if profile.get("text_only"):
+            # The image serves text only (GLM-5.4: vLLM's Python front end refuses its
+            # multimodal path): every modality 0, whatever the release says about images.
+            limits = {"image": 0}
         put("--limit-mm-per-prompt", json.dumps(limits | OFF_MODALITIES, separators=(",", ":")))
+    if "attention_backend" in profile:
+        put("--attention-backend", profile["attention_backend"])
+    if "kernel_config" in profile:
+        put("--kernel-config", _compact(profile["kernel_config"]))
     if "ngram_cpu_offload" in settings and _bool(settings["ngram_cpu_offload"]):
         # Qwen4's n-gram (PLE) table in pinned host memory instead of the GPUs; needs the engine
         # image that knows --engram-config (the Qwen4 build).
@@ -301,6 +420,12 @@ def build_argv(
         if "toploc_layer" in settings:
             raise SettingsError("bad_setting")
         put("--speculative-config", _compact(_mtp_config(settings["speculative_config"])))
+    elif "toploc_layer" not in settings:
+        # The image's draft model (DFlash), when the release names no MTP and no proofs: a
+        # release falls back to MTP by naming speculative_config, with no new image.
+        draft = draft_config(profile, directory)
+        if draft is not None:
+            put("--speculative-config", _compact(draft))
     if "toploc_layer" in settings:
         # The model's last layer is its num_hidden_layers (vLLM saves that layer's output).
         layer = _int(settings["toploc_layer"], 1, 1024)
@@ -355,7 +480,7 @@ def load_engine_file(path: Path) -> tuple[str, dict[str, Any]]:
 
 def argv_from_file(path: Path) -> list[str]:
     model_dir, settings, switches = _read_engine_file(path)
-    return build_argv(model_dir, settings, **switches)
+    return build_argv(model_dir, settings, **switches, profile=load_profile())
 
 
 BOX_SWITCHES = ("cache_events", "eager", "loopback")
