@@ -69,7 +69,8 @@ RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_fl
       cp "/tmp/profiles/$ENGINE_PROFILE.json" /opt/trishool/engine_profile.json && \
       python3 -c "import sys; sys.path.insert(0, '/opt/trishool'); import engine_cmd; \
 p = engine_cmd.load_profile(); assert p and p.get('name') == '$ENGINE_PROFILE', p; print('profile', p)" && \
-      python3 /tmp/check_vllm_flags.py --attention-backend --kernel-config --speculative-config \
+      python3 /tmp/check_vllm_flags.py --log-rules /opt/trishool/engine_log_rules.py \
+        --attention-backend --kernel-config --speculative-config \
       || exit 1; \
     fi; rm -rf /tmp/profiles
 
