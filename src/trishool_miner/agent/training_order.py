@@ -35,7 +35,7 @@ class TrainingOrders:
         self._report = report
         self._gen = 0
         self._step = ""  # the last order step done: claim, open, close, ending, end
-        self._end_code = "ok"  # how the last end went; a re-sent end gets the same answer
+        self._end_code = "ok"  # how the last end went; see _ended_again
 
     async def run(self, args: TrainingArgs) -> str:
         """The order_result code."""
@@ -45,7 +45,7 @@ class TrainingOrders:
         if step == "reboot":
             return "refused"
         if gen == self._gen and step == self._step:
-            return self._end_code if step == "end" else "ok"
+            return await self._ended_again() if step == "end" else "ok"
         if step == "claim":
             return await self._claim(gen)
         if step == "end" and self._step == "ending" and gen == self._gen:
@@ -90,6 +90,15 @@ class TrainingOrders:
             bool(wipes) and wipes[-1]["event"] == "training_wipe_failed"
         )
         self._end_code = "training_wipe_failed" if is_failed else "ok"
+        return self._end_code
+
+    async def _ended_again(self) -> str:
+        """The same answer, unless the box was wiped again since: only the launcher's own word
+        that it holds no failure turns a failed end into a clean one."""
+        if self._end_code != "ok":
+            state = await self._launcher_state() or {}
+            if state.get("training") == "closed" and state.get("wipe_failed", "") is None:
+                self._end_code = "ok"
         return self._end_code
 
     async def _training_open(self) -> bool:

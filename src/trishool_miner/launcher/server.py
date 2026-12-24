@@ -34,6 +34,7 @@ STATUS = {
     "busy": 409,
     "too_soon": 409,
     "training_open": 409,
+    "training_open_now": 409,
     "training_not_open": 409,
     "v2_not_configured": 403,
     "permit_mismatch": 403,

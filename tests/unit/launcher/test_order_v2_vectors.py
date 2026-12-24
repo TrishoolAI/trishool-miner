@@ -43,6 +43,7 @@ def box_in(state: dict[str, Any]) -> Api:
             admin_list=state["admin_list"],
             engine_list=state["engine_list"],
             root_key="".join(state["root_keys"]),
+            wipe_failed=state["wipe_failed"],
         )
     )
     return api

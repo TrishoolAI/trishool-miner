@@ -222,3 +222,25 @@ async def test_a_later_successful_wipe_ends_ok() -> None:
     }
 
     assert await box.order(6, "end") == "ok"
+
+
+async def test_a_re_sent_end_is_ok_once_the_box_was_wiped_again() -> None:
+    box = Box()
+    await box.order(5, "claim")
+    failed = {"job_id": "job-1", "scratch_files": 3}
+    box.launcher = {"training": "closed", "events": [], "wipe_failed": failed}
+    before = await box.order(6, "end")
+    box.launcher = {"training": "closed", "events": [], "wipe_failed": None}
+
+    assert (before, await box.order(6, "end")) == ("training_wipe_failed", "ok")
+
+
+async def test_a_re_sent_end_stays_failed_while_the_launcher_does_not_answer() -> None:
+    box = Box()
+    await box.order(5, "claim")
+    failed = {"job_id": "job-1", "scratch_files": 3}
+    box.launcher = {"training": "closed", "events": [], "wipe_failed": failed}
+    await box.order(6, "end")
+    box.launcher = None
+
+    assert await box.order(6, "end") == "training_wipe_failed"

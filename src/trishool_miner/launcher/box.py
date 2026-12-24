@@ -6,7 +6,7 @@
   images, so a rollback or a boot downloads nothing;
 - engine-only restart (auto-fix);
 - training open (engine stopped) and close (training container recreated, scratch deleted and
-  checked empty, engine started again).
+  checked empty, engine started again); a wipe again does the same with the engine left alone.
 D27: no engine swap or restart while training is open. The launcher never re-sends the engine's
 start file: after each engine container start the agent does (F4); the launcher only waits for
 a real answer, read by exec inside the engine (it has no network path to the engine)."""
@@ -26,6 +26,7 @@ from trishool_miner.launcher.orders import (
     ENGINE_RESTART,
     TRAINING_CLOSE,
     TRAINING_OPEN,
+    TRAINING_WIPE,
 )
 
 RELEASE_LABEL = "trishool.release"
@@ -207,6 +208,8 @@ class Launcher:
             raise RefusedError("training_open")
         if kind == TRAINING_OPEN and self.training_open:
             raise RefusedError("training_open")
+        if kind == TRAINING_WIPE and self.training_open:
+            raise RefusedError("training_open_now")
         if kind == TRAINING_CLOSE and not self.training_open and not ends_job:
             raise RefusedError("training_not_open")
 
@@ -219,6 +222,7 @@ class Launcher:
                 ENGINE_RESTART: self.engine_restart,
                 TRAINING_OPEN: self.training_open_now,
                 TRAINING_CLOSE: self.training_close_now,
+                TRAINING_WIPE: self.training_wipe_now,
                 ADMIN_LIST: self.list_taken,
                 ENGINE_LIST: self.list_taken,
             }[kind](order)
@@ -419,6 +423,32 @@ class Launcher:
         if not self.training_open:
             self.log("training_job_ended", job_id=order["job_id"])
             return
+        # A hand-signed close names no job.
+        self._wipe_training(order.get("job_id", ""))
+        engine = self._engine()
+        started = self._monotonic()
+        self.docker.start(engine["Id"])
+        self.log("engine_container_started", release_id=_release(engine), reused=True)
+        if self._engine_model(engine["Id"]) == "none":
+            # F10: an emptied box's engine never answers; the next window must not wait for it.
+            self.docker.set_restart(engine["Id"], "always")
+            self.log("engine_back", seconds=self._took(started), why="", model="none")
+            return
+        ok, why = self.wait_ready(engine["Id"], self.ready_timeout_s)
+        if ok:
+            self.docker.set_restart(engine["Id"], "always")
+        self.log(
+            "engine_back" if ok else "engine_back_failed", seconds=self._took(started), why=why
+        )
+
+    def training_wipe_now(self, order: dict[str, Any]) -> None:
+        """Wipes even with no failure on record: that wipe may have failed on a release that kept
+        none, or its report was lost. `again` tells the agent that no engine start follows."""
+        failed = self.counter.memory.wipe_failed or {"job_id": ""}
+        self._wipe_training(failed["job_id"], again=True)
+
+    def _wipe_training(self, job_id: str, **detail: Any) -> None:
+        """A new training container on an emptied scratch volume, and how that went."""
         training = self.docker.inspect(self.training_name)
         if training is None:
             raise DockerError(f"no training container {self.training_name}")
@@ -441,25 +471,10 @@ class Launcher:
             self.docker.connect(network, fresh, aliases)
         self.docker.start(fresh)
         is_clean = files == 0
-        # A hand-signed close names no job.
-        failure = {"job_id": order.get("job_id", ""), "scratch_files": files}
+        failure = {"job_id": job_id, "scratch_files": files}
         self.counter.close_training(None if is_clean else failure)
-        self.log("training_closed" if is_clean else "training_wipe_failed", scratch_files=files)
-        engine = self._engine()
-        started = self._monotonic()
-        self.docker.start(engine["Id"])
-        self.log("engine_container_started", release_id=_release(engine), reused=True)
-        if self._engine_model(engine["Id"]) == "none":
-            # F10: an emptied box's engine never answers; the next window must not wait for it.
-            self.docker.set_restart(engine["Id"], "always")
-            self.log("engine_back", seconds=self._took(started), why="", model="none")
-            return
-        ok, why = self.wait_ready(engine["Id"], self.ready_timeout_s)
-        if ok:
-            self.docker.set_restart(engine["Id"], "always")
-        self.log(
-            "engine_back" if ok else "engine_back_failed", seconds=self._took(started), why=why
-        )
+        event = "training_closed" if is_clean else "training_wipe_failed"
+        self.log(event, scratch_files=files, **detail)
 
     def _scratch_files(self) -> int:
         """How many entries the fresh scratch volume holds, read by a throw-away container from

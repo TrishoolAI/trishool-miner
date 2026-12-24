@@ -379,6 +379,59 @@ def test_the_next_successful_wipe_clears_a_failed_one(docker: FakeDocker) -> Non
     assert launcher(docker).state()["wipe_failed"] is None
 
 
+def test_wiping_again_empties_scratch_and_clears_the_failure(docker: FakeDocker) -> None:
+    docker.left_after_wipe = 3
+    train(launcher(docker), 1, job_id="job-1")
+    docker.left_after_wipe = 0
+    box = launcher(docker)
+    old_training = docker.by_name(f"{P}-training-1")
+    assert old_training is not None
+
+    box.run({"kind": "training_wipe", "seq": 3})
+
+    fresh = docker.by_name(f"{P}-training-1")
+    assert fresh is not None and fresh["Id"] != old_training["Id"]
+    assert fresh["State"]["Status"] == "running"
+    assert docker.scratch_files == 0
+    assert launcher(docker).state()["wipe_failed"] is None
+    [said] = box.events
+    assert (said["event"], said["scratch_files"], said["again"]) == ("training_closed", 0, True)
+
+
+def test_wiping_again_that_fails_keeps_the_failure_and_its_job(docker: FakeDocker) -> None:
+    docker.left_after_wipe = 3
+    box = launcher(docker)
+    train(box, 1, job_id="job-1")
+    docker.left_after_wipe = 2
+
+    box.run({"kind": "training_wipe", "seq": 3})
+
+    assert launcher(docker).state()["wipe_failed"] == {"job_id": "job-1", "scratch_files": 2}
+    said = box.events[-1]
+    assert (said["event"], said["scratch_files"]) == ("training_wipe_failed", 2)
+
+
+def test_wiping_again_wipes_a_box_that_holds_no_failure(docker: FakeDocker) -> None:
+    """Its wipe may have failed on a release that kept no mark, or its report was lost."""
+    docker.scratch_files = 3
+    box = launcher(docker)
+
+    box.run({"kind": "training_wipe", "seq": 1})
+
+    assert docker.scratch_files == 0
+    assert events(box) == ["training_closed"]
+
+
+def test_wiping_again_leaves_the_engine_running(docker: FakeDocker) -> None:
+    box = launcher(docker)
+    before = dict(engine(docker)["State"])
+
+    box.run({"kind": "training_wipe", "seq": 1})
+
+    assert engine(docker)["State"] == before
+    assert f"{P}-engine-1" not in [name for _, name in docker.calls]
+
+
 def test_a_marker_from_before_the_wipe_mark_reads_as_no_failure(docker: FakeDocker) -> None:
     launcher(docker)
     [marker] = docker.containers("trishool.launcher.state=box")

@@ -620,6 +620,8 @@ class AgentRuntime:
         first (not for a download tick or the periodic GPU status, which a hung engine must
         not hold up)."""
         state = state or self.state
+        if self.launcher_watch is not None:
+            error_code = self.launcher_watch.wipe_code(step, error_code)
         body: dict[str, Any] = {
             "state": state,
             "step": step or RESTING_STEPS.get(state, ""),

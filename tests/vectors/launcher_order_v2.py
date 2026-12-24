@@ -140,6 +140,7 @@ BOX = {
     "ended_jobs": [],
     "ended_before": 0,
     "used_permits": [],
+    "wipe_failed": None,
 }
 
 
@@ -227,6 +228,8 @@ OPEN = open_with(training())
 CLOSE = envelope(order("training_close", job_id=JOB, final=False))
 ENDS_JOB = {"job_id": JOB, "final": True, "permit_issued_at": training()["issued_at"]}
 FINAL_CLOSE = envelope(order("training_close", **ENDS_JOB))
+WIPE = envelope(order("training_wipe"))
+FAILED_WIPE = {"job_id": JOB, "scratch_files": 3}
 NEXT = admin_list(4, ["ann", "bob", "cat"], CURRENT)
 NO_KEYS = {"root_keys": [], "platform_keys": [], "admin_list": None, "engine_list": None}
 
@@ -254,6 +257,7 @@ case(
 )
 case("v1 signed by a key that is not pinned", "bad_signature", v1("training_open", key="stranger"))
 case("v1 signed by the platform key", "bad_signature", v1("training_open", key="platform"))
+case("v1 training_wipe: the platform alone sends it", "bad_order", v1("training_wipe"))
 case("v1 with a seq already used", "replay", v1("training_open", seq=40))
 
 # --- v2 orders obeyed ---
@@ -268,6 +272,14 @@ case("training_close, final", "ok", FINAL_CLOSE, training="open")
 case("training_close, final, when training is not open", "ok", FINAL_CLOSE)
 case("training_close when training is not open", "training_not_open", CLOSE)
 case("training_open when training is open", "training_open", OPEN, training="open")
+case("training_wipe after a failed wipe", "ok", WIPE, wipe_failed=FAILED_WIPE)
+case("training_wipe on a box that holds no failure", "ok", WIPE)
+case("training_wipe when training is open", "training_open_now", WIPE, training="open")
+case(
+    "training_wipe signed by a stranger",
+    "bad_signature",
+    WIPE | {"sig": ed_sign("stranger", WIPE["order"])},
+)
 case("engine_release of a listed engine", "ok", release_with(engine()))
 case("engine_release with a ready time", "ok", release_with(engine(), ready_timeout_s=900))
 case("engine_restart", "ok", envelope(order("engine_restart"), engine("restart")))
@@ -357,6 +369,9 @@ case(
     {key: value for key, value in OPEN.items() if key != "sig"},
 )
 case("a permit on a kind that takes none", "bad_order", CLOSE | {"permit": OPEN["permit"]})
+case("training_wipe with a permit", "bad_order", WIPE | {"permit": OPEN["permit"]})
+case("training_wipe that names a permit", "bad_order", envelope(order("training_wipe"), training()))
+case("training_wipe that names a job", "bad_order", envelope(order("training_wipe", job_id=JOB)))
 
 # --- the permit ---
 case(

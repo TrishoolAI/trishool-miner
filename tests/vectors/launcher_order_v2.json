@@ -27,6 +27,7 @@
   "replay",
   "training_not_open",
   "training_open",
+  "training_open_now",
   "v2_not_configured"
  ],
  "box": {
@@ -87,7 +88,8 @@
   },
   "ended_jobs": [],
   "ended_before": 0,
-  "used_permits": []
+  "used_permits": [],
+  "wipe_failed": null
  },
  "cases": [
   {
@@ -154,6 +156,12 @@
    "order": "{\"kind\":\"training_open\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000,\"sig\":\"75PEMT_avvhxtVzYSFZoUBLDyda5VkqwZ0x1-11EpF0KP56-DKA148ZvxnXr0HvjaFpE6hoU9mPCf207nfY0AQ\"}"
   },
   {
+   "name": "v1 training_wipe: the platform alone sends it",
+   "expect": "bad_order",
+   "box": {},
+   "order": "{\"kind\":\"training_wipe\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000,\"sig\":\"_1O1Yap9T09f2cily3xt48NStQhFdkT_aIelx4iSU77pMtTe-Kso6dEPnmiS6_TRYqzDe8yqH1XCzvT_dQ2nAA\"}"
+  },
+  {
    "name": "v1 with a seq already used",
    "expect": "replay",
    "box": {},
@@ -206,6 +214,37 @@
     "training": "open"
    },
    "order": "{\"v\":2,\"order\":{\"permit_hash\":\"4937e5b8f3904ccb7b0b082ee187cee87b9beff69f0e1b9ce0f68c0eeb3690af\",\"kind\":\"training_open\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000,\"job_id\":\"0190c0de-0000-7000-8000-000000000001\"},\"sig\":\"WJOn4gEEW6N0LjhxkwvL3xWhMOMKQ0VLoJDAtKFPOxKRAsWSFZzQ6NIqwwwipMKTReBHZg-RGCeV0Mh_iN5TDA\",\"permit\":{\"body\":{\"kind\":\"training_permit\",\"job_id\":\"0190c0de-0000-7000-8000-000000000001\",\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"owner\":\"Zoë\",\"not_after\":1798166400000,\"issued_at\":1798079940000,\"admin_id\":\"admin-ann\",\"list_version\":3},\"webauthn\":{\"authenticator_data\":\"90WM_kZDz_FTr24Fpnx8XxLAR-l95W6QLOxvA9SjwFYFAAAAAA\",\"client_data_json\":\"eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiU1RmbHVQT1FUTXQ3Q3dndTRZZk82SHViN19hZkRodWM0UGFNRHVzMmtLOCIsIm9yaWdpbiI6Imh0dHBzOi8vYWRtaW4uZXhhbXBsZSIsImNyb3NzT3JpZ2luIjpmYWxzZX0\",\"signature\":\"MEUCIFwIG5Dqo2ytrwY1oWvRyRFPXFNNHmkliqA-DSxdduRfAiEAs65xWa1g8CSOREw9kI9PEYeFIViTbiMBT2RJ_w9lSJ8\"}}}"
+  },
+  {
+   "name": "training_wipe after a failed wipe",
+   "expect": "ok",
+   "box": {
+    "wipe_failed": {
+     "job_id": "0190c0de-0000-7000-8000-000000000001",
+     "scratch_files": 3
+    }
+   },
+   "order": "{\"v\":2,\"order\":{\"kind\":\"training_wipe\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000},\"sig\":\"AD6cLOIFoH9axjhsxVOqFo3kkpI1VnudsAwkD6Nl5EgOF0KR9cvKrbK0LEm__RvrM39beugm2B6b0YzwVaECDQ\"}"
+  },
+  {
+   "name": "training_wipe on a box that holds no failure",
+   "expect": "ok",
+   "box": {},
+   "order": "{\"v\":2,\"order\":{\"kind\":\"training_wipe\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000},\"sig\":\"AD6cLOIFoH9axjhsxVOqFo3kkpI1VnudsAwkD6Nl5EgOF0KR9cvKrbK0LEm__RvrM39beugm2B6b0YzwVaECDQ\"}"
+  },
+  {
+   "name": "training_wipe when training is open",
+   "expect": "training_open_now",
+   "box": {
+    "training": "open"
+   },
+   "order": "{\"v\":2,\"order\":{\"kind\":\"training_wipe\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000},\"sig\":\"AD6cLOIFoH9axjhsxVOqFo3kkpI1VnudsAwkD6Nl5EgOF0KR9cvKrbK0LEm__RvrM39beugm2B6b0YzwVaECDQ\"}"
+  },
+  {
+   "name": "training_wipe signed by a stranger",
+   "expect": "bad_signature",
+   "box": {},
+   "order": "{\"v\":2,\"order\":{\"kind\":\"training_wipe\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000},\"sig\":\"lMTI0LD9dekhheUwJSpiRAXjMSFU6QoXJ_mScJ-oS4AF_JvxXb4uKRFF8GSwCoqkB7C3ds7K4Y78o1-rExtdDQ\"}"
   },
   {
    "name": "engine_release of a listed engine",
@@ -381,6 +420,24 @@
    "expect": "bad_order",
    "box": {},
    "order": "{\"v\":2,\"order\":{\"kind\":\"training_close\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000,\"job_id\":\"0190c0de-0000-7000-8000-000000000001\",\"final\":false},\"sig\":\"fvTQ0bPbczIzOvDmxpn4ULcbwgvwIzqj7vpiyyaVYZa-L0HaLE0UAPaxnsSpYkZlyAQyludhFTnfeDQpbsBaAQ\",\"permit\":{\"body\":{\"kind\":\"training_permit\",\"job_id\":\"0190c0de-0000-7000-8000-000000000001\",\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"owner\":\"Zoë\",\"not_after\":1798166400000,\"issued_at\":1798079940000,\"admin_id\":\"admin-ann\",\"list_version\":3},\"webauthn\":{\"authenticator_data\":\"90WM_kZDz_FTr24Fpnx8XxLAR-l95W6QLOxvA9SjwFYFAAAAAA\",\"client_data_json\":\"eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiU1RmbHVQT1FUTXQ3Q3dndTRZZk82SHViN19hZkRodWM0UGFNRHVzMmtLOCIsIm9yaWdpbiI6Imh0dHBzOi8vYWRtaW4uZXhhbXBsZSIsImNyb3NzT3JpZ2luIjpmYWxzZX0\",\"signature\":\"MEUCIFwIG5Dqo2ytrwY1oWvRyRFPXFNNHmkliqA-DSxdduRfAiEAs65xWa1g8CSOREw9kI9PEYeFIViTbiMBT2RJ_w9lSJ8\"}}}"
+  },
+  {
+   "name": "training_wipe with a permit",
+   "expect": "bad_order",
+   "box": {},
+   "order": "{\"v\":2,\"order\":{\"kind\":\"training_wipe\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000},\"sig\":\"AD6cLOIFoH9axjhsxVOqFo3kkpI1VnudsAwkD6Nl5EgOF0KR9cvKrbK0LEm__RvrM39beugm2B6b0YzwVaECDQ\",\"permit\":{\"body\":{\"kind\":\"training_permit\",\"job_id\":\"0190c0de-0000-7000-8000-000000000001\",\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"owner\":\"Zoë\",\"not_after\":1798166400000,\"issued_at\":1798079940000,\"admin_id\":\"admin-ann\",\"list_version\":3},\"webauthn\":{\"authenticator_data\":\"90WM_kZDz_FTr24Fpnx8XxLAR-l95W6QLOxvA9SjwFYFAAAAAA\",\"client_data_json\":\"eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiU1RmbHVQT1FUTXQ3Q3dndTRZZk82SHViN19hZkRodWM0UGFNRHVzMmtLOCIsIm9yaWdpbiI6Imh0dHBzOi8vYWRtaW4uZXhhbXBsZSIsImNyb3NzT3JpZ2luIjpmYWxzZX0\",\"signature\":\"MEUCIFwIG5Dqo2ytrwY1oWvRyRFPXFNNHmkliqA-DSxdduRfAiEAs65xWa1g8CSOREw9kI9PEYeFIViTbiMBT2RJ_w9lSJ8\"}}}"
+  },
+  {
+   "name": "training_wipe that names a permit",
+   "expect": "bad_order",
+   "box": {},
+   "order": "{\"v\":2,\"order\":{\"permit_hash\":\"4937e5b8f3904ccb7b0b082ee187cee87b9beff69f0e1b9ce0f68c0eeb3690af\",\"kind\":\"training_wipe\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000},\"sig\":\"iGHBrsiS30q3ME0SX_7M4APWEwJGNaXl8v9da4NZyfj7zJHpiSHTfCzYtvr0NCMlGb-e94CskozKkKPuYFBmCw\",\"permit\":{\"body\":{\"kind\":\"training_permit\",\"job_id\":\"0190c0de-0000-7000-8000-000000000001\",\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"owner\":\"Zoë\",\"not_after\":1798166400000,\"issued_at\":1798079940000,\"admin_id\":\"admin-ann\",\"list_version\":3},\"webauthn\":{\"authenticator_data\":\"90WM_kZDz_FTr24Fpnx8XxLAR-l95W6QLOxvA9SjwFYFAAAAAA\",\"client_data_json\":\"eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiU1RmbHVQT1FUTXQ3Q3dndTRZZk82SHViN19hZkRodWM0UGFNRHVzMmtLOCIsIm9yaWdpbiI6Imh0dHBzOi8vYWRtaW4uZXhhbXBsZSIsImNyb3NzT3JpZ2luIjpmYWxzZX0\",\"signature\":\"MEUCIFwIG5Dqo2ytrwY1oWvRyRFPXFNNHmkliqA-DSxdduRfAiEAs65xWa1g8CSOREw9kI9PEYeFIViTbiMBT2RJ_w9lSJ8\"}}}"
+  },
+  {
+   "name": "training_wipe that names a job",
+   "expect": "bad_order",
+   "box": {},
+   "order": "{\"v\":2,\"order\":{\"kind\":\"training_wipe\",\"seq\":41,\"to\":\"launcher-1a2b3c4d5e6f7a8b\",\"expires_at\":1798080600000,\"job_id\":\"0190c0de-0000-7000-8000-000000000001\"},\"sig\":\"3zRqQGbyt5SFrek6cYLcQJwXPwq7pOZ_2viD9UF7h5mW6hBg9YW0ybhfdwcUjECItFKdPfRgD4yY7yymbX6ZBw\"}"
   },
   {
    "name": "the permit is not the one the order names",
