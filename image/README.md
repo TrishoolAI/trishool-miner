@@ -339,6 +339,9 @@ withholds every engine line and says so. So a vLLM upgrade is a short review, in
 6. **Move the pin.** Commit the ruleset, the Dockerfile pin and the audit checklist together, then
    publish the new engine image as a new release (a new compose hash).
 
+SGLang has its own audit and ruleset, with the same steps: `docs/sglang_log_audit.md` (run the diff
+with `--engine sglang` on two source checkouts; SGLang 1.x is not on PyPI).
+
 **Pools can run different vLLM versions.** Each engine image carries every audited ruleset and
 picks the one for its own vLLM at start, from the installed package's metadata. One pool can stay
 on the old image while another runs the new one, and the platform admits each release by its own

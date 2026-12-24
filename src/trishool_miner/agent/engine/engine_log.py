@@ -1,15 +1,17 @@
-"""The engine log that leaves the box: every vLLM line, guarded, start-up and serving, always.
+"""The engine log that leaves the box: every engine line (vLLM or SGLang), guarded, start-up and
+serving, always.
 
 STDLIB ONLY: copied next to supervisor.py in the engine image; the agent imports it too.
 
 Settled: never discard engine output, never cut it to a start-up tail.
-vLLM runs with request logging off, so its log holds no prompts or answers; this file is the
-guard for the paths that setting does not cover:
-- DROP, by the audited ruleset of the engine's own vLLM version (engine_log_rules): records that
+The engine runs with request logging off, so its log holds no prompts or answers; this file is
+the guard for the paths that setting does not cover:
+- DROP, by the audited ruleset of the engine's own version (engine_log_rules): records that
   version's source audit found can carry request text, whole; an exception's message (only its
   type and stack locations stay, unless the message is wholly one of the version's fixed texts:
   CUDA out of memory, EngineDeadError, the step timeout). A version with no ruleset: every line
-  is withheld (counted), never guessed.
+  is withheld (counted), never guessed. An HTTP access line keeps its path only when the path is
+  one of the engine's own fixed routes.
 - Caps: a line longer than MAX_LINE is cut; a byte bucket (BURST_BYTES, refilled RATE_BYTES a
   minute) bounds the rate. Nothing is dropped silently: a `[trishool] ...` marker says how many.
 - Progress-bar redraws (carriage returns) are kept at most every REDRAW_EVERY_S.
@@ -38,6 +40,7 @@ else:  # flat next to supervisor.py in the engine image
 
 Ruleset = engine_log_rules.Ruleset
 ruleset_for = engine_log_rules.ruleset_for
+ruleset_for_engine = engine_log_rules.ruleset_for_engine
 
 MAX_LINE = 2000
 BURST_BYTES = 256 * 1024
@@ -51,12 +54,6 @@ MARK = "[trishool]"
 # vLLM's subprocesses prefix every line they print: `(APIServer pid=7) `, `(EngineCore_DP0 pid=9) `.
 _PREFIX = re.compile(r"^\([^()]+ pid=\d+\) ")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
-# vLLM's record header (INFO: file name only). Every line of a multi-line record repeats it, and
-# every line but the record's last ends in `\r\n` (vLLM's formatter).
-_HEADER = re.compile(
-    r"^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL) \d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? \[[^\]\s]+:\d+\] "
-)
-_UVICORN = re.compile(r"^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL|TRACE):\s+")
 # A progress bar (tqdm): `Loading safetensors checkpoint shards:  50% Completed | 1/2 [...]`.
 _PROGRESS = re.compile(r"^[^\n]{0,200}\d{1,3}%(?: Completed)? ?\|")
 _TRACEBACK_START = (
@@ -83,7 +80,7 @@ class LogGuard:
     record. Every withheld or dropped line is counted in a marker."""
 
     def __init__(self, rules: Ruleset | None, clock: Callable[[], float] = time.monotonic) -> None:
-        self._rules = rules  # None: this vLLM version has no audited ruleset, withhold all
+        self._rules = rules  # None: this engine version has no audited ruleset, withhold all
         self._clock = clock
         self._tokens = float(BURST_BYTES)
         self._refilled_at = clock()
@@ -141,16 +138,18 @@ class LogGuard:
 
     def _decide(self, raw: str, continued: bool) -> str | None:
         """The line to keep, or None (withheld)."""
+        assert self._rules is not None  # noqa: S101 - feed withholds everything without rules
         prefix_match = _PREFIX.match(raw)
         prefix = prefix_match.group(0) if prefix_match else ""
         text = _ANSI.sub("", raw[len(prefix) :])
-        header = _HEADER.match(text)
+        header = self._rules.header.match(text)
         lead = header.group(0) if header else ""
         message = text[len(lead) :]
-        if (header or _UVICORN.match(text)) and not continued:
-            self._in_traceback = False  # a new record ends any block
+        if (header or self._rules.record_start.match(text)) and not continued:
             self._dropping = self._dropped(text)
-            return None if self._dropping else raw
+            # A new record ends any block; SGLang logs a whole traceback as one record's message.
+            self._in_traceback = not self._dropping and message.rstrip().endswith(_TRACEBACK_START)
+            return None if self._dropping else self._access_path(prefix, text, raw)
         if self._dropping:
             return None
         if continued and self._dropped(text):
@@ -171,6 +170,15 @@ class LogGuard:
             self._dropping = True
             return None
         return raw
+
+    def _access_path(self, prefix: str, text: str, raw: str) -> str:
+        """An access line keeps its path only when it is one of the engine's own fixed routes: a
+        path parameter or a query string can be the customer's."""
+        assert self._rules is not None  # noqa: S101 - feed withholds everything without rules
+        access = self._rules.access.match(text) if self._rules.access else None
+        if access is None or access.group(2) in self._rules.access_paths:
+            return raw
+        return f"{prefix}{access.group(1)}{MARK} path withheld{access.group(3)}"
 
     def _traceback_line(self, lead: str, message: str) -> str | None:
         """Inside a traceback only the frames' locations stay; the source lines shown under them
@@ -345,8 +353,14 @@ def installed_vllm_version() -> str | None:
 
     A build label ("0.35.0+cpu") is dropped: the CPU wheel carries one in its metadata but not in
     `_version.py`, which is what the image build check gates on, so both read the same version."""
+    return installed_engine_version("vllm")
+
+
+def installed_engine_version(engine: str) -> str | None:
+    """The version of this engine's package ("vllm", "sglang") from its installed metadata,
+    without a build label, or None if it is not installed. Never imports the engine."""
     try:
-        version = importlib.metadata.version("vllm")
+        version = importlib.metadata.version(engine)
     except importlib.metadata.PackageNotFoundError:
         return None
     return version.split("+", 1)[0]
