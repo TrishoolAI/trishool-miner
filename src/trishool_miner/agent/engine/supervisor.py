@@ -461,6 +461,8 @@ class Supervisor:
 
     def _spawn(self, argv: list[str]) -> subprocess.Popen[bytes]:
         env = engine_env(dict(os.environ), cache_root=str(self.data_dir / "engine" / "cache"))
+        # The image profile's start-up limits (engine_cmd.profile_env; none without a profile).
+        env.update(engine_cmd.profile_env(engine_cmd.load_profile()))
         proc = subprocess.Popen(  # noqa: S603
             argv,
             env=env,

@@ -1,0 +1,156 @@
+"""The engine image profile (GLM-5.4 at TP4, 24 Dec): fixed flags pinned by the image digest."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from trishool_miner.agent.engine import engine_cmd
+
+ROOT = Path(__file__).resolve().parents[4]
+GLM54 = json.loads((ROOT / "image/profiles/glm54-tp4.json").read_text())
+SETTINGS = {
+    "served_model_name": "glm-5.3-alpha",
+    "tensor_parallel_size": 4,
+    "max_model_len": 131072,
+    "kv_cache_dtype": "nvfp4_ds_mla",
+    "tool_call_parser": "glm47",
+    "reasoning_parser": "glm47",
+    "enable_auto_tool_choice": True,
+    "ready_timeout_s": 3600,
+}
+VLLM_SETTINGS = {k: v for k, v in SETTINGS.items() if k != "ready_timeout_s"}
+
+
+def _weights(tmp_path: Path, draft: bool = True) -> Path:
+    model = tmp_path / "hf-root"
+    model.mkdir()
+    if draft:
+        (model / "draft").mkdir()
+        (model / "draft" / "config.json").write_text("{}")
+    return model
+
+
+def _flag(argv: list[str], flag: str) -> str:
+    assert argv.count(flag) == 1, flag
+    return argv[argv.index(flag) + 1]
+
+
+def test_glm54_profile_gives_the_measured_command(tmp_path: Path) -> None:
+    model = _weights(tmp_path)
+    profile = engine_cmd.parse_profile(GLM54)
+    argv = engine_cmd.build_argv(model, VLLM_SETTINGS, profile=profile)
+    assert _flag(argv, "--attention-backend") == "FLASHINFER_MLA_SPARSE"
+    assert json.loads(_flag(argv, "--kernel-config")) == {
+        "sparse_indexer_topk_backend": "flashinfer_gvr2"
+    }
+    assert json.loads(_flag(argv, "--limit-mm-per-prompt")) == {"image": 0, "video": 0, "audio": 0}
+    assert json.loads(_flag(argv, "--speculative-config")) == {
+        "method": "dflash",
+        "model": str((model / "draft").resolve()),
+        "num_speculative_tokens": 5,
+        "attention_backend": "FLASH_ATTN",
+        "kv_cache_dtype": "auto",
+    }
+    assert _flag(argv, "--kv-cache-dtype") == "nvfp4_ds_mla"
+    assert _flag(argv, "--tensor-parallel-size") == "4"
+    # privacy flags still last and unchanged
+    assert "--no-enable-log-requests" in argv
+    assert "--disable-uvicorn-access-log" in argv
+
+
+def test_a_release_naming_mtp_falls_back_with_no_new_image(tmp_path: Path) -> None:
+    model = _weights(tmp_path)
+    settings = VLLM_SETTINGS | {
+        "speculative_config": {"method": "mtp", "num_speculative_tokens": 3}
+    }
+    argv = engine_cmd.build_argv(model, settings, profile=engine_cmd.parse_profile(GLM54))
+    assert json.loads(_flag(argv, "--speculative-config")) == {
+        "method": "mtp",
+        "num_speculative_tokens": 3,
+    }
+
+
+def test_no_draft_folder_means_no_draft(tmp_path: Path) -> None:
+    model = _weights(tmp_path, draft=False)
+    argv = engine_cmd.build_argv(model, VLLM_SETTINGS, profile=engine_cmd.parse_profile(GLM54))
+    assert "--speculative-config" not in argv
+
+
+def test_a_draft_symlink_out_of_the_weights_is_ignored(tmp_path: Path) -> None:
+    model = _weights(tmp_path, draft=False)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "config.json").write_text("{}")
+    (model / "draft").symlink_to(outside)
+    argv = engine_cmd.build_argv(model, VLLM_SETTINGS, profile=engine_cmd.parse_profile(GLM54))
+    assert "--speculative-config" not in argv
+
+
+def test_without_a_profile_the_command_is_unchanged(tmp_path: Path) -> None:
+    model = _weights(tmp_path)
+    assert engine_cmd.build_argv(model, VLLM_SETTINGS) == engine_cmd.build_argv(
+        model, VLLM_SETTINGS, profile=None
+    )
+    argv = engine_cmd.build_argv(model, VLLM_SETTINGS)
+    assert "--attention-backend" not in argv and "--speculative-config" not in argv
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"extra": 1},
+        {"attention_backend": "TRITON_MLA"},
+        {"kernel_config": {"sparse_indexer_topk_backend": "other"}},
+        {"text_only": "yes"},
+        {"ready_timeout_s": 60},
+        {"ready_timeout_s": 99999},
+        {"draft": GLM54["draft"] | {"dir": "../x"}},
+        {"draft": GLM54["draft"] | {"dir": "/abs"}},
+        {"draft": GLM54["draft"] | {"method": "eagle"}},
+        {"draft": GLM54["draft"] | {"attention_backend": "FLASHINFER_MLA_SPARSE"}},
+        {"draft": GLM54["draft"] | {"kv_cache_dtype": "nvfp4_ds_mla"}},
+        {"draft": GLM54["draft"] | {"num_speculative_tokens": 99}},
+        {"draft": GLM54["draft"] | {"trust_remote_code": True}},
+    ],
+)
+def test_profile_values_off_the_allow_list_are_refused(change: dict[str, Any]) -> None:
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.parse_profile(GLM54 | change)
+
+
+def test_profile_env_sets_only_the_start_up_limits() -> None:
+    env = engine_cmd.profile_env(engine_cmd.parse_profile(GLM54))
+    assert env == {"VLLM_ENGINE_READY_TIMEOUT_S": "3600", "VLLM_RPC_TIMEOUT": "600000"}
+    assert engine_cmd.profile_env(None) == {}
+
+
+def test_load_profile_reads_the_file_next_to_it(tmp_path: Path) -> None:
+    path = tmp_path / "engine_profile.json"
+    assert engine_cmd.load_profile(path) is None
+    path.write_text(json.dumps(GLM54))
+    assert engine_cmd.load_profile(path) == engine_cmd.parse_profile(GLM54)
+    path.write_text("{bad")
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.load_profile(path)
+
+
+def test_the_agent_package_carries_no_profile() -> None:
+    assert not engine_cmd.PROFILE_FILE.exists()
+
+
+def test_argv_from_file_uses_the_image_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _weights(tmp_path)
+    profile_file = tmp_path / "engine_profile.json"
+    profile_file.write_text(json.dumps(GLM54))
+    monkeypatch.setattr(engine_cmd, "PROFILE_FILE", profile_file)
+    monkeypatch.setattr(engine_cmd.load_profile, "__defaults__", (profile_file,))
+    engine_file = tmp_path / "engine.json"
+    engine_file.write_text(json.dumps({"model_dir": str(model), "settings": VLLM_SETTINGS}))
+    argv = engine_cmd.argv_from_file(engine_file)
+    assert _flag(argv, "--attention-backend") == "FLASHINFER_MLA_SPARSE"

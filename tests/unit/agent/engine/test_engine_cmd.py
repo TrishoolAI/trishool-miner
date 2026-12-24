@@ -459,7 +459,9 @@ def test_the_engine_image_is_vllm_0_35_0_pinned_by_digest() -> None:
         "ARG VLLM_IMAGE=vllm/vllm-openai@sha256:"
         "626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56"
     )
-    assert run.split()[run.split().index("--vllm-version") + 1] == "0.35.0"
+    assert run.split()[run.split().index("--vllm-version") + 1] == '"$VLLM_VERSION"'
+    # The default build still requires 0.35.0; only a model-family build passes another version.
+    assert "ARG VLLM_VERSION=0.35.0" in dockerfile.splitlines()
 
 
 RULES_FILE = Path(__file__).parents[4] / "src/trishool_miner/agent/engine/engine_log_rules.py"
