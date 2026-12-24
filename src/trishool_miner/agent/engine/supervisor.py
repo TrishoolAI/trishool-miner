@@ -212,6 +212,11 @@ ENGINE_ENV_DROPPED_KNOWN = frozenset(
         "SCCACHE_IDLE_TIMEOUT",
         "TARGETARCH",
         "HOSTNAME",
+        # engine.Dockerfile's own build arguments (a RUN step sees them; the image keeps none).
+        "VLLM_VERSION",
+        "ENGINE_PROFILE",
+        "GLM_LOOP_PATCH",
+        "HS_CPU_PATCH",
         # BuildKit adds these to every build step (its own tracing): never the engine's.
         "TRACEPARENT",
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
