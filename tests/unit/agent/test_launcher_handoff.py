@@ -458,3 +458,46 @@ async def test_the_dev_drill_makes_the_launcher_silent_for_its_window_only() -> 
     assert caught.value.reason == "fallback_drill"
     now[0] = 175.0
     assert (await watch.bound_engine()).release_id == "compose"  # after it
+
+
+async def test_a_staff_engine_restart_says_starting_as_soon_as_the_launcher_begins_it(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """The box stops taking requests the moment its engine is going down, so the platform waits
+    for it instead of booking a request the box must refuse (24 Dec, 503 after a restart)."""
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.value["phase"] = "engine_restart"
+    await plat.wait_for(lambda: ("starting", "engine_restart", "") in steps(conn), timeout=2)
+
+    assert box.runtime.state == "starting"
+
+
+async def test_a_restart_that_starts_no_new_engine_says_active_again(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+    launcher.value["phase"] = "engine_restart"
+    await plat.wait_for(lambda: ("starting", "engine_restart", "") in steps(conn), timeout=2)
+
+    launcher.value["phase"] = "idle"
+    await plat.wait_for(lambda: steps(conn)[-1] == ("active", "engine_ready", ""), timeout=2)
+
+    assert box.runtime.state == "active"
+
+
+async def test_a_staff_engine_restart_comes_back_ready(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+    launcher.value["phase"] = "engine_restart"
+    await plat.wait_for(lambda: ("starting", "engine_restart", "") in steps(conn), timeout=2)
+
+    launcher.container_started()
+    launcher.value["phase"] = "idle"
+    await plat.wait_for(lambda: ready_after(conn, "engine_restart"), timeout=5)
+
+    assert box.runtime.state == "active"
