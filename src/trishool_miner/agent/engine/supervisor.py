@@ -84,6 +84,7 @@ ENGINE_ENV_KEPT = frozenset(
         "LANG",
         "LC_ALL",
         "LC_CTYPE",
+        "LANGUAGE",  # locale, like LANG (the SGLang 1.0.1 base)
         "TZ",
         "CUDA_HOME",
         "CUDA_VERSION",
@@ -116,9 +117,17 @@ ENGINE_ENV_PINNED = {
     "LD_LIBRARY_PATH": frozenset(
         {
             "/usr/local/nvidia/lib64:/usr/local/cuda/lib64:/usr/local/cuda/lib64:"
-            "/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64"
+            "/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64",
+            # The SGLang 1.0.1 GPU base (lmsysorg/sglang@sha256:a5e89fd8…, read 24 Dec).
+            "/opt/amazon/efa/lib:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:"
+            "/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64",
         }
     ),
+    # The SGLang 1.0.1 GPU base, read 24 Dec: Triton's assembler, the CUDA stubs its kernel
+    # builds link against, and torch.distributed's NCCL switch as the base ships it.
+    "TRITON_PTXAS_PATH": frozenset({"/usr/local/cuda/bin/ptxas"}),
+    "LIBRARY_PATH": frozenset({"/usr/local/cuda/lib64/stubs"}),
+    "TORCH_DIST_USE_NCCL2": frozenset({"0"}),
 }
 ENGINE_ENV_FIXED = {
     # INFO: no request text (request logging is off). All of it is streamed, guarded
@@ -238,6 +247,46 @@ ENGINE_ENV_DROPPED_KNOWN = frozenset(
         "VLLM_BUILD_PIPELINE",
         "VLLM_BUILD_URL",
         "VLLM_IMAGE_TAG",
+        "SGLANG_BUILD_COMMIT",
+        "SGLANG_BUILD_URL",
+        "SGLANG_IMAGE_TAG",
+        "SGLANG_RUST_BUILD_MODE",  # how the image was built
+        "UV_PYTHON_PREFERENCE",
+        # The SGLang 1.0.1 base's version labels and a build-time source folder (24 Dec):
+        # nothing reads them at run time.
+        "FLASHINFER_VERSION",
+        "NCCL_VERSION",
+        "NVIDIA_PRODUCT_NAME",
+        "GDRCOPY_HOME",
+        "NV_CUDA_CUDART_DEV_VERSION",
+        "NV_CUDA_LIB_VERSION",
+        "NV_CUDA_NSIGHT_COMPUTE_DEV_PACKAGE",
+        "NV_CUDA_NSIGHT_COMPUTE_VERSION",
+        "NV_CUDNN_PACKAGE",
+        "NV_CUDNN_PACKAGE_DEV",
+        "NV_CUDNN_PACKAGE_DEV_HEADERS",
+        "NV_CUDNN_PACKAGE_NAME",
+        "NV_CUDNN_VERSION",
+        "NV_LIBCUBLAS_DEV_PACKAGE",
+        "NV_LIBCUBLAS_DEV_PACKAGE_NAME",
+        "NV_LIBCUBLAS_DEV_VERSION",
+        "NV_LIBCUBLAS_PACKAGE",
+        "NV_LIBCUBLAS_PACKAGE_NAME",
+        "NV_LIBCUBLAS_VERSION",
+        "NV_LIBCUSPARSE_DEV_VERSION",
+        "NV_LIBCUSPARSE_VERSION",
+        "NV_LIBNCCL_DEV_PACKAGE",
+        "NV_LIBNCCL_DEV_PACKAGE_NAME",
+        "NV_LIBNCCL_DEV_PACKAGE_VERSION",
+        "NV_LIBNCCL_PACKAGE",
+        "NV_LIBNCCL_PACKAGE_NAME",
+        "NV_LIBNCCL_PACKAGE_VERSION",
+        "NV_LIBNPP_DEV_PACKAGE",
+        "NV_LIBNPP_DEV_VERSION",
+        "NV_LIBNPP_PACKAGE",
+        "NV_LIBNPP_VERSION",
+        "NV_NVML_DEV_VERSION",
+        "NV_NVTX_VERSION",
         "TRISHOOL_ENGINE",  # read by this supervisor, never the engine's
         ENGINE_DRILL_ENV,  # read by this supervisor, never the engine's
         # The vLLM CPU base's compiler and build-cache settings (12 Dec): build-time only.
