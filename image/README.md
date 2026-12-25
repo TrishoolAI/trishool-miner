@@ -110,8 +110,8 @@ Two more values go together, and a release that names neither renders as before:
 `LAUNCHER_ROOT_PUBKEY` (one key) and `LAUNCHER_PLATFORM_PUBKEY` (comma-separated), for orders an
 admin approves with a passkey. A box that pins them runs an engine release, hand-signed or not,
 only when its image is on the engine list the root key signed, so send that list first.
-The dev values name the dev root key and leave a placeholder for the dev platform key: a render
-stops until it is filled in.
+The dev values name the dev root and platform keys. A key left as `REPLACE_WITH_...` stops the
+render.
 The launcher and training follow the v1 box rules below the core ones (`_launcher_box_violations`):
 the launcher alone mounts `/var/run/docker.sock`, runs the agent image as root with no
 capabilities on `launcher_net` only, and is given only those keys (it has no project name: it

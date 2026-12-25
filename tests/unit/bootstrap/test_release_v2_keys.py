@@ -25,6 +25,8 @@ V2 = {
     "LAUNCHER_PLATFORM_PUBKEY": f"{PLATFORM},{NEXT}",
 }
 DEV_ROOT = "W3-is1PMzrljRRcnOQdnqwvAtXcyDKWSzbxCl6H1EwY"
+DEV_PLATFORM = "VeRnIVcLUPvOh0CJoTxTPlFJYTwbSu5pTAnbKwkLvIA"
+DEV_ORDER = "pmGvfDpkRpOavi7vk6R4DIIm1-7GBWTqeua_BIaz3_0"
 DEV_FILES = pytest.mark.parametrize("name", ["values.dev.json", "values.dev-cpu.json"])
 IMAGE_DIR = Path(__file__).resolve().parents[3] / "image"
 Render = Callable[..., dict[str, Any]]
@@ -109,15 +111,13 @@ def test_a_key_still_to_be_filled_in_stops_the_render_by_name(render: Render, na
 
 @both
 @DEV_FILES
-def test_a_dev_release_pins_the_dev_root_key_and_still_takes_hand_signed_orders(
-    render: Render, name: str
-) -> None:
-    pins = dev_pins(name) | {"LAUNCHER_PLATFORM_PUBKEY": PLATFORM}
+def test_a_dev_release_pins_exactly_the_dev_keys(render: Render, name: str) -> None:
+    given = render(**dev_pins(name))
 
-    read = read_pins(environment(render(**pins)))
-
-    assert (read.root_key, read.platform_keys) == (DEV_ROOT, (PLATFORM,))
-    assert read.order_keys == (pins["LAUNCHER_ORDER_PUBKEY"],)
+    pins = read_pins(environment(given))
+    assert (pins.root_key, pins.platform_keys) == (DEV_ROOT, (DEV_PLATFORM,))
+    assert pins.order_keys == (DEV_ORDER,)  # hand-signed dev orders still work
+    assert not [key for key in rel.PRODUCTION_ORDER_KEYS if key in json.dumps(given)]
 
 
 @both
@@ -127,4 +127,4 @@ def test_a_production_release_pins_no_dev_key(render: Render) -> None:
     assert environment(given)["TRISHOOL_LAUNCHER_ORDER_PUBKEY"] == ",".join(
         rel.PRODUCTION_ORDER_KEYS
     )
-    assert DEV_ROOT not in json.dumps(given)
+    assert not [key for key in (DEV_ROOT, DEV_PLATFORM, DEV_ORDER) if key in json.dumps(given)]
