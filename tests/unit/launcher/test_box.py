@@ -324,6 +324,69 @@ def test_training_close_recreates_training_wipes_scratch_and_brings_the_engine_b
     assert events(box)[-1] == "engine_back"
 
 
+def train(box: Launcher, seq: int, **close: Any) -> None:
+    box.run({"kind": "training_open", "seq": seq})
+    box.run({"kind": "training_close", "seq": seq + 1, **close})
+
+
+def test_a_failed_wipe_is_still_known_after_a_launcher_restart(docker: FakeDocker) -> None:
+    docker.left_after_wipe = 3
+    train(launcher(docker), 1, job_id="job-1")
+
+    again = launcher(docker)
+
+    assert again.state()["events"] == []
+    assert again.state()["training"] == "closed"
+    assert again.state()["wipe_failed"] == {"job_id": "job-1", "scratch_files": 3}
+
+
+def test_a_failed_wipe_after_a_hand_signed_close_names_no_job(docker: FakeDocker) -> None:
+    docker.left_after_wipe = 3
+    train(launcher(docker), 1)
+
+    assert launcher(docker).state()["wipe_failed"] == {"job_id": "", "scratch_files": 3}
+
+
+def test_opening_training_again_does_not_clear_a_failed_wipe(docker: FakeDocker) -> None:
+    docker.left_after_wipe = 3
+    box = launcher(docker)
+    train(box, 1, job_id="job-1")
+
+    box.run({"kind": "training_open", "seq": 3})
+
+    assert launcher(docker).state()["wipe_failed"] == {"job_id": "job-1", "scratch_files": 3}
+
+
+def test_ending_a_job_that_is_not_open_does_not_clear_a_failed_wipe(docker: FakeDocker) -> None:
+    docker.left_after_wipe = 3
+    box = launcher(docker)
+    train(box, 1, job_id="job-1")
+
+    box.run({"kind": "training_close", "seq": 3, "job_id": "job-1", "final": True})
+
+    assert launcher(docker).state()["wipe_failed"] == {"job_id": "job-1", "scratch_files": 3}
+
+
+def test_the_next_successful_wipe_clears_a_failed_one(docker: FakeDocker) -> None:
+    docker.left_after_wipe = 3
+    box = launcher(docker)
+    train(box, 1, job_id="job-1")
+    docker.left_after_wipe = 0
+
+    train(box, 3, job_id="job-2")
+
+    assert box.state()["wipe_failed"] is None
+    assert launcher(docker).state()["wipe_failed"] is None
+
+
+def test_a_marker_from_before_the_wipe_mark_reads_as_no_failure(docker: FakeDocker) -> None:
+    launcher(docker)
+    [marker] = docker.containers("trishool.launcher.state=box")
+    del marker["Labels"]["trishool.launcher.wipe-failed"]
+
+    assert launcher(docker).state()["wipe_failed"] is None
+
+
 def test_recover_starts_a_stopped_engine_when_training_is_closed(docker: FakeDocker) -> None:
     engine(docker)["State"]["Status"] = "exited"
 

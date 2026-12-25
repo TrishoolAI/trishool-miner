@@ -1,10 +1,11 @@
 """What the launcher must remember across its own restart, a compose recreate and a host reboot
 (F3, 14 Dec): the highest order seq it obeyed, its own id (orders name it in `to`), and whether
 training is open (D27 must hold after a restart), which training jobs ended for good, which
-engine permits were used, and the lists of admins and engines (lists.py). The launcher may hold no
-volume, so this lives in the labels of a marker container it owns: created, never started,
-outside the compose project (so `docker compose up/down` never touch it). A new marker is written
-before the old one goes; on reading, the highest seq wins, so a crash in between loses nothing."""
+engine permits were used, the lists of admins and engines (lists.py), and a training wipe that
+failed (until one succeeds). The launcher may hold no volume, so this lives in the labels of a
+marker container it owns: created, never started, outside the compose project (so `docker compose
+up/down` never touch it). A new marker is written before the old one goes; on reading, the highest
+seq wins, so a crash in between loses nothing."""
 
 import json
 import secrets
@@ -21,6 +22,7 @@ USED_PERMITS_LABEL = "trishool.launcher.used-permits"
 ADMIN_LIST_LABEL = "trishool.launcher.admin-list"
 ENGINE_LIST_LABEL = "trishool.launcher.engine-list"
 ROOT_LABEL = "trishool.launcher.root"
+WIPE_FAILED_LABEL = "trishool.launcher.wipe-failed"
 
 
 class MarkerDocker(Protocol):
@@ -40,6 +42,7 @@ class Memory:
     admin_list: dict[str, Any] | None = None
     engine_list: dict[str, Any] | None = None
     root_key: str = ""  # the root key both lists were checked against
+    wipe_failed: dict[str, Any] | None = None  # job_id, scratch_files: files may remain
 
 
 class Counter:
@@ -77,6 +80,7 @@ class Counter:
                     ADMIN_LIST_LABEL: json.dumps(memory.admin_list),
                     ENGINE_LIST_LABEL: json.dumps(memory.engine_list),
                     ROOT_LABEL: memory.root_key,
+                    WIPE_FAILED_LABEL: json.dumps(memory.wipe_failed),
                 },
                 "HostConfig": {"NetworkMode": "none"},
             },
@@ -96,8 +100,12 @@ class Counter:
         if self.memory.root_key != root_key:
             self._write(replace(self.memory, root_key=root_key, admin_list=None, engine_list=None))
 
-    def set_training(self, is_open: bool) -> None:
-        self._write(replace(self.memory, training_open=is_open))
+    def open_training(self) -> None:
+        self._write(replace(self.memory, training_open=True))
+
+    def close_training(self, wipe_failed: dict[str, Any] | None) -> None:
+        """One write, so training never reads closed without how its wipe went."""
+        self._write(replace(self.memory, training_open=False, wipe_failed=wipe_failed))
 
 
 def _memory(labels: dict[str, str]) -> Memory | None:
@@ -113,6 +121,7 @@ def _memory(labels: dict[str, str]) -> Memory | None:
             admin_list=json.loads(labels.get(ADMIN_LIST_LABEL, "null")),
             engine_list=json.loads(labels.get(ENGINE_LIST_LABEL, "null")),
             root_key=labels.get(ROOT_LABEL, ""),
+            wipe_failed=json.loads(labels.get(WIPE_FAILED_LABEL, "null")),
         )
     except (KeyError, TypeError, ValueError):
         return None

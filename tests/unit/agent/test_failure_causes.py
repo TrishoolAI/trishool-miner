@@ -35,7 +35,9 @@ def codes_in_code() -> set[str]:
 
 
 def rows() -> set[str]:
-    return {row["code"] for row in box_state()["failure_causes"]["rows"]}
+    vectors = box_state()
+    training = vectors["training"]["rev1"]["failure_causes_rows"]
+    return {row["code"] for row in [*vectors["failure_causes"]["rows"], *training]}
 
 
 def test_every_code_the_box_can_send_has_a_failure_cause_row() -> None:

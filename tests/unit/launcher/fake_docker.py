@@ -21,6 +21,7 @@ class FakeDocker:
         # image ref -> True (probe answers), False (probe fails), "exit" (container exits)
         self.engine_health: dict[str, Any] = {}
         self.scratch_files = 0
+        self.left_after_wipe = 0  # what the check finds in the fresh volume; more is a failed wipe
         # What the engine's control file says: "model" (a start file names one), "none" (stop
         # file or no file: an emptied box), or None (the check cannot run).
         self.engine_model: str | None = "model"
@@ -163,7 +164,7 @@ class FakeDocker:
 
     def create_volume(self, name: str, labels: dict[str, str]) -> None:
         self.volumes[name] = {"Labels": labels}
-        self.scratch_files = 0
+        self.scratch_files = self.left_after_wipe
 
     def run_once(self, name: str, body: dict[str, Any], timeout_s: float) -> tuple[int, str]:
         self.calls.append(("run_once", name))

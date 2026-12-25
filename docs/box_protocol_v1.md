@@ -1147,7 +1147,7 @@ Updating ("–": none).
 | `engine_rolled_back` | – | v1 box: that release failed its first answer (or a restart cut the swap off) and the kept engine serves again; `error_code` `engine_release_failed`, `detail.release_id` (the failed one), `engine_digest` (the running one) |
 | `engine_rollback_failed` | – | v1 box: the rollback failed too; state `failed`, `error_code` `engine_release_failed` |
 | `training_open` | – | v1 box: a training claim is open and the engine is stopped on purpose; state `training` |
-| `training_closed` | `engine_starting` | v1 box: training container recreated, scratch deleted and checked (`detail.scratch_files`); the engine starts again |
+| `training_closed` | `engine_starting` | v1 box: training container recreated, scratch deleted and checked (`detail.scratch_files`); the engine starts again. With `error_code` `training_wipe_failed` files may remain. A restarted agent sends that again, in the box's current state, while the launcher still holds the failure, then its usual status |
 
 **Engine start-up steps (13 Dec 2026).** Every engine start (a join, a model switch for a
 rollout or rollback, a settings change, an engine restart or self-heal) goes
@@ -1783,7 +1783,10 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
   step out of order), `stale` (lower gen), `in_progress`, `busy`, and `training_network_open`,
   `training_unavailable`, `key_rotation_failed`, `training_wipe_failed`; a same-gen re-send of a
   step already done is answered at once, an `end` whose wipe failed with `training_wipe_failed`
-  again.
+  again. The launcher keeps a failed wipe (its `/state`: `wipe_failed`, `{job_id, scratch_files}`
+  or `null`; `job_id` is `""` after a hand-signed close) across launcher and agent restarts. Every
+  `end` answers `training_wipe_failed` until a later training close wipes successfully; the staff
+  full reset does not touch training scratch, so it does not clear it.
   - `claim` → status `state: "training"`, steps `claimed` → `emptying` → `empty` (engine stopped,
     every model folder deleted, as the staff full reset does; `inventory` empty).
   - `open` (after `empty`) → `access_open`: SSH certificates with principal **`trishool-train`** land
