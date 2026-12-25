@@ -257,3 +257,39 @@ async def test_a_private_release_already_on_disk_loads_with_no_ticket_exchange(
     assert (result["ok"], result["code"]) == (True, "ok")
     assert hf.exchanges == [] and hf.requests == []
     assert box.engine.started[-1][0] == folder
+
+
+@pytest.mark.frames("order", "evidence", "status", "order_result")
+@pytest.mark.orders("load_model")
+async def test_a_replace_to_a_commit_that_changed_only_the_readme_keeps_and_links_the_old_files(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    """A box serving a release gets one whose commit changed only a README, on a disk too small
+    for two copies, with `replace`. The serving folder gives its files (hard links, no space),
+    so it is not deleted first; only the README downloads."""
+    hf = release.hf
+    hf.files["README.md"] = b"# tiny\n"
+    box = make_real_box(hub)
+    conn = await hub.wait_admitted()
+    await hub.order_wait(conn, "load_model", release.hf_load_args(conn, RID))
+    old_root = hf.spec().merkle_root
+    models = box.runtime.config.data_dir / "models"
+    capacity = sum(len(v) for v in hf.files.values()) * 3 // 2
+
+    def usage(_path: Any) -> tuple[int, int]:
+        inodes = {p.stat().st_ino: p.stat().st_size for p in models.rglob("*") if p.is_file()}
+        return capacity, capacity - sum(inodes.values())
+
+    box.runtime.cache._usage = usage
+    hf.files["README.md"] = b"# tiny, documented\n"
+    hf.commit = "fedcba9876543210fedcba9876543210fedcba98"
+    hf.requests.clear()
+
+    result = await hub.order_wait(
+        conn, "load_model", {**release.hf_load_args(conn, RID2), "disk": "replace"}
+    )
+
+    assert (result["ok"], result["code"]) == (True, "ok")
+    assert {r[0] for r in hf.requests} == {"README.md"}
+    assert (models / f"hf-{old_root}" / "model.bin").is_file()
+    assert box.engine.started[-1][0].name == f"hf-{hf.spec().merkle_root}"

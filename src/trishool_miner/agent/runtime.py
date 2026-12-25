@@ -1801,7 +1801,8 @@ class AgentRuntime:
                 # a network cut cannot fail the load (disk before network, N62).
                 await tokens.header()
             total = sum(f.size for f in spec.manifest)
-            await self._make_room(args, folder, total)
+            donors = await asyncio.to_thread(self.hf_loader.donors, spec)
+            await self._make_room(args, folder, total, donors)
             report = await self._loading(folder, self.hf_loader.load(spec, tokens))
         except WeightsError as exc:
             self.state = FAILED
@@ -1812,16 +1813,23 @@ class AgentRuntime:
         hashes = WeightHashes(manifest_hash=manifest_hash(manifest), files=report.files)
         return await self._start_loaded(args, hashes, folder, spec.merkle_root)
 
-    async def _make_room(self, args: LoadModelArgs, target: Path, total: int) -> None:
+    async def _make_room(
+        self, args: LoadModelArgs, target: Path, total: int, donors: dict[str, int] | None = None
+    ) -> None:
         """Free disk for the new model as the order says. `keep`: older unprotected models go,
         oldest first, never the running one. `replace`: the running model goes first, room or
         not, after its engine has stopped (an open file's space is not freed), then
-        others if still needed. Raises disk_full, deleting nothing, when that is not enough."""
+        others if still needed. Raises disk_full, deleting nothing, when that is not enough.
+        `donors` ({folder: bytes}) hold files the load will hard-link: they take no new space
+        and are never deleted to make it, not even the running model under `replace`."""
+        donors = donors or {}
         running = self._running_model_dir()
         current = running.name if running is not None and running != target else None
-        protected = {target.name, *args.protect}
+        if current in donors:
+            current = None
+        protected = {target.name, *args.protect, *donors}
         have = await asyncio.to_thread(self.cache.folder_bytes, target.name)
-        need = room_needed(total, have)
+        need = room_needed(total, have + sum(donors.values()))
         if args.disk == "replace" and current is not None:
             first = [current]
         else:
