@@ -3923,7 +3923,8 @@
         "target_gen?": "int >= 0",
         "gives_up?": "model folder name: the release a `replace` load deletes (R10). Sent with disk = replace to a box that declared box_state. When something serves and it is neither gives_up nor the new release's own folder, the box deletes nothing, keeps serving, and answers order_result gives_up_mismatch (ok false) plus a status with its serving_release (review U1: a load-class answer, never a trust failure). The platform then re-sends the same load (same target_gen, new order_id) with gives_up = the serving_release the box reported. After a failed replace nothing serves, so a retry is never refused. Order: the box sends the status with its serving_release BEFORE the gives_up_mismatch order_result, so the re-send names what it really serves. A gives_up_mismatch with no serving_release ever reported is not re-sent: it is the load's failure (load class).",
         "switch_evidence?": "Accepted; a load proves the TDX side only, so the box never collects NVSwitch evidence for it either way and sends no switch_learning. \"required\" | \"learn\"; absent = required; any other value is bad_field (an order: refused). Sent only to a box that declared switch_evidence >= 1, and to it always. required: as before, a failed NVSwitch collection refuses the proof. learn: the box still tries to collect NVSwitch evidence, best effort, inside its own 20 s limit; any failure (nvattest error, timeout, bad output, wrong count, crash) is reported in evidence.switch_learning and never blocks the proof; the box then does not try again for the rest of that boot. GPU evidence is collected as before in both modes.",
-        "served_aliases?": "list of 0 to 4 served names (^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$): other names a sealed body's model may give this release (a renamed model's public id). Signed with the order; outside the manifest, so manifest_hash and the settings digest do not change. The engine is still asked under the manifest's served_model_name. Kept per release: a later load of another release does not carry them over. Sent only to a box that declared served_aliases."
+        "served_aliases?": "list of 0 to 4 served names (^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$): other names a sealed body's model may give this release (a renamed model's public id). Signed with the order; outside the manifest, so manifest_hash and the settings digest do not change. The engine is still asked under the manifest's served_model_name. Kept per release: a later load of another release does not carry them over. Sent only to a box that declared served_aliases.",
+        "aliases_until?": "int >= 0, unix ms: the served_aliases are accepted only before it; absent = until the next load_model or served_name_update of the release replaces them. Signed with the order. Sent only to a box that declared served_name_update."
       },
       "restart_engine": {
         "target_gen?": "int >= 0"
@@ -3937,13 +3938,22 @@
       "recheck": {
         "full_gpu?": "bool, default false. Matters only to a box with TRISHOOL_GPU_PROOF=ppcie (box_protocol_v1.md 'PPCIe proof'): true asks for fresh GPU + NVSwitch evidence, collected at a quiet moment (no answer in flight); false or absent asks for the TDX side only (gpus: []). No quiet moment within 20 s: order_result busy, no evidence. A boot-record box sends the same evidence either way. Send it only to a box whose release has GPU_PROOF=ppcie: an older box refuses the unknown arg.",
         "switch_evidence?": "Read with full_gpu true. \"required\" | \"learn\"; absent = required; any other value is bad_field (an order: refused). Sent only to a box that declared switch_evidence >= 1, and to it always. required: as before, a failed NVSwitch collection refuses the proof. learn: the box still tries to collect NVSwitch evidence, best effort, inside its own 20 s limit; any failure (nvattest error, timeout, bad output, wrong count, crash) is reported in evidence.switch_learning and never blocks the proof; the box then does not try again for the rest of that boot. GPU evidence is collected as before in both modes."
+      },
+      "served_name_update": {
+        "model_release_id": "str: the release the box serves. Sent only to a box that declared served_name_update (26 Dec 2026). No engine restart and no drain. Not active or not serving exactly model_release_id: not_serving. A load_model or restart_engine running: busy. Success and the same order again: ok. A load of another release or an engine restart with other settings ends the name layer; so does an agent restart (the platform sends the order again).",
+        "manifest": "object: the release's manifest (control key signed). It must equal the loaded manifest except engine_settings.served_model_name, else order_result name_update_mismatch (ok false). Its served_model_name (the release id when absent) becomes the public name: the name a sealed body gives and the model every answer frame and receipt names. The engine keeps the name it started with. The card subject's manifest_hash and the heartbeat settings_digest follow at once; receipts' weights_manifest_hash follows once receipts name a check collected after the update.",
+        "manifest_sig": "str: b64url control key signature over the manifest, as in load_model. A bad signature, or manifest.model_release_id other than model_release_id: order_result refused (ok false).",
+        "served_aliases?": "list of 0 to 4 served names (^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$), default []: other names a sealed body's model may give this release, replacing those of the last load or update.",
+        "aliases_until?": "int >= 0, unix ms: served_aliases are accepted only before it; absent = until the next load_model or served_name_update replaces them."
       }
     },
     "order_result_codes_added": [
       "stale",
       "in_progress",
       "gives_up_mismatch",
-      "gpu_fault"
+      "gpu_fault",
+      "not_serving",
+      "name_update_mismatch"
     ],
     "proof_kinds": [
       "nras",
@@ -5178,7 +5188,8 @@
       "gpu_fault_xid?": "int >= 0: at join, the box's latch (from its data disk, same boot) or, without one, the since-boot kernel-log count reduced to the first severe XID; 0 = none seen (review R17). ABSENT = the box cannot tell (e.g. no readable source): the platform admits it as today, because the GPU proof (TEE: NRAS; non-TEE: GPU report) is the real check. A value other than 0 is refused (gpu_fault_since_boot, trust class, \u00a712a).",
       "switch_evidence?": "int >= 0; 1 = this box understands switch_evidence (challenge, recheck args, load_model args, attest). The platform sends switch_evidence only to a box that declared it >= 1, and to such a box always. A box that did not declare it never gets the field (it refuses unknown fields: challenge bad_field, order refused).",
       "binding?": "int >= 1; 2 = this box's report_data is binding 2 (it also binds the engine its launcher runs, release and digest) and its evidence carries `engine`. Absent or 1 = binding 1, unchanged. The platform recomputes report_data by the binding the box declared at join.",
-      "served_aliases?": "int >= 1; 1 = this box takes load_model served_aliases (23 Dec 2026). The platform sends served_aliases only to a box that declared it (an older box's order args are strict). A hub that refuses unknown declared fields must take served_aliases before boxes that send it join."
+      "served_aliases?": "int >= 1; 1 = this box takes load_model served_aliases (23 Dec 2026). The platform sends served_aliases only to a box that declared it (an older box's order args are strict). A hub that refuses unknown declared fields must take served_aliases before boxes that send it join.",
+      "served_name_update?": "int >= 1; 1 = this box takes the served_name_update order and load_model aliases_until (26 Dec 2026). The platform sends them only to a box that declared it (an older box's order args are strict). A hub that refuses unknown declared fields must take served_name_update before boxes that send it join."
     },
     "steps": {
       "about": "status.step words (free strings on the wire) and the heartbeat word each maps to. Heartbeat step stays the closed set it is today (finishing_requests, unloading, deleting, downloading, checking_files, loading, self_test): a new status step uses an existing heartbeat word until the hub accepts a new one. Receivers keep an unknown status.step as it is. `rename_of`: the platform accepts both words during rollout.",
@@ -5650,6 +5661,20 @@
         "signed_by": "box_session",
         "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20150,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"proof_kind\":\"nras\",\"engine_digest\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"},\"sig\":\"o9LVotAivw4ROc8QBjbzW0uYhsUQbogPgn0hvj_7wytaENzwBOsFYhco16QZdtFpUtEyMH7jGFLYf1Vghqn5BA\"}",
         "canonical": "{\"body\":{\"detail\":{},\"engine_digest\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"error_code\":\"\",\"observed_gen\":7,\"proof_kind\":\"nras\",\"serving_release\":\"rel-1\",\"state\":\"active\",\"step\":\"engine_ready\"},\"seq\":20150,\"type\":\"status\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_served_name_update",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20153,\"body\":{\"order_id\":\"o-bs-name-1\",\"action\":\"served_name_update\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"],\"served_model_name\":\"model-new\"}},\"manifest_sig\":\"73JiR5nbsySSKmV8XPyk-kVM7pP6hU61VqlZbOmyPXKCUOSU-lf9FRCZEso4FJ18jyvunSFEuKivHXcDjTrVDg\",\"served_aliases\":[\"model-old\"],\"aliases_until\":1800604800000},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"DJe7PPoQxRqaRANIMt03WaREU0pyxDFbblLa8y1sWFujq7AKuJwoQGF9NjEoChBYzeuTaXO6MzXLGncGFBSjCg\"}",
+        "canonical": "{\"body\":{\"action\":\"served_name_update\",\"args\":{\"aliases_until\":1800604800000,\"manifest\":{\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"],\"served_model_name\":\"model-new\"},\"files\":[{\"chunks\":1,\"path\":\"model.safetensors\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":10}],\"model_release_id\":\"rel-1\"},\"manifest_sig\":\"73JiR5nbsySSKmV8XPyk-kVM7pP6hU61VqlZbOmyPXKCUOSU-lf9FRCZEso4FJ18jyvunSFEuKivHXcDjTrVDg\",\"model_release_id\":\"rel-1\",\"served_aliases\":[\"model-old\"]},\"expires_at\":1800000060000,\"order_id\":\"o-bs-name-1\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20153,\"type\":\"order\",\"v\":1}"
+      },
+      {
+        "name": "bs_order_served_name_update_minimal",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20154,\"body\":{\"order_id\":\"o-bs-name-2\",\"action\":\"served_name_update\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"],\"served_model_name\":\"model-new\"}},\"manifest_sig\":\"73JiR5nbsySSKmV8XPyk-kVM7pP6hU61VqlZbOmyPXKCUOSU-lf9FRCZEso4FJ18jyvunSFEuKivHXcDjTrVDg\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"0I_BpdhA6fbxry7RcaVAYPV6fgT3qGkeVwCCXCbH9ORSDvFUZkEVi4yD6f1mPl54rLnbBatEuUeGb0dilL_bBw\"}",
+        "canonical": "{\"body\":{\"action\":\"served_name_update\",\"args\":{\"manifest\":{\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"],\"served_model_name\":\"model-new\"},\"files\":[{\"chunks\":1,\"path\":\"model.safetensors\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"size\":10}],\"model_release_id\":\"rel-1\"},\"manifest_sig\":\"73JiR5nbsySSKmV8XPyk-kVM7pP6hU61VqlZbOmyPXKCUOSU-lf9FRCZEso4FJ18jyvunSFEuKivHXcDjTrVDg\",\"model_release_id\":\"rel-1\"},\"expires_at\":1800000060000,\"order_id\":\"o-bs-name-2\",\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\"},\"seq\":20154,\"type\":\"order\",\"v\":1}"
       }
     ],
     "invalid": [
@@ -6001,6 +6026,34 @@
         "sender": "box",
         "signed_by": "box_session",
         "frame": "{\"v\":1,\"type\":\"status\",\"seq\":20152,\"body\":{\"state\":\"active\",\"step\":\"engine_ready\",\"error_code\":\"\",\"detail\":{},\"observed_gen\":7,\"serving_release\":\"rel-1\",\"proof_kind\":\"nras\",\"engine_digest\":\"sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"sig\":\"GR9pwt9pVFzQ1JqodvmUt6ezp56nrbVnxojUpGEb2NF7QW6Eo1a7pxLUFPstekx14aLtVtcfiRo8q069HUD-Cg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_served_name_update_unknown_arg",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20155,\"body\":{\"order_id\":\"o-bs-name-x\",\"action\":\"served_name_update\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"],\"served_model_name\":\"model-new\"}},\"manifest_sig\":\"73JiR5nbsySSKmV8XPyk-kVM7pP6hU61VqlZbOmyPXKCUOSU-lf9FRCZEso4FJ18jyvunSFEuKivHXcDjTrVDg\",\"nonce\":\"bm9uY2Utb25l\"},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"2mKe8c4Z06qhEJG8TTW0GYBAGaKTU0qRtrbnQ0xT7WzPE0KxDA3JwJyjI2eQJi299wV5DDDbJtuPLfdO72qEAg\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_served_name_update_aliases_until_negative",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20156,\"body\":{\"order_id\":\"o-bs-name-x\",\"action\":\"served_name_update\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"],\"served_model_name\":\"model-new\"}},\"manifest_sig\":\"73JiR5nbsySSKmV8XPyk-kVM7pP6hU61VqlZbOmyPXKCUOSU-lf9FRCZEso4FJ18jyvunSFEuKivHXcDjTrVDg\",\"aliases_until\":-1},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"Zw2aHRQogjztg8i2MIt76uTtetRaRiVyLIpA8VyxyNONRCh9PI6fKzHt4v4pJddRxyURKPl6gD1syQuucPE_Cw\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_served_name_update_five_aliases",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20157,\"body\":{\"order_id\":\"o-bs-name-x\",\"action\":\"served_name_update\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"],\"served_model_name\":\"model-new\"}},\"manifest_sig\":\"73JiR5nbsySSKmV8XPyk-kVM7pP6hU61VqlZbOmyPXKCUOSU-lf9FRCZEso4FJ18jyvunSFEuKivHXcDjTrVDg\",\"served_aliases\":[\"a\",\"b\",\"c\",\"d\",\"e\"]},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"zHKXrJmM68BdmxfeTaDEUnoVjpZ9qh_GhEm6hJ-tCRFj3vBh137iayUoraLsp1De8yMyOZqdN0hudtcDPFvRDA\"}",
+        "code": "bad_field"
+      },
+      {
+        "name": "bs_order_served_name_update_without_manifest_sig",
+        "sender": "platform",
+        "signed_by": "control",
+        "frame": "{\"v\":1,\"type\":\"order\",\"seq\":20158,\"body\":{\"order_id\":\"o-bs-name-x\",\"action\":\"served_name_update\",\"args\":{\"model_release_id\":\"rel-1\",\"manifest\":{\"model_release_id\":\"rel-1\",\"files\":[{\"path\":\"model.safetensors\",\"size\":10,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"chunks\":1}],\"chunk_size\":1048576,\"ciphertext_base_url\":\"https://weights.example/rel-1\",\"engine_settings\":{\"allowed_tiers\":[\"blue\",\"red\"],\"served_model_name\":\"model-new\"}}},\"to\":\"CwmgIzqbBGqwDQ5VFaVcPTKYDaTMzSv1OQnillV78uY\",\"expires_at\":1800000060000},\"sig\":\"OvGIRcGQdsJAouLm7F5nCS__eK8PC8yrEyn2D0nk7NmTaFZgvtimH8ESAkkrLDkGe-JaslyFvA91VhK9dfCxBg\"}",
         "code": "bad_field"
       }
     ],

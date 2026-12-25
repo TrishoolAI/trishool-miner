@@ -208,6 +208,9 @@ class RequestServer:
         self._idle = asyncio.Event()
         self._idle.set()
         self._model: tuple[str, float] | None = None
+        # A served name update's public name (agent/name_layer.py): answers and receipts say it;
+        # the engine is still asked under its own name. None: the engine's name.
+        self.public_name: str | None = None
         self._seq = 0
         self.cache = cache or CacheReporter(self.base, self._http, events_url=kv_events_url)
 
@@ -235,6 +238,9 @@ class RequestServer:
 
     def resume(self) -> None:
         self.accepting = True
+
+    def set_public_name(self, name: str | None) -> None:
+        self.public_name = name
 
     async def drain(self, deadline_s: float) -> None:
         self.accepting = False
@@ -328,7 +334,7 @@ class RequestServer:
     ) -> None:
         settings = self._settings() or {}
         model = await self._model_name(settings)
-        rs.model = model or ""
+        rs.model = (self.public_name or model) if model is not None else ""
         if model is None:
             code = "e2e_model_mismatch" if req.e2e_response_pk is not None else "engine_unavailable"
             await self._error(send, req.request_id, code)
@@ -666,6 +672,9 @@ class RequestServer:
                         rs.error_code = self._classify_frame(obj["error"])
                         return
                     self._note(obj, rs)
+                    if rs.model != payload["model"] and obj.get("model") == payload["model"]:
+                        obj["model"] = rs.model  # the public name (served name update)
+                        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
                     if not rs.cache_armed:
                         rs.cache_armed = True
                         self.cache.spawn(req, payload["messages"], str(payload["model"]))
