@@ -7,6 +7,8 @@
   "SSH_CA_PUBKEYS": ["ssh-ed25519 AAAAREPLACE_WITH_SSH_CA_PUBKEY trishool-ssh-ca-dev"],
   "TRAINING_IMAGE": "trishool-training:dev",
   "LAUNCHER_ORDER_PUBKEY": "pmGvfDpkRpOavi7vk6R4DIIm1-7GBWTqeua_BIaz3_0",
+  "LAUNCHER_ROOT_PUBKEY": "W3-is1PMzrljRRcnOQdnqwvAtXcyDKWSzbxCl6H1EwY",
+  "LAUNCHER_PLATFORM_PUBKEY": "VeRnIVcLUPvOh0CJoTxTPlFJYTwbSu5pTAnbKwkLvIA",
   "ALLOW_INSECURE_LINE": "true",
   "TEE_MODE": "dstack",
   "GPU": false,

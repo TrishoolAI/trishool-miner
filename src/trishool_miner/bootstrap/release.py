@@ -1030,6 +1030,10 @@ def _order_keys(values: Mapping[str, Any]) -> str:
     return ",".join(keys)
 
 
+# How the dev values mark a value to fill in (image/values.dev*.json).
+FILL_IN = "REPLACE_WITH_"
+
+
 def _pin_v2_keys(compose: dict[str, Any], values: Mapping[str, Any]) -> None:
     """The root and platform keys, for orders approved with a passkey. A release that names
     neither renders without them (its launcher takes only hand-signed orders); one alone would
@@ -1040,6 +1044,9 @@ def _pin_v2_keys(compose: dict[str, Any], values: Mapping[str, Any]) -> None:
     }
     if all(value is None for value in given.values()):
         return
+    for name in ("LAUNCHER_ROOT_PUBKEY", "LAUNCHER_PLATFORM_PUBKEY"):
+        if FILL_IN in str(values.get(name)):
+            raise ReleaseError(f"{name} is still a placeholder: put the real public key in it")
     environment = compose["services"][LAUNCHER]["environment"]
     environment |= {name: str(value or "").strip() for name, value in given.items()}
     try:
