@@ -24,6 +24,18 @@ REFUSALS = frozenset(
         "busy",
         "training_open",
         "training_not_open",
+        "v2_not_configured",
+        "permit_mismatch",
+        "permit_expired",
+        "permit_bad_challenge",
+        "permit_bad_origin",
+        "permit_bad_rp",
+        "permit_no_user_check",
+        "permit_bad_signature",
+        "permit_used",
+        "admin_unknown",
+        "admin_list_behind",
+        "job_ended",
     }
 )
 

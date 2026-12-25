@@ -1,21 +1,24 @@
 """The launcher's HTTP API, on `launcher_net` only (the agent is its one peer).
 - GET  /state           what runs: engine container, digest, release, training, recent events.
-- POST /order           an admin-signed order (orders.py), run in the background (202).
+- POST /order           an order (orders.py, orders_v2.py), checked, then run in the background
+                        (202).
 - POST /engine/restart  the agent's own engine-only restart (self-heal). Unsigned: the agent can
                         already stop or restart the engine through its control files, so this
                         gives it no new power; it cannot change the image, and D27 still applies.
-One order runs at a time; a second gets 409 busy. A seq is stored before its order runs."""
+One order runs at a time; a second gets 409 busy. An order is checked and its seq stored under the
+same lock, before it runs, so two orders sent together can never both use one seq or permit."""
 
 import json
 import logging
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from trishool_miner.launcher.box import Launcher, RefusedError
-from trishool_miner.launcher.orders import ENGINE_RESTART, OrderError, check_order
+from trishool_miner.launcher.orders import ENGINE_RESTART, OrderError
+from trishool_miner.launcher.orders_v2 import Pins, after, check
 
 log = logging.getLogger(__name__)
 MAX_BODY = 64 * 1024
@@ -32,6 +35,18 @@ STATUS = {
     "too_soon": 409,
     "training_open": 409,
     "training_not_open": 409,
+    "v2_not_configured": 403,
+    "permit_mismatch": 403,
+    "permit_expired": 403,
+    "permit_bad_challenge": 403,
+    "permit_bad_origin": 403,
+    "permit_bad_rp": 403,
+    "permit_no_user_check": 403,
+    "permit_bad_signature": 403,
+    "admin_unknown": 403,
+    "admin_list_behind": 409,
+    "job_ended": 409,
+    "permit_used": 409,
 }
 
 
@@ -43,16 +58,14 @@ class Api:
     def __init__(
         self,
         launcher: Launcher,
-        admin_public_keys: Sequence[str],
+        pins: Pins,
         *,
         spawn: Callable[[Callable[[], None]], None] = _thread,
         now_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.launcher = launcher
-        if isinstance(admin_public_keys, str):
-            raise TypeError("admin_public_keys must be a list of keys, not one key as text")
-        self.admin_public_keys = tuple(admin_public_keys)
+        self.pins = pins
         self._spawn = spawn
         self._now_ms = now_ms
         self._monotonic = monotonic
@@ -77,16 +90,19 @@ class Api:
             signed = json.loads(body)
         except ValueError:
             raise OrderError("bad_order") from None
-        memory = self.launcher.counter.memory
-        order = check_order(
-            signed,
-            self.admin_public_keys,
-            memory.launcher_id,
-            last_seq=memory.seq,
-            now_ms=self._now_ms(),
-        )
-        self._start(order, before=lambda: self.launcher.counter.take_seq(order["seq"]))
+        order = self._start(lambda: self._accept(signed))
         return 202, {"accepted": order["kind"], "seq": order["seq"]}
+
+    def _accept(self, signed: Any) -> dict[str, Any]:
+        counter = self.launcher.counter
+        order = check(signed, self.pins, counter.memory, self._now_ms())
+        self.launcher.check_allowed(order["kind"], ends_job=order.get("final", False))
+        counter.remember(after(counter.memory, order))
+        return order
+
+    def _accept_agent_restart(self) -> dict[str, Any]:
+        self.launcher.check_allowed(ENGINE_RESTART)
+        return {"kind": ENGINE_RESTART, "by": "agent"}
 
     def _agent_restart(self) -> tuple[int, dict[str, Any]]:
         now = self._monotonic()
@@ -95,17 +111,15 @@ class Api:
             and now - self._last_agent_restart < AGENT_RESTART_GAP_S
         ):
             raise RefusedError("too_soon")
-        order = {"kind": ENGINE_RESTART, "by": "agent"}
-        self._start(order, before=lambda: None)
+        self._start(self._accept_agent_restart)
         self._last_agent_restart = now
         return 202, {"accepted": ENGINE_RESTART}
 
-    def _start(self, order: dict[str, Any], before: Callable[[], None]) -> None:
+    def _start(self, accept: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         if not self._lock.acquire(blocking=False):
             raise RefusedError("busy")
         try:
-            self.launcher.check_allowed(order["kind"])
-            before()
+            order = accept()
         except BaseException:
             self._lock.release()
             raise
@@ -118,6 +132,7 @@ class Api:
         )
         self.launcher.phase = order["kind"]
         self._spawn(lambda: self._run(order))
+        return order
 
     def _run(self, order: dict[str, Any]) -> None:
         try:
