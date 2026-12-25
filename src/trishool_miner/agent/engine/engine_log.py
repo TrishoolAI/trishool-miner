@@ -343,12 +343,15 @@ class EngineLog:
 def installed_vllm_version() -> str | None:
     """The vLLM this engine runs, from its installed package metadata (never imports vLLM).
 
-    A build label ("0.35.0+cpu") is dropped: the CPU wheel carries one in its metadata but not in
-    `_version.py`, which is what the image build check gates on, so both read the same version."""
+    It must match `_version.py`, which the image build check gates on. A source build's label is
+    part of that ("0.1.dev26450+g3f71d086c" is audited whole); a wheel's build label ("0.35.0+cpu"
+    in the CPU wheel's metadata only) is not, so an unaudited labelled version drops its label."""
     try:
         version = importlib.metadata.version("vllm")
     except importlib.metadata.PackageNotFoundError:
         return None
+    if version in engine_log_rules.RULESETS:
+        return version
     return version.split("+", 1)[0]
 
 
