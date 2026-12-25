@@ -74,6 +74,7 @@ class LauncherWatch:
         self._started: float | None = None  # the engine container start already acted on
         self._next_step = RESTART_STEP
         self._phase = "idle"
+        self._said_restart = False  # "starting" sent for a launcher restart not yet seen through
         self._own_restart = False  # the self-heal asked for this restart and re-sends itself
         self._resend: asyncio.Task[None] | None = None
         self.info: dict[str, Any] | None = None  # as the launcher last said
@@ -153,6 +154,7 @@ class LauncherWatch:
                 await asyncio.wait_for(self.rt._stop.wait(), self.poll_s)
 
     async def _look(self, state: dict[str, Any], first: bool) -> None:
+        was = self._phase
         self._phase = str(state.get("phase") or "idle")
         info = {
             "id": str(state.get("launcher_id") or ""),
@@ -177,6 +179,8 @@ class LauncherWatch:
             if state.get("training") == "open":
                 await self._enter_training()
             return
+        if was != RESTART_STEP and self._phase == RESTART_STEP:
+            await self._say_restarting()
         for event in events:
             self._event_n = int(event["n"])
             await self._on_event(event)
@@ -192,6 +196,9 @@ class LauncherWatch:
             self._started = started
             self._resend = asyncio.create_task(self._resend_start(started, self._next_step))
             self._next_step = RESTART_STEP
+            self._said_restart = False
+        elif self._said_restart and self._phase == "idle":
+            await self._restart_came_to_nothing()
 
     async def _on_event(self, event: dict[str, Any]) -> None:
         kind = event.get("event")
@@ -220,6 +227,23 @@ class LauncherWatch:
             code = "" if kind == "training_closed" else "training_wipe_failed"
             detail = {"scratch_files": event.get("scratch_files")}
             await rt._status(step=TRAINING_CLOSED_STEP, error_code=code, detail=detail)
+
+    async def _say_restarting(self) -> None:
+        """A staff engine restart: stop taking requests now, while the engine goes down, so the
+        platform waits for the box instead of booking a request it must refuse. A heal says this
+        itself once the new engine boots."""
+        if self._own_restart or self.rt.state != "active":
+            return
+        self.rt.state = "starting"
+        self._said_restart = True
+        await self.rt._status("starting", step=RESTART_STEP)
+
+    async def _restart_came_to_nothing(self) -> None:
+        """The launcher ended the restart without starting a new engine: the old one serves on."""
+        self._said_restart = False
+        if self.rt.state == "starting":
+            self.rt.state = "active"
+            await self.rt._status("active", step="engine_ready")
 
     async def _enter_training(self) -> None:
         if self.rt.state == TRAINING:
