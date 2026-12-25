@@ -452,6 +452,19 @@ def test_a_build_label_on_the_installed_version_is_not_a_new_vllm_version(
     assert ruleset_for(installed_vllm_version()) is RULESETS["0.35.0"]
 
 
+def test_an_audited_version_with_a_local_label_is_kept_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A source build's commit label ("0.1.dev26450+g3f71d086c") is part of its audited version:
+    # the image build check gates on the whole string, so the box must look up the same one.
+    monkeypatch.setattr(
+        engine_log.importlib.metadata, "version", lambda name: "0.1.dev26450+g3f71d086c"
+    )
+
+    assert installed_vllm_version() == "0.1.dev26450+g3f71d086c"
+    assert ruleset_for(installed_vllm_version()) is RULESETS["0.1.dev26450+g3f71d086c"]
+
+
 def test_no_installed_vllm_reads_as_no_version(monkeypatch: pytest.MonkeyPatch) -> None:
     def missing(name: str) -> str:
         raise engine_log.importlib.metadata.PackageNotFoundError(name)

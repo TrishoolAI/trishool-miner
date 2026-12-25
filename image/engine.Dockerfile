@@ -7,6 +7,16 @@
 ARG VLLM_IMAGE=vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
 FROM ${VLLM_IMAGE}
 
+# A model-family build (GLM-5.4 at TP4, 24 Dec) sets all four; the default build sets none:
+#   VLLM_VERSION     the base's exact vLLM version (checked below; it needs an audited log ruleset)
+#   ENGINE_PROFILE   image/profiles/<name>.json: that family's fixed vLLM flags (engine_cmd.py)
+#   GLM_LOOP_PATCH=1 image/patch_glm_loop_nvfp4.py (vLLM glm_loop + ModelOpt NVFP4 slot keys)
+#   HS_CPU_PATCH=0   skip the CPU hidden-states patch (GPU-only image; it is written for 0.35)
+ARG VLLM_VERSION=0.35.0
+ARG ENGINE_PROFILE=
+ARG GLM_LOOP_PATCH=0
+ARG HS_CPU_PATCH=1
+
 # The supervisor starts vLLM with an allow-listed environment and fixes these privacy values itself
 # (supervisor.py engine_env); they are set here too for anything else run in this image.
 ENV VLLM_LOGGING_LEVEL=INFO \
@@ -17,6 +27,8 @@ ENV VLLM_LOGGING_LEVEL=INFO \
     VLLM_MEDIA_URL_ALLOW_REDIRECTS=0 \
     VLLM_CACHE_ROOT=/data/engine/cache
 
+# Build-time checks run with -B: a .pyc of a bind-mounted file would be left in the image and its
+# bytes differ between builds (the image must rebuild to the same digest; 24 Dec).
 # The installed vLLM must be 0.35.0 with an audited engine-log ruleset (engine_log_rules.py,
 # vLLM upgrade review), and the flags that keep request and access logging off and
 # media fetching closed (engine_cmd.py IMAGE_CHECKED_FLAGS; a unit test keeps this list equal to
@@ -27,14 +39,20 @@ ENV VLLM_LOGGING_LEVEL=INFO \
 # carry counts and server-config labels only (engine_cmd.py has the review).
 RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
     --mount=type=bind,source=src/trishool_miner/agent/engine/engine_log_rules.py,target=/tmp/engine_log_rules.py \
-    python3 /tmp/check_vllm_flags.py --vllm-version 0.35.0 --log-rules /tmp/engine_log_rules.py --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt
+    python3 -B /tmp/check_vllm_flags.py --vllm-version "$VLLM_VERSION" --log-rules /tmp/engine_log_rules.py --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt
 
 # TOPLOC on a CPU engine: vLLM 0.35's hidden-states connector copies with CUDA streams, events and
 # pinned memory only, so on a CPU engine the first finished request killed the engine
 # ("pin_memory=True requires a CUDA ... backend"). The patch adds a
 # CPU branch (copy inline); the GPU path is unchanged. It fails the build if vLLM's source differs.
 RUN --mount=type=bind,source=image/patch_hidden_states_cpu.py,target=/tmp/patch_hidden_states_cpu.py \
-    python3 /tmp/patch_hidden_states_cpu.py
+    if [ "$HS_CPU_PATCH" = "1" ]; then python3 -B /tmp/patch_hidden_states_cpu.py; fi
+
+# GLM-5.4 (vLLM glm_loop) with a ModelOpt NVFP4 checkpoint: vLLM looks quantized layers up by
+# virtual slot, the checkpoint names physical layers (KeyError at slot 82, 24 Dec). The patch
+# rewrites the keys once per load; it fails the build if vLLM's source has moved.
+RUN --mount=type=bind,source=image/patch_glm_loop_nvfp4.py,target=/tmp/patch_glm_loop_nvfp4.py \
+    if [ "$GLM_LOOP_PATCH" = "1" ]; then python3 -B /tmp/patch_glm_loop_nvfp4.py | grep -q '^patched:'; fi
 
 # supervisor.py + controlfile.py + engine_cmd.py + crash_reason.py + start_phase.py + engine_log.py
 # + engine_log_rules.py are stdlib-only and live flat next to each other.
@@ -45,9 +63,22 @@ COPY src/trishool_miner/agent/engine/supervisor.py src/trishool_miner/agent/engi
      src/trishool_miner/agent/engine/engine_log_rules.py \
      /opt/trishool/
 
+# The model family's fixed flags (engine_cmd.py image profile): checked against the allow-list
+# and every flag looked up in the installed vLLM's source, or the build fails.
+COPY image/profiles/ /tmp/profiles/
+RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
+    if [ -n "$ENGINE_PROFILE" ]; then \
+      cp "/tmp/profiles/$ENGINE_PROFILE.json" /opt/trishool/engine_profile.json && \
+      python3 -B -c "import sys; sys.path.insert(0, '/opt/trishool'); import engine_cmd; \
+p = engine_cmd.load_profile(); assert p and p.get('name') == '$ENGINE_PROFILE', p; print('profile', p)" && \
+      python3 -B /tmp/check_vllm_flags.py --log-rules /opt/trishool/engine_log_rules.py \
+        --attention-backend --kernel-config --speculative-config \
+      || exit 1; \
+    fi; rm -rf /tmp/profiles
+
 # Every environment name the image sets must be reviewed: kept for the engine, fixed, or known to
 # be dropped (supervisor.py). A new base image that adds one fails here until someone looks.
-RUN python3 -c "import os, sys; sys.path.insert(0, '/opt/trishool'); import supervisor; \
+RUN python3 -B -c "import os, sys; sys.path.insert(0, '/opt/trishool'); import supervisor; \
 unseen = supervisor.unreviewed_env(dict(os.environ)); \
 sys.exit('unreviewed engine environment: ' + ' '.join(unseen) if unseen else 0)"
 
