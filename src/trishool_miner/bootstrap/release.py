@@ -118,6 +118,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # 64, at most 256). A 4-GPU dev box still scaled at 64; declaring more leaves the engine's own
     # limit as the knob. Replaces a CPU box's 4. "" = the agent's default.
     "MAX_IN_FLIGHT": "",
+    # A leased test box: when its lease deletes it, unix milliseconds. The agent reports it, so no
+    # training job is started that would outlive the box. "" = not leased.
+    "DELETES_AT_MS": "",
     # The data-init step (DATA_INIT_SERVICE) prepares /data/models in every sealed release: no
     # release carries a start-up script of ours (14 Dec ruling, 23 Dec). Always on; kept as an
     # option so older values files still render, and False is refused.
@@ -136,6 +139,7 @@ DEV_TIMER_ENV = {
 MAX_IN_FLIGHT_ENV = "TRISHOOL_MAX_IN_FLIGHT"
 FAULT_HEAL_ENV = "TRISHOOL_FAULT_HEAL"
 FAULT_HEALS = ("", "container")
+DELETES_AT_ENV = "TRISHOOL_DELETES_AT_MS"
 OWN_HOST = "own"
 KEY_PROVIDERS = ("kms", "local", "tpm")
 STOP_GRACE_PERIOD = "30s"
@@ -410,6 +414,9 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
     options["FAULT_HEAL"] = str(options["FAULT_HEAL"] or "").strip()
     if options["FAULT_HEAL"] not in FAULT_HEALS:
         raise ReleaseError("FAULT_HEAL must be empty or container")
+    options["DELETES_AT_MS"] = str(options["DELETES_AT_MS"] or "").strip()
+    if options["DELETES_AT_MS"] and not re.fullmatch(r"[0-9]{13}", options["DELETES_AT_MS"]):
+        raise ReleaseError("DELETES_AT_MS must be unix milliseconds (13 digits)")
     options["MAX_IN_FLIGHT"] = str(options["MAX_IN_FLIGHT"] or "").strip()
     given = options["MAX_IN_FLIGHT"]
     if given and not (given.isdigit() and 1 <= int(given) <= MAX_IN_FLIGHT_LIMIT):
@@ -512,6 +519,8 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
     if left:
         raise ReleaseError(f"unreplaced placeholders: {sorted(set(left))}")
     _pin_v2_keys(compose, values)
+    if options["DELETES_AT_MS"]:
+        compose["services"][AGENT]["environment"][DELETES_AT_ENV] = options["DELETES_AT_MS"]
     if options["PRELOAD_IMAGES"] and not allow_tags:
         raise ReleaseError("PRELOAD_IMAGES is dev only (needs --allow-tags)")
     if options["DEV_MINER_KEY"]:
@@ -1083,6 +1092,8 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     if left:
         raise ReleaseError(f"unreplaced placeholders: {sorted(set(left))}")
     _pin_v2_keys(compose, values)
+    if options["DELETES_AT_MS"]:
+        compose["services"][AGENT]["environment"][DELETES_AT_ENV] = options["DELETES_AT_MS"]
     return compose  # type: ignore[no-any-return]
 
 
@@ -1500,6 +1511,7 @@ def build_release(
         "fault_drill_after_s": options["FAULT_DRILL_AFTER_S"],
         "binding_fallback_drill_after_s": options["BINDING_FALLBACK_DRILL_AFTER_S"],
         "max_in_flight": options["MAX_IN_FLIGHT"],
+        "deletes_at_ms": options["DELETES_AT_MS"],
         "manifest_version": MANIFEST_VERSION,
         "register": register,
         "register_missing": register_missing,

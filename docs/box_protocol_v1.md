@@ -2008,6 +2008,12 @@ an order. The box now says both.
 - **Platform:** keep the latest `detail.launcher` per box (a newer status replaces it) and show
   `id` and `seq + 1` where staff build a launcher order.
 
+### Lease end in status
+
+Added 24 Dec 2026. `status.detail.deletes_at` (int, unix ms), in every status of a leased test box
+that knows when its lease deletes it; absent on every other box. The platform refuses a training
+job that would end after it. A box's own report, for planning only.
+
 ## Changes from the tested draft
 
 The vectors of the tested draft are unchanged and every one of them still passes. What the

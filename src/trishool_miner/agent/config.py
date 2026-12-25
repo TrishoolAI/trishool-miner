@@ -211,6 +211,8 @@ class AgentConfig:
     # How the watchdog heals a local fault: "container" (own-host releases) restarts the engine and
     # agent containers; "" (default, Phala) keeps the reboot chain.
     fault_heal: str = ""
+    # When this leased test box is deleted, unix ms; 0: it is not leased, or does not know.
+    deletes_at_ms: int = 0
     watchdog_interval_s: float = 5.0
     handshake_timeout_s: float = 30.0
     admit_timeout_s: float = 120.0
@@ -346,6 +348,7 @@ class AgentConfig:
                 num("TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S", 0.0), 0.0
             ),
             fault_heal=(get("TRISHOOL_FAULT_HEAL") or "").strip().lower(),
+            deletes_at_ms=int(num("TRISHOOL_DELETES_AT_MS", 0)),
             redundant_env=tuple(redundant),
             hardware_env={name: e[name] for name in HARDWARE_ENV if e.get(name)},
         )
