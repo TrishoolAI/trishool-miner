@@ -22,6 +22,7 @@ from trishool_miner.agent.attest.collector import EngineSilent
 from trishool_miner.agent.attest.dstack import AttestError
 from trishool_miner.agent.launcher_link import ACCEPTED, LauncherLink
 from trishool_miner.agent.logs import log_event
+from trishool_miner.agent.training_order import WIPE_EVENTS
 from trishool_miner.protocol import binding
 
 if TYPE_CHECKING:
@@ -76,7 +77,9 @@ class LauncherWatch:
         self._phase = "idle"
         self._own_restart = False  # the self-heal asked for this restart and re-sends itself
         self._resend: asyncio.Task[None] | None = None
+        self.wipe_failed: dict[str, Any] | None = None  # as the launcher last said
         self._told_wipe: dict[str, Any] | None = None  # the failed wipe the platform was told of
+        self._wiped_again: dict[str, Any] | None = None  # that wipe's event, until it is told
         self.info: dict[str, Any] | None = None  # as the launcher last said
 
     # ---- what the rest of the agent asks ------------------------------------------------------
@@ -85,6 +88,14 @@ class LauncherWatch:
         """The launcher is working on the engine (swap, restart, training): an engine exit now is
         its work, not a crash for the agent to fail and heal."""
         return self._phase != "idle"
+
+    def wipe_code(self, step: str, code: str) -> str:
+        """The code a status goes out with. The platform reads the step training_closed with no
+        code as a clean wipe, so it never goes out so while the launcher holds a failed one: the
+        engine's start after the close repeats that step."""
+        if step == TRAINING_CLOSED_STEP and not code and self.wipe_failed:
+            return "training_wipe_failed"
+        return code
 
     def running_digest(self) -> str:
         """The digest every status names: the engine's when it runs, "" when none does."""
@@ -155,6 +166,7 @@ class LauncherWatch:
 
     async def _look(self, state: dict[str, Any], first: bool) -> None:
         self._phase = str(state.get("phase") or "idle")
+        self.wipe_failed = state.get("wipe_failed")  # before any status this look sends
         info = {
             "id": str(state.get("launcher_id") or ""),
             "seq": int(state.get("seq") or 0),
@@ -177,14 +189,19 @@ class LauncherWatch:
             self._started = engine.get("started_epoch")
             if state.get("training") == "open":
                 await self._enter_training()
-            await self._tell_failed_wipe(state)
+            await self._tell_wipe(state)
             return
         for event in events:
             self._event_n = int(event["n"])
+            if event.get("event") in WIPE_EVENTS and event.get("again"):
+                self._wiped_again = event
+                continue
+            if event.get("still_open"):
+                continue  # training goes on; the answer to `end` says that its close failed
             await self._on_event(event)
-            if event.get("event") == "training_wipe_failed":
-                self._told_wipe = state.get("wipe_failed")
-        await self._tell_failed_wipe(state)
+            if event.get("event") in WIPE_EVENTS:
+                self._wiped_again, self._told_wipe = None, self.wipe_failed
+        await self._tell_wipe(state)
         started = engine.get("started_epoch")
         if (
             started is not None
@@ -219,31 +236,35 @@ class LauncherWatch:
             )
         elif kind == "training_opened":
             await self._enter_training()
-        elif kind in ("training_closed", "training_wipe_failed"):
+        elif kind in WIPE_EVENTS:
             self._next_step = TRAINING_CLOSED_STEP
             rt.state = "starting" if rt.loaded_release is not None else "hardware_verified"
             code = "" if kind == "training_closed" else "training_wipe_failed"
             detail = {"scratch_files": event.get("scratch_files")}
             await rt._status(step=TRAINING_CLOSED_STEP, error_code=code, detail=detail)
 
-    async def _tell_failed_wipe(self, state: dict[str, Any]) -> None:
-        """A failed wipe the launcher still holds and this process has not said: its event came
-        while the agent was down. Waits while another state's step must stand."""
-        failure = state.get("wipe_failed")
-        if (
-            not failure
-            or failure == self._told_wipe
-            or state.get("training") == "open"
-            or self.rt.state in ("starting", "draining", "failed", TRAINING)
-        ):
+    async def _tell_wipe(self, state: dict[str, Any]) -> None:
+        """A wipe the box's own steps do not say: one ordered again (no engine start follows it),
+        or a failure the launcher still holds whose event came while the agent was down. Waits
+        while another state's step must stand. What the launcher holds now is the result, so a
+        clean one that waited is never said after a newer failure."""
+        rt, failure, again = self.rt, self.wipe_failed, self._wiped_again
+        if again and again["event"] == "training_wipe_failed":
+            failure = failure or again  # never clean on the word of the mark alone
+        if not again and (not failure or failure == self._told_wipe):
             return
-        detail = {"scratch_files": failure.get("scratch_files")}
-        if await self.rt._status(
-            step=TRAINING_CLOSED_STEP, error_code="training_wipe_failed", detail=detail
-        ):
-            self._told_wipe = failure
+        if state.get("training") == "open" or rt.state in ("starting", "draining", TRAINING):
+            return
+        code = "training_wipe_failed" if failure else ""
+        if rt.state == "failed":
+            if failure:
+                return  # it would replace the box's own failure
+            code = rt._failure
+        detail = {"scratch_files": failure.get("scratch_files") if failure else 0}
+        if await rt._status(step=TRAINING_CLOSED_STEP, error_code=code, detail=detail):
+            self._wiped_again, self._told_wipe = None, self.wipe_failed
             # Its usual step again: a last step of training_closed says the launcher is at work.
-            await self.rt.report_launcher()
+            await rt.report_launcher()
 
     async def _enter_training(self) -> None:
         if self.rt.state == TRAINING:

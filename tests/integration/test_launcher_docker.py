@@ -219,6 +219,55 @@ def test_engine_restart_and_training_open_close(box: str) -> None:
     assert inspect(f"{box}-engine-1")["State"]["Status"] == "running"
 
 
+class Died(BaseException):
+    """The launcher process ended here."""
+
+
+def test_a_wipe_cut_off_after_its_container_went_is_restored_and_wiped_again(
+    box: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = api(box)
+    before = inspect(f"{box}-training-1")
+    docker("exec", f"{box}-training-1", "sh", "-c", "echo secret > /scratch/notes.txt")
+
+    def die(*_: object) -> None:
+        raise Died
+
+    with monkeypatch.context() as patch:
+        patch.setattr(a.launcher.docker, "remove_volume", die)
+        with pytest.raises(Died):
+            a.launcher.run({"kind": "training_wipe", "seq": 1})
+    assert f"{box}-training-1" not in docker("ps", "-a", "--format", "{{.Names}}").split()
+
+    again = api(box)
+    again.launcher.recover()
+
+    back = inspect(f"{box}-training-1")
+    assert back["State"]["Status"] == "running"
+    assert back["Config"]["Cmd"] == before["Config"]["Cmd"]
+    assert back["Mounts"][0]["Name"] == before["Mounts"][0]["Name"]
+    assert set(back["NetworkSettings"]["Networks"]) == set(before["NetworkSettings"]["Networks"])
+    assert again.launcher.state()["wipe_failed"] == {"job_id": "", "scratch_files": -1}
+
+    again.launcher.run({"kind": "training_wipe", "seq": 2})
+
+    assert docker("exec", f"{box}-training-1", "ls", "-A", "/scratch") == ""
+    assert again.launcher.state()["wipe_failed"] is None
+
+
+def test_wiping_again_empties_scratch_beside_a_running_engine(box: str) -> None:
+    a = api(box)
+    before = inspect(f"{box}-engine-1")["State"]["StartedAt"]
+    docker("exec", f"{box}-training-1", "sh", "-c", "echo secret > /scratch/notes.txt")
+
+    a.launcher.run({"kind": "training_wipe", "seq": 1})
+
+    assert docker("exec", f"{box}-training-1", "ls", "-A", "/scratch") == ""
+    assert a.launcher.events[-1]["event"] == "training_closed"
+    engine = inspect(f"{box}-engine-1")["State"]
+    assert (engine["Status"], engine["StartedAt"]) == ("running", before)
+
+
 def test_d27_and_replay_hold_across_a_new_launcher_process(
     box: str, images: dict[str, str]
 ) -> None:

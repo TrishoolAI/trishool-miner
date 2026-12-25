@@ -18,6 +18,7 @@ ENGINE_RELEASE = "engine_release"
 ENGINE_RESTART = "engine_restart"
 TRAINING_OPEN = "training_open"
 TRAINING_CLOSE = "training_close"
+TRAINING_WIPE = "training_wipe"  # v2 only
 # The longest an order may live: signed on an admin's machine, carried to the box, then obeyed.
 MAX_TTL_MS = 15 * 60_000
 DIGEST_REF_RE = re.compile(r"^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$")

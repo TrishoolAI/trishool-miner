@@ -1785,8 +1785,11 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
   step already done is answered at once, an `end` whose wipe failed with `training_wipe_failed`
   again. The launcher keeps a failed wipe (its `/state`: `wipe_failed`, `{job_id, scratch_files}`
   or `null`; `job_id` is `""` after a hand-signed close) across launcher and agent restarts. Every
-  `end` answers `training_wipe_failed` until a later training close wipes successfully; the staff
-  full reset does not touch training scratch, so it does not clear it.
+  `end` answers `training_wipe_failed` until a later training close or `training_wipe` succeeds; the staff
+  full reset does not touch training scratch, so it does not clear it. A close that broke while
+  users may still be inside leaves training open and the engine stopped: `end` answers
+  `training_wipe_failed`, `training_wipe` is refused (`training_open_now`), and a new
+  `training_close` is what tries again.
   - `claim` → status `state: "training"`, steps `claimed` → `emptying` → `empty` (engine stopped,
     every model folder deleted, as the staff full reset does; `inventory` empty).
   - `open` (after `empty`) → `access_open`: SSH certificates with principal **`trishool-train`** land
@@ -1943,6 +1946,7 @@ Vectors: `tests/vectors/launcher_order_v2.json`, written by the script beside it
 |---|---|---|
 | `training_open` | `job_id`, `permit_hash` | `training_permit` |
 | `training_close` | `job_id`, `final` (bool), and with `final: true` also `permit_issued_at` (unix ms) | none |
+| `training_wipe` | none | none |
 | `engine_release` | `release_id`, `image`, `permit_hash`, `ready_timeout_s?` | `engine_permit`, `action: release` |
 | `engine_restart` | `permit_hash` | `engine_permit`, `action: restart` |
 | `admin_list`, `engine_list` | `list` | none: the list carries its own signature |
@@ -1963,9 +1967,23 @@ Vectors: `tests/vectors/launcher_order_v2.json`, written by the script beside it
   `training_open` whose permit was issued at or before that time is `job_ended` too. So the
   permit for a new job must be issued after the last job on the box ended.
   An engine permit is obeyed once (`permit_used`).
+- **Wiping again:** `training_wipe` (version 2 only) empties the training scratch as a close does,
+  for a box whose wipe failed. It is taken only while training is not open (`training_open_now`),
+  whether or not the box holds a failure, and leaves the engine alone. `ok` means only that the
+  order was taken. The result is a status with step `training_closed` in the box's current state:
+  `error_code` `training_wipe_failed` when files may remain, else clean. Its usual status follows.
+  While the box holds a failure, no status names step `training_closed` without that code, the
+  engine's start after a close included. A box from before `training_wipe` has no such rule: only
+  a clean status after an accepted `training_wipe` proves a clean wipe.
+  A box in state `failed` says a clean result with its own `error_code`, and a failed one only
+  once it has left that state. A wipe that broke or was cut off by a restart is a
+  failed one too, with `scratch_files` `-1` (not known). Deleting a large scratch may take up to 30
+  minutes, and the launcher answers `busy` meanwhile. No result after that: the agent restarted
+  meanwhile; send the order again.
 - **Refusals:** as above, plus `v2_not_configured`, `permit_mismatch`, `permit_expired`,
   `admin_list_behind`, `admin_unknown`, `permit_bad_challenge`, `permit_bad_origin`,
-  `permit_bad_rp`, `permit_no_user_check`, `permit_bad_signature`, `job_ended`, `permit_used`.
+  `permit_bad_rp`, `permit_no_user_check`, `permit_bad_signature`, `job_ended`, `permit_used`,
+  `training_open_now`.
   They reach the platform as `launcher_<code>`.
 - **The admin list** `{kind, version, prev_hash, admins, signed_by}` names the admins whose
   passkeys count (at most 16), each `{id, name, alg: "ES256", public_key, rp_id, origins}`.

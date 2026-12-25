@@ -1,7 +1,8 @@
 """Orders a person approved with a passkey and the platform signed (v2). The platform signs the
 order; an admin's permit (permits.py) goes with it when the order starts or changes what runs.
-Closing training needs the platform alone; a new list (lists.py) carries its own signatures. A
-launcher whose compose pins no root key or no platform key refuses every v2 order."""
+Closing training and wiping its scratch need the platform alone; a new list (lists.py) carries its
+own signatures. A launcher whose compose pins no root key or no platform key refuses every v2
+order."""
 
 import re
 from collections.abc import Mapping, Sequence
@@ -24,6 +25,7 @@ from trishool_miner.launcher.orders import (
     ENGINE_RESTART,
     TRAINING_CLOSE,
     TRAINING_OPEN,
+    TRAINING_WIPE,
     Fields,
     OrderError,
     check_address,
@@ -40,6 +42,7 @@ KEEP = 64  # ended jobs and used permits, newest kept; a box starts at most 6 jo
 KIND_FIELDS: dict[str, Fields] = {
     TRAINING_OPEN: (frozenset({"job_id", "permit_hash"}), frozenset()),
     TRAINING_CLOSE: (frozenset({"job_id", "final"}), frozenset({"permit_issued_at"})),
+    TRAINING_WIPE: (frozenset(), frozenset()),
     ENGINE_RELEASE: (
         frozenset({"release_id", "image", "permit_hash"}),
         frozenset({"ready_timeout_s"}),

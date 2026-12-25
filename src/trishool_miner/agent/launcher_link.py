@@ -23,6 +23,7 @@ REFUSALS = frozenset(
         "replay",
         "busy",
         "training_open",
+        "training_open_now",
         "training_not_open",
         "v2_not_configured",
         "permit_mismatch",

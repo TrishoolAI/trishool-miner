@@ -379,6 +379,295 @@ def test_the_next_successful_wipe_clears_a_failed_one(docker: FakeDocker) -> Non
     assert launcher(docker).state()["wipe_failed"] is None
 
 
+def test_wiping_again_empties_scratch_and_clears_the_failure(docker: FakeDocker) -> None:
+    docker.left_after_wipe = 3
+    train(launcher(docker), 1, job_id="job-1")
+    docker.left_after_wipe = 0
+    box = launcher(docker)
+    old_training = docker.by_name(f"{P}-training-1")
+    assert old_training is not None
+
+    box.run({"kind": "training_wipe", "seq": 3})
+
+    fresh = docker.by_name(f"{P}-training-1")
+    assert fresh is not None and fresh["Id"] != old_training["Id"]
+    assert fresh["State"]["Status"] == "running"
+    assert docker.scratch_files == 0
+    assert launcher(docker).state()["wipe_failed"] is None
+    [said] = box.events
+    assert (said["event"], said["scratch_files"], said["again"]) == ("training_closed", 0, True)
+
+
+def test_wiping_again_that_fails_keeps_the_failure_and_its_job(docker: FakeDocker) -> None:
+    docker.left_after_wipe = 3
+    box = launcher(docker)
+    train(box, 1, job_id="job-1")
+    docker.left_after_wipe = 2
+
+    box.run({"kind": "training_wipe", "seq": 3})
+
+    assert launcher(docker).state()["wipe_failed"] == {"job_id": "job-1", "scratch_files": 2}
+    said = box.events[-1]
+    assert (said["event"], said["scratch_files"]) == ("training_wipe_failed", 2)
+
+
+def test_wiping_again_wipes_a_box_that_holds_no_failure(docker: FakeDocker) -> None:
+    """Its wipe may have failed on a release that kept no mark, or its report was lost."""
+    docker.scratch_files = 3
+    box = launcher(docker)
+
+    box.run({"kind": "training_wipe", "seq": 1})
+
+    assert docker.scratch_files == 0
+    assert events(box) == ["training_closed"]
+
+
+class Died(BaseException):
+    """The launcher process ended here: none of its own handling runs."""
+
+
+UNKNOWN = {"job_id": "job-1", "scratch_files": -1}
+# Once the old training container is gone, no user process can be left on the box.
+AFTER_USERS_ARE_GONE = [
+    ("remove_volume", ""),
+    ("create_volume", ""),
+    ("run_once", ""),
+    ("create", f"{P}-training-1"),
+    ("connect", f"{P}-training-1"),
+    ("start", f"{P}-training-1"),
+]
+BEFORE_USERS_ARE_GONE = [
+    ("create", f"{P}-launcher-state"),
+    ("create", f"{P}-training-spec"),
+    ("stop", f"{P}-training-1"),
+    ("remove", f"{P}-training-1"),
+]
+
+
+def marked(docker: FakeDocker) -> Launcher:
+    """A closed box holding job-1's failed wipe, its training container on two networks."""
+    training = docker.by_name(f"{P}-training-1")
+    assert training is not None
+    training["NetworkSettings"]["Networks"]["egress"] = {"Aliases": ["training"]}
+    docker.left_after_wipe = 3
+    box = launcher(docker)
+    train(box, 1, job_id="job-1")
+    docker.left_after_wipe = 0
+    return box
+
+
+def is_whole(docker: FakeDocker) -> bool:
+    """The training container runs as the compose made it, with nothing of a wipe left over."""
+    training = docker.by_name(f"{P}-training-1")
+    return (
+        training is not None
+        and training["State"]["Status"] == "running"
+        and set(training["NetworkSettings"]["Networks"]) == {"box", "egress"}
+        and training["Config"]["Labels"] == {"com.docker.compose.project": P}
+        and docker.by_name(f"{P}-training-spec") is None
+    )
+
+
+@pytest.mark.parametrize("point", BEFORE_USERS_ARE_GONE + AFTER_USERS_ARE_GONE)
+def test_a_wipe_that_breaks_is_said_failed_and_the_next_one_works(
+    docker: FakeDocker, point: tuple[str, str]
+) -> None:
+    box = marked(docker)
+    docker.breaks_at = point
+
+    box.run({"kind": "training_wipe", "seq": 3})
+
+    said = box.events[-1]
+    assert (said["event"], said["scratch_files"], said["again"], said["why"]) == (
+        "training_wipe_failed",
+        -1,
+        True,
+        "broken",
+    )
+    assert box.state()["wipe_failed"] == UNKNOWN
+    assert launcher(docker).state()["wipe_failed"] is not None
+
+    docker.breaks_at = None
+    box.run({"kind": "training_wipe", "seq": 4})
+
+    assert box.events[-1]["event"] == "training_closed"
+    assert launcher(docker).state()["wipe_failed"] is None
+    assert is_whole(docker)
+
+
+@pytest.mark.parametrize("point", BEFORE_USERS_ARE_GONE[2:] + AFTER_USERS_ARE_GONE)
+def test_a_launcher_that_died_mid_wipe_says_it_failed_and_can_wipe_again(
+    docker: FakeDocker, point: tuple[str, str]
+) -> None:
+    box = marked(docker)
+    docker.breaks_at, docker.error = point, Died()
+    with pytest.raises(Died):
+        box.run({"kind": "training_wipe", "seq": 3})
+    docker.breaks_at = None
+
+    again = launcher(docker)
+    again.recover()
+
+    said = [e for e in again.events if e["event"] == "training_wipe_failed"]
+    assert [(e["scratch_files"], e["again"]) for e in said] == [(-1, True)]
+    assert again.state()["wipe_failed"] == UNKNOWN
+    assert is_whole(docker)
+
+    again.run({"kind": "training_wipe", "seq": 4})
+
+    assert again.state()["wipe_failed"] is None
+    assert is_whole(docker)
+
+
+@pytest.mark.parametrize("point", AFTER_USERS_ARE_GONE)
+def test_a_close_that_breaks_once_the_users_are_gone_closes_as_a_failed_wipe(
+    docker: FakeDocker, point: tuple[str, str]
+) -> None:
+    box = launcher(docker)
+    training = docker.by_name(f"{P}-training-1")
+    assert training is not None
+    training["NetworkSettings"]["Networks"]["egress"] = {"Aliases": ["training"]}
+    box.run({"kind": "training_open", "seq": 1})
+    docker.breaks_at = point
+
+    box.run({"kind": "training_close", "seq": 2, "job_id": "job-1"})
+
+    said = next(e for e in box.events if e["event"] == "training_wipe_failed")
+    assert "still_open" not in said
+    assert launcher(docker).state()["training"] == "closed"
+    assert launcher(docker).state()["wipe_failed"] == UNKNOWN
+    assert engine(docker)["State"]["Status"] == "running"
+
+
+@pytest.mark.parametrize("point", BEFORE_USERS_ARE_GONE)
+def test_a_close_that_breaks_while_users_may_be_inside_keeps_the_engine_stopped(
+    docker: FakeDocker, point: tuple[str, str]
+) -> None:
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+    docker.breaks_at = point
+
+    box.run({"kind": "training_close", "seq": 2, "job_id": "job-1"})
+
+    said = box.events[-1]
+    assert (said["event"], said["still_open"]) == ("training_wipe_failed", True)
+    assert box.state()["training"] == "open"
+    assert engine(docker)["State"]["Status"] == "exited"
+
+    docker.breaks_at = None
+    box.run({"kind": "training_close", "seq": 3, "job_id": "job-1"})
+
+    assert (box.state()["training"], box.state()["wipe_failed"]) == ("closed", None)
+
+
+def test_a_launcher_that_died_mid_close_keeps_training_open_and_says_so(
+    docker: FakeDocker,
+) -> None:
+    box = launcher(docker)
+    box.run({"kind": "training_open", "seq": 1})
+    docker.breaks_at, docker.error = ("remove_volume", ""), Died()
+    with pytest.raises(Died):
+        box.run({"kind": "training_close", "seq": 2, "job_id": "job-1"})
+    docker.breaks_at = None
+
+    again = launcher(docker)
+    again.recover()
+
+    [said] = [e for e in again.events if e["event"] == "training_wipe_failed"]
+    assert said["still_open"] is True
+    assert engine(docker)["State"]["Status"] == "exited"
+
+    again.run({"kind": "training_close", "seq": 3, "job_id": "job-1"})
+
+    assert (again.state()["training"], again.state()["wipe_failed"]) == ("closed", None)
+
+
+def test_recover_survives_a_training_container_it_cannot_restore(docker: FakeDocker) -> None:
+    box = marked(docker)
+    docker.breaks_at = ("create", f"{P}-training-1")
+    box.run({"kind": "training_wipe", "seq": 3})
+
+    again = launcher(docker)
+    again.recover()
+
+    assert "training_restore_failed" in events(again)
+    assert again.state()["wipe_failed"] == UNKNOWN
+
+
+def test_a_check_container_left_by_a_crash_does_not_block_the_next_wipe(
+    docker: FakeDocker,
+) -> None:
+    """Docker refuses to delete a volume that any container still names."""
+    box = marked(docker)
+    docker.add_container(f"{P}-scratch-check", SELF, status="exited")
+
+    box.run({"kind": "training_wipe", "seq": 3})
+
+    assert box.state()["wipe_failed"] is None
+
+
+@pytest.mark.parametrize("left", [0, 3])
+@pytest.mark.parametrize("kind", ["training_wipe", "training_close"])
+def test_no_view_during_a_wipe_ever_calls_a_failed_one_clean_or_a_clean_one_failed(
+    docker: FakeDocker, kind: str, left: int
+) -> None:
+    """The agent reads /state from another thread, at any moment of the wipe."""
+    box = launcher(docker)
+    if kind == "training_close":
+        box.run({"kind": "training_open", "seq": 1})
+    docker.left_after_wipe = left
+    views: list[dict[str, Any]] = []
+    in_view = False
+
+    def look() -> None:
+        nonlocal in_view
+        if not in_view:
+            in_view = True
+            views.append(box.state())
+            in_view = False
+
+    docker.on_call = look
+    box.run({"kind": kind, "seq": 2, "job_id": "job-1"})
+    look()
+
+    for view in views:
+        said = [e["event"] for e in view["events"] if e["event"].startswith("training_")]
+        if left:
+            assert "training_wipe_failed" not in said or view["wipe_failed"]
+            assert view["training"] == "open" or view["wipe_failed"] or kind == "training_wipe"
+        else:
+            assert view["wipe_failed"] is None
+
+
+def test_state_reads_its_events_before_the_failure_they_belong_to(docker: FakeDocker) -> None:
+    """A wipe that fails between the two reads must not look like a clean one."""
+
+    class Events(list[dict[str, Any]]):
+        def __getitem__(self, at: Any) -> Any:
+            shown = list(self)[at]
+            box.events = list(self)
+            docker.left_after_wipe = 3
+            box.run({"kind": "training_wipe", "seq": 1})
+            return shown
+
+    box = launcher(docker)
+    box.events = Events(box.events)
+
+    view = box.state()
+
+    assert view["wipe_failed"] == {"job_id": "", "scratch_files": 3}
+
+
+def test_wiping_again_leaves_the_engine_running(docker: FakeDocker) -> None:
+    box = launcher(docker)
+    before = dict(engine(docker)["State"])
+
+    box.run({"kind": "training_wipe", "seq": 1})
+
+    assert engine(docker)["State"] == before
+    assert f"{P}-engine-1" not in [name for _, name in docker.calls]
+
+
 def test_a_marker_from_before_the_wipe_mark_reads_as_no_failure(docker: FakeDocker) -> None:
     launcher(docker)
     [marker] = docker.containers("trishool.launcher.state=box")
