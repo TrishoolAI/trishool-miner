@@ -520,6 +520,7 @@ def _check_declared_box_state(declared: dict[str, Any]) -> None:
         "binding",
         "customer_gpu",
         "served_aliases",
+        "served_name_update",
     ):
         if name in declared and not _has_type(declared[name], "int"):
             raise ProtocolError("bad_field", f"declared.{name}")

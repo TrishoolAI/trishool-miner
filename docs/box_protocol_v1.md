@@ -119,6 +119,7 @@ all listed fields are always present unless a default is given.
 | `switch_evidence?` | int; `1` = the box takes `switch_evidence` (`required` or `learn`) in challenge, attest, recheck and load_model (see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)). A hub from before 13 Dec 2026 refuses it |
 | `customer_gpu?` | int; `1` = the box takes `gpu_evidence: "fresh"` in `attest` and may answer `gpu_error` (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)). A hub from before 20 Dec 2026 refuses it |
 | `served_aliases?` | int; `1` = the box takes `served_aliases` in `load_model`: other names a sealed body may give the model (see [Sealed requests](#sealed-requests)). A hub from before 23 Dec 2026 refuses it |
+| `served_name_update?` | int; `1` = the box takes the `served_name_update` order and `aliases_until` in `load_model` (see [Served name update](#served-name-update)). A hub from before 26 Dec 2026 refuses it |
 
 **`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
 same-session reconnect, see Joining)
@@ -848,7 +849,8 @@ after the next `admitted` says where the box is (`starting` with the current `st
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
 | `recheck` | `nonce: str`, `full_gpu?: bool`† (default false), `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s, or met a customer's fresh GPU collection or its back-off (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)) (no `evidence` is sent for either) |
-| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`), `served_aliases?: str[]` (only to a box that declared `served_aliases`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`), `served_aliases?: str[]` (only to a box that declared `served_aliases`), `aliases_until?: int` (only to a box that declared `served_name_update`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `served_name_update`† | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `served_aliases?: str[]` (0 to 4, default `[]`), `aliases_until?: int` (only to a box that declared `served_name_update`) | gives the serving release a new public name, with no engine restart and no drain. See [Served name update](#served-name-update) | `ok`, `busy`, `refused`, `not_serving`, `name_update_mismatch` |
 | `launcher_order`† | `order: str` (1 to 8192 characters: a launcher order an admin signed) | hands the order's bytes to its launcher unchanged and answers with what the launcher said. See [Launcher order relay](#launcher-order-relay-box_statelauncher_order) | `ok`, `launcher_unavailable`, `launcher_error`, `launcher_<code>` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
@@ -862,7 +864,44 @@ the box not serving (fail closed), with a `status` whose `error_code` says why. 
 leaves the old engine running while it downloads; if it fails, a later `load_model` for that old
 release (the platform's roll back) counts as "already serving": proof, then `active` at once.
 
+A `load_model` of the release already serving whose manifest differs from the loaded one only
+in `engine_settings.served_model_name` does not restart the engine on a box that declared
+`served_name_update`: proof, then the [served name update](#served-name-update), then `active`
+at once. A load whose other settings differ still restarts the engine.
+
 A `weights_key` nobody is waiting for is ignored.
+
+### Served name update†
+
+A model rename reaches a serving box with no engine restart. Only a box that declared
+`served_name_update` gets the order. The box checks, in order, and each failure changes nothing:
+
+1. `manifest.model_release_id` equals `model_release_id` and `manifest_sig` is the control
+   key's signature over the manifest, else `refused`;
+2. no `load_model` or `restart_engine` is running, else `busy`;
+3. the box is `active` and serves exactly that release, else `not_serving`;
+4. the manifest equals the loaded one except `engine_settings.served_model_name`, else
+   `name_update_mismatch`.
+
+Then it switches its name layer. The public name is the new `served_model_name` (the release
+id when absent). The engine keeps the name it started with and is still asked under it.
+
+- A sealed body is accepted under the public name, or under one of `served_aliases` before
+  `aliases_until` (unix ms; absent: until the next order or load replaces them). Any other name
+  is `e2e_model_mismatch`.
+- Every answer frame's `model` is the public name: plain and sealed, streamed and whole. The
+  receipt's `model` is the public name too.
+- The loaded manifest is the new one. The card subject's `manifest_hash` and the heartbeat
+  `settings_digest` follow at once. The box sends a new end-to-end key (`keys`), so the
+  platform rechecks it and the next proof carries the new card. Where dstack takes it, the box
+  extends RTMR3 with a `trishool.model-weights` event for the new hash.
+- Receipts' `weights_manifest_hash` keeps the old hash until receipts name a check whose
+  evidence was collected after the update, so a receipt never names a check that measured
+  another hash.
+
+The answer is `ok`. The same order again is `ok`, with its aliases replaced. A load of another
+release, or an engine restart with other settings, ends the name layer. So does an agent
+restart; the platform sends the order again.
 
 ### Signed ciphertext links†
 
@@ -1251,8 +1290,10 @@ The JSON object holds the customer's chat body plus `e2e_response_pk` (standard 
 customer's ML-KEM-768 public key) and, when the customer sent one, `cache_salt`. Both are
 removed and are not passed to the engine. Then:
 
-- The body `model` must equal the loaded served model name, or one of the `served_aliases` the
-  `load_model` of the loaded release gave. No model loaded is `e2e_model_mismatch`, and so is any
+- The body `model` must equal the loaded served model name (after a
+  [served name update](#served-name-update), its public name), or one of the `served_aliases`
+  the last `load_model` or `served_name_update` of the loaded release gave, before its
+  `aliases_until` when it has one. No model loaded is `e2e_model_mismatch`, and so is any
   other name. `served_aliases` is 0 to 4 names of the served-name shape (letters, digits and
   `. _ / : -`, starting with a letter or digit, up to 128); a renamed model's public id is one.
   The list is signed with the order and is outside the manifest, so `manifest_hash` and the
@@ -2235,6 +2276,13 @@ which release it names. The platform must recompute it.
   Vectors: `box_state.declared_added.served_aliases?`, `box_state.order_args.load_model.served_aliases?`.
   A hub that refuses unknown declared fields must take `served_aliases` before boxes that send
   it join.
+- Served name update (26 Dec 2026): `hello.declared.served_name_update`, the order action
+  `served_name_update` (`order_result` `not_serving`, `name_update_mismatch`) and
+  `load_model.aliases_until`: a renamed model's new name reaches a serving box with no engine
+  restart. See [Served name update](#served-name-update). Vectors:
+  `box_state.declared_added.served_name_update?`, `box_state.order_args.load_model.aliases_until?`,
+  `box_state.order_args.served_name_update`, frames `bs_order_served_name_update*`. A hub that refuses unknown declared fields must take
+  `served_name_update` before boxes that send it join.
 - Binding-1 fallback (23 Dec 2026): `evidence.binding_fallback`. A binding 2 box whose launcher
   gives no answer in time proves by binding 1 and says why. See [Evidence binding](#evidence-binding).
   A hub from before 23 Dec 2026 refuses such a proof (no `engine` from a binding 2 box).
