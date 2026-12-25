@@ -512,6 +512,7 @@ def test_confidential_release_with_ssh_key_is_refused() -> None:
 def test_dev_values_render_with_tags() -> None:
     for name in ("values.dev.json", "values.dev-cpu.json"):
         v = json.loads((ROOT / "image" / name).read_text())
+        v["LAUNCHER_PLATFORM_PUBKEY"] = signing.public_key_text(signing.new_private_key())
         rel.render(v, allow_tags=True)
 
 

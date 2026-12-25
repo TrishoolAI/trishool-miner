@@ -5,7 +5,9 @@ same compose as before, so its measurement does not change."""
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,6 +24,9 @@ V2 = {
     "LAUNCHER_ROOT_PUBKEY": ROOT,
     "LAUNCHER_PLATFORM_PUBKEY": f"{PLATFORM},{NEXT}",
 }
+DEV_ROOT = "W3-is1PMzrljRRcnOQdnqwvAtXcyDKWSzbxCl6H1EwY"
+DEV_FILES = pytest.mark.parametrize("name", ["values.dev.json", "values.dev-cpu.json"])
+IMAGE_DIR = Path(__file__).resolve().parents[3] / "image"
 Render = Callable[..., dict[str, Any]]
 
 
@@ -88,3 +93,38 @@ def test_the_lint_refuses_a_compose_that_lost_one_key(render: Render, name: str)
 
     with pytest.raises(rel.ReleaseError, match="launcher: environment"):
         LINTS[render](compose)  # type: ignore[index]
+
+
+def dev_pins(name: str) -> dict[str, str]:
+    given = json.loads((IMAGE_DIR / name).read_text())
+    return {key: text for key, text in given.items() if key.startswith("LAUNCHER_")}
+
+
+@both
+@pytest.mark.parametrize("name", ["LAUNCHER_ROOT_PUBKEY", "LAUNCHER_PLATFORM_PUBKEY"])
+def test_a_key_still_to_be_filled_in_stops_the_render_by_name(render: Render, name: str) -> None:
+    with pytest.raises(rel.ReleaseError, match=f"{name} is still a placeholder"):
+        render(**V2 | {name: "REPLACE_WITH_DEV_PLATFORM_ORDER_PUBKEY"})
+
+
+@both
+@DEV_FILES
+def test_a_dev_release_pins_the_dev_root_key_and_still_takes_hand_signed_orders(
+    render: Render, name: str
+) -> None:
+    pins = dev_pins(name) | {"LAUNCHER_PLATFORM_PUBKEY": PLATFORM}
+
+    read = read_pins(environment(render(**pins)))
+
+    assert (read.root_key, read.platform_keys) == (DEV_ROOT, (PLATFORM,))
+    assert read.order_keys == (pins["LAUNCHER_ORDER_PUBKEY"],)
+
+
+@both
+def test_a_production_release_pins_no_dev_key(render: Render) -> None:
+    given = render(LAUNCHER_ORDER_PUBKEY=None)
+
+    assert environment(given)["TRISHOOL_LAUNCHER_ORDER_PUBKEY"] == ",".join(
+        rel.PRODUCTION_ORDER_KEYS
+    )
+    assert DEV_ROOT not in json.dumps(given)

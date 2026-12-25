@@ -35,7 +35,9 @@ def test_no_values_file_names_the_public_test_key(name: str) -> None:
 
 @pytest.mark.parametrize("name", VALUES_FILES)
 def test_no_compose_rendered_from_a_values_file_trusts_the_public_test_key(name: str) -> None:
-    compose = rel.build_compose(json.loads((ROOT / name).read_text()), allow_tags=True)
+    given = json.loads((ROOT / name).read_text())
+    given["LAUNCHER_PLATFORM_PUBKEY"] = signing.public_key_text(signing.new_private_key())
+    compose = rel.build_compose(given, allow_tags=True)
 
     trusted = compose["services"][rel.LAUNCHER]["environment"]["TRISHOOL_LAUNCHER_ORDER_PUBKEY"]
 
