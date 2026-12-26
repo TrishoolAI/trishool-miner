@@ -9,7 +9,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -30,6 +30,13 @@ ATTEST_GPU_PATH = "/v1/AttestGpu"
 # which has no boot record to send instead, calls it.
 ATTEST_GPU_TIMEOUT_S = 25.0
 INFO_TIMEOUT_S = 15.0
+# dstack 0.6.7's guest agent stops queueing a quote after 10 s and answers 503 "the attestation
+# queue is busy, retry later" (guest-agent rpc_service.rs ATTEST_QUEUE_TIMEOUT); 0.6.6 kept the
+# caller waiting instead. So a busy answer is tried again, a little later, but never past the time
+# one call may take: a box on 0.6.7 waits no longer than one on 0.6.6 did.
+BUSY = 503
+BUSY_RETRIES = 2
+BUSY_PAUSE_S = 1.0
 
 
 class AttestError(Exception):
@@ -52,8 +59,11 @@ class DstackClient:
         info_path: str = INFO_PATH,
         transport: httpx.AsyncBaseTransport | None = None,
         monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._monotonic = monotonic
+        self._sleep = sleep
+        self._last_call_s = 0.0
         self._attest_path = attest_path
         self._attest_fallback_path = attest_fallback_path
         self._info_path = info_path
@@ -86,12 +96,13 @@ class DstackClient:
         except OSError as exc:
             raise AttestError("dstack_unavailable") from exc
         finally:
+            self._last_call_s = self._monotonic() - started
             log_event(
                 log,
                 "dstack_call",
                 step=path.strip("/"),
                 code=code,
-                duration_ms=round((self._monotonic() - started) * 1000),
+                duration_ms=round(self._last_call_s * 1000),
             )
 
     @staticmethod
@@ -115,9 +126,23 @@ class DstackClient:
         if len(report_data64) != 64:
             raise ValueError("report_data must be 64 bytes")
         body = {"report_data": report_data64.hex(), "include_boottime_gpu_evidence": True}
-        resp = await self._request("POST", self._attest_path, body, ATTEST_TIMEOUT_S)
-        if resp.status_code == 404 and self._attest_fallback_path:
-            resp = await self._request("POST", self._attest_fallback_path, body, ATTEST_TIMEOUT_S)
+        spent = 0.0
+        for attempt in range(BUSY_RETRIES + 1):
+            resp = await self._request("POST", self._attest_path, body, ATTEST_TIMEOUT_S)
+            spent += self._last_call_s
+            if resp.status_code == 404 and self._attest_fallback_path:
+                resp = await self._request(
+                    "POST", self._attest_fallback_path, body, ATTEST_TIMEOUT_S
+                )
+                spent += self._last_call_s
+            if (
+                resp.status_code != BUSY
+                or attempt == BUSY_RETRIES
+                or spent + BUSY_PAUSE_S >= ATTEST_TIMEOUT_S
+            ):
+                break
+            await self._sleep(BUSY_PAUSE_S)
+            spent += BUSY_PAUSE_S
         return self._text(resp)
 
     async def attest(self, report_data64: bytes) -> dict[str, Any]:
