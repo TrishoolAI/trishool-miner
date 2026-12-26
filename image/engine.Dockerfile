@@ -39,7 +39,7 @@ ENV VLLM_LOGGING_LEVEL=INFO \
 # carry counts and server-config labels only (engine_cmd.py has the review).
 RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
     --mount=type=bind,source=src/trishool_miner/agent/engine/engine_log_rules.py,target=/tmp/engine_log_rules.py \
-    python3 -B /tmp/check_vllm_flags.py --vllm-version "$VLLM_VERSION" --log-rules /tmp/engine_log_rules.py --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt
+    python3 -B /tmp/check_vllm_flags.py --vllm-version "$VLLM_VERSION" --log-rules /tmp/engine_log_rules.py --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt --kv-transfer-config
 
 # TOPLOC on a CPU engine: vLLM 0.35's hidden-states connector copies with CUDA streams, events and
 # pinned memory only, so on a CPU engine the first finished request killed the engine
