@@ -733,7 +733,8 @@ async def test_new_engine_settings_for_the_loaded_release_restart_only_the_engin
 
     assert result["ok"]
     assert [started[2] for started in box.engine.started] == [{}, {"max_num_seqs": 8}]
-    assert box.runtime.state == "active" and box.server.drains == [900.0]
+    # The box's own drain matches the platform's 3-minute drain (SELF_DRAIN_S).
+    assert box.runtime.state == "active" and box.server.drains == [180.0]
     assert "engine_settings" in [s["step"] for s in statuses(conn)]
 
 

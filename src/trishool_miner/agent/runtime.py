@@ -132,6 +132,10 @@ OK = "ok"
 NOT_SERVING = "not_serving"
 NAME_UPDATE_MISMATCH = "name_update_mismatch"
 MAX_DRAIN_S = 900.0
+# The box's own drains (a model switch while serving, "Empty this box") give running answers the
+# platform's 3-minute drain (hub boxline.DrainLimitSeconds, platform servers.DRAIN_LIMIT), not the
+# 15-minute cap a drain order may ask for.
+SELF_DRAIN_S = 180.0
 DEFAULT_ENGINE_READY_S = 3600.0
 # Download progress: a step change goes out at once; the same step at most every 30 s, and at
 # least every 30 s while a load runs (even when no byte moved).
@@ -1415,7 +1419,7 @@ class AgentRuntime:
             if new_settings or (self.loaded_release is not None and self.loaded_release != release):
                 self.state = DRAINING
                 await self._status(DRAINING, step="switching_model")
-                await self.server.drain(MAX_DRAIN_S)
+                await self.server.drain(SELF_DRAIN_S)
             if name_only:
                 # Before the proof, so its evidence already names the new manifest hash.
                 self._switch_name(release, manifest)
@@ -1954,7 +1958,7 @@ class AgentRuntime:
             self.state = DRAINING
             # Said before the wait for running answers.
             await self._status(DRAINING, step="draining", observe=False)
-            await self.server.drain(MAX_DRAIN_S)
+            await self.server.drain(SELF_DRAIN_S)
         ids = {"server_id": self.client.server_id or "", "release_id": ""}
         if self.serving_release or self._running_model_dir() is not None:
             await self._status(step="unloading_old_model", observe=False)
