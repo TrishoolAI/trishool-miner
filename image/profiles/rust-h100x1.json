@@ -1,0 +1,6 @@
+{
+  "name": "rust-h100x1",
+  "text_only": false,
+  "rust_frontend": true,
+  "ready_timeout_s": 1800
+}
