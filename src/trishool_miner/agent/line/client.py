@@ -526,6 +526,7 @@ class LineClient:
             served_aliases=1,
             served_name_update=1,
             time_limit=1,
+            resume=1,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:

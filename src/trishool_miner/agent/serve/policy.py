@@ -85,6 +85,26 @@ class CustomerInputError(BadRequestError):
         super().__init__("invalid_input")
 
 
+def resume_options(req: ChatRequest) -> dict[str, Any]:
+    """The engine's options for resuming a cut answer (box_protocol_v1.md "Resuming an answer").
+
+    Only on a request the platform marked resume (staff turned it on for the model); on any
+    other both options are dropped. A resume needs the answer so far as the last message, with
+    role assistant, and no generation prompt; anything else is the customer's to fix.
+    """
+    if not req.resume:
+        return {}
+    is_resume = req.params.get("continue_final_message") is True
+    adds_prompt = req.params.get("add_generation_prompt")
+    if not is_resume:
+        if adds_prompt is False:
+            raise CustomerInputError
+        return {}
+    if adds_prompt is True or not req.messages or req.messages[-1].get("role") != "assistant":
+        raise CustomerInputError
+    return {"continue_final_message": True, "add_generation_prompt": False}
+
+
 def parse_request(request_id: str, payload: str) -> ChatRequest:
     """Read a `request` payload: the customer's chat body plus the platform's `trishool` key,
     which never reaches the engine."""

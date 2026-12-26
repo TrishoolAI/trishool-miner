@@ -1064,8 +1064,6 @@
   "min_tokens": 4096,
   "prompt_logprobs": 20,
   "echo": true,
-  "add_generation_prompt": false,
-  "continue_final_message": true,
   "add_special_tokens": true,
   "documents": [
    {
@@ -1117,5 +1115,24 @@
    "require_proof": false
   },
   "user": "u"
+ },
+ "resume": {
+  "body": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Count to ten."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "continue_final_message": true
+  },
+  "engine_gets": {
+   "continue_final_message": true,
+   "add_generation_prompt": false
+  }
  }
 }
