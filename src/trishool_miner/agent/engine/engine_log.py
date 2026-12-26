@@ -10,6 +10,9 @@ guard for the paths that setting does not cover:
   type and stack locations stay, unless the message is wholly one of the version's fixed texts:
   CUDA out of memory, EngineDeadError, the step timeout). A version with no ruleset: every line
   is withheld (counted), never guessed.
+- The Rust front end (an image profile's `rust_frontend`): its own lines pass only when wholly one
+  of its version's audited fixed messages (an allow-list), and a plain line with neither process
+  prefix nor record header is withheld (its panics and multi-line values print so).
 - Caps: a line longer than MAX_LINE is cut; a byte bucket (BURST_BYTES, refilled RATE_BYTES a
   minute) bounds the rate. Nothing is dropped silently: a `[trishool] ...` marker says how many.
 - Progress-bar redraws (carriage returns) are kept at most every REDRAW_EVERY_S.
@@ -50,6 +53,8 @@ MARK = "[trishool]"
 
 # vLLM's subprocesses prefix every line they print: `(APIServer pid=7) `, `(EngineCore_DP0 pid=9) `.
 _PREFIX = re.compile(r"^\([^()]+ pid=\d+\) ")
+# The Rust front end (vllm-rs), when the image profile serves through it.
+_RUST_PREFIX = "(RustFrontend pid="
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # vLLM's record header (INFO: file name only). Every line of a multi-line record repeats it, and
 # every line but the record's last ends in `\r\n` (vLLM's formatter).
@@ -144,6 +149,13 @@ class LogGuard:
         prefix_match = _PREFIX.match(raw)
         prefix = prefix_match.group(0) if prefix_match else ""
         text = _ANSI.sub("", raw[len(prefix) :])
+        assert self._rules is not None  # noqa: S101 - feed withholds everything without rules
+        if self._rules.rust_keep and prefix.startswith(_RUST_PREFIX):
+            # An allow-list: a line of vllm-rs not wholly one of its audited fixed messages goes,
+            # with the plain lines that may continue it.
+            self._in_traceback = False
+            self._dropping = not any(p.fullmatch(text) for p in self._rules.rust_keep)
+            return None if self._dropping else raw
         header = _HEADER.match(text)
         lead = header.group(0) if header else ""
         message = text[len(lead) :]
@@ -167,7 +179,7 @@ class LogGuard:
             return raw
         if _EXCEPTION.match(message):
             return self._exception_line(prefix, message)
-        if self._dropped(text):
+        if self._dropped(text) or (self._rules.strict_plain and not prefix and not header):
             self._dropping = True
             return None
         return raw

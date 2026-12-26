@@ -593,3 +593,59 @@ def test_kv_cache_dtypes_outside_the_allow_list_are_refused(bad: str) -> None:
     """Plain `nvfp4` is not a sparse-MLA cache in vLLM 0.35.0, so GLM-5.3 could not start on it."""
     with pytest.raises(engine_cmd.SettingsError):
         engine_cmd.build_argv("/w", {"served_model_name": "m", "kv_cache_dtype": bad})
+
+
+# The Rust front end (an image profile's `rust_frontend`): the build checks the binary is in the
+# installed vLLM, its log calls are audited, and vLLM hands it the start-up limit.
+
+GLM54_VLLM = "0.1.dev26450+g3f71d086c"
+
+
+def rust_vllm_at(tmp_path: Path, version: str = GLM54_VLLM) -> Path:
+    root = vllm_at(tmp_path, version)
+    (root / "vllm-rs").write_bytes(b"\x7fELF")
+    (root / "vllm-rs").chmod(0o755)
+    (root / "v1").mkdir()
+    (root / "v1" / "utils.py").write_text(
+        'args_dict["engine_ready_timeout_secs"] = envs.VLLM_ENGINE_READY_TIMEOUT_S\n'
+    )
+    return root
+
+
+def test_the_image_build_accepts_an_audited_rust_front_end(tmp_path: Path) -> None:
+    assert _flag_check().rust_frontend_problems(rust_vllm_at(tmp_path), RULES_FILE) == []
+
+
+def test_the_image_build_refuses_a_vllm_with_no_rust_binary(tmp_path: Path) -> None:
+    root = rust_vllm_at(tmp_path)
+    (root / "vllm-rs").unlink()
+
+    assert _flag_check().rust_frontend_problems(root, RULES_FILE) == [
+        "the installed vLLM has no executable vllm-rs"
+    ]
+
+
+def test_the_image_build_refuses_an_unaudited_rust_front_end(tmp_path: Path) -> None:
+    root = rust_vllm_at(tmp_path, "0.35.0")
+
+    assert _flag_check().rust_frontend_problems(root, RULES_FILE) == [
+        "vLLM 0.35.0 has no audited Rust front-end log ruleset in engine_log_rules.py"
+    ]
+
+
+def test_the_image_build_refuses_a_rust_launch_without_the_ready_limit(tmp_path: Path) -> None:
+    """vllm-rs gives up after 600 s unless vLLM passes it VLLM_ENGINE_READY_TIMEOUT_S; GLM-5.4
+    needs ~35 min to start (24 Dec: three runs failed exactly so)."""
+    root = rust_vllm_at(tmp_path)
+    (root / "v1" / "utils.py").write_text("args_dict = {}\n")
+
+    assert _flag_check().rust_frontend_problems(root, RULES_FILE) == [
+        "vLLM does not pass VLLM_ENGINE_READY_TIMEOUT_S to vllm-rs"
+    ]
+
+
+def test_the_engine_image_build_checks_the_rust_front_end_when_its_profile_asks() -> None:
+    dockerfile = (Path(__file__).parents[4] / "image" / "engine.Dockerfile").read_text()
+
+    assert "--rust-frontend" in dockerfile
+    assert "rust_frontend" in dockerfile

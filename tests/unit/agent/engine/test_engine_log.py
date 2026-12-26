@@ -472,3 +472,120 @@ def test_no_installed_vllm_reads_as_no_version(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(engine_log.importlib.metadata, "version", missing)
 
     assert installed_vllm_version() is None
+
+
+# The Rust front end (vllm-rs) prints its own lines: a version serves through it only with an
+# audited Rust ruleset.
+
+GLM54_VLLM = "0.1.dev26450+g3f71d086c"
+
+
+def test_a_version_with_no_rust_audit_has_no_rust_ruleset() -> None:
+    assert ruleset_for("0.35.0", rust_frontend=True) is None
+    assert ruleset_for(None, rust_frontend=True) is None
+
+
+def test_the_rust_ruleset_keeps_every_python_rule_for_the_engine_core() -> None:
+    rust = ruleset_for(GLM54_VLLM, rust_frontend=True)
+    python = ruleset_for(GLM54_VLLM)
+
+    assert rust is not None and python is not None
+    assert set(python.drop) <= set(rust.drop)
+    assert set(python.safe_messages) <= set(rust.safe_messages)
+
+
+# The Rust front end's own lines: an allow-list (audit of vllm-rs, 26 Dec). Only fixed start-up,
+# progress and shutdown messages pass; anything else it prints is withheld, as is every
+# unprefixed plain line (panics and multi-line values spill onto lines with no prefix).
+
+RUST = "(RustFrontend pid=11) {level} 12-26 10:00:00 [{file}] "
+RUST_KEPT = [
+    RUST.format(level="INFO", file="hf/mod.rs:88")
+    + 'loaded text backend with Hugging Face model files model_id="/weights/rel"',
+    RUST.format(level="INFO", file="parsers.rs:41") + 'using tool parser parser_name="glm47"',
+    RUST.format(level="INFO", file="hf.rs:120")
+    + 'loaded chat backend with Hugging Face model files model_type="glm_loop"',
+    RUST.format(level="INFO", file="transport.rs:301") + "waiting for engines to connect",
+    RUST.format(level="INFO", file="transport.rs:330") + "engines connected engine_count=1",
+    RUST.format(level="INFO", file="server/src/lib.rs:210") + "starting vLLM server",
+    RUST.format(level="INFO", file="server/src/lib.rs:240")
+    + "OpenAI server is ready to accept requests bind_address=0.0.0.0:8000 scheme=http",
+    RUST.format(level="INFO", file="log_stats.rs:77")
+    + "Avg prompt tput: 1200.5 toks/s, Avg generation tput: 310.2 toks/s, Reqs Running: 3, "
+    "Waiting: 0, Finished: 12 reqs, GPU KV cache used: 4.1%, Prefix cache hit rate: 52.0%",
+    RUST.format(level="ERROR", file="on_failure.rs:93")
+    + "response failed classification=Status code: 500 Internal Server Error latency=12 ms",
+    RUST.format(level="INFO", file="cmd/src/main.rs:60")
+    + "received shutdown signal (SIGTERM), shutting down...",
+]
+RUST_WITHHELD = [
+    # R1/R2: parser errors quote generated text.
+    RUST.format(level="WARNING", file="unified.rs:69")
+    + f"chat_completions{{request_id=chatcmpl-1}}: unified parser failed; error={CANARY}",
+    # R3: the engine's validation message quotes a schema.
+    RUST.format(level="ERROR", file="chat_completions.rs:651")
+    + f"chat_completions{{request_id=x}}: invalid terminal finish reason error=Grammar {CANARY}",
+    RUST.format(level="ERROR", file="chat_completions.rs:683") + f"chat stream failed {CANARY}",
+    # R7, R8: ids the client chose.
+    RUST.format(level="WARNING", file="convert.rs:619")
+    + f'Using summary text as reasoning content; use content instead item_id="{CANARY}"',
+    RUST.format(level="INFO", file="imp.rs:530")
+    + f'auto-aborting request due to dropped stream request_id="{CANARY}-1a2b3c4d"',
+    # A kept message inside a request span (the span's request_id is the client's).
+    RUST.format(level="INFO", file="server/src/lib.rs:240")
+    + f"chat_completions{{request_id={CANARY}}}: starting vLLM server",
+    # Off by our flags, withheld if ever on.
+    RUST.format(level="INFO", file="output_log.rs:52") + f'generated response output="{CANARY}"',
+    RUST.format(level="INFO", file="access_log.rs:47") + f"HTTP response uri=/v1/x?q={CANARY}",
+    # A `log`-crate line has no location.
+    f"(RustFrontend pid=11) WARNING 12-26 10:00:00  fetch failed for {CANARY}",
+]
+
+
+def _rust_guard() -> LogGuard:
+    rules = ruleset_for(GLM54_VLLM, rust_frontend=True)
+    assert rules is not None
+    return LogGuard(rules, Clock())
+
+
+@pytest.mark.parametrize("line", RUST_KEPT)
+def test_the_rust_front_end_s_start_up_and_progress_lines_are_kept(line: str) -> None:
+    assert feed_all(_rust_guard(), [line]) == [line]
+
+
+@pytest.mark.parametrize("line", RUST_WITHHELD)
+def test_any_other_rust_front_end_line_is_withheld(line: str) -> None:
+    out = feed_all(_rust_guard(), [line])
+
+    assert out == [f"{MARK} 1 lines withheld by the privacy guard"]
+
+
+def test_unprefixed_lines_after_a_rust_record_are_withheld() -> None:
+    """A Display value with a newline, or a Rust panic, prints lines with no prefix at all."""
+    lines = [
+        RUST.format(level="ERROR", file="cmd/src/main.rs:154") + "process failed with error: Err(",
+        f"    {CANARY}",
+        "thread 'tokio-runtime-worker' panicked at src/text/src/lib.rs:10:5:",
+        f"byte index 3 is not a char boundary; it is inside 'x' of `{CANARY}`",
+    ]
+
+    out = feed_all(_rust_guard(), lines)
+
+    assert CANARY not in "\n".join(out)
+
+
+def test_the_python_engine_core_lines_keep_their_own_rules_under_rust() -> None:
+    core = (
+        "(EngineCore_DP0 pid=9) INFO 12-26 10:00:00 [gpu_model_runner.py:3000] "
+        "Model loading took 99 GiB"
+    )
+    request = CORE + f"Dumping scheduler output {CANARY}"
+
+    out = feed_all(_rust_guard(), [core, request])
+
+    assert out == [core, f"{MARK} 1 lines withheld by the privacy guard"]
+
+
+def test_the_rust_rules_leave_the_python_front_end_s_guard_unchanged() -> None:
+    python = ruleset_for(GLM54_VLLM)
+    assert python is not None and python.rust_keep == () and not python.strict_plain
