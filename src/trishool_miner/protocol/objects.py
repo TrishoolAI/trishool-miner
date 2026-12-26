@@ -98,6 +98,11 @@ class Declared(Shape):
     time_limit: Annotated[int, Field(ge=1, strict=True)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # 1: this box passes continue_final_message to its engine on a request marked `resume`
+    # (box_protocol_v1.md "Resuming an answer"). Left out by an older box, which drops it.
+    resume: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod

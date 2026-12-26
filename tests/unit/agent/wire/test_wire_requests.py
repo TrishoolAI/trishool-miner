@@ -412,3 +412,31 @@ async def test_a_requests_time_limit_reaches_the_answer(
     assert hello["declared"]["time_limit"] == 1
     assert mtype == "done", done
     assert limits == [1800]
+
+
+# ---- resuming an answer: the platform's resume mark reaches the request -------------------------
+
+
+@pytest.mark.frames("hello", "request", "chunk", "done")
+async def test_a_requests_resume_mark_reaches_the_answer(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    box, conn = await active_box(hub, make_real_box, release)
+    marks: list[bool] = []
+    handle = box.runtime.server.handle
+
+    async def recording(req: Any, send: Any) -> None:
+        marks.append(req.resume)
+        await handle(req, send)
+
+    box.runtime.server.handle = recording
+    [hello] = conn.of("hello")
+
+    await hub.send(conn, "request", {**request("r1"), "resume": True})
+    await hub.wait_ending(conn, "r1")
+    await hub.send(conn, "request", request("r2"))
+    mtype, done = await hub.wait_ending(conn, "r2")
+
+    assert hello["declared"]["resume"] == 1
+    assert mtype == "done", done
+    assert marks == [True, False]

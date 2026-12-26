@@ -48,7 +48,14 @@ from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
-from .policy import engine_stream_options, safe_params, tool_markup_guard, wants_usage
+from .policy import (
+    CustomerInputError,
+    engine_stream_options,
+    resume_options,
+    safe_params,
+    tool_markup_guard,
+    wants_usage,
+)
 from .receipts import ReceiptBuilder
 from .sealed import AnswerSeal, proof_commitment
 from .sse import DONE, iter_sse
@@ -348,8 +355,14 @@ class RequestServer:
             code = "e2e_model_mismatch" if req.e2e_response_pk is not None else "engine_unavailable"
             await self._error(send, req.request_id, code)
             return
+        try:
+            resume = resume_options(req)
+        except CustomerInputError as refused:
+            await self._error(send, req.request_id, refused.code)
+            return
         payload = {
             **safe_params(req.params),
+            **resume,
             **tool_markup_guard(req.params),
             "model": model,
             "messages": list(req.messages),

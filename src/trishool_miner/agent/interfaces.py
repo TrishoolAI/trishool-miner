@@ -54,6 +54,9 @@ class ChatRequest:
     # The platform's time limit for this answer, in seconds (box_protocol_v1.md "Answer time
     # limit"); None keeps the box's own limit.
     time_limit_s: int | None = None
+    # The platform marked this request resume (box_protocol_v1.md "Resuming an answer"): only
+    # then may continue_final_message reach the engine.
+    resume: bool = False
 
 
 @dataclass
