@@ -501,3 +501,19 @@ async def test_the_receipt_answer_hash_still_covers_text_and_tool_calls_only(rig
         await r.server.handle(req, sink)
 
         assert sink.of("done")[0]["receipt"]["resp_sha256"] == want.hexdigest()
+
+
+async def test_a_sealed_whole_answer_names_the_public_name(rig: Any) -> None:
+    named = [*sse({**ROLE, "model": "served-m"}, delta("Hi"), finish("stop"), usage())]
+    r: Rig = rig(Engine(parts=named))
+    r.server.set_public_name("public-m")
+    opener = Opener(signing.from_text(r.keys.e2e_key))
+    blob, nbytes = opener.seal_blob(_body(model="public-m"))
+    opened = open_request(r.keys, blob, 0)
+    req = accept_e2e("r1", opened, _headers(nbytes, model="public-m"), _trishool(), "public-m")
+    sink = Sink()
+
+    await r.server.handle(req, sink)
+
+    answer = opener.open_answer(json.loads(sink.of("chunk")[0]["data"]))
+    assert answer["model"] == "public-m" and r.engine.seen[0]["model"] == "served-m"

@@ -211,6 +211,8 @@ class AgentConfig:
     # How the watchdog heals a local fault: "container" (own-host releases) restarts the engine and
     # agent containers; "" (default, Phala) keeps the reboot chain.
     fault_heal: str = ""
+    # When this leased test box is deleted, unix ms; 0: it is not leased, or does not know.
+    deletes_at_ms: int = 0
     watchdog_interval_s: float = 5.0
     handshake_timeout_s: float = 30.0
     admit_timeout_s: float = 120.0
@@ -219,7 +221,9 @@ class AgentConfig:
     ping_timeout_s: float = 30.0
     open_timeout_s: float = 15.0
     max_message_bytes: int = MAX_FRAME_BYTES
-    max_in_flight: int = 64  # answers run at once; declared in `hello`, enforced by the server
+    # answers run at once; declared in `hello`, enforced by the server. 128 from the 27 Dec window
+    # (64 before): the gateway's KV booking and 95% cache rules still stop a box overfilling.
+    max_in_flight: int = 128
     # Set in the environment though the image already carries them (or never read): logged once.
     redundant_env: tuple[str, ...] = ()
     # Hardware values an old compose still sets ({name: value}): logged, never used.
@@ -335,7 +339,7 @@ class AgentConfig:
             # at least a minute: a stood-down box never redials in a tight loop
             standdown_recheck_s=max(num("TRISHOOL_STANDDOWN_RECHECK_S", 60.0), 60.0),
             standdown_recheck_cap_s=max(num("TRISHOOL_STANDDOWN_RECHECK_CAP_S", 900.0), 60.0),
-            max_in_flight=int(num("TRISHOOL_MAX_IN_FLIGHT", 64)),
+            max_in_flight=int(num("TRISHOOL_MAX_IN_FLIGHT", 128)),
             backup_after=int(num("TRISHOOL_BACKUP_AFTER", 3)),
             restart_after_s=num("TRISHOOL_RESTART_AFTER_S", 300.0),
             warm_up_first_try_s=num("TRISHOOL_WARM_UP_FIRST_TRY_S", 0.0),
@@ -346,6 +350,7 @@ class AgentConfig:
                 num("TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S", 0.0), 0.0
             ),
             fault_heal=(get("TRISHOOL_FAULT_HEAL") or "").strip().lower(),
+            deletes_at_ms=int(num("TRISHOOL_DELETES_AT_MS", 0)),
             redundant_env=tuple(redundant),
             hardware_env={name: e[name] for name in HARDWARE_ENV if e.get(name)},
         )

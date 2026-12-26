@@ -1,6 +1,7 @@
 {
   "name": "glm54-tp4",
-  "text_only": true,
+  "text_only": false,
+  "rust_frontend": true,
   "attention_backend": "FLASHINFER_MLA_SPARSE",
   "kernel_config": {
     "sparse_indexer_topk_backend": "flashinfer_gvr2"
@@ -10,7 +11,9 @@
     "method": "dflash",
     "num_speculative_tokens": 5,
     "attention_backend": "FLASH_ATTN",
-    "kv_cache_dtype": "auto"
+    "kv_cache_dtype": "auto",
+    "draft_sample_method": "probabilistic",
+    "rejection_sample_method": "block"
   },
   "ready_timeout_s": 3600
 }

@@ -241,6 +241,9 @@ READERS: dict[str, Callable[[Any], Any]] = {
     "reasoning": read_reasoning,
     "chat_template_kwargs": read_template_kwargs,
     "provider": an_object,
+    # Read and checked always; reach the engine only on a request the platform marked resume.
+    "continue_final_message": read_bool,
+    "add_generation_prompt": read_bool,
 }
 
 

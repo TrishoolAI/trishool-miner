@@ -35,6 +35,7 @@ class TrainingOrders:
         self._report = report
         self._gen = 0
         self._step = ""  # the last order step done: claim, open, close, ending, end
+        self._end_code = "ok"  # how the last end went; see _ended_again
 
     async def run(self, args: TrainingArgs) -> str:
         """The order_result code."""
@@ -44,7 +45,7 @@ class TrainingOrders:
         if step == "reboot":
             return "refused"
         if gen == self._gen and step == self._step:
-            return "ok"
+            return await self._ended_again() if step == "end" else "ok"
         if step == "claim":
             return await self._claim(gen)
         if step == "end" and self._step == "ending" and gen == self._gen:
@@ -78,15 +79,31 @@ class TrainingOrders:
         return await self._ended()
 
     async def _ended(self) -> str:
-        """Done once the launcher has closed training; its last wipe event says how it went."""
+        """Done once the launcher has closed training. It keeps a failed wipe until one succeeds,
+        across restarts; one from before it did so has only its last wipe event."""
         state = await self._launcher_state()
-        if state is None or state.get("training") != "closed":
+        if state is None:
             return "in_progress"
-        self._step = "end"
         wipes = [e for e in state.get("events") or [] if e.get("event") in WIPE_EVENTS]
-        if wipes and wipes[-1]["event"] == "training_wipe_failed":
-            return "training_wipe_failed"
-        return "ok"
+        if state.get("training") != "closed":
+            # The close broke with training still open. Not ended: a close ordered again can be.
+            is_broken = bool(wipes) and wipes[-1].get("still_open") and state.get("phase") == "idle"
+            return "training_wipe_failed" if is_broken else "in_progress"
+        self._step = "end"
+        is_failed = bool(state.get("wipe_failed")) or (
+            bool(wipes) and wipes[-1]["event"] == "training_wipe_failed"
+        )
+        self._end_code = "training_wipe_failed" if is_failed else "ok"
+        return self._end_code
+
+    async def _ended_again(self) -> str:
+        """The same answer, unless the box was wiped again since: only the launcher's own word
+        that it holds no failure turns a failed end into a clean one."""
+        if self._end_code != "ok":
+            state = await self._launcher_state() or {}
+            if state.get("training") == "closed" and state.get("wipe_failed", "") is None:
+                self._end_code = "ok"
+        return self._end_code
 
     async def _training_open(self) -> bool:
         state = await self._launcher_state()

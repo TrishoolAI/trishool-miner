@@ -88,6 +88,21 @@ class Declared(Shape):
     served_aliases: Annotated[int, Field(ge=1, strict=True)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # 1: this box takes the `served_name_update` order and load_model `aliases_until`
+    # (box_protocol_v1.md "Served name update"). Left out by an older box.
+    served_name_update: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # 1: this box ends an answer at the request's `time_limit_s` (box_protocol_v1.md "Answer
+    # time limit"). Left out by an older box, which keeps its own 600 seconds.
+    time_limit: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # 1: this box passes continue_final_message to its engine on a request marked `resume`
+    # (box_protocol_v1.md "Resuming an answer"). Left out by an older box, which drops it.
+    resume: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
@@ -213,6 +228,9 @@ SwitchEvidence = Literal["required", "learn"]
 SERVED_NAME = r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$"
 ServedName = Annotated[str, Field(pattern=SERVED_NAME)]
 MAX_SERVED_ALIASES = 4
+ServedAliases = Annotated[list[ServedName], Field(max_length=MAX_SERVED_ALIASES)]
+# Unix ms after which a served alias is no longer accepted. Absent: until the next order or load.
+AliasesUntil = Annotated[int, Field(ge=0, strict=True)]
 
 
 class RestartEngineArgs(Shape):
@@ -276,9 +294,20 @@ class LoadModelArgs(Shape):
     switch_evidence: SwitchEvidence = "required"
     # Other names a sealed body may give this model (a renamed model's public id), sent only to
     # a box that declared served_aliases. The engine still gets the served name.
-    served_aliases: Annotated[list[ServedName], Field(max_length=MAX_SERVED_ALIASES)] = Field(
-        default_factory=list
-    )
+    served_aliases: ServedAliases = Field(default_factory=list)
+    # Sent only to a box that declared served_name_update.
+    aliases_until: AliasesUntil | None = None
+
+
+class ServedNameUpdateArgs(Shape):
+    """A new public name for the release the box serves, with no engine restart: the manifest
+    differs from the loaded one only in engine_settings.served_model_name (a model rename)."""
+
+    model_release_id: str
+    manifest: Manifest
+    manifest_sig: str  # b64url, control key over the manifest
+    served_aliases: ServedAliases = Field(default_factory=list)
+    aliases_until: AliasesUntil | None = None
 
 
 class CleanArgs(Shape):
@@ -327,6 +356,7 @@ ARGS: dict[str, type[Shape]] = {
     "clean": CleanArgs,
     "training": TrainingArgs,
     "launcher_order": LauncherOrderArgs,
+    "served_name_update": ServedNameUpdateArgs,
 }
 
 # ---- request.payload extension ---------------------------------------------------------------

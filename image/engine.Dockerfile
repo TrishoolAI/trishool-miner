@@ -39,7 +39,7 @@ ENV VLLM_LOGGING_LEVEL=INFO \
 # carry counts and server-config labels only (engine_cmd.py has the review).
 RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
     --mount=type=bind,source=src/trishool_miner/agent/engine/engine_log_rules.py,target=/tmp/engine_log_rules.py \
-    python3 -B /tmp/check_vllm_flags.py --vllm-version "$VLLM_VERSION" --log-rules /tmp/engine_log_rules.py --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt
+    python3 -B /tmp/check_vllm_flags.py --vllm-version "$VLLM_VERSION" --log-rules /tmp/engine_log_rules.py --no-enable-log-requests --disable-uvicorn-access-log --allowed-media-domains --limit-mm-per-prompt --kv-transfer-config
 
 # TOPLOC on a CPU engine: vLLM 0.35's hidden-states connector copies with CUDA streams, events and
 # pinned memory only, so on a CPU engine the first finished request killed the engine
@@ -64,14 +64,18 @@ COPY src/trishool_miner/agent/engine/supervisor.py src/trishool_miner/agent/engi
      /opt/trishool/
 
 # The model family's fixed flags (engine_cmd.py image profile): checked against the allow-list
-# and every flag looked up in the installed vLLM's source, or the build fails.
+# and every flag looked up in the installed vLLM's source, or the build fails. A profile that
+# serves through the Rust front end (rust_frontend) also needs vllm-rs, its audited log ruleset
+# and vLLM passing it the start-up limit (check_vllm_flags.py --rust-frontend).
 COPY image/profiles/ /tmp/profiles/
 RUN --mount=type=bind,source=image/check_vllm_flags.py,target=/tmp/check_vllm_flags.py \
     if [ -n "$ENGINE_PROFILE" ]; then \
       cp "/tmp/profiles/$ENGINE_PROFILE.json" /opt/trishool/engine_profile.json && \
       python3 -B -c "import sys; sys.path.insert(0, '/opt/trishool'); import engine_cmd; \
 p = engine_cmd.load_profile(); assert p and p.get('name') == '$ENGINE_PROFILE', p; print('profile', p)" && \
-      python3 -B /tmp/check_vllm_flags.py --log-rules /opt/trishool/engine_log_rules.py \
+      RUST=$(python3 -B -c "import sys; sys.path.insert(0, '/opt/trishool'); import engine_cmd; \
+print('--rust-frontend' if engine_cmd.uses_rust_frontend(engine_cmd.load_profile()) else '')") && \
+      python3 -B /tmp/check_vllm_flags.py --log-rules /opt/trishool/engine_log_rules.py $RUST \
         --attention-backend --kernel-config --speculative-config \
       || exit 1; \
     fi; rm -rf /tmp/profiles

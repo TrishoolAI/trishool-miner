@@ -48,7 +48,14 @@ from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
-from .policy import engine_stream_options, safe_params, tool_markup_guard, wants_usage
+from .policy import (
+    CustomerInputError,
+    engine_stream_options,
+    resume_options,
+    safe_params,
+    tool_markup_guard,
+    wants_usage,
+)
 from .receipts import ReceiptBuilder
 from .sealed import AnswerSeal, proof_commitment
 from .sse import DONE, iter_sse
@@ -56,6 +63,8 @@ from .sse import DONE, iter_sse
 log = logging.getLogger("trishool_miner.agent.serve")
 
 MAX_DRAIN_S = 900.0
+# The platform never sets an answer longer than this (box_protocol_v1.md "Answer time limit").
+MOST_TIME_LIMIT_S = 3600
 FINISH_OK = ("stop", "length", "tool_calls")
 MODEL_CACHE_S = 30.0
 _CONTEXT_MARKERS = ("context length", "context_length", "maximum context", "too many tokens")
@@ -178,7 +187,7 @@ class RequestServer:
         first_token_timeout_s: float = 60.0,
         request_timeout_s: float = 600.0,
         clock_ms: Callable[[], int] = _now_ms,
-        max_in_flight: int = 64,
+        max_in_flight: int = 128,
         chunk_interval_s: float = CHUNK_INTERVAL_S,
         cache: CacheReporter | None = None,
         kv_events_url: str = "tcp://engine:5557",
@@ -208,6 +217,9 @@ class RequestServer:
         self._idle = asyncio.Event()
         self._idle.set()
         self._model: tuple[str, float] | None = None
+        # A served name update's public name (agent/name_layer.py): answers and receipts say it;
+        # the engine is still asked under its own name. None: the engine's name.
+        self.public_name: str | None = None
         self._seq = 0
         self.cache = cache or CacheReporter(self.base, self._http, events_url=kv_events_url)
 
@@ -235,6 +247,9 @@ class RequestServer:
 
     def resume(self) -> None:
         self.accepting = True
+
+    def set_public_name(self, name: str | None) -> None:
+        self.public_name = name
 
     async def drain(self, deadline_s: float) -> None:
         self.accepting = False
@@ -268,6 +283,13 @@ class RequestServer:
             yield
         finally:
             self._proving = False
+
+    def time_limit_of(self, req: ChatRequest) -> float:
+        """How long this answer may run: the platform's `time_limit_s`, at most the protocol's
+        3600 seconds, or the box's own limit when the platform sent none."""
+        if req.time_limit_s is None or req.time_limit_s < 1:
+            return self.request_timeout_s
+        return float(min(req.time_limit_s, MOST_TIME_LIMIT_S))
 
     def cancel(self, request_id: str) -> None:
         for rs in self._active.values():
@@ -328,19 +350,27 @@ class RequestServer:
     ) -> None:
         settings = self._settings() or {}
         model = await self._model_name(settings)
-        rs.model = model or ""
+        rs.model = (self.public_name or model) if model is not None else ""
         if model is None:
             code = "e2e_model_mismatch" if req.e2e_response_pk is not None else "engine_unavailable"
             await self._error(send, req.request_id, code)
             return
+        try:
+            resume = resume_options(req)
+        except CustomerInputError as refused:
+            await self._error(send, req.request_id, refused.code)
+            return
         payload = {
             **safe_params(req.params),
+            **resume,
             **tool_markup_guard(req.params),
             "model": model,
             "messages": list(req.messages),
             "stream": True,
             "n": 1,
-            "stream_options": engine_stream_options(req.params),
+            "stream_options": engine_stream_options(
+                req.params, sealed=req.e2e_response_pk is not None
+            ),
             "cache_salt": req.cache_salt,
         }
         rs.cache = cache_block(payload["cache_salt"], req.cache_scope)
@@ -374,10 +404,11 @@ class RequestServer:
         pump = asyncio.create_task(self._pump(req, payload, rs, bundler))
         intr = asyncio.create_task(rs.interrupt.wait())
         reason: str | None = None
+        limit_s = self.time_limit_of(req)
         try:
             while True:
                 now = time.monotonic()
-                total_left = t0 + self.request_timeout_s - now
+                total_left = t0 + limit_s - now
                 wait = total_left
                 if rs.first_token_mono is None:
                     wait = min(wait, t0 + self.first_token_timeout_s - now)
@@ -387,7 +418,7 @@ class RequestServer:
                 if done:
                     break
                 now = time.monotonic()
-                if now >= t0 + self.request_timeout_s:
+                if now >= t0 + limit_s:
                     reason = "request_timeout"
                     break
                 if rs.first_token_mono is None and now >= t0 + self.first_token_timeout_s:
@@ -666,6 +697,9 @@ class RequestServer:
                         rs.error_code = self._classify_frame(obj["error"])
                         return
                     self._note(obj, rs)
+                    if rs.model != payload["model"] and obj.get("model") == payload["model"]:
+                        obj["model"] = rs.model  # the public name (served name update)
+                        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
                     if not rs.cache_armed:
                         rs.cache_armed = True
                         self.cache.spawn(req, payload["messages"], str(payload["model"]))

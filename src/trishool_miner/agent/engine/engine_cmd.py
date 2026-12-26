@@ -49,6 +49,7 @@ IMAGE_CHECKED_FLAGS: tuple[str, ...] = (
     *REQUEST_LOG_FLAGS,
     "--allowed-media-domains",
     "--limit-mm-per-prompt",
+    "--kv-transfer-config",
 )
 # Published only inside the engine container. Compose puts that container on the internal
 # `box` network and rejects a published port, so nothing outside the box can connect.
@@ -104,8 +105,16 @@ VLLM_KEYS = frozenset(
         "language_model_only",
         "speculative_config",
         "ngram_cpu_offload",
+        "kv_offload_gib",
     }
 )
+# RAM overflow (27 Dec window): a conversation pushed out of the cards' KV cache is kept in the
+# engine's own RAM and read back instead of being recomputed. vLLM's OffloadingConnector only
+# (SimpleCPUOffloadConnector brought nothing back on our build, 26 Dec). Its buffer is a file in
+# the engine container's own /dev/shm (private to it: no shared IPC), so the compose's engine
+# shm_size must exceed it (release.py ENGINE_SHM_GB). Prefix-cache keys, cache_salt included,
+# are the same as on the cards: customers stay apart. Gone when the engine stops.
+KV_OFFLOAD_GIB = (1, 4096)
 # MTP (multi-token prediction) uses the model's own prediction heads: same answers, fewer steps.
 # Only "mtp" here; TOPLOC's extract_hidden_states is built by the box from toploc_layer and both
 # need vLLM's one speculative slot, so a release can't have both.
@@ -136,7 +145,15 @@ class SettingsError(ValueError):
 # (engine.Dockerfile loads it) and the supervisor (it refuses to start the engine).
 PROFILE_FILE = Path(__file__).with_name("engine_profile.json")
 PROFILE_KEYS = frozenset(
-    {"name", "text_only", "attention_backend", "kernel_config", "draft", "ready_timeout_s"}
+    {
+        "name",
+        "text_only",
+        "rust_frontend",
+        "attention_backend",
+        "kernel_config",
+        "draft",
+        "ready_timeout_s",
+    }
 )
 # FLASHINFER_MLA_SPARSE: GLM-5.4's sparse MLA on SM100, measured 24 Dec.
 ATTENTION_BACKENDS = ("FLASHINFER_MLA_SPARSE",)
@@ -145,6 +162,13 @@ KERNEL_CONFIGS = ({"sparse_indexer_topk_backend": "flashinfer_gvr2"},)
 DRAFT_KEYS = frozenset(
     {"dir", "method", "num_speculative_tokens", "attention_backend", "kv_cache_dtype"}
 )
+# Optional draft keys: vLLM's GLM-5.4 recipe samples the drafted tokens and checks them a block at a
+# time (both keep the target's answers; +19% accepted per step on the stand-in, 26 Dec). Left out,
+# vLLM's defaults (greedy, standard) apply: the rollback image's profile names neither.
+DRAFT_SAMPLE_KEYS = {
+    "draft_sample_method": ("greedy", "probabilistic"),
+    "rejection_sample_method": ("standard", "block"),
+}
 DRAFT_METHODS = ("dflash",)
 DRAFT_TOKENS = (1, 8)
 # The draft is a small GQA model: it must not inherit the target's sparse-MLA backend and MLA-only
@@ -166,6 +190,8 @@ def parse_profile(body: Any) -> dict[str, Any]:
         out["name"] = body["name"]
     if "text_only" in body:
         out["text_only"] = _bool(body["text_only"])
+    if "rust_frontend" in body:
+        out["rust_frontend"] = _bool(body["rust_frontend"])
     if "attention_backend" in body:
         out["attention_backend"] = _enum(body["attention_backend"], ATTENTION_BACKENDS)
     if "kernel_config" in body:
@@ -176,7 +202,9 @@ def parse_profile(body: Any) -> dict[str, Any]:
         out["ready_timeout_s"] = _int(body["ready_timeout_s"], 600, 7200)
     if "draft" in body:
         draft = body["draft"]
-        if not isinstance(draft, dict) or set(draft) != DRAFT_KEYS:
+        if not isinstance(draft, dict) or not DRAFT_KEYS <= set(draft) <= DRAFT_KEYS | set(
+            DRAFT_SAMPLE_KEYS
+        ):
             raise SettingsError("bad_profile")
         if not isinstance(draft["dir"], str) or not _DRAFT_DIR_RE.fullmatch(draft["dir"]):
             raise SettingsError("bad_profile")
@@ -187,6 +215,9 @@ def parse_profile(body: Any) -> dict[str, Any]:
             "attention_backend": _enum(draft["attention_backend"], DRAFT_ATTENTION_BACKENDS),
             "kv_cache_dtype": _enum(draft["kv_cache_dtype"], DRAFT_KV_CACHE_DTYPES),
         }
+        for key, choices in DRAFT_SAMPLE_KEYS.items():
+            if key in draft:
+                out["draft"][key] = _enum(draft[key], choices)
     return out
 
 
@@ -201,18 +232,25 @@ def load_profile(path: Path = PROFILE_FILE) -> dict[str, Any] | None:
     return parse_profile(body)
 
 
+def uses_rust_frontend(profile: dict[str, Any] | None) -> bool:
+    return bool(profile and profile.get("rust_frontend"))
+
+
 def profile_env(profile: dict[str, Any] | None) -> dict[str, str]:
     """vLLM's own start-up limits for a slow-starting family: how long its front end waits for
     the engine to be ready, and its RPC limit (ms). GLM-5.4 at TP4 needs ~17-34 min (weights,
     compile, FlashInfer MoE autotune, CUDA graphs; 24 Dec); vLLM's defaults give up at ~10 min.
-    Numbers only."""
-    if not profile or "ready_timeout_s" not in profile:
-        return {}
-    seconds = profile["ready_timeout_s"]
-    return {
-        "VLLM_ENGINE_READY_TIMEOUT_S": str(seconds),
-        "VLLM_RPC_TIMEOUT": str(seconds * 1000 // 6),
-    }
+    The Rust front end (vllm-rs) reads the same ready limit. A profile's front-end switch is the
+    only way VLLM_USE_RUST_FRONTEND reaches the engine (the box's own environment never passes
+    it: supervisor.engine_env is an allow-list). Numbers and the one switch only."""
+    env: dict[str, str] = {}
+    if profile and "ready_timeout_s" in profile:
+        seconds = profile["ready_timeout_s"]
+        env["VLLM_ENGINE_READY_TIMEOUT_S"] = str(seconds)
+        env["VLLM_RPC_TIMEOUT"] = str(seconds * 1000 // 6)
+    if uses_rust_frontend(profile):
+        env["VLLM_USE_RUST_FRONTEND"] = "1"
+    return env
 
 
 def draft_config(profile: dict[str, Any], model_dir: Path) -> dict[str, Any] | None:
@@ -231,6 +269,7 @@ def draft_config(profile: dict[str, Any], model_dir: Path) -> dict[str, Any] | N
         "num_speculative_tokens": draft["num_speculative_tokens"],
         "attention_backend": draft["attention_backend"],
         "kv_cache_dtype": draft["kv_cache_dtype"],
+        **{key: draft[key] for key in DRAFT_SAMPLE_KEYS if key in draft},
     }
 
 
@@ -314,6 +353,14 @@ def toploc_speculative_config(layer: int) -> dict[str, Any]:
         "method": "extract_hidden_states",
         "num_speculative_tokens": 1,
         "draft_model_config": {"hf_config": {"eagle_aux_hidden_state_layer_ids": [layer]}},
+    }
+
+
+def kv_offload_config(gib: int) -> dict[str, Any]:
+    return {
+        "kv_connector": "OffloadingConnector",
+        "kv_role": "kv_both",
+        "kv_connector_extra_config": {"cpu_bytes_to_use": gib * 2**30},
     }
 
 
@@ -404,8 +451,8 @@ def build_argv(
         args.append("--language-model-only")
     else:
         if profile.get("text_only"):
-            # The image serves text only (GLM-5.4: vLLM's Python front end refuses its
-            # multimodal path): every modality 0, whatever the release says about images.
+            # The image serves text only (GLM-5.4 under vLLM's Python front end, which
+            # refuses its multimodal path): every modality 0, whatever the release says.
             limits = {"image": 0}
         put("--limit-mm-per-prompt", json.dumps(limits | OFF_MODALITIES, separators=(",", ":")))
     if "attention_backend" in profile:
@@ -435,6 +482,12 @@ def build_argv(
             args.append("--no-enable-chunked-prefill")
         put("--speculative-config", _compact(toploc_speculative_config(layer)))
         put("--kv-transfer-config", _compact(TOPLOC_KV_TRANSFER))
+    if "kv_offload_gib" in settings:
+        # vLLM has one KV-transfer slot: TOPLOC's hidden-state connector or the RAM overflow.
+        if "toploc_layer" in settings:
+            raise SettingsError("bad_setting")
+        gib = _int(settings["kv_offload_gib"], *KV_OFFLOAD_GIB)
+        put("--kv-transfer-config", _compact(kv_offload_config(gib)))
     # Chunked prefill off: vLLM schedules each prompt in one step, so a step must hold a whole
     # max_model_len prompt or long prompts never run (I5, 7 Dec: 3,300-3,800-token prompts failed
     # on a 4,096 release). A release that names no max_num_batched_tokens gets max_model_len.
@@ -460,7 +513,9 @@ def build_argv(
         # vLLM always accepts it (1-128 characters) and keys the prompt's first cache block on it.
         "--enable-prompt-tokens-details",
         *args,
-        *MEDIA_FLAGS,
+        # The Rust front end refuses --allowed-media-domains at start. It has no URL fetching to
+        # close: the box passes only inline `data:` images (agent/serve/allow_list.py).
+        *(() if uses_rust_frontend(profile) else MEDIA_FLAGS),
         *REQUEST_LOG_FLAGS,
     ]
     if cache_events:

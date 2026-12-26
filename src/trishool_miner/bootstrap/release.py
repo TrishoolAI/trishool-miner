@@ -28,6 +28,7 @@ from typing import Any
 from trishool_miner.agent.config import MAX_IN_FLIGHT_LIMIT
 from trishool_miner.bootstrap import hardening, release_register
 from trishool_miner.launcher.orders import order_keys
+from trishool_miner.launcher.orders_v2 import read_pins
 from trishool_miner.protocol.errors import ProtocolError
 
 AGENT = "trishool-agent"
@@ -114,9 +115,16 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # proofs treat the launcher as silent and fall back to binding 1 (shown live). "" = never.
     "BINDING_FALLBACK_DRILL_AFTER_S": "",
     # Dev only (needs allow_tags): the chats the agent declares and takes at once (agent default
-    # 64, at most 256). A 4-GPU dev box still scaled at 64; declaring more leaves the engine's own
+    # 128, at most 256). A 4-GPU dev box still scaled at 64; declaring more leaves the engine's own
     # limit as the knob. Replaces a CPU box's 4. "" = the agent's default.
     "MAX_IN_FLIGHT": "",
+    # GPU only, prod too: the engine container's /dev/shm in GB ("" = 16). vLLM's RAM overflow
+    # (engine_cmd kv_offload_gib) keeps its buffer there, so it must exceed the release's size
+    # (e.g. overflow + 16). It stays the engine's own (no shared IPC); a limit, not a reservation.
+    "ENGINE_SHM_GB": "",
+    # A leased test box: when its lease deletes it, unix milliseconds. The agent reports it, so no
+    # training job is started that would outlive the box. "" = not leased.
+    "DELETES_AT_MS": "",
     # The data-init step (DATA_INIT_SERVICE) prepares /data/models in every sealed release: no
     # release carries a start-up script of ours (14 Dec ruling, 23 Dec). Always on; kept as an
     # option so older values files still render, and False is refused.
@@ -133,8 +141,10 @@ DEV_TIMER_ENV = {
     "BINDING_FALLBACK_DRILL_AFTER_S": "TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S",
 }
 MAX_IN_FLIGHT_ENV = "TRISHOOL_MAX_IN_FLIGHT"
+ENGINE_SHM_GB = (16, 4096)
 FAULT_HEAL_ENV = "TRISHOOL_FAULT_HEAL"
 FAULT_HEALS = ("", "container")
+DELETES_AT_ENV = "TRISHOOL_DELETES_AT_MS"
 OWN_HOST = "own"
 KEY_PROVIDERS = ("kms", "local", "tpm")
 STOP_GRACE_PERIOD = "30s"
@@ -409,10 +419,21 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
     options["FAULT_HEAL"] = str(options["FAULT_HEAL"] or "").strip()
     if options["FAULT_HEAL"] not in FAULT_HEALS:
         raise ReleaseError("FAULT_HEAL must be empty or container")
+    options["DELETES_AT_MS"] = str(options["DELETES_AT_MS"] or "").strip()
+    if options["DELETES_AT_MS"] and not re.fullmatch(r"[0-9]{13}", options["DELETES_AT_MS"]):
+        raise ReleaseError("DELETES_AT_MS must be unix milliseconds (13 digits)")
     options["MAX_IN_FLIGHT"] = str(options["MAX_IN_FLIGHT"] or "").strip()
     given = options["MAX_IN_FLIGHT"]
     if given and not (given.isdigit() and 1 <= int(given) <= MAX_IN_FLIGHT_LIMIT):
         raise ReleaseError(f"MAX_IN_FLIGHT must be a whole number from 1 to {MAX_IN_FLIGHT_LIMIT}")
+    options["ENGINE_SHM_GB"] = str(options["ENGINE_SHM_GB"] or "").strip()
+    shm = options["ENGINE_SHM_GB"]
+    if shm and not (shm.isdigit() and ENGINE_SHM_GB[0] <= int(shm) <= ENGINE_SHM_GB[1]):
+        raise ReleaseError(
+            f"ENGINE_SHM_GB must be a whole number from {ENGINE_SHM_GB[0]} to {ENGINE_SHM_GB[1]}"
+        )
+    if shm and not options["GPU"]:
+        raise ReleaseError("ENGINE_SHM_GB is for GPU boxes only")
     return placeholders, options
 
 
@@ -510,6 +531,9 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
     left = _find_placeholders(compose)
     if left:
         raise ReleaseError(f"unreplaced placeholders: {sorted(set(left))}")
+    _pin_v2_keys(compose, values)
+    if options["DELETES_AT_MS"]:
+        compose["services"][AGENT]["environment"][DELETES_AT_ENV] = options["DELETES_AT_MS"]
     if options["PRELOAD_IMAGES"] and not allow_tags:
         raise ReleaseError("PRELOAD_IMAGES is dev only (needs --allow-tags)")
     if options["DEV_MINER_KEY"]:
@@ -528,6 +552,8 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         compose["services"][AGENT]["environment"][MAX_IN_FLIGHT_ENV] = options["MAX_IN_FLIGHT"]
     if options["FAULT_HEAL"]:
         compose["services"][AGENT]["environment"][FAULT_HEAL_ENV] = options["FAULT_HEAL"]
+    if options["ENGINE_SHM_GB"]:
+        compose["services"][ENGINE]["shm_size"] = f"{options['ENGINE_SHM_GB']}gb"
     if not options["DATA_INIT"]:
         raise ReleaseError(
             "DATA_INIT is always on: a release carries no pre-launch script, so data-init "
@@ -835,6 +861,9 @@ LAUNCHER_USER = "0:0"
 LAUNCHER_URL_ENV = "TRISHOOL_LAUNCHER_URL"
 LAUNCHER_URL = f"http://{LAUNCHER}:{LAUNCHER_PORT}"
 LAUNCHER_KEY_ENV = "TRISHOOL_LAUNCHER_ORDER_PUBKEY"
+LAUNCHER_ROOT_ENV = "TRISHOOL_LAUNCHER_ROOT_PUBKEY"
+LAUNCHER_PLATFORM_ENV = "TRISHOOL_LAUNCHER_PLATFORM_PUBKEY"
+LAUNCHER_V2_ENV = {LAUNCHER_ROOT_ENV, LAUNCHER_PLATFORM_ENV}
 LAUNCHER_PROJECT_ENV = "TRISHOOL_LAUNCHER_PROJECT"
 # Training (training design §5.3, D18): its own image (the engine's plus OpenSSH), run as the
 # training user; its entrypoint starts sshd once the agent has written the job's host key and
@@ -1016,6 +1045,34 @@ def _order_keys(values: Mapping[str, Any]) -> str:
     return ",".join(keys)
 
 
+# How the dev values mark a value to fill in (image/values.dev*.json).
+FILL_IN = "REPLACE_WITH_"
+
+
+def _pin_v2_keys(compose: dict[str, Any], values: Mapping[str, Any]) -> None:
+    """The root and platform keys, for orders approved with a passkey. A release that names
+    neither renders without them (its launcher takes only hand-signed orders); one alone would
+    refuse every engine or every order, so it is an error."""
+    given = {
+        LAUNCHER_ROOT_ENV: values.get("LAUNCHER_ROOT_PUBKEY"),
+        LAUNCHER_PLATFORM_ENV: values.get("LAUNCHER_PLATFORM_PUBKEY"),
+    }
+    if all(value is None for value in given.values()):
+        return
+    for name in ("LAUNCHER_ROOT_PUBKEY", "LAUNCHER_PLATFORM_PUBKEY"):
+        if FILL_IN in str(values.get(name)):
+            raise ReleaseError(f"{name} is still a placeholder: put the real public key in it")
+    environment = compose["services"][LAUNCHER]["environment"]
+    environment |= {name: str(value or "").strip() for name, value in given.items()}
+    try:
+        read_pins(environment)
+    except (ValueError, ProtocolError):
+        raise ReleaseError(
+            "LAUNCHER_ROOT_PUBKEY (one key) and LAUNCHER_PLATFORM_PUBKEY (comma-separated) go"
+            " together: Ed25519 public keys, base64url, none a test key or used twice"
+        ) from None
+
+
 def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     placeholders, options = normalize_values(values)
     for key in ("AGENT_IMAGE", "ENGINE_IMAGE"):
@@ -1056,6 +1113,9 @@ def build_operator_compose(values: Mapping[str, Any]) -> dict[str, Any]:
     left = _find_placeholders(compose)
     if left:
         raise ReleaseError(f"unreplaced placeholders: {sorted(set(left))}")
+    _pin_v2_keys(compose, values)
+    if options["DELETES_AT_MS"]:
+        compose["services"][AGENT]["environment"][DELETES_AT_ENV] = options["DELETES_AT_MS"]
     return compose  # type: ignore[no-any-return]
 
 
@@ -1195,13 +1255,15 @@ def _launcher_box_violations(
     if launcher.get("user") != LAUNCHER_USER:
         errors.append(f"{LAUNCHER}: user must be {LAUNCHER_USER} (the Docker socket is root's)")
     env = launcher.get("environment") or {}
-    if sealed and set(env) != {LAUNCHER_KEY_ENV}:
-        errors.append(f"{LAUNCHER}: environment must be exactly the order key")
-    if not sealed and (
-        set(env) != {LAUNCHER_KEY_ENV, LAUNCHER_PROJECT_ENV}
-        or env.get(LAUNCHER_PROJECT_ENV) != compose.get("name")
+    wanted = {LAUNCHER_KEY_ENV} if sealed else {LAUNCHER_KEY_ENV, LAUNCHER_PROJECT_ENV}
+    if set(env) not in (wanted, wanted | LAUNCHER_V2_ENV) or (
+        not sealed and env.get(LAUNCHER_PROJECT_ENV) != compose.get("name")
     ):
-        errors.append(f"{LAUNCHER}: environment must be exactly the order key and project name")
+        errors.append(
+            f"{LAUNCHER}: environment must be exactly the order key"
+            + ("" if sealed else " and project name")
+            + ", with the root and platform keys both or neither"
+        )
     if (agent.get("environment") or {}).get(LAUNCHER_URL_ENV) != LAUNCHER_URL:
         errors.append(f"{LAUNCHER_URL_ENV} must be {LAUNCHER_URL}")
     training_image = str(training.get("image", ""))
@@ -1471,6 +1533,8 @@ def build_release(
         "fault_drill_after_s": options["FAULT_DRILL_AFTER_S"],
         "binding_fallback_drill_after_s": options["BINDING_FALLBACK_DRILL_AFTER_S"],
         "max_in_flight": options["MAX_IN_FLIGHT"],
+        "engine_shm_gb": options["ENGINE_SHM_GB"],
+        "deletes_at_ms": options["DELETES_AT_MS"],
         "manifest_version": MANIFEST_VERSION,
         "register": register,
         "register_missing": register_missing,

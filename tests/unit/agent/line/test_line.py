@@ -49,7 +49,7 @@ async def test_handshake_declared_and_heartbeats(plat: FakePlatform, make_box: M
     assert signing.from_text(hello["session_key"]) == box.runtime.keys.session_pubkey
     declared = hello["declared"]
     assert declared["profile"] is None and declared["host_key"] == "ssh-ed25519 AAAAFAKE"
-    assert declared["max_in_flight"] == 64
+    assert declared["max_in_flight"] == 128
     assert signing.from_text(declared["kex_key"]) == box.runtime.keys.kex_pubkey
     assert declared["e2e_key"] == box.runtime.keys.e2e_key
     assert declared["receipt_key"] == box.runtime.keys.receipt_key

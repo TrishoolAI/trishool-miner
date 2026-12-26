@@ -963,3 +963,41 @@ async def test_vllms_opening_role_chunk_is_not_a_token_so_a_stall_after_it_times
 
     rc = sink.of("done")[0]["receipt"]
     assert rc["outcome"] == "interrupted" and rc["times"]["first_token_at"] is None
+
+
+# ---- served name update: answers name the public name, the engine keeps its own -------------
+
+NAMED = [
+    *sse(
+        {**ROLE, "model": "served-m"},
+        {**delta("Hel"), "model": "served-m"},
+        {**delta("lo"), "model": "served-m"},
+        {**finish("stop"), "model": "served-m"},
+        {**usage(), "model": "served-m"},
+    )
+]
+
+
+async def test_a_public_name_renames_every_frame_and_the_receipt_not_the_engine_call(
+    rig: RigFactory,
+) -> None:
+    r = rig(Engine(parts=NAMED))
+    r.server.set_public_name("public-m")
+    sink = Sink()
+    req = make_req()
+    req.receipt_context = {"receipt_id": "rcpt-06H4RJS6RT593FK4QV8XV6TBB4"}
+
+    await r.server.handle(req, sink)
+
+    assert {event["model"] for event in sink.events} == {"public-m"}
+    assert sink.of("done")[0]["receipt"]["model"] == "public-m"
+    assert r.engine.seen[0]["model"] == "served-m"
+
+
+async def test_without_a_public_name_frames_keep_the_engines_name(rig: RigFactory) -> None:
+    r = rig(Engine(parts=NAMED))
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+
+    assert {event["model"] for event in sink.events} == {"served-m"}

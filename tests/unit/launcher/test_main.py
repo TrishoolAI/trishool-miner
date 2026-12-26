@@ -84,7 +84,21 @@ def test_the_launcher_starts_from_the_rendered_sealed_compose_with_two_admin_key
     [api] = start(monkeypatch, compose["services"]["launcher"]["environment"])
 
     assert api.launcher.project == "dstack"
-    assert api.admin_public_keys == (first, second)
+    assert api.pins.order_keys == (first, second)
+
+
+def test_the_launcher_starts_with_the_root_and_platform_keys_its_compose_pins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, platform = PRODUCTION_ORDER_KEYS[1:3]
+    pinned = {
+        "TRISHOOL_LAUNCHER_ROOT_PUBKEY": root,
+        "TRISHOOL_LAUNCHER_PLATFORM_PUBKEY": platform,
+    }
+
+    [api] = start(monkeypatch, SEALED_ENV | pinned)
+
+    assert (api.pins.root_key, api.pins.platform_keys) == (root, (platform,))
 
 
 def test_a_launcher_whose_compose_trusts_the_tests_key_does_not_start(

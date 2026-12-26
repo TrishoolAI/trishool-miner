@@ -17,6 +17,8 @@ API_VERSION_RE = re.compile(r"^1\.\d{1,3}$")
 CALL_TIMEOUT_S = 60.0
 # A pull of a ~10 GB engine image; Docker's own pull may take this long (dstack fix, 14 Dec).
 PULL_TIMEOUT_S = 1800.0
+# Docker answers only once every file is gone, and a training scratch may hold terabytes.
+VOLUME_REMOVE_TIMEOUT_S = 1800.0
 
 
 class DockerError(RuntimeError):
@@ -165,7 +167,12 @@ class DockerApi:
         )
 
     def remove_volume(self, name: str) -> None:
-        self._call("DELETE", f"/volumes/{quote(name)}?force=1", ok=(204, 404))
+        self._call(
+            "DELETE",
+            f"/volumes/{quote(name)}?force=1",
+            ok=(204, 404),
+            timeout=VOLUME_REMOVE_TIMEOUT_S,
+        )
 
     def create_volume(self, name: str, labels: dict[str, str]) -> None:
         self._call("POST", "/volumes/create", json={"Name": name, "Labels": labels})

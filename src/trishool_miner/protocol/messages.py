@@ -208,10 +208,18 @@ MESSAGES: dict[str, MessageSpec] = {
     ),
     "refused": MessageSpec("platform", {"code": "str"}),
     # `receipt` (receipt v2): sent only to a box that declared receipt_versions with 2.
+    # `time_limit_s`: when the box ends the answer, sent only to a box that declared time_limit.
+    # `resume`: the request may resume the answer so far, sent only to a box that declared resume.
     "request": MessageSpec(
         "platform",
-        {"request_id": "str", "payload": "str", "receipt": "object"},
-        optional=frozenset({"receipt"}),
+        {
+            "request_id": "str",
+            "payload": "str",
+            "receipt": "object",
+            "time_limit_s": "int",
+            "resume": "bool",
+        },
+        optional=frozenset({"receipt", "time_limit_s", "resume"}),
     ),
     "e2e_request": MessageSpec(
         "platform",
@@ -221,8 +229,10 @@ MESSAGES: dict[str, MessageSpec] = {
             "headers": "object",
             "trishool": "object",
             "receipt": "object",
+            "time_limit_s": "int",
+            "resume": "bool",
         },
-        optional=frozenset({"receipt"}),
+        optional=frozenset({"receipt", "time_limit_s", "resume"}),
     ),
     "cancel": MessageSpec("platform", {"request_id": "str"}),
     "order": MessageSpec(
@@ -520,6 +530,7 @@ def _check_declared_box_state(declared: dict[str, Any]) -> None:
         "binding",
         "customer_gpu",
         "served_aliases",
+        "served_name_update",
     ):
         if name in declared and not _has_type(declared[name], "int"):
             raise ProtocolError("bad_field", f"declared.{name}")

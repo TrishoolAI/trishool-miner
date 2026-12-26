@@ -38,7 +38,9 @@ def engine_fields(body: dict[str, Any]) -> dict[str, Any]:
     return safe_params(parse_request("r1", payload(body)).params)
 
 
-async def sealed_engine_body(rig: Any, body: dict[str, Any]) -> dict[str, Any]:
+async def sealed_engine_body(
+    rig: Any, body: dict[str, Any], resume: bool = False
+) -> dict[str, Any]:
     r: Rig = rig(Engine(parts=GOOD))
     opener = Opener(signing.from_text(r.keys.e2e_key))
     sealed = BASE | {"model": "served-m"} | body
@@ -51,6 +53,7 @@ async def sealed_engine_body(rig: Any, body: dict[str, Any]) -> dict[str, Any]:
         "path": "/v1/chat/completions",
     }
     req = accept_e2e("r1", open_request(r.keys, blob, 0), headers, TRISHOOL, "served-m")
+    req.resume = resume
     await r.server.handle(req, Sink())
     return r.engine.seen[0]
 
