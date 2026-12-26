@@ -560,6 +560,47 @@ def test_any_other_rust_front_end_line_is_withheld(line: str) -> None:
     assert out == [f"{MARK} 1 lines withheld by the privacy guard"]
 
 
+# As vllm-rs prints them on a terminal-less pipe (26 Dec, H100 test VM): colour codes around the
+# prefix, the level, the time, the location and each field name.
+RUST_COLOURED = (
+    "\x1b[0;36m(RustFrontend pid=151)\x1b[0m {level} \x1b[90m12-26 02:56:51\x1b[0m "
+    "\x1b[90m[{file}]\x1b[0m "
+)
+
+
+@pytest.mark.parametrize(
+    ("line", "shipped"),
+    [
+        (
+            RUST_COLOURED.format(level="\x1b[33mWARNING\x1b[0m", file="unsupported.rs:64")
+            + "argument 'enable_auto_tool_choice' currently has no effect in Rust frontend, "
+            "ignoring",
+            "(RustFrontend pid=151) WARNING 12-26 02:56:51 [unsupported.rs:64] argument "
+            "'enable_auto_tool_choice' currently has no effect in Rust frontend, ignoring",
+        ),
+        (
+            RUST_COLOURED.format(level="\x1b[32mINFO\x1b[0m", file="hf.rs:274")
+            + "loading tokenizer with fastokens \x1b[3mpath\x1b[0m\x1b[2m=\x1b[0m/weights/t.json",
+            "(RustFrontend pid=151) INFO 12-26 02:56:51 [hf.rs:274] loading tokenizer with "
+            "fastokens path=/weights/t.json",
+        ),
+    ],
+)
+def test_a_coloured_rust_line_is_judged_and_shipped_without_its_colours(
+    line: str, shipped: str
+) -> None:
+    assert feed_all(_rust_guard(), [line]) == [shipped]
+
+
+def test_a_coloured_rust_line_off_the_allow_list_is_withheld() -> None:
+    line = (
+        RUST_COLOURED.format(level="\x1b[33mWARNING\x1b[0m", file="unified.rs:69")
+        + f"unified parser failed; falling back error={CANARY}"
+    )
+
+    assert feed_all(_rust_guard(), [line]) == [f"{MARK} 1 lines withheld by the privacy guard"]
+
+
 def test_unprefixed_lines_after_a_rust_record_are_withheld() -> None:
     """A Display value with a newline, or a Rust panic, prints lines with no prefix at all."""
     lines = [

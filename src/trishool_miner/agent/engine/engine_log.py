@@ -146,16 +146,18 @@ class LogGuard:
 
     def _decide(self, raw: str, continued: bool) -> str | None:
         """The line to keep, or None (withheld)."""
-        prefix_match = _PREFIX.match(raw)
+        # vllm-rs colours its prefix too, so the prefix is read after the colours are gone.
+        plain = _ANSI.sub("", raw)
+        prefix_match = _PREFIX.match(plain)
         prefix = prefix_match.group(0) if prefix_match else ""
-        text = _ANSI.sub("", raw[len(prefix) :])
+        text = plain[len(prefix) :]
         assert self._rules is not None  # noqa: S101 - feed withholds everything without rules
         if self._rules.rust_keep and prefix.startswith(_RUST_PREFIX):
             # An allow-list: a line of vllm-rs not wholly one of its audited fixed messages goes,
             # with the plain lines that may continue it.
             self._in_traceback = False
             self._dropping = not any(p.fullmatch(text) for p in self._rules.rust_keep)
-            return None if self._dropping else raw
+            return None if self._dropping else plain
         header = _HEADER.match(text)
         lead = header.group(0) if header else ""
         message = text[len(lead) :]
