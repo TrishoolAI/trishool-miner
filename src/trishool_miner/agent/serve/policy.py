@@ -46,21 +46,26 @@ def tool_markup_guard(params: dict[str, Any]) -> dict[str, Any]:
     return {"bad_words": [TOOL_CALL_MARKER]}
 
 
-def engine_stream_options(params: dict[str, Any]) -> dict[str, Any]:
+def engine_stream_options(params: dict[str, Any], sealed: bool = False) -> dict[str, Any]:
     """The engine's `stream_options`: the customer's, with `include_usage` always true. The
     box signs the engine's token counts, so it asks for them even when the customer turned
     them off (a sealed body reaches the box unrewritten); `wants_usage` says whether the
     customer sees them.
 
+    A sealed request also gets `continuous_usage_stats`, whatever its body says: the platform
+    can't count sealed text, so a cut answer is billed from the running usage on its events.
+
     A top-level `cache_salt` is not part of this. The platform's salt is `trishool.cache_salt`.
     """
     raw = params.get("stream_options")
     if raw is None:
-        return {"include_usage": True}
+        raw = {}
     if not isinstance(raw, dict):
         raise BadRequestError("bad_payload")
     options = {key: raw[key] for key in allow_list.STREAM_OPTION_KEYS if key in raw}
     options["include_usage"] = True
+    if sealed:
+        options["continuous_usage_stats"] = True
     return options
 
 
