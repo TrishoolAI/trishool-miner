@@ -53,6 +53,7 @@ import sys
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -259,6 +260,19 @@ def engine_env(environ: dict[str, str], *, cache_root: str = DEFAULT_CACHE_ROOT)
     return {**kept, **_pinned_values(environ), **caches, **ENGINE_ENV_FIXED}
 
 
+def log_rules(
+    version: str | None, load_profile: Callable[[], dict[str, Any] | None] = engine_cmd.load_profile
+) -> engine_log.Ruleset | None:
+    """The guard's rules for this vLLM and the front end the image profile picks (the Rust one
+    prints its own lines, audited apart). An unreadable profile: no rules, every line withheld
+    (the engine will not start with it anyway)."""
+    try:
+        profile = load_profile()
+    except engine_cmd.SettingsError:
+        return None
+    return engine_log.ruleset_for(version, rust_frontend=engine_cmd.uses_rust_frontend(profile))
+
+
 def no_core_dumps() -> None:
     """A crashed engine's memory holds prompts: no core file, ever. Soft and hard limit 0, so
     nothing this process starts can raise it (the compose sets the same, the lint requires it)."""
@@ -372,9 +386,10 @@ class Supervisor:
         # The guard's rules are those audited for this engine's own vLLM; with
         # none, every line is withheld. The image build already refuses an unaudited vLLM.
         self.vllm_version = engine_log.installed_vllm_version()
+        self.log_rules = log_rules(self.vllm_version)
         self.engine_log = engine_log.EngineLog(
             engine_log.SpoolWriter(control_dir, self._run),
-            engine_log.LogGuard(engine_log.ruleset_for(self.vllm_version)),
+            engine_log.LogGuard(self.log_rules),
         )
 
     # ---- helpers ----------------------------------------------------------------------------
@@ -575,7 +590,7 @@ class Supervisor:
         handled = int(stale["generation"]) if stale else -1
         cf.write_state(self.control_dir, max(handled, 0), cf.IDLE)
         self.engine_log.start()
-        if engine_log.ruleset_for(self.vllm_version) is None:
+        if self.log_rules is None:
             unaudited = f"vLLM {self.vllm_version} has no audited log ruleset"
             self.engine_log.note(
                 f"{unaudited if self.vllm_version else 'vLLM version unknown'}: "

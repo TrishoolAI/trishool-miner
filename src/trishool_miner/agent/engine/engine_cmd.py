@@ -136,7 +136,15 @@ class SettingsError(ValueError):
 # (engine.Dockerfile loads it) and the supervisor (it refuses to start the engine).
 PROFILE_FILE = Path(__file__).with_name("engine_profile.json")
 PROFILE_KEYS = frozenset(
-    {"name", "text_only", "attention_backend", "kernel_config", "draft", "ready_timeout_s"}
+    {
+        "name",
+        "text_only",
+        "rust_frontend",
+        "attention_backend",
+        "kernel_config",
+        "draft",
+        "ready_timeout_s",
+    }
 )
 # FLASHINFER_MLA_SPARSE: GLM-5.4's sparse MLA on SM100, measured 24 Dec.
 ATTENTION_BACKENDS = ("FLASHINFER_MLA_SPARSE",)
@@ -166,6 +174,8 @@ def parse_profile(body: Any) -> dict[str, Any]:
         out["name"] = body["name"]
     if "text_only" in body:
         out["text_only"] = _bool(body["text_only"])
+    if "rust_frontend" in body:
+        out["rust_frontend"] = _bool(body["rust_frontend"])
     if "attention_backend" in body:
         out["attention_backend"] = _enum(body["attention_backend"], ATTENTION_BACKENDS)
     if "kernel_config" in body:
@@ -201,18 +211,25 @@ def load_profile(path: Path = PROFILE_FILE) -> dict[str, Any] | None:
     return parse_profile(body)
 
 
+def uses_rust_frontend(profile: dict[str, Any] | None) -> bool:
+    return bool(profile and profile.get("rust_frontend"))
+
+
 def profile_env(profile: dict[str, Any] | None) -> dict[str, str]:
     """vLLM's own start-up limits for a slow-starting family: how long its front end waits for
     the engine to be ready, and its RPC limit (ms). GLM-5.4 at TP4 needs ~17-34 min (weights,
     compile, FlashInfer MoE autotune, CUDA graphs; 24 Dec); vLLM's defaults give up at ~10 min.
-    Numbers only."""
-    if not profile or "ready_timeout_s" not in profile:
-        return {}
-    seconds = profile["ready_timeout_s"]
-    return {
-        "VLLM_ENGINE_READY_TIMEOUT_S": str(seconds),
-        "VLLM_RPC_TIMEOUT": str(seconds * 1000 // 6),
-    }
+    The Rust front end (vllm-rs) reads the same ready limit. A profile's front-end switch is the
+    only way VLLM_USE_RUST_FRONTEND reaches the engine (the box's own environment never passes
+    it: supervisor.engine_env is an allow-list). Numbers and the one switch only."""
+    env: dict[str, str] = {}
+    if profile and "ready_timeout_s" in profile:
+        seconds = profile["ready_timeout_s"]
+        env["VLLM_ENGINE_READY_TIMEOUT_S"] = str(seconds)
+        env["VLLM_RPC_TIMEOUT"] = str(seconds * 1000 // 6)
+    if uses_rust_frontend(profile):
+        env["VLLM_USE_RUST_FRONTEND"] = "1"
+    return env
 
 
 def draft_config(profile: dict[str, Any], model_dir: Path) -> dict[str, Any] | None:
@@ -404,8 +421,8 @@ def build_argv(
         args.append("--language-model-only")
     else:
         if profile.get("text_only"):
-            # The image serves text only (GLM-5.4: vLLM's Python front end refuses its
-            # multimodal path): every modality 0, whatever the release says about images.
+            # The image serves text only (GLM-5.4 under vLLM's Python front end, which
+            # refuses its multimodal path): every modality 0, whatever the release says.
             limits = {"image": 0}
         put("--limit-mm-per-prompt", json.dumps(limits | OFF_MODALITIES, separators=(",", ":")))
     if "attention_backend" in profile:
@@ -460,7 +477,9 @@ def build_argv(
         # vLLM always accepts it (1-128 characters) and keys the prompt's first cache block on it.
         "--enable-prompt-tokens-details",
         *args,
-        *MEDIA_FLAGS,
+        # The Rust front end refuses --allowed-media-domains at start. It has no URL fetching to
+        # close: the box passes only inline `data:` images (agent/serve/allow_list.py).
+        *(() if uses_rust_frontend(profile) else MEDIA_FLAGS),
         *REQUEST_LOG_FLAGS,
     ]
     if cache_events:
