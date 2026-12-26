@@ -257,7 +257,7 @@ def test_the_cpu_engine_allows_a_slow_first_step_and_the_gpu_engine_keeps_vllm_s
 def test_a_cpu_box_takes_a_small_in_flight_limit_and_a_gpu_box_keeps_the_default() -> None:
     """The engine warm-up burst is `max_in_flight` wide. On a 4-vCPU Phala CPU box the default 64
     held the engine ~7 min after Live: Serving but not routable (13 Dec, #171). CPU gets 4; GPU
-    keeps the code default (64)."""
+    keeps the code default (128 from the 27 Dec window; 64 before)."""
     cpu = rel.build_compose(values(GPU=False))
     gpu = rel.build_compose(values())
 
@@ -642,3 +642,23 @@ def test_the_confidential_render_passes_the_platforms_phala_ssh_line_check() -> 
     found = line.findall(rel.render(values(CONFIDENTIAL=True, SSH_CA_PUBKEYS=[])))
 
     assert found == [""]
+
+
+def test_engine_shm_defaults_to_16gb_and_a_release_can_size_it_for_the_ram_overflow() -> None:
+    """vLLM's RAM overflow (engine_cmd kv_offload_gib) keeps its buffer in the engine container's
+    own /dev/shm, so the engine's shm_size must exceed it. Not dev only: prod sets it."""
+    assert rel.build_compose(values())["services"]["engine"]["shm_size"] == "16gb"
+    sized = rel.build_compose(values(ENGINE_SHM_GB="216"))
+    assert sized["services"]["engine"]["shm_size"] == "216gb"
+    assert "ipc" not in sized["services"]["engine"]
+
+
+@pytest.mark.parametrize("bad", ["8", "abc", "4097", "-1", "1.5"])
+def test_engine_shm_out_of_range_is_refused(bad: str) -> None:
+    with pytest.raises(rel.ReleaseError):
+        rel.build_compose(values(ENGINE_SHM_GB=bad))
+
+
+def test_engine_shm_is_for_gpu_boxes_only() -> None:
+    with pytest.raises(rel.ReleaseError):
+        rel.build_compose(values(GPU=False, ENGINE_SHM_GB="64"))

@@ -12,6 +12,8 @@ from trishool_miner.agent.engine import engine_cmd
 
 ROOT = Path(__file__).resolve().parents[4]
 GLM54 = json.loads((ROOT / "image/profiles/glm54-tp4.json").read_text())
+# The rollback image (E2, 27 Dec window): today's prod engine, Python front end, text only.
+GLM54_TEXT = json.loads((ROOT / "image/profiles/glm54-tp4-text.json").read_text())
 SETTINGS = {
     "served_model_name": "glm-5.3-alpha",
     "tensor_parallel_size": 4,
@@ -54,6 +56,9 @@ def test_glm54_profile_gives_the_measured_command(tmp_path: Path) -> None:
         "num_speculative_tokens": 5,
         "attention_backend": "FLASH_ATTN",
         "kv_cache_dtype": "auto",
+        # vLLM's GLM-5.4 recipe: drafted tokens sampled, checked a block at a time (27 Dec window)
+        "draft_sample_method": "probabilistic",
+        "rejection_sample_method": "block",
     }
     assert _flag(argv, "--kv-cache-dtype") == "nvfp4_ds_mla"
     assert _flag(argv, "--tensor-parallel-size") == "4"
@@ -117,6 +122,10 @@ def test_without_a_profile_the_command_is_unchanged(tmp_path: Path) -> None:
         {"draft": GLM54["draft"] | {"kv_cache_dtype": "nvfp4_ds_mla"}},
         {"draft": GLM54["draft"] | {"num_speculative_tokens": 99}},
         {"draft": GLM54["draft"] | {"trust_remote_code": True}},
+        {"draft": GLM54["draft"] | {"draft_sample_method": "random"}},
+        {"draft": GLM54["draft"] | {"draft_sample_method": True}},
+        {"draft": GLM54["draft"] | {"rejection_sample_method": "synthetic"}},
+        {"draft": GLM54["draft"] | {"rejection_sample_method": "fly"}},
     ],
 )
 def test_profile_values_off_the_allow_list_are_refused(change: dict[str, Any]) -> None:
@@ -196,3 +205,46 @@ def test_argv_from_file_uses_the_image_profile(
     engine_file.write_text(json.dumps({"model_dir": str(model), "settings": VLLM_SETTINGS}))
     argv = engine_cmd.argv_from_file(engine_file)
     assert _flag(argv, "--attention-backend") == "FLASHINFER_MLA_SPARSE"
+
+
+def test_draft_sampling_keys_are_optional(tmp_path: Path) -> None:
+    """A draft without them keeps vLLM's defaults (greedy drafts, standard check): the rollback."""
+    plain = {k: v for k, v in GLM54["draft"].items() if not k.endswith("_sample_method")}
+    profile = engine_cmd.parse_profile(GLM54 | {"draft": plain})
+    spec = json.loads(
+        _flag(
+            engine_cmd.build_argv(_weights(tmp_path), VLLM_SETTINGS, profile=profile),
+            "--speculative-config",
+        )
+    )
+    assert "draft_sample_method" not in spec and "rejection_sample_method" not in spec
+
+
+def test_the_rollback_profile_is_todays_text_only_python_engine(tmp_path: Path) -> None:
+    profile = engine_cmd.parse_profile(GLM54_TEXT)
+    assert profile["text_only"] is True and profile["rust_frontend"] is False
+    assert {
+        k: v
+        for k, v in GLM54_TEXT.items()
+        if k not in ("name", "text_only", "rust_frontend", "draft")
+    } == {
+        k: v for k, v in GLM54.items() if k not in ("name", "text_only", "rust_frontend", "draft")
+    }
+    argv = engine_cmd.build_argv(
+        _weights(tmp_path), VLLM_SETTINGS | {"limit_mm_per_prompt": 4}, profile=profile
+    )
+    assert json.loads(_flag(argv, "--limit-mm-per-prompt")) == {"image": 0, "video": 0, "audio": 0}
+    assert "--allowed-media-domains" in argv
+    assert "VLLM_USE_RUST_FRONTEND" not in engine_cmd.profile_env(profile)
+    spec = json.loads(_flag(argv, "--speculative-config"))
+    assert "draft_sample_method" not in spec and "rejection_sample_method" not in spec
+
+
+def test_the_window_engine_takes_the_ram_overflow_beside_its_draft(tmp_path: Path) -> None:
+    argv = engine_cmd.build_argv(
+        _weights(tmp_path),
+        VLLM_SETTINGS | {"kv_offload_gib": 200},
+        profile=engine_cmd.parse_profile(GLM54),
+    )
+    assert "--speculative-config" in argv
+    assert json.loads(_flag(argv, "--kv-transfer-config"))["kv_connector"] == "OffloadingConnector"

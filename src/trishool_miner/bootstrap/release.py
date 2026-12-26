@@ -115,9 +115,13 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # proofs treat the launcher as silent and fall back to binding 1 (shown live). "" = never.
     "BINDING_FALLBACK_DRILL_AFTER_S": "",
     # Dev only (needs allow_tags): the chats the agent declares and takes at once (agent default
-    # 64, at most 256). A 4-GPU dev box still scaled at 64; declaring more leaves the engine's own
+    # 128, at most 256). A 4-GPU dev box still scaled at 64; declaring more leaves the engine's own
     # limit as the knob. Replaces a CPU box's 4. "" = the agent's default.
     "MAX_IN_FLIGHT": "",
+    # GPU only, prod too: the engine container's /dev/shm in GB ("" = 16). vLLM's RAM overflow
+    # (engine_cmd kv_offload_gib) keeps its buffer there, so it must exceed the release's size
+    # (e.g. overflow + 16). It stays the engine's own (no shared IPC); a limit, not a reservation.
+    "ENGINE_SHM_GB": "",
     # A leased test box: when its lease deletes it, unix milliseconds. The agent reports it, so no
     # training job is started that would outlive the box. "" = not leased.
     "DELETES_AT_MS": "",
@@ -137,6 +141,7 @@ DEV_TIMER_ENV = {
     "BINDING_FALLBACK_DRILL_AFTER_S": "TRISHOOL_BINDING_FALLBACK_DRILL_AFTER_S",
 }
 MAX_IN_FLIGHT_ENV = "TRISHOOL_MAX_IN_FLIGHT"
+ENGINE_SHM_GB = (16, 4096)
 FAULT_HEAL_ENV = "TRISHOOL_FAULT_HEAL"
 FAULT_HEALS = ("", "container")
 DELETES_AT_ENV = "TRISHOOL_DELETES_AT_MS"
@@ -421,6 +426,14 @@ def normalize_values(values: Mapping[str, Any]) -> tuple[dict[str, str], dict[st
     given = options["MAX_IN_FLIGHT"]
     if given and not (given.isdigit() and 1 <= int(given) <= MAX_IN_FLIGHT_LIMIT):
         raise ReleaseError(f"MAX_IN_FLIGHT must be a whole number from 1 to {MAX_IN_FLIGHT_LIMIT}")
+    options["ENGINE_SHM_GB"] = str(options["ENGINE_SHM_GB"] or "").strip()
+    shm = options["ENGINE_SHM_GB"]
+    if shm and not (shm.isdigit() and ENGINE_SHM_GB[0] <= int(shm) <= ENGINE_SHM_GB[1]):
+        raise ReleaseError(
+            f"ENGINE_SHM_GB must be a whole number from {ENGINE_SHM_GB[0]} to {ENGINE_SHM_GB[1]}"
+        )
+    if shm and not options["GPU"]:
+        raise ReleaseError("ENGINE_SHM_GB is for GPU boxes only")
     return placeholders, options
 
 
@@ -539,6 +552,8 @@ def build_compose(values: Mapping[str, Any], allow_tags: bool = False) -> dict[s
         compose["services"][AGENT]["environment"][MAX_IN_FLIGHT_ENV] = options["MAX_IN_FLIGHT"]
     if options["FAULT_HEAL"]:
         compose["services"][AGENT]["environment"][FAULT_HEAL_ENV] = options["FAULT_HEAL"]
+    if options["ENGINE_SHM_GB"]:
+        compose["services"][ENGINE]["shm_size"] = f"{options['ENGINE_SHM_GB']}gb"
     if not options["DATA_INIT"]:
         raise ReleaseError(
             "DATA_INIT is always on: a release carries no pre-launch script, so data-init "
@@ -1518,6 +1533,7 @@ def build_release(
         "fault_drill_after_s": options["FAULT_DRILL_AFTER_S"],
         "binding_fallback_drill_after_s": options["BINDING_FALLBACK_DRILL_AFTER_S"],
         "max_in_flight": options["MAX_IN_FLIGHT"],
+        "engine_shm_gb": options["ENGINE_SHM_GB"],
         "deletes_at_ms": options["DELETES_AT_MS"],
         "manifest_version": MANIFEST_VERSION,
         "register": register,

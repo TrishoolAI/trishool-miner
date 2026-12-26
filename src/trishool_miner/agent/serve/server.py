@@ -187,7 +187,7 @@ class RequestServer:
         first_token_timeout_s: float = 60.0,
         request_timeout_s: float = 600.0,
         clock_ms: Callable[[], int] = _now_ms,
-        max_in_flight: int = 64,
+        max_in_flight: int = 128,
         chunk_interval_s: float = CHUNK_INTERVAL_S,
         cache: CacheReporter | None = None,
         kv_events_url: str = "tcp://engine:5557",

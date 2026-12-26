@@ -649,3 +649,47 @@ def test_the_engine_image_build_checks_the_rust_front_end_when_its_profile_asks(
 
     assert "--rust-frontend" in dockerfile
     assert "rust_frontend" in dockerfile
+
+
+# ---- RAM overflow (window 27 Dec): vLLM's OffloadingConnector, off unless a release sizes it ----
+OFFLOAD = {"served_model_name": "m", "kv_offload_gib": 64}
+
+
+def _kv_transfer(argv: list[str]) -> dict[str, Any]:
+    assert argv.count("--kv-transfer-config") == 1
+    return json.loads(argv[argv.index("--kv-transfer-config") + 1])
+
+
+def test_kv_offload_turns_on_the_offloading_connector_sized_in_gib() -> None:
+    argv = engine_cmd.build_argv("/w", OFFLOAD)
+    assert _kv_transfer(argv) == {
+        "kv_connector": "OffloadingConnector",
+        "kv_role": "kv_both",
+        "kv_connector_extra_config": {"cpu_bytes_to_use": 64 * 2**30},
+    }
+
+
+def test_kv_offload_is_off_when_unset() -> None:
+    argv = engine_cmd.build_argv("/w", {"served_model_name": "m"})
+    assert "--kv-transfer-config" not in argv
+    assert "OffloadingConnector" not in " ".join(argv)
+
+
+@pytest.mark.parametrize("value", [0, -1, 4097, True, "64", 1.5, None])
+def test_kv_offload_out_of_range_is_refused(value: Any) -> None:
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/w", {"served_model_name": "m", "kv_offload_gib": value})
+
+
+def test_kv_offload_and_toploc_cannot_share_the_one_kv_transfer_slot() -> None:
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv("/w", OFFLOAD | {"toploc_layer": 64})
+
+
+def test_kv_offload_never_uses_the_simple_cpu_connector() -> None:
+    argv = " ".join(engine_cmd.build_argv("/w", OFFLOAD))
+    assert "SimpleCPUOffloadConnector" not in argv
+
+
+def test_the_image_build_checks_the_kv_transfer_flag() -> None:
+    assert "--kv-transfer-config" in engine_cmd.IMAGE_CHECKED_FLAGS

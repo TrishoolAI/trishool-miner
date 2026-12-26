@@ -49,6 +49,7 @@ IMAGE_CHECKED_FLAGS: tuple[str, ...] = (
     *REQUEST_LOG_FLAGS,
     "--allowed-media-domains",
     "--limit-mm-per-prompt",
+    "--kv-transfer-config",
 )
 # Published only inside the engine container. Compose puts that container on the internal
 # `box` network and rejects a published port, so nothing outside the box can connect.
@@ -104,8 +105,16 @@ VLLM_KEYS = frozenset(
         "language_model_only",
         "speculative_config",
         "ngram_cpu_offload",
+        "kv_offload_gib",
     }
 )
+# RAM overflow (27 Dec window): a conversation pushed out of the cards' KV cache is kept in the
+# engine's own RAM and read back instead of being recomputed. vLLM's OffloadingConnector only
+# (SimpleCPUOffloadConnector brought nothing back on our build, 26 Dec). Its buffer is a file in
+# the engine container's own /dev/shm (private to it: no shared IPC), so the compose's engine
+# shm_size must exceed it (release.py ENGINE_SHM_GB). Prefix-cache keys, cache_salt included,
+# are the same as on the cards: customers stay apart. Gone when the engine stops.
+KV_OFFLOAD_GIB = (1, 4096)
 # MTP (multi-token prediction) uses the model's own prediction heads: same answers, fewer steps.
 # Only "mtp" here; TOPLOC's extract_hidden_states is built by the box from toploc_layer and both
 # need vLLM's one speculative slot, so a release can't have both.
@@ -153,6 +162,13 @@ KERNEL_CONFIGS = ({"sparse_indexer_topk_backend": "flashinfer_gvr2"},)
 DRAFT_KEYS = frozenset(
     {"dir", "method", "num_speculative_tokens", "attention_backend", "kv_cache_dtype"}
 )
+# Optional draft keys: vLLM's GLM-5.4 recipe samples the drafted tokens and checks them a block at a
+# time (both keep the target's answers; +19% accepted per step on the stand-in, 26 Dec). Left out,
+# vLLM's defaults (greedy, standard) apply: the rollback image's profile names neither.
+DRAFT_SAMPLE_KEYS = {
+    "draft_sample_method": ("greedy", "probabilistic"),
+    "rejection_sample_method": ("standard", "block"),
+}
 DRAFT_METHODS = ("dflash",)
 DRAFT_TOKENS = (1, 8)
 # The draft is a small GQA model: it must not inherit the target's sparse-MLA backend and MLA-only
@@ -186,7 +202,9 @@ def parse_profile(body: Any) -> dict[str, Any]:
         out["ready_timeout_s"] = _int(body["ready_timeout_s"], 600, 7200)
     if "draft" in body:
         draft = body["draft"]
-        if not isinstance(draft, dict) or set(draft) != DRAFT_KEYS:
+        if not isinstance(draft, dict) or not DRAFT_KEYS <= set(draft) <= DRAFT_KEYS | set(
+            DRAFT_SAMPLE_KEYS
+        ):
             raise SettingsError("bad_profile")
         if not isinstance(draft["dir"], str) or not _DRAFT_DIR_RE.fullmatch(draft["dir"]):
             raise SettingsError("bad_profile")
@@ -197,6 +215,9 @@ def parse_profile(body: Any) -> dict[str, Any]:
             "attention_backend": _enum(draft["attention_backend"], DRAFT_ATTENTION_BACKENDS),
             "kv_cache_dtype": _enum(draft["kv_cache_dtype"], DRAFT_KV_CACHE_DTYPES),
         }
+        for key, choices in DRAFT_SAMPLE_KEYS.items():
+            if key in draft:
+                out["draft"][key] = _enum(draft[key], choices)
     return out
 
 
@@ -248,6 +269,7 @@ def draft_config(profile: dict[str, Any], model_dir: Path) -> dict[str, Any] | N
         "num_speculative_tokens": draft["num_speculative_tokens"],
         "attention_backend": draft["attention_backend"],
         "kv_cache_dtype": draft["kv_cache_dtype"],
+        **{key: draft[key] for key in DRAFT_SAMPLE_KEYS if key in draft},
     }
 
 
@@ -331,6 +353,14 @@ def toploc_speculative_config(layer: int) -> dict[str, Any]:
         "method": "extract_hidden_states",
         "num_speculative_tokens": 1,
         "draft_model_config": {"hf_config": {"eagle_aux_hidden_state_layer_ids": [layer]}},
+    }
+
+
+def kv_offload_config(gib: int) -> dict[str, Any]:
+    return {
+        "kv_connector": "OffloadingConnector",
+        "kv_role": "kv_both",
+        "kv_connector_extra_config": {"cpu_bytes_to_use": gib * 2**30},
     }
 
 
@@ -452,6 +482,12 @@ def build_argv(
             args.append("--no-enable-chunked-prefill")
         put("--speculative-config", _compact(toploc_speculative_config(layer)))
         put("--kv-transfer-config", _compact(TOPLOC_KV_TRANSFER))
+    if "kv_offload_gib" in settings:
+        # vLLM has one KV-transfer slot: TOPLOC's hidden-state connector or the RAM overflow.
+        if "toploc_layer" in settings:
+            raise SettingsError("bad_setting")
+        gib = _int(settings["kv_offload_gib"], *KV_OFFLOAD_GIB)
+        put("--kv-transfer-config", _compact(kv_offload_config(gib)))
     # Chunked prefill off: vLLM schedules each prompt in one step, so a step must hold a whole
     # max_model_len prompt or long prompts never run (I5, 7 Dec: 3,300-3,800-token prompts failed
     # on a 4,096 release). A release that names no max_num_batched_tokens gets max_model_len.
