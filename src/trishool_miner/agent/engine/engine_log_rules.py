@@ -143,6 +143,11 @@ def _rust(location: str, *messages: str) -> str:
 
 
 _GLM54_RUST_KEEP = (
+    # A start-up failure's first line, exactly: its context is fixed text (the causes that
+    # follow are unprefixed lines and stay withheld). Seen 26 Dec: the engine did not connect
+    # within VLLM_ENGINE_READY_TIMEOUT_S; a model the front end cannot serve images for.
+    _RUST_HEAD + r"cmd/src/main\.rs:\d+\] process failed with error: "
+    r"(?:failed to connect to engine core|failed to create chat/text backends)",
     _RUST_HEAD
     + r"unsupported\.rs:\d+\] argument '[a-z_]{1,64}' currently has no effect in Rust frontend, "
     r"ignoring",

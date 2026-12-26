@@ -601,6 +601,30 @@ def test_a_coloured_rust_line_off_the_allow_list_is_withheld() -> None:
     assert feed_all(_rust_guard(), [line]) == [f"{MARK} 1 lines withheld by the privacy guard"]
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        # 26 Dec, H100 test VM: the engine did not connect within VLLM_ENGINE_READY_TIMEOUT_S.
+        "process failed with error: failed to connect to engine core",
+        # 26 Dec: a model the Rust front end cannot serve images for.
+        "process failed with error: failed to create chat/text backends",
+    ],
+)
+def test_the_rust_front_end_s_fixed_start_up_failure_is_kept(message: str) -> None:
+    line = RUST.format(level="ERROR", file="cmd/src/main.rs:154") + message
+
+    assert feed_all(_rust_guard(), [line]) == [line]
+
+
+def test_a_rust_start_up_failure_with_more_text_is_withheld() -> None:
+    line = (
+        RUST.format(level="ERROR", file="cmd/src/main.rs:154")
+        + f"process failed with error: failed to connect to engine core {CANARY}"
+    )
+
+    assert feed_all(_rust_guard(), [line]) == [f"{MARK} 1 lines withheld by the privacy guard"]
+
+
 def test_unprefixed_lines_after_a_rust_record_are_withheld() -> None:
     """A Display value with a newline, or a Rust panic, prints lines with no prefix at all."""
     lines = [
