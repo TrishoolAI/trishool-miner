@@ -56,6 +56,8 @@ from .sse import DONE, iter_sse
 log = logging.getLogger("trishool_miner.agent.serve")
 
 MAX_DRAIN_S = 900.0
+# The platform never sets an answer longer than this (box_protocol_v1.md "Answer time limit").
+MOST_TIME_LIMIT_S = 3600
 FINISH_OK = ("stop", "length", "tool_calls")
 MODEL_CACHE_S = 30.0
 _CONTEXT_MARKERS = ("context length", "context_length", "maximum context", "too many tokens")
@@ -275,6 +277,13 @@ class RequestServer:
         finally:
             self._proving = False
 
+    def time_limit_of(self, req: ChatRequest) -> float:
+        """How long this answer may run: the platform's `time_limit_s`, at most the protocol's
+        3600 seconds, or the box's own limit when the platform sent none."""
+        if req.time_limit_s is None or req.time_limit_s < 1:
+            return self.request_timeout_s
+        return float(min(req.time_limit_s, MOST_TIME_LIMIT_S))
+
     def cancel(self, request_id: str) -> None:
         for rs in self._active.values():
             if rs.request_id == request_id:
@@ -380,10 +389,11 @@ class RequestServer:
         pump = asyncio.create_task(self._pump(req, payload, rs, bundler))
         intr = asyncio.create_task(rs.interrupt.wait())
         reason: str | None = None
+        limit_s = self.time_limit_of(req)
         try:
             while True:
                 now = time.monotonic()
-                total_left = t0 + self.request_timeout_s - now
+                total_left = t0 + limit_s - now
                 wait = total_left
                 if rs.first_token_mono is None:
                     wait = min(wait, t0 + self.first_token_timeout_s - now)
@@ -393,7 +403,7 @@ class RequestServer:
                 if done:
                     break
                 now = time.monotonic()
-                if now >= t0 + self.request_timeout_s:
+                if now >= t0 + limit_s:
                     reason = "request_timeout"
                     break
                 if rs.first_token_mono is None and now >= t0 + self.first_token_timeout_s:

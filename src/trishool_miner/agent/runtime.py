@@ -1152,6 +1152,7 @@ class AgentRuntime:
             await self._failed(rid, _request_fault(exc))
             return
         req.receipt_context = body.get("receipt")
+        req.time_limit_s = body.get("time_limit_s")
         req.received_sha256 = plain_sha256(body["payload"])
         if self.state != ACTIVE or not self.server.accepting:
             await self._failed(rid, "overloaded")
@@ -1194,6 +1195,7 @@ class AgentRuntime:
             aliases = window.accepted(self._clock_ms())
             req = accept_e2e(rid, opened, body["headers"], body["trishool"], model, aliases)
             req.receipt_context = body.get("receipt")
+            req.time_limit_s = body.get("time_limit_s")
         except E2EError as exc:
             await self._failed(rid, exc.code)
             return

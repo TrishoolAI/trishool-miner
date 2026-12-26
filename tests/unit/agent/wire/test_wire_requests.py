@@ -386,3 +386,29 @@ async def test_without_served_aliases_only_the_served_name_is_accepted(
     await hub.send(conn, "e2e_request", renamed(conn, "r-new", "public-name"))
 
     assert (await hub.wait_ending(conn, "r-new"))[1].get("code") == "e2e_model_mismatch"
+
+
+# ---- answer time limit: the platform's time_limit_s reaches the answer -------------------------
+
+
+@pytest.mark.frames("hello", "request", "chunk", "done")
+async def test_a_requests_time_limit_reaches_the_answer(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    box, conn = await active_box(hub, make_real_box, release)
+    limits: list[int | None] = []
+    handle = box.runtime.server.handle
+
+    async def recording(req: Any, send: Any) -> None:
+        limits.append(req.time_limit_s)
+        await handle(req, send)
+
+    box.runtime.server.handle = recording
+    [hello] = conn.of("hello")
+
+    await hub.send(conn, "request", {**request("r1"), "time_limit_s": 1800})
+    mtype, done = await hub.wait_ending(conn, "r1")
+
+    assert hello["declared"]["time_limit"] == 1
+    assert mtype == "done", done
+    assert limits == [1800]

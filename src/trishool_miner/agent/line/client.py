@@ -525,6 +525,7 @@ class LineClient:
             customer_gpu=1 if _customer_gpu(self._handler) else None,
             served_aliases=1,
             served_name_update=1,
+            time_limit=1,
         )
         declared_body = declared.model_dump(mode="json")
         if declared_body.get("host_key") is None:

@@ -93,6 +93,11 @@ class Declared(Shape):
     served_name_update: Annotated[int, Field(ge=1, strict=True)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # 1: this box ends an answer at the request's `time_limit_s` (box_protocol_v1.md "Answer
+    # time limit"). Left out by an older box, which keeps its own 600 seconds.
+    time_limit: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod
