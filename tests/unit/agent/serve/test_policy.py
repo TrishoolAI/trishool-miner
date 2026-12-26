@@ -76,6 +76,22 @@ def test_the_engine_is_always_asked_for_usage_even_when_the_customer_turns_it_of
 
 
 @pytest.mark.parametrize(
+    "options",
+    [None, {}, {"include_usage": False}, {"continuous_usage_stats": False}],
+)
+def test_a_sealed_request_always_gets_running_usage(options: dict[str, bool] | None) -> None:
+    """A cut sealed answer is billed from the running usage: the platform can't count its text,
+    and can't add the switch to a sealed body."""
+    body = {} if options is None else {"stream_options": options}
+    request = parse_request("r-1", payload(**body))
+
+    assert engine_stream_options(request.params, sealed=True) == {
+        "include_usage": True,
+        "continuous_usage_stats": True,
+    }
+
+
+@pytest.mark.parametrize(
     "bad",
     [
         "not json",

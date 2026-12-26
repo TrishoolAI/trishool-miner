@@ -1352,6 +1352,12 @@ member (`{"toploc": {...}}`, the same as a plain answer's last chunk), and the r
 same proof once, in its end piece (v1.1, below); a v1 box makes none for a stream, and its
 commitment is null.
 
+**Running usage.** For a sealed request the box asks its engine for `continuous_usage_stats`,
+whatever the sealed body says, so usage objects on a sealed stream carry the running counts.
+The platform can't count sealed text: a sealed stream that is cut is billed from the last of
+these (its input and cached counts, and the larger of its output count and the pieces
+delivered).
+
 A streamed answer uses one key for the whole answer. The first chunk is
 `{"e2e_init": base64(ct)}`. Each content piece is
 `{"e2e": base64(nonce || ciphertext || tag)}`. That nonce is the piece number 0, 1, 2, … as

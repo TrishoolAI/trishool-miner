@@ -368,7 +368,9 @@ class RequestServer:
             "messages": list(req.messages),
             "stream": True,
             "n": 1,
-            "stream_options": engine_stream_options(req.params),
+            "stream_options": engine_stream_options(
+                req.params, sealed=req.e2e_response_pk is not None
+            ),
             "cache_salt": req.cache_salt,
         }
         rs.cache = cache_block(payload["cache_salt"], req.cache_scope)
