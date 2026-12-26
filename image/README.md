@@ -217,8 +217,10 @@ only 8090 (dstack's guest agent), never 22 and never a port of ours. The policy 
 gateway off too (it is measured either way). Run `phala deploy --no-gateway` from the
 render folder so the CLI sends it, on create and on update; without it a new CVM set up for SSH
 opens 22, and an update keeps whatever the CVM had. The policy is measured into Phala's
-app-compose, so predict that compose hash with it. Our own dstack hosts run no gateway; their
-`app-compose.json` is unchanged.
+app-compose, so a render for the phala host writes it into `app-compose.json` and the registered
+reference too: admission compares the box's measured app-compose with that reference by content,
+and the port policy must be equal. Our own dstack hosts run no gateway; their `app-compose.json`
+has no port policy.
 
 Two things the Phala CLI (1.3.1) does with this file:
 - Deploy with `--compose docker-compose.yml`, never `--app-compose`. From a folder whose
