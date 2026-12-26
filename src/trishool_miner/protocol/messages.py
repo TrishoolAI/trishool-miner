@@ -208,10 +208,11 @@ MESSAGES: dict[str, MessageSpec] = {
     ),
     "refused": MessageSpec("platform", {"code": "str"}),
     # `receipt` (receipt v2): sent only to a box that declared receipt_versions with 2.
+    # `time_limit_s`: when the box ends the answer, sent only to a box that declared time_limit.
     "request": MessageSpec(
         "platform",
-        {"request_id": "str", "payload": "str", "receipt": "object"},
-        optional=frozenset({"receipt"}),
+        {"request_id": "str", "payload": "str", "receipt": "object", "time_limit_s": "int"},
+        optional=frozenset({"receipt", "time_limit_s"}),
     ),
     "e2e_request": MessageSpec(
         "platform",
@@ -221,8 +222,9 @@ MESSAGES: dict[str, MessageSpec] = {
             "headers": "object",
             "trishool": "object",
             "receipt": "object",
+            "time_limit_s": "int",
         },
-        optional=frozenset({"receipt"}),
+        optional=frozenset({"receipt", "time_limit_s"}),
     ),
     "cancel": MessageSpec("platform", {"request_id": "str"}),
     "order": MessageSpec(

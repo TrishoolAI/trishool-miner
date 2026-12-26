@@ -51,6 +51,9 @@ class ChatRequest:
     receipt_context: dict[str, Any] | None = None
     received_sha256: str = ""
     e2ee_proof: dict[str, Any] | None = None
+    # The platform's time limit for this answer, in seconds (box_protocol_v1.md "Answer time
+    # limit"); None keeps the box's own limit.
+    time_limit_s: int | None = None
 
 
 @dataclass

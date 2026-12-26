@@ -63,8 +63,8 @@ other key.
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
 | `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `box_disk_total_gib?: int`, `disk_models?: object`†, `step?: str`†, `bytes_done?: int`†, `bytes_total?: int`†, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
-| `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
-| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
+| `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`; see [Answer time limit](#answer-time-limit)) |
+| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
 | `done` | box | `request_id: str`, `receipt: object`, `aci_receipt?: object` (see [ACI receipt](#aci-receipt-phala-format-next-to-v2)) |
 | `failed` | box | `request_id: str`, `code: str` |
@@ -120,6 +120,7 @@ all listed fields are always present unless a default is given.
 | `customer_gpu?` | int; `1` = the box takes `gpu_evidence: "fresh"` in `attest` and may answer `gpu_error` (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)). A hub from before 20 Dec 2026 refuses it |
 | `served_aliases?` | int; `1` = the box takes `served_aliases` in `load_model`: other names a sealed body may give the model (see [Sealed requests](#sealed-requests)). A hub from before 23 Dec 2026 refuses it |
 | `served_name_update?` | int; `1` = the box takes the `served_name_update` order and `aliases_until` in `load_model` (see [Served name update](#served-name-update)). A hub from before 26 Dec 2026 refuses it |
+| `time_limit?` | int; `1` = the box ends an answer at the `request` / `e2e_request` `time_limit_s` (see [Answer time limit](#answer-time-limit)). A hub from before 26 Dec 2026 refuses it |
 
 **`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
 same-session reconnect, see Joining)
@@ -420,6 +421,18 @@ request is the exception in [Sealed requests](#sealed-requests).
   usage: the usage is on the last event of the stream.
 - `cancel` stops the answer: the box stops generating for that request and sends nothing
   more for it (a `failed` with `cancelled` is allowed).
+
+### Answer time limit
+
+A box that declared `time_limit` gets `time_limit_s` (an integer, 1 or more) on each `request`
+and `e2e_request`: the seconds it has, from receiving the request, to end the answer. When that
+time passes and the answer is still running, the box stops generating and ends the answer as it
+does at any other cut: `done` with an `interrupted` receipt (`finish_reason` `null`) for what it
+served. The platform counts that ending as its own time limit, never as the box's failure. A
+request without `time_limit_s`, or a box that did not declare `time_limit`, keeps the box's own
+limit of 600 seconds. The platform's limit for a streamed answer is a staff setting from 600 to
+3600 seconds, so a box never gets more than 3600 (a box may refuse a larger value as
+`invalid_request`).
 
 ## Codes a box may send
 
@@ -2283,6 +2296,13 @@ which release it names. The platform must recompute it.
   `box_state.declared_added.served_name_update?`, `box_state.order_args.load_model.aliases_until?`,
   `box_state.order_args.served_name_update`, frames `bs_order_served_name_update*`. A hub that refuses unknown declared fields must take
   `served_name_update` before boxes that send it join.
+- Answer time limit (26 Dec 2026): `hello.declared.time_limit` and `request.time_limit_s` /
+  `e2e_request.time_limit_s`: the box ends an answer at the platform's time limit (60 minutes by
+  default for a streamed answer) instead of its own 600 seconds. See [Answer time limit](#answer-time-limit).
+  Vectors: `messages.request` and `messages.e2e_request` (`time_limit_s`), frames
+  `contract_request_time_limit*` and `contract_e2e_request_time_limit*`,
+  `box_state.declared_added.time_limit?`. A hub that refuses unknown declared fields must take
+  `time_limit` before boxes that send it join.
 - Binding-1 fallback (23 Dec 2026): `evidence.binding_fallback`. A binding 2 box whose launcher
   gives no answer in time proves by binding 1 and says why. See [Evidence binding](#evidence-binding).
   A hub from before 23 Dec 2026 refuses such a proof (no `engine` from a binding 2 box).
