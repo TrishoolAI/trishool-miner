@@ -108,6 +108,7 @@ FEATURE_FIELDS = (
     "tool_requests",
     "tool_calls_parsed",
     "reasoning_replies",
+    "blank_replies",
     "image_requests",
     "image_failed",
     "proofs_made",
