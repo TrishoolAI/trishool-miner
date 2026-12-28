@@ -2235,8 +2235,8 @@ which release it names. The platform must recompute it.
   started and sent only above 0 (so a feature that is off sends nothing): `spec_drafted_tokens`
   and `spec_accepted_tokens` (the engine's speculative-decoding counters), `tool_requests`
   (requests that offered tools), `tool_calls_parsed` (answers that carried `tool_calls`),
-  `reasoning_replies` (answers with a reasoning field), `blank_replies` (completed answers with
-  no answer text and no tool call; 28 Dec), `image_requests` and `image_failed`
+  `reasoning_replies` (answers with a reasoning field), `blank_replies` (answers that ended
+  with finish reason `stop` and no answer text or tool call; 28 Dec), `image_requests` and `image_failed`
   (requests with an image part, and those that did not complete), `proofs_made` (TOPLOC proofs
   attached). Never request or answer text.
 - `engine_settings` may include `tokenizer_mode`, `language_model_only` and a `chat_template`

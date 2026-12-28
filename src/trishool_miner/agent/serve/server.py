@@ -736,7 +736,14 @@ class RequestServer:
             counts.tool_requests += 1
         counts.tool_calls_parsed += rs.saw_tool_call
         counts.reasoning_replies += rs.saw_reasoning
-        counts.blank_replies += rs.completed and not rs.saw_answer and not rs.saw_tool_call
+        # Only an answer the model ended itself: one cut by max_tokens while thinking (the
+        # platform's 1-token ready and idle checks among them) is not a blank answer.
+        counts.blank_replies += (
+            rs.completed
+            and rs.finish_reason == "stop"
+            and not rs.saw_answer
+            and not rs.saw_tool_call
+        )
         if _has_image(req.messages):
             counts.image_requests += 1
             counts.image_failed += not rs.completed
