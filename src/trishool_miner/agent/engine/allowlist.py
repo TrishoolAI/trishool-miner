@@ -10,6 +10,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from trishool_miner.agent.serve.admission import (
+    SETTINGS_KEY,
+    AdmissionSettingsError,
+    parse_admission,
+)
+
 from . import engine_cmd
 from .errors import EngineError
 
@@ -23,7 +29,7 @@ EFFORT_KEYS = frozenset(
 )
 CUSTOMER_EFFORTS = ("low", "medium", "high")
 ENGINE_EFFORTS = ("low", "medium", "high", "max")
-AGENT_KEYS = frozenset({"ready_timeout_s", "cache_events"}) | EFFORT_KEYS
+AGENT_KEYS = frozenset({"ready_timeout_s", "cache_events", SETTINGS_KEY}) | EFFORT_KEYS
 ALLOWED_KEYS = engine_cmd.VLLM_KEYS | AGENT_KEYS
 
 
@@ -73,6 +79,10 @@ def parse_settings(
         cache_events = settings["cache_events"]
 
     _check_effort(settings)
+    try:
+        parse_admission(settings.get(SETTINGS_KEY))
+    except AdmissionSettingsError:
+        raise _bad() from None
     return EngineSettings(
         engine_settings,
         engine_settings["served_model_name"],

@@ -21,6 +21,7 @@ import gzip
 import hashlib
 import json
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from secrets import token_bytes
 from typing import Any
@@ -91,6 +92,9 @@ class Opened:
     # Receipt v2: SHA-256 of the plaintext JSON opened, and the sealed request's proof hashes.
     plain_sha256: str = ""
     proof: dict[str, Any] | None = None
+    # Opened with claim=False: marks the capsule used; True if it already was (e2e_replay).
+    # The box calls it when the request is admitted, so a refused request can be sent again.
+    claim: Callable[[], bool] | None = None
 
 
 def derive_key(shared: bytes, mlkem_ct: bytes, info: bytes) -> bytes:
@@ -176,11 +180,13 @@ def nests_within(value: object, limit: int) -> bool:
     return True
 
 
-def open_request(keys: BoxKeys, blob_b64: str, now_ms: int) -> Opened:
+def open_request(keys: BoxKeys, blob_b64: str, now_ms: int, *, claim: bool = True) -> Opened:
     """Open a sealed request. The capsule hash is recorded only after this succeeds.
 
     A repeat of that capsule for the same private key raises ``e2e_replay`` and is not
     returned. A bad blob raises ``e2e_open_failed`` and does not record the capsule.
+    With ``claim=False`` (admission, D10) the capsule is recorded only when the returned
+    ``Opened.claim`` is called; an already recorded capsule still raises ``e2e_replay`` here.
     """
     try:
         raw = base64.b64decode(blob_b64, validate=True)
@@ -230,8 +236,17 @@ def open_request(keys: BoxKeys, blob_b64: str, now_ms: int) -> Opened:
     if not isinstance(delta, bool):
         raise E2EError("e2e_open_failed")
     digest = hashlib.sha256(ct).digest()
-    if keys.claim_ct(key_text, digest):
-        raise E2EError("e2e_replay")
+    if claim:
+        if keys.claim_ct(key_text, digest):
+            raise E2EError("e2e_replay")
+        claim_later = None
+    else:
+        if keys.seen_ct(key_text, digest):
+            raise E2EError("e2e_replay")
+
+        def claim_later() -> bool:
+            return keys.claim_ct(key_text, digest)
+
     proof = sealed_proof(
         blob=raw, ct=ct, response_pk=response_pk, e2e_public_key=signing.from_text(key_text)
     )
@@ -243,6 +258,7 @@ def open_request(keys: BoxKeys, blob_b64: str, now_ms: int) -> Opened:
         delta=delta,
         plain_sha256=plain_sha256,
         proof=proof,
+        claim=claim_later,
     )
 
 

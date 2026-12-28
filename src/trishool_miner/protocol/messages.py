@@ -151,6 +151,10 @@ MESSAGES: dict[str, MessageSpec] = {
             "engine_phase": "str",
             # The worst design §12a GPU fault XID latched in this boot; 0 = none (never lower).
             "gpu_fault_xid": "int",
+            # Admission: {check: {would_refuse, refused}} since the agent started, and the
+            # median admission cost in ms since the previous beat.
+            "admission": "object",
+            "admission_ms": "int",
         },
         optional=frozenset(
             {
@@ -168,6 +172,8 @@ MESSAGES: dict[str, MessageSpec] = {
                 *ENGINE_BYTES,
                 "engine_phase",
                 "gpu_fault_xid",
+                "admission",
+                "admission_ms",
                 *HEALTH_FIELDS,
                 *FEATURE_FIELDS,
             }
@@ -181,7 +187,19 @@ MESSAGES: dict[str, MessageSpec] = {
         {"request_id": "str", "receipt": "object", "aci_receipt": "object"},
         optional=frozenset({"aci_receipt"}),
     ),
-    "failed": MessageSpec("box", {"request_id": "str", "code": "str"}),
+    # Admission (refusal detail): only with code overloaded, only when the release turns it on.
+    "failed": MessageSpec(
+        "box",
+        {
+            "request_id": "str",
+            "code": "str",
+            "reason": "str",
+            "prompt_tokens": "int",
+            "cached_tokens": "int",
+            "retry_hint_ms": "int",
+        },
+        optional=frozenset({"reason", "prompt_tokens", "cached_tokens", "retry_hint_ms"}),
+    ),
     "order_result": MessageSpec("box", {"order_id": "str", "ok": "bool", "code": "str"}),
     # Platform → box. challenge, admitted, refused and order are signed by the control key.
     # On a plaintext line, request, e2e_request and cancel are signed by the line key
@@ -537,6 +555,40 @@ def _check_declared_box_state(declared: dict[str, Any]) -> None:
             raise ProtocolError("bad_field", f"declared.{name}")
 
 
+ADMISSION_CHECKS = frozenset({"state", "in_flight", "engine_queue", "kv_fit"})
+ADMISSION_COUNTS = frozenset({"would_refuse", "refused"})
+ADMISSION_REASONS = ADMISSION_CHECKS
+
+
+def _admission_ok(value: Any) -> bool:
+    """`{check: {would_refuse: int, refused: int}}`, known checks, counts >= 0."""
+    if not isinstance(value, dict) or not set(value) <= ADMISSION_CHECKS:
+        return False
+    for counts in value.values():
+        if not isinstance(counts, dict) or set(counts) != ADMISSION_COUNTS:
+            return False
+        for count in counts.values():
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                return False
+    return True
+
+
+def _check_refusal_detail(body: dict[str, Any]) -> None:
+    """A `failed` carries admission detail only beside `overloaded`, with a known reason."""
+    detail = [
+        name
+        for name in ("reason", "prompt_tokens", "cached_tokens", "retry_hint_ms")
+        if name in body
+    ]
+    if detail and body["code"] != "overloaded":
+        raise ProtocolError("bad_field", detail[0])
+    if "reason" in body and body["reason"] not in ADMISSION_REASONS:
+        raise ProtocolError("bad_field", "reason")
+    for name in ("prompt_tokens", "cached_tokens", "retry_hint_ms"):
+        if name in body and body[name] < 0:
+            raise ProtocolError("bad_field", name)
+
+
 def _partial_name_ok(name: Any) -> bool:
     if not isinstance(name, str) or not name.endswith(".partial") or len(name) > MAX_PARTIAL_NAME:
         return False
@@ -552,6 +604,8 @@ def check_body(message_type: str, body: Any) -> None:
     for name in body:
         if not _has_type(body[name], spec.fields[name]):
             raise ProtocolError("bad_field", name)
+    if message_type == "failed":
+        _check_refusal_detail(body)
     if message_type == "heartbeat" and "kv_cache_pct" in body and body["kv_cache_pct"] > 100:
         raise ProtocolError("bad_field", "kv_cache_pct")
     if message_type == "heartbeat" and body.get("gpu_xid_source", "none") not in XID_SOURCES:
@@ -564,6 +618,10 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", "step")
         if "engine_phase" in body and body["engine_phase"] not in ENGINE_PHASES:
             raise ProtocolError("bad_field", "engine_phase")
+        if "admission" in body and not _admission_ok(body["admission"]):
+            raise ProtocolError("bad_field", "admission")
+        if body.get("admission_ms", 0) < 0:
+            raise ProtocolError("bad_field", "admission_ms")
         for name in (*HEALTH_FIELDS, *FEATURE_FIELDS, *STEP_BYTES, *HASH_BYTES, *ENGINE_BYTES):
             value = body.get(name)
             if isinstance(value, int) and (value < 0 or (name.endswith("_pct") and value > 100)):

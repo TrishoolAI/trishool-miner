@@ -833,6 +833,27 @@
       "name": "contract_e2e_request_resume",
       "sender": "platform",
       "signed_by": "line"
+    },
+    {
+      "sender": "box",
+      "signed_by": "box_session",
+      "name": "contract_failed_overloaded_detail",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31401,\"body\":{\"request_id\":\"r1\",\"code\":\"overloaded\",\"reason\":\"kv_fit\",\"prompt_tokens\":116000,\"cached_tokens\":90000,\"retry_hint_ms\":1000},\"sig\":\"pP7siv7Hq7w9yr5f2Alei0T9wm5JX10Tw0bbkK4GRR_76lj1jFTxMT5ErauHJUR6S90eUaWeYhfpC79uydl-Bw\"}",
+      "canonical": "{\"body\":{\"cached_tokens\":90000,\"code\":\"overloaded\",\"prompt_tokens\":116000,\"reason\":\"kv_fit\",\"request_id\":\"r1\",\"retry_hint_ms\":1000},\"seq\":31401,\"type\":\"failed\",\"v\":1}"
+    },
+    {
+      "sender": "box",
+      "signed_by": "box_session",
+      "name": "contract_failed_overloaded_reason_only",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31402,\"body\":{\"request_id\":\"r1\",\"code\":\"overloaded\",\"reason\":\"engine_queue\"},\"sig\":\"ubSKCzh9BiaI7zNaIq9-pabfdgdZa60dokQHm06HLxPHlkYEft3y8Fkq0rQRUMlisDsyQyicvQ7smxgTfoVVBg\"}",
+      "canonical": "{\"body\":{\"code\":\"overloaded\",\"reason\":\"engine_queue\",\"request_id\":\"r1\"},\"seq\":31402,\"type\":\"failed\",\"v\":1}"
+    },
+    {
+      "sender": "box",
+      "signed_by": "box_session",
+      "name": "contract_heartbeat_admission",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":31403,\"body\":{\"in_flight\":2,\"admission\":{\"kv_fit\":{\"would_refuse\":4,\"refused\":1},\"engine_queue\":{\"would_refuse\":2,\"refused\":0}},\"admission_ms\":12},\"sig\":\"qnje4KOrJIvdedsSxVXNxS1hBkCH5qEBkZ-hYqQrZgKdeMPMEEXqpRCdozAiW3KRnNL1AzUw7zwFOmrIPsqkAw\"}",
+      "canonical": "{\"body\":{\"admission\":{\"engine_queue\":{\"refused\":0,\"would_refuse\":2},\"kv_fit\":{\"refused\":1,\"would_refuse\":4}},\"admission_ms\":12,\"in_flight\":2},\"seq\":31403,\"type\":\"heartbeat\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -3012,6 +3033,76 @@
       "name": "contract_e2e_request_resume_wrong_type",
       "sender": "platform",
       "signed_by": "line"
+    },
+    {
+      "name": "contract_failed_detail_without_overloaded",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31404,\"body\":{\"request_id\":\"r1\",\"code\":\"engine_error\",\"reason\":\"kv_fit\"},\"sig\":\"ewZVhSj8tA1mbdsV9PHNNKF2qqe-pvYuiKfSd-PysLe7DpyRflcKHb-q-IUOEzEOjHPiwEVCpeIdAueYDZZTBg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_unknown_reason",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31405,\"body\":{\"request_id\":\"r1\",\"code\":\"overloaded\",\"reason\":\"moon\"},\"sig\":\"7NgnxUUMWf0AO0LaEupHm4iLwJdw8GrWTC64LQ29dyo0P9GOpgOWbvvhie3W-uQsM8TRkfXS5fomYw6zUUDXDQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_cached_tokens_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31406,\"body\":{\"request_id\":\"r1\",\"code\":\"overloaded\",\"cached_tokens\":\"1\"},\"sig\":\"rbPA5opV49cEllgWRocbgP0Ii9KJb4KDZf_K4ylkhz9oG_th6DerhVnwkpzFd97_rZKVT-2uky_q-Utdo8SGBg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_admission_unknown_check",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":31407,\"body\":{\"in_flight\":0,\"admission\":{\"moon\":{\"would_refuse\":1,\"refused\":0}}},\"sig\":\"O5yV6Y1bnYkTFfnI-At4wSCIB1k5a_P5ufZ6Z0hA1WwJv-0euLyhVxOpJBcdCEVRp58QWV8cfJkANA-EuP8RDA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_reason_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31409,\"body\":{\"request_id\":\"r1\",\"code\":\"overloaded\",\"reason\":1},\"sig\":\"Y2IFBPGLG8U56x9W-oHesauuORHvYZ06a7IOFk0BPpy1ABQqPJwMie6Eslr0Xn0L-kFIce9emFbRhkoeJyXACA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_prompt_tokens_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31410,\"body\":{\"request_id\":\"r1\",\"code\":\"overloaded\",\"prompt_tokens\":\"1\"},\"sig\":\"CmMkWOSZgtxS9kIDP6mvEfhQ5RX_SiV_0BPxgNT6tP519Mc_7_ENNnXfb_DlF2uk3EzVk64L7NW9YJMTYWJPAA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_retry_hint_ms_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31411,\"body\":{\"request_id\":\"r1\",\"code\":\"overloaded\",\"retry_hint_ms\":\"1\"},\"sig\":\"S9cDeMN2S3ttHmiSh-oHhdGag4cdrAM1f1iaQDvdu9Ki1ussBWNvIbydomnegbS11-1XXvOGKEd7wK6Ret7ADg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_admission_ms_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":31412,\"body\":{\"in_flight\":0,\"admission_ms\":\"1\"},\"sig\":\"ewtbA8_5xLxkBxiLVtviizrCbRLs6TZL33Wb7YNZzESd3ps4OsIMmvGoLIv1DsqKTG6h_IU0a0AsP5xDGdIVDQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_admission_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":31413,\"body\":{\"in_flight\":0,\"admission\":\"1\"},\"sig\":\"A6Oey40JSpsmUF-nv62xF8tvYCtGkykKztjbstLqiCrDJIHaiA0mLsxWL2npehYw_LYOxrAcYP8kzIV6EpY6BQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_heartbeat_admission_bad_count",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":31408,\"body\":{\"in_flight\":0,\"admission\":{\"kv_fit\":{\"would_refuse\":-1,\"refused\":0}}},\"sig\":\"rg3TFnpcMqmNM61OoE0qczhxgczHQyEhGGUsh3T9FHDToh_2sIn_QtjqHBozP4BVTL-6u9bFSic0UEYMREABAQ\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -3434,9 +3525,13 @@
         "disk_models": "object",
         "step": "str",
         "bytes_done": "int",
-        "bytes_total": "int"
+        "bytes_total": "int",
+        "admission": "object",
+        "admission_ms": "int"
       },
       "optional": [
+        "admission",
+        "admission_ms",
         "blank_replies",
         "box_booted_at",
         "box_cpu_pct",
@@ -3535,9 +3630,18 @@
       "from": "box",
       "fields": {
         "request_id": "str",
-        "code": "str"
+        "code": "str",
+        "reason": "str",
+        "prompt_tokens": "int",
+        "cached_tokens": "int",
+        "retry_hint_ms": "int"
       },
-      "optional": []
+      "optional": [
+        "cached_tokens",
+        "prompt_tokens",
+        "reason",
+        "retry_hint_ms"
+      ]
     },
     "cancel": {
       "from": "platform",
@@ -3926,9 +4030,13 @@
           "bytes_hashed": "int",
           "bytes_to_hash": "int",
           "gpu_mem_loaded_bytes": "int",
-          "engine_phase": "str"
+          "engine_phase": "str",
+          "admission": "object",
+          "admission_ms": "int"
         },
         "optional": [
+          "admission",
+          "admission_ms",
           "blank_replies",
           "box_booted_at",
           "box_cpu_pct",

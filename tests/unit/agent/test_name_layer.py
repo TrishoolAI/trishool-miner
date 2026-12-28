@@ -7,7 +7,12 @@ from typing import Any
 
 import pytest
 
-from trishool_miner.agent.name_layer import Aliases, differs_only_in_name, served_name_of
+from trishool_miner.agent.name_layer import (
+    Aliases,
+    differs_only_in_name,
+    differs_only_live,
+    served_name_of,
+)
 
 LOADED: dict[str, Any] = {
     "model_release_id": "rel-1",
@@ -58,3 +63,16 @@ def test_aliases_are_accepted_only_before_their_end() -> None:
     assert aliases.accepted(999) == ("old",)
     assert aliases.accepted(1_000) == ()
     assert Aliases(("old",)).accepted(10**15) == ("old",)
+
+
+def test_a_new_admission_table_is_a_live_change_but_not_a_name_change() -> None:
+    new = with_settings(toploc_layer=64, served_model_name="old", admission={"detail": True})
+
+    assert differs_only_live(LOADED, new)
+    assert not differs_only_in_name(LOADED, new)
+
+
+def test_an_engine_setting_beside_the_admission_table_is_not_live() -> None:
+    new = with_settings(toploc_layer=32, admission={"detail": True})
+
+    assert not differs_only_live(LOADED, new)

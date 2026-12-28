@@ -62,12 +62,12 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `box_disk_total_gib?: int`, `disk_models?: object`†, `step?: str`†, `bytes_done?: int`†, `bytes_total?: int`†, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `blank_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `box_disk_total_gib?: int`, `disk_models?: object`†, `step?: str`†, `bytes_done?: int`†, `bytes_total?: int`†, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `blank_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int`, `admission?: object`, `admission_ms?: int` |
 | `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`; see [Answer time limit](#answer-time-limit)), `resume?: bool` (only to a box that declared `resume`; see [Resuming an answer](#resuming-an-answer)) |
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`), `resume?: bool` (only to a box that declared `resume`). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
 | `done` | box | `request_id: str`, `receipt: object`, `aci_receipt?: object` (see [ACI receipt](#aci-receipt-phala-format-next-to-v2)) |
-| `failed` | box | `request_id: str`, `code: str` |
+| `failed` | box | `request_id: str`, `code: str`, `reason?: str`, `prompt_tokens?: int`, `cached_tokens?: int`, `retry_hint_ms?: int` (the four only beside `overloaded`; see [Admission](#admission)) |
 | `cancel` | platform | `request_id: str` |
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
 | `order_result` | box | `order_id: str`, `ok: bool`, `code: str` |
@@ -389,7 +389,8 @@ and waits for the next order. An engine that exits while serving is restarted by
 itself, engine only, after 10 s, 60 s and 5 min; if none serves, the box stays `failed` for
 the hub. Each nvidia-smi run is killed after 15 s. `load_model` of the
 loaded release with different `engine_settings` restarts only the engine, in place (status
-step `engine_settings`). A `429` with
+step `engine_settings`), unless they differ only in `served_model_name` and `admission`: then
+the box switches the manifest it reads with no engine restart (see [Admission](#admission)). A `429` with
 `Retry-After` is a floor on the wait,
 as above; any other close code (including `4409` and `4408`) is redialled with the normal wait.
 
@@ -420,8 +421,48 @@ request is the exception in [Sealed requests](#sealed-requests).
   `engine_error`.
 - `done` carries `receipt` (and `aci_receipt` when the receipt context asks for it), never the
   usage: the usage is on the last event of the stream.
+- Before the engine sees a request, the box runs its [admission](#admission) checks.
 - `cancel` stops the answer: the box stops generating for that request and sends nothing
   more for it (a `failed` with `cancelled` is allowed).
+
+### Admission
+
+The box decides whether a request fits right now, plain and sealed alike, with one ordered table
+of checks. Each refusal is `failed` with `overloaded`: an honest "no room now", never a fault.
+
+| check | refuses when | mode |
+|---|---|---|
+| `state` | the box is not `active`, is draining, or runs a GPU proof | always enforced |
+| `in_flight` | requests running ≥ the box's limit (128) | always enforced |
+| `engine_queue` | the engine's waiting requests > `limit` | setting |
+| `kv_fit` | uncached prompt tokens + answer reserve > free KV × (1 − `headroom_pct`/100) | setting |
+
+- `kv_fit`: the box tokenizes the engine's messages (`/tokenize`) and counts the leading prompt
+  tokens its cache index already holds (cache events; 0 when they are off). Free KV is capacity
+  (`block_size` × `num_gpu_blocks`) × (1 − cache use), less the uncached tokens of requests
+  admitted that have not yet produced their first token. The answer reserve is the request's
+  `max_completion_tokens` or `max_tokens`, else `answer_reserve_default`, at most
+  `answer_reserve_max`. A box with nothing else running or admitted never refuses on `kv_fit`.
+- Engine numbers the box can't read never refuse.
+- Modes: `off`, `shadow` (counted as "would refuse", the request is served) or `enforce`.
+- Settings: the release's `engine_settings.admission`, all optional:
+  `{"engine_queue": {"mode", "limit"}, "kv_fit": {"mode", "headroom_pct",
+  "answer_reserve_default", "answer_reserve_max"}, "state": {"mode": "enforce"},
+  "in_flight": {"mode": "enforce"}, "retry_hint_ms", "detail"}`. Defaults: `engine_queue`
+  shadow, limit 0; `kv_fit` shadow, 10, 4096, 16384; `retry_hint_ms` 1000; `detail` false.
+  Any other key or value is `engine_setting_not_allowed`. A change to `admission` (with or
+  without a new `served_model_name`) applies with no engine restart.
+- Detail: only when `detail` is true, a refusal adds `reason` (the check's name),
+  `retry_hint_ms`, and, when `kv_fit` tokenized the prompt, `prompt_tokens` and
+  `cached_tokens`. These fields appear only beside `overloaded`. A hub that does not accept
+  them must not be sent them, so `detail` stays false until it does.
+- Sealed requests: `state`, `in_flight` and `engine_queue` run before the blob is opened;
+  `kv_fit` runs after. The capsule is marked used only when the request is admitted (see
+  [Sealed requests](#sealed-requests)).
+- Heartbeat: `admission` is `{check: {"would_refuse": int, "refused": int}}`, counts since the
+  agent started, only checks with a count above 0, absent when none; `admission_ms` is the
+  median time one admission took since the previous heartbeat (`/tokenize` included).
+- Logs carry the check name and its numbers, never request or answer text.
 
 ### Answer time limit
 
@@ -1327,9 +1368,11 @@ is the last 16 bytes. There is no associated data. The plaintext is gzip of a JS
 The box decapsulates with the current end-to-end private key, then the previous one while that
 key is still inside its one hour. It stops gunzip at 64 MiB. A truncated blob, a bad tag, a
 gzip error, or output past 64 MiB is `failed` `e2e_open_failed`. No plaintext is kept. The
-SHA-256 of `ct` is remembered per private key, for that key's life, and only after the open
-succeeds. A repeat is `failed` `e2e_replay` and is not served. A failed open does not record
-the hash.
+SHA-256 of `ct` is remembered per private key, for that key's life, and only once the
+request is admitted ([Admission](#admission)): a capsule refused with `overloaded` may be sent
+again and is served then. A repeat of an admitted capsule is `failed` `e2e_replay` and is not
+served; of two copies admitted at once exactly one runs. A failed open does not record the
+hash. Nothing opened is kept after a refusal; each try decrypts again.
 
 The JSON object holds the customer's chat body plus `e2e_response_pk` (standard base64 of the
 customer's ML-KEM-768 public key) and, when the customer sent one, `cache_salt`. Both are

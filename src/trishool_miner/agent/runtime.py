@@ -64,7 +64,12 @@ from trishool_miner.agent.line.watchdog import (
     read_boot_id,
 )
 from trishool_miner.agent.logs import event_extra, log_event, register_secret
-from trishool_miner.agent.name_layer import Aliases, differs_only_in_name, served_name_of
+from trishool_miner.agent.name_layer import (
+    Aliases,
+    differs_only_in_name,
+    differs_only_live,
+    served_name_of,
+)
 from trishool_miner.agent.serve.policy import (
     BadRequestError,
     CustomerInputError,
@@ -578,9 +583,14 @@ class AgentRuntime:
             return dict(self._loaded_manifest["engine_settings"])
         return self.engine.engine_settings
 
-    def feature_counts(self) -> dict[str, int]:
+    def feature_counts(self) -> dict[str, Any]:
+        """Feature counts and the admission table's counts for the heartbeat."""
         counts = getattr(self.server, "features", None)
-        return counts.fields() if isinstance(counts, FeatureCounts) else {}
+        fields: dict[str, Any] = counts.fields() if isinstance(counts, FeatureCounts) else {}
+        admission = getattr(self.server, "admission", None)
+        if admission is not None:
+            fields.update(admission.heartbeat_fields())
+        return fields
 
     def _attest_subject(self) -> dict[str, Any]:
         """Card subject; a binding-2 box adds the engine its launcher runs, as the launcher
@@ -727,6 +737,14 @@ class AgentRuntime:
         if self._heartbeat_step is None:
             return {}
         return {"step": self._heartbeat_step, **(self._step_bytes or {})}
+
+    async def _refuse_state(self, request_id: str) -> None:
+        """Not active: the admission table's `state` refusal (counted, detail when on)."""
+        admission = getattr(self.server, "admission", None)
+        if admission is None:
+            await self._failed(request_id, "overloaded")
+            return
+        await self.server.refuse(self._send, request_id, admission.refuse_state(request_id))
 
     async def _failed(self, request_id: str, code: str) -> None:
         with contextlib.suppress(LineDownError):
@@ -1159,8 +1177,8 @@ class AgentRuntime:
         req.time_limit_s = body.get("time_limit_s")
         req.resume = body.get("resume") is True
         req.received_sha256 = plain_sha256(body["payload"])
-        if self.state != ACTIVE or not self.server.accepting:
-            await self._failed(rid, "overloaded")
+        if self.state != ACTIVE:
+            await self._refuse_state(rid)
             return
         try:
             await self.server.handle(req, self._send)
@@ -1180,18 +1198,25 @@ class AgentRuntime:
     async def _e2e_request(self, body: dict[str, Any]) -> None:
         """Open a sealed request. A normal `request` never comes through here."""
         rid = body["request_id"]
-        if self.state != ACTIVE or not self.server.accepting:
-            await self._failed(rid, "overloaded")
+        if self.state != ACTIVE:
+            await self._refuse_state(rid)
             return
-        limit = getattr(self.server, "max_in_flight", None)
-        if isinstance(limit, int) and self.server.in_flight >= limit:
+        # The cheap admission checks run before anything is decrypted (D10).
+        precheck = getattr(self.server, "precheck", None)
+        if precheck is not None:
+            refusal = await precheck(rid)
+            if refusal is not None:
+                await self.server.refuse(self._send, rid, refusal)
+                return
+        elif not self.server.accepting:
             await self._failed(rid, "overloaded")
             return
         if self.config.ssh_ca_pubkeys:
             await self._failed(rid, "e2e_not_confidential")
             return
         try:
-            opened = open_request(self.keys, body["blob"], self._clock_ms())
+            # Marked used only once admitted, so a refused capsule may be sent again (D10).
+            opened = open_request(self.keys, body["blob"], self._clock_ms(), claim=False)
             served = getattr(self.server, "served_name", None)
             model = await served() if served is not None else None
             if model is not None and self._public_name is not None:
@@ -1199,6 +1224,7 @@ class AgentRuntime:
             window = self._served_aliases.get(self.loaded_release or "", Aliases())
             aliases = window.accepted(self._clock_ms())
             req = accept_e2e(rid, opened, body["headers"], body["trishool"], model, aliases)
+            req.prechecked = precheck is not None
             req.receipt_context = body.get("receipt")
             req.time_limit_s = body.get("time_limit_s")
             req.resume = body.get("resume") is True
@@ -1410,9 +1436,10 @@ class AgentRuntime:
             if same:
                 self.loaded_release, self._kept_release = release, None
             settings = dict(args.manifest.engine_settings)
-            # The same release with only a new served name: switch the name layer, no restart.
+            # The same release with only a new served name or admission table: switch the
+            # manifest the agent reads, no engine restart.
             name_only = (
-                same and self._shown_settings() != settings and self._name_only_change(manifest)
+                same and self._shown_settings() != settings and self._live_only_change(manifest)
             )
             # The same release with new engine settings: restart only the engine, in place.
             new_settings = same and not name_only and self._shown_settings() != settings
@@ -1575,6 +1602,10 @@ class AgentRuntime:
             and running is not None
             and self.serving_release == running.name
         )
+
+    def _live_only_change(self, manifest: dict[str, Any]) -> bool:
+        loaded = self._loaded_manifest
+        return loaded is not None and differs_only_live(loaded, manifest)
 
     def _name_only_change(self, manifest: dict[str, Any]) -> bool:
         loaded = self._loaded_manifest

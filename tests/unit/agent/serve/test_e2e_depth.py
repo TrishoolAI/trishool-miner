@@ -122,3 +122,19 @@ def test_refusing_a_40_mb_body_holds_little_more_than_the_body_itself() -> None:
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     assert peak < 128 * 2**20
+
+
+def test_a_capsule_opened_for_admission_is_marked_used_only_when_claimed() -> None:
+    """Admission D10: a refused sealed request may be sent again; an admitted one only once."""
+    keys = BoxKeys.generate(now_ms=0)
+    blob = _seal_text(Opener(signing.from_text(keys.e2e_key)), "1")
+
+    refused = open_request(keys, blob, 0, claim=False)
+    again = open_request(keys, blob, 0, claim=False)
+
+    assert refused.claim is not None and again.claim is not None
+    assert again.claim() is False  # admitted: marked used
+    assert refused.claim() is True  # the other copy loses: e2e_replay
+    with pytest.raises(E2EError) as replay:
+        open_request(keys, blob, 0, claim=False)
+    assert replay.value.code == "e2e_replay"
