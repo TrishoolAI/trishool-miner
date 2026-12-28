@@ -598,8 +598,13 @@ async def test_a_thinking_only_answer_counts_as_blank_sealed_or_plain(rig: Any) 
     assert r.server.features.blank_replies == 2
 
 
-@pytest.mark.parametrize("parts", [GOOD, TOOLS])
-async def test_an_answer_with_text_or_a_tool_call_is_not_blank(rig: Any, parts: Any) -> None:
+THINKING_CUT = [*sse(ROLE, _step(reasoning_content="Hmm."), finish("length"), usage())]
+
+
+@pytest.mark.parametrize("parts", [GOOD, TOOLS, THINKING_CUT])
+async def test_an_answer_with_text_a_tool_call_or_cut_short_is_not_blank(
+    rig: Any, parts: Any
+) -> None:
     r: Rig = rig(Engine(parts=parts))
     await r.server.handle(make_req(), Sink())
 
