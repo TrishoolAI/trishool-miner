@@ -55,6 +55,21 @@ class BlockIndex:
     def clear(self) -> None:
         self._children.clear()
 
+    def depth(self, tokens: list[int], block: int) -> int:
+        """How many leading full blocks of `tokens` some cached chain holds."""
+        if block < 1:
+            return 0
+        parents: list[bytes | None] = [None]
+        for index in range(len(tokens) // block):
+            chunk = tuple(tokens[index * block : (index + 1) * block])
+            nxt: list[bytes] = []
+            for parent in parents:
+                nxt.extend(self._children.get((parent, chunk), ()))
+            if not nxt:
+                return index
+            parents = list(dict.fromkeys(nxt))
+        return len(tokens) // block
+
     def walk(self, tokens: list[int], block: int, n: int) -> list[bytes]:
         """Hashes of block `n` for every chain that matches the prompt. Empty if none do."""
         if n < 1 or block < 1 or len(tokens) < n * block:
@@ -144,7 +159,7 @@ class CacheReporter:
             self._seen[entry.fp] = now
         tools = req.params.get("tools")
         tool_list = tools if isinstance(tools, list) else None
-        full = await self._tokens(model, engine_messages, tool_list)
+        full = await self.tokenize(model, engine_messages, tool_list)
         if not full:
             return
         for entry in req.prefix:
@@ -192,7 +207,7 @@ class CacheReporter:
         covered = rebuild(messages, tools, entry.msg, entry.end)
         if covered is None:
             return
-        part = await self._tokens(model, covered["messages"], covered.get("tools"))
+        part = await self.tokenize(model, covered["messages"], covered.get("tools"))
         if not part:
             return
         n = (len(part) - _MARGIN) // self.block_tokens
@@ -204,7 +219,14 @@ class CacheReporter:
         self._remembered[entry.fp] = hashes
         self.held.add(entry.fp)
 
-    async def _tokens(
+    def cached_tokens(self, tokens: list[int]) -> int:
+        """Leading prompt tokens on the card now, from the engine's cache events; 0 when events
+        are off. Any matching chain counts (the index does not know the salt)."""
+        if not self.enabled:
+            return 0
+        return self.index.depth(tokens, self.block_tokens) * self.block_tokens
+
+    async def tokenize(
         self, model: str, messages: list[Any], tools: list[Any] | None
     ) -> list[int] | None:
         body: dict[str, Any] = {

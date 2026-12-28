@@ -272,3 +272,10 @@ def test_effort_settings_reach_the_agent_and_never_the_engine(tmp_path: Path) ->
 def test_bad_effort_settings_are_refused(tmp_path: Path, bad: dict[str, Any]) -> None:
     with pytest.raises(EngineError):
         parse_settings(bad, tmp_path, REL)
+
+
+def test_an_admission_table_is_allowed_and_checked(tmp_path: Path) -> None:
+    parse_settings({"admission": {"kv_fit": {"mode": "enforce"}}}, tmp_path, "rel-1")
+
+    with pytest.raises(EngineError):
+        parse_settings({"admission": {"kv_fit": {"mode": "loud"}}}, tmp_path, "rel-1")

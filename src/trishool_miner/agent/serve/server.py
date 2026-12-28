@@ -34,6 +34,7 @@ import httpx
 from trishool_miner.agent.config import AgentConfig
 from trishool_miner.agent.engine import engine_cmd
 from trishool_miner.agent.engine.features import FeatureCounts
+from trishool_miner.agent.engine.metrics import parse_metrics
 from trishool_miner.agent.interfaces import (
     ChatRequest,
     LineDownError,
@@ -46,6 +47,7 @@ from trishool_miner.agent.logs import event_extra, log_event
 from trishool_miner.protocol.messages import check_body
 from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
+from .admission import Admission, EngineNow, Refusal
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
 from .policy import (
@@ -69,6 +71,10 @@ MAX_DRAIN_S = 900.0
 MOST_TIME_LIMIT_S = 3600
 FINISH_OK = ("stop", "length", "tool_calls")
 MODEL_CACHE_S = 30.0
+# Admission reads the engine's /metrics at most this often; a burst shares one reading and the
+# bookings cover what the reading can't see yet.
+ENGINE_NOW_TTL_S = 0.25
+METRICS_TIMEOUT_S = 0.5
 _CONTEXT_MARKERS = ("context length", "context_length", "maximum context", "too many tokens")
 # A customer image the engine cannot decode. Checked only after the context markers.
 _IMAGE_MARKERS = ("cannot identify image file", "while loading image data")
@@ -131,6 +137,7 @@ class _Req:
     saw_reasoning: bool = False
     saw_answer: bool = False
     completed: bool = False
+    refused: bool = False  # admission turned it away: no answer, nothing counted
     chunk_id: str | None = None
     created: int | None = None
 
@@ -225,6 +232,8 @@ class RequestServer:
         self.public_name: str | None = None
         self._seq = 0
         self.cache = cache or CacheReporter(self.base, self._http, events_url=kv_events_url)
+        self.admission = Admission(self._settings)
+        self._engine_now: tuple[float, EngineNow] | None = None
 
     @classmethod
     def from_config(
@@ -300,16 +309,41 @@ class RequestServer:
                 rs.cancelled = True
                 rs.interrupt.set()
 
+    async def precheck(self, request_id: str, *, engine_queue: bool = True) -> Refusal | None:
+        """The cheap admission checks (state, in_flight, engine_queue): before a sealed request
+        is opened, and first for a plain one. Decided after the one await, so the in-flight
+        count read is the current one."""
+        now = await self.engine_now() if engine_queue else EngineNow()
+        if not self.accepting or self._proving:
+            return self.admission.refuse_state(request_id)
+        if self.in_flight >= self.max_in_flight:
+            return self.admission.refuse_in_flight(request_id, self.in_flight, self.max_in_flight)
+        return self.admission.engine_queue(request_id, now) if engine_queue else None
+
+    async def engine_now(self) -> EngineNow:
+        """The engine's queue and KV numbers, read at most every ENGINE_NOW_TTL_S."""
+        mono = time.monotonic()
+        if self._engine_now is not None and mono - self._engine_now[0] < ENGINE_NOW_TTL_S:
+            return self._engine_now[1]
+        sample = None
+        try:
+            response = await self._http.get(f"{self.base}/metrics", timeout=METRICS_TIMEOUT_S)
+            if response.status_code == 200:
+                sample = parse_metrics(response.text)
+        except httpx.HTTPError:
+            sample = None
+        now = EngineNow()
+        if sample is not None:
+            used = None if sample.cache_pct is None else sample.cache_pct / 100
+            now = EngineNow(sample.queued, used, sample.capacity_tokens)
+        self._engine_now = (time.monotonic(), now)
+        return now
+
     async def handle(self, req: ChatRequest, send: SendFn) -> None:
         rid = req.request_id
-        if not self.accepting:
-            await self._error(send, rid, "draining")
-            return
-        if self._proving:
-            await self._error(send, rid, "proving")
-            return
-        if self.in_flight >= self.max_in_flight:
-            await self._error(send, rid, "overloaded")
+        refusal = await self.precheck(rid, engine_queue=not req.prechecked)
+        if refusal is not None:
+            await self.refuse(send, rid, refusal)
             return
         ctx = self._ctx()
         if ctx is None:
@@ -326,16 +360,59 @@ class RequestServer:
         self._idle.clear()
         try:
             await self._handle(req, send, ctx, rs, received_at, t0)
-            self._count(req, rs)
+            if not rs.refused:
+                self._count(req, rs)
         except LineDownError:
             log_event(log, "request_aborted", request_id=rid, reason="line_down")
         finally:
+            self.admission.unbook(rid)
             self._active.pop(key, None)
             self.in_flight -= 1
             if self.in_flight == 0:
                 self._idle.set()
 
     # ---- internals --------------------------------------------------------------------------
+
+    async def refuse(self, send: SendFn, rid: str, refusal: Refusal) -> None:
+        """`failed` `overloaded`, with the refusal's detail when the release turns it on."""
+        detail = refusal.fields(self.admission.current().detail)
+        log_event(log, "request_error", request_id=rid, code="overloaded", check=refusal.check)
+        with contextlib.suppress(LineDownError):
+            await send("failed", {"request_id": rid, "code": "overloaded", **detail})
+
+    async def _admit(
+        self, req: ChatRequest, send: SendFn, rs: _Req, model: str, payload: dict[str, Any]
+    ) -> bool:
+        """kv_fit on the exact engine messages, then a sealed capsule is marked used (D10).
+        False: refused, the answer was sent and nothing of the prompt is kept."""
+        if self.admission.wants_tokens():
+            started = time.monotonic()
+            tools = payload.get("tools")
+            tokens = await self.cache.tokenize(
+                model, payload["messages"], tools if isinstance(tools, list) else None
+            )
+            cached = self.cache.cached_tokens(tokens) if tokens else 0
+            now = await self.engine_now()
+            refusal = self.admission.kv_fit(
+                req.request_id,
+                now,
+                prompt_tokens=len(tokens) if tokens else None,
+                cached_tokens=cached,
+                params=req.params,
+                others_running=self.in_flight - 1,
+            )
+            self.admission.note_cost(int((time.monotonic() - started) * 1000))
+            if refusal is not None:
+                rs.refused = True
+                await self.refuse(send, req.request_id, refusal)
+                return False
+            if tokens:
+                self.admission.book(req.request_id, len(tokens) - cached)
+        if req.claim is not None and req.claim():
+            rs.refused = True
+            await self._error(send, req.request_id, "e2e_replay")
+            return False
+        return True
 
     async def _error(self, send: SendFn, rid: str, code: str) -> None:
         log_event(log, "request_error", request_id=rid, code=code)
@@ -383,6 +460,8 @@ class RequestServer:
             "cache_salt": req.cache_salt,
         }
         rs.cache = cache_block(payload["cache_salt"], req.cache_scope)
+        if not await self._admit(req, send, rs, model, payload):
+            return
         # A sealed request asks inside its decrypted body (N24), so the hub never learns which
         # requests want proofs. A sealed stream gets it in its sealed end piece (v1.1).
         if engine_cmd.toploc_enabled(settings) and wants_proof(req.params):
@@ -774,6 +853,7 @@ class RequestServer:
             if rs.first_token_at is None and _generated_token(choice):
                 rs.first_token_at = self._clock()
                 rs.first_token_mono = time.monotonic()
+                self.admission.unbook(rs.request_id)
             fr = choice.get("finish_reason")
             if isinstance(fr, str):
                 rs.finish_reason = fr

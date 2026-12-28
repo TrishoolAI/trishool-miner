@@ -145,6 +145,9 @@ class BoxKeys:
             found.append((prev.text, prev.private))
         return found
 
+    def seen_ct(self, key_text: str, digest: bytes) -> bool:
+        return digest in self._opened.get(key_text, ())
+
     def claim_ct(self, key_text: str, digest: bytes) -> bool:
         """Record SHA-256 of an opened capsule for this key. True if it was already recorded."""
         seen = self._opened.setdefault(key_text, set())
