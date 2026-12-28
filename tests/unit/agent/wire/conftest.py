@@ -99,6 +99,10 @@ class LLM:
             return httpx.Response(self.proof_status, json=PROOF)
         if req.url.path == "/v1/models":
             return httpx.Response(200, json={"data": [{"id": SERVED}]})
+        if req.url.path == "/metrics":  # admission reads it; unreadable never refuses
+            return httpx.Response(404)
+        if req.url.path == "/tokenize":
+            return httpx.Response(200, json={"tokens": [1, 2, 3]})
         assert req.url.path == "/v1/chat/completions", req.url.path
         self.seen.append(json.loads(req.content))
         if self.status >= 400:

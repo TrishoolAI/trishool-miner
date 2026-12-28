@@ -80,7 +80,7 @@ class HeartbeatSender:
         engine_started_at: Callable[[], int | None] | None = None,
         frames_dropped: Callable[[], int] | None = None,
         settings_digest: Callable[[], str | None] | None = None,
-        feature_counts: Callable[[], dict[str, int]] | None = None,
+        feature_counts: Callable[[], dict[str, Any]] | None = None,
         disk_models: Callable[[], tuple[int, dict[str, int]]] | None = None,
         step_report: Callable[[], dict[str, Any]] | None = None,
         gpu_fault_xid: Callable[[], int | None] | None = None,

@@ -561,6 +561,12 @@ async def test_the_first_chunk_is_when_a_fingerprint_is_checked(rig: RigFactory)
         def spawn(self, req: object, _messages: object, model: str) -> None:
             self.calls.append(f"{req.request_id}:{model}")  # type: ignore[attr-defined]
 
+        async def tokenize(self, *_args: object) -> list[int]:
+            return [1, 2, 3]
+
+        def cached_tokens(self, _tokens: list[int]) -> int:
+            return 0
+
     recorder = Recorder()
     r = rig(Engine(parts=GOOD), cache=recorder)
     req = make_req()
