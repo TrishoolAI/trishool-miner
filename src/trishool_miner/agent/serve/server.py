@@ -51,6 +51,7 @@ from .cachemap import CacheReporter
 from .policy import (
     CustomerInputError,
     engine_stream_options,
+    keep_quoted_think,
     resume_options,
     safe_params,
     tool_markup_guard,
@@ -365,7 +366,9 @@ class RequestServer:
             **resume,
             **tool_markup_guard(req.params),
             "model": model,
-            "messages": list(req.messages),
+            "messages": keep_quoted_think(
+                list(req.messages), resuming=bool(resume.get("continue_final_message"))
+            ),
             "stream": True,
             "n": 1,
             "stream_options": engine_stream_options(

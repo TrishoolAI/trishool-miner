@@ -9,6 +9,7 @@ from trishool_miner.agent.interfaces import PrefixCut
 from trishool_miner.agent.serve.policy import (
     BadRequestError,
     engine_stream_options,
+    keep_quoted_think,
     parse_request,
     safe_params,
     tool_markup_guard,
@@ -204,3 +205,67 @@ def test_a_request_offering_no_tools_may_not_open_a_tool_call(params: dict[str, 
 )
 def test_a_request_offering_tools_is_left_free_to_call_them(params: dict[str, Any]) -> None:
     assert tool_markup_guard(params) == {}
+
+
+QUOTES = "Models wrap reasoning as <think>notes</think> and then answer."
+
+
+def test_an_earlier_answer_quoting_think_tags_is_kept_whole() -> None:
+    messages = [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": QUOTES},
+        {"role": "user", "content": "b"},
+    ]
+
+    kept = keep_quoted_think(messages)
+
+    assert kept[1] == {"role": "assistant", "content": QUOTES, "reasoning_content": ""}
+    assert kept[0] is messages[0] and kept[2] is messages[2]
+
+
+def test_an_echoed_inline_reasoning_answer_is_split_at_its_first_close() -> None:
+    answer = "<think>plan</think>Answer quoting </think> literally."
+    messages = [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": answer},
+        {"role": "user", "content": "b"},
+    ]
+
+    kept = keep_quoted_think(messages)
+
+    assert kept[1] == {
+        "role": "assistant",
+        "content": "Answer quoting </think> literally.",
+        "reasoning_content": "plan",
+    }
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"role": "assistant", "content": "no tags here"},
+        {"role": "assistant", "content": QUOTES, "reasoning_content": "kept as sent"},
+        {"role": "assistant", "content": QUOTES, "reasoning_content": ""},
+        {"role": "assistant", "content": None, "tool_calls": []},
+        {"role": "user", "content": QUOTES},
+        {"role": "tool", "content": QUOTES, "tool_call_id": "c1"},
+    ],
+)
+def test_other_messages_reach_the_engine_unchanged(message: dict[str, Any]) -> None:
+    messages = [{"role": "user", "content": "a"}, message, {"role": "user", "content": "b"}]
+
+    assert keep_quoted_think(messages)[1] is message
+
+
+def test_a_resumed_final_answer_is_left_as_sent() -> None:
+    messages = [{"role": "user", "content": "a"}, {"role": "assistant", "content": QUOTES}]
+
+    assert keep_quoted_think(messages, resuming=True)[1] is messages[1]
+    assert keep_quoted_think(messages)[1]["reasoning_content"] == ""
+
+
+def test_an_earlier_answer_in_text_parts_quoting_think_tags_is_kept_whole() -> None:
+    answer = {"role": "assistant", "content": [{"type": "text", "text": QUOTES}]}
+    messages = [{"role": "user", "content": "a"}, answer, {"role": "user", "content": "b"}]
+
+    assert keep_quoted_think(messages)[1] == answer | {"reasoning_content": ""}

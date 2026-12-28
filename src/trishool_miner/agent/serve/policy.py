@@ -46,6 +46,46 @@ def tool_markup_guard(params: dict[str, Any]) -> dict[str, Any]:
     return {"bad_words": [TOOL_CALL_MARKER]}
 
 
+THINK_OPEN, THINK_CLOSE = "<think>", "</think>"
+
+
+def keep_quoted_think(
+    messages: list[dict[str, Any]], resuming: bool = False
+) -> list[dict[str, Any]]:
+    """Earlier answers as the engine should render them: whole, even when they quote think tags.
+
+    GLM's renderers (the model's template and vLLM's Rust one alike) read an earlier answer that
+    holds a literal `</think>` and no `reasoning_content` as "reasoning, then answer" and keep only
+    the text after the last `</think>`. An agent whose answers quote the tags lost most of its
+    history, and the model then never closed its think block: blank answers (27-28 Dec). With a
+    `reasoning_content` the renderer keeps such an answer as sent. Only an answer that starts with
+    a think block (a client echoing inline reasoning) is split, at its first `</think>`. Runs in
+    the box after decryption, so plain and sealed requests get the same prompt. A resumed final
+    answer (`continue_final_message`) is the box's own partial text and is left alone.
+    """
+    last = len(messages) - 1
+    return [
+        message if resuming and index == last else _keep_whole(message)
+        for index, message in enumerate(messages)
+    ]
+
+
+def _keep_whole(message: dict[str, Any]) -> dict[str, Any]:
+    if message.get("role") != "assistant" or isinstance(message.get("reasoning_content"), str):
+        return message
+    content = message.get("content")
+    if isinstance(content, list):
+        text = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        return message | {"reasoning_content": ""} if THINK_CLOSE in text else message
+    if not isinstance(content, str) or THINK_CLOSE not in content:
+        return message
+    lead = content.lstrip()
+    if lead.startswith(THINK_OPEN):
+        reasoning, _, answer = lead[len(THINK_OPEN) :].partition(THINK_CLOSE)
+        return message | {"reasoning_content": reasoning, "content": answer}
+    return message | {"reasoning_content": ""}
+
+
 def engine_stream_options(params: dict[str, Any], sealed: bool = False) -> dict[str, Any]:
     """The engine's `stream_options`: the customer's, with `include_usage` always true. The
     box signs the engine's token counts, so it asks for them even when the customer turned

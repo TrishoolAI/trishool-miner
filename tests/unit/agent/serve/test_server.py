@@ -182,6 +182,19 @@ async def test_messages_are_forwarded_unchanged(rig: RigFactory) -> None:
     assert r.engine.seen[0]["messages"] == msgs
 
 
+async def test_an_earlier_answer_quoting_think_tags_reaches_the_engine_whole(
+    rig: RigFactory,
+) -> None:
+    r = rig(Engine(parts=GOOD), settings={"served_model_name": "m"})
+    answer = {"role": "assistant", "content": "Wrap it as <think>x</think> then answer."}
+    msgs = [{"role": "user", "content": "q"}, answer, {"role": "user", "content": "again"}]
+
+    await r.server.handle(make_req(messages=msgs), Sink())
+
+    assert r.engine.seen[0]["messages"][1] == answer | {"reasoning_content": ""}
+    assert msgs[1] == answer
+
+
 async def test_stream_broken_mid_answer_is_interrupted(rig: RigFactory) -> None:
     parts = [*sse(ROLE, delta("a"), delta("b"), done=False), httpx.ReadError("boom")]
     r = rig(Engine(parts=parts))
