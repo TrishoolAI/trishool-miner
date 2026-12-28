@@ -653,6 +653,13 @@
       "canonical": "{\"body\":{\"image_failed\":7,\"image_requests\":6,\"in_flight\":0,\"proofs_made\":8,\"reasoning_replies\":5,\"settings_digest\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"spec_accepted_tokens\":2,\"spec_drafted_tokens\":1,\"tool_calls_parsed\":4,\"tool_requests\":3},\"seq\":359,\"type\":\"heartbeat\",\"v\":1}"
     },
     {
+      "sender": "box",
+      "signed_by": "box_session",
+      "name": "contract_heartbeat_blank_replies",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":31305,\"body\":{\"in_flight\":0,\"blank_replies\":3},\"sig\":\"bMnJiJzcvRlhwXIaD5691BIVuxuNuV_nNyPPCHNSJXp8NS4FEBjclS6Oe1UaUE3mSkCQo6qvrWD4gqsB9fWiCg\"}",
+      "canonical": "{\"body\":{\"blank_replies\":3,\"in_flight\":0},\"seq\":31305,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
       "name": "contract_heartbeat_disk_total",
       "sender": "box",
       "signed_by": "box_session",
@@ -2363,6 +2370,13 @@
       "code": "bad_field"
     },
     {
+      "name": "contract_heartbeat_blank_replies_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":31306,\"body\":{\"in_flight\":0,\"blank_replies\":\"1\"},\"sig\":\"tAQ05utnIwlvgVe8o2K2t8k2ZVo2bQKflekuMnRDSdq3JN5c7r6jXo3LTOHQkuwqArvGjuj6rVjM8Zb0xzkoAQ\"}",
+      "code": "bad_field"
+    },
+    {
       "name": "contract_heartbeat_image_requests_wrong_type",
       "sender": "box",
       "signed_by": "box_session",
@@ -3411,6 +3425,7 @@
         "tool_requests": "int",
         "tool_calls_parsed": "int",
         "reasoning_replies": "int",
+        "blank_replies": "int",
         "image_requests": "int",
         "image_failed": "int",
         "proofs_made": "int",
@@ -3422,6 +3437,7 @@
         "bytes_total": "int"
       },
       "optional": [
+        "blank_replies",
         "box_booted_at",
         "box_cpu_pct",
         "box_disk_free_gib",
@@ -3896,6 +3912,7 @@
           "tool_requests": "int",
           "tool_calls_parsed": "int",
           "reasoning_replies": "int",
+          "blank_replies": "int",
           "image_requests": "int",
           "image_failed": "int",
           "proofs_made": "int",
@@ -3912,6 +3929,7 @@
           "engine_phase": "str"
         },
         "optional": [
+          "blank_replies",
           "box_booted_at",
           "box_cpu_pct",
           "box_disk_free_gib",

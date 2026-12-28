@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from trishool_miner.agent.engine import allowlist as allow_list_engine
 from trishool_miner.agent.interfaces import ChatRequest, PrefixCut
 from trishool_miner.agent.serve import allow_list
 from trishool_miner.protocol.e2e import MAX_BODY_DEPTH, nests_within
@@ -128,6 +129,37 @@ class CustomerInputError(BadRequestError):
 
     def __init__(self) -> None:
         super().__init__("invalid_input")
+
+
+def box_effort(params: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    """The engine's `reasoning_effort` when the release decides effort (box_protocol_v1.md
+    "Reasoning effort"): the customer's level (`reasoning_effort` or `reasoning.effort`) through
+    `reasoning_effort_map`, `reasoning_effort_default` when the request names none, and "none" or
+    `enable_thinking: false` refused when `can_disable_thinking` is false. A level the map
+    doesn't name is refused too. A release with none of the keys changes nothing.
+    """
+    if not any(key in settings for key in allow_list_engine.EFFORT_KEYS):
+        return {}
+    reasoning = params.get("reasoning")
+    level = params.get("reasoning_effort")
+    if level is None and isinstance(reasoning, dict):
+        level = reasoning.get("effort")
+    kwargs = params.get("chat_template_kwargs")
+    thinking_off = isinstance(kwargs, dict) and kwargs.get("enable_thinking") is False
+    if level == "none" or thinking_off:
+        if settings.get("can_disable_thinking") is False:
+            raise CustomerInputError
+        return {}
+    if level is None:
+        level = settings.get("reasoning_effort_default")
+        if level is None:
+            return {}
+    effort_map = settings.get("reasoning_effort_map")
+    if isinstance(effort_map, dict):
+        if level not in effort_map:
+            raise CustomerInputError
+        level = effort_map[level]
+    return {"reasoning_effort": level}
 
 
 def resume_options(req: ChatRequest) -> dict[str, Any]:

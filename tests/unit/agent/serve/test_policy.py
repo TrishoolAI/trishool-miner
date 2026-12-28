@@ -8,6 +8,7 @@ import pytest
 from trishool_miner.agent.interfaces import PrefixCut
 from trishool_miner.agent.serve.policy import (
     BadRequestError,
+    box_effort,
     engine_stream_options,
     keep_quoted_think,
     parse_request,
@@ -269,3 +270,14 @@ def test_an_earlier_answer_in_text_parts_quoting_think_tags_is_kept_whole() -> N
     messages = [{"role": "user", "content": "a"}, answer, {"role": "user", "content": "b"}]
 
     assert keep_quoted_think(messages)[1] == answer | {"reasoning_content": ""}
+
+
+def test_box_effort_changes_nothing_for_a_release_without_effort_settings() -> None:
+    assert box_effort({"reasoning_effort": "none"}, {"served_model_name": "m"}) == {}
+
+
+def test_box_effort_passes_none_through_where_thinking_can_stop() -> None:
+    settings = {"reasoning_effort_default": "medium", "can_disable_thinking": True}
+
+    assert box_effort({"reasoning_effort": "none"}, settings) == {}
+    assert box_effort({}, settings) == {"reasoning_effort": "medium"}

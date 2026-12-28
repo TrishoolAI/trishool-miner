@@ -62,7 +62,7 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `box_disk_total_gib?: int`, `disk_models?: object`†, `step?: str`†, `bytes_done?: int`†, `bytes_total?: int`†, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `box_disk_total_gib?: int`, `disk_models?: object`†, `step?: str`†, `bytes_done?: int`†, `bytes_total?: int`†, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `blank_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
 | `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`; see [Answer time limit](#answer-time-limit)), `resume?: bool` (only to a box that declared `resume`; see [Resuming an answer](#resuming-an-answer)) |
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`), `resume?: bool` (only to a box that declared `resume`). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
@@ -1283,6 +1283,23 @@ such as `chat_template_kwargs`, `parallel_tool_calls`, `user`, `reasoning_effort
 tools (none listed, or `tool_choice` `"none"`) also gets `bad_words: ["<tool_call>"]`, so the
 model writes its answer as text instead of an invented tool call the engine would strip (B5).
 
+**Earlier answers that quote think tags (28 Dec).** An earlier `assistant` message whose text
+holds a literal `</think>` and that has no string `reasoning_content` reaches the engine with
+`reasoning_content` set: `""`, or, when its text starts with `<think>`, the text up to the first
+`</think>` (and `content` the rest). GLM chat renderers otherwise keep only the text after the
+last `</think>` of such an answer. Every other message, and the last message of a resumed
+answer, is unchanged. The same holds for plain and sealed requests (it runs after decryption).
+
+**Reasoning effort (28 Dec, sealed requests only).** A release's `engine_settings` may carry
+`reasoning_effort_map` (an object whose keys are among `low`, `medium`, `high` and whose values
+are among `low`, `medium`, `high`, `max`), `reasoning_effort_default` (`low`, `medium` or
+`high`) and `can_disable_thinking` (boolean). They are the box's, never engine flags. When any
+of them is present, a sealed request's level (`reasoning_effort`, else `reasoning.effort`) or,
+when it names none, `reasoning_effort_default` goes through the map and reaches the engine as
+`reasoning_effort`. A level the map doesn't name is refused `invalid_input`. With
+`can_disable_thinking` false, `"none"` and `chat_template_kwargs.enable_thinking: false` are
+refused `invalid_input`. A plain request is unchanged: the gateway already sent the engine's word.
+
 ### Sealed requests†
 
 A normal `request` is unchanged. A sealed request is a separate hub message, `e2e_request`.
@@ -2218,7 +2235,8 @@ which release it names. The platform must recompute it.
   started and sent only above 0 (so a feature that is off sends nothing): `spec_drafted_tokens`
   and `spec_accepted_tokens` (the engine's speculative-decoding counters), `tool_requests`
   (requests that offered tools), `tool_calls_parsed` (answers that carried `tool_calls`),
-  `reasoning_replies` (answers with a reasoning field), `image_requests` and `image_failed`
+  `reasoning_replies` (answers with a reasoning field), `blank_replies` (completed answers with
+  no answer text and no tool call; 28 Dec), `image_requests` and `image_failed`
   (requests with an image part, and those that did not complete), `proofs_made` (TOPLOC proofs
   attached). Never request or answer text.
 - `engine_settings` may include `tokenizer_mode`, `language_model_only` and a `chat_template`

@@ -50,6 +50,7 @@ from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
 from .policy import (
     CustomerInputError,
+    box_effort,
     engine_stream_options,
     keep_quoted_think,
     resume_options,
@@ -128,6 +129,7 @@ class _Req:
     # What the answer carried (counted once per request).
     saw_tool_call: bool = False
     saw_reasoning: bool = False
+    saw_answer: bool = False
     completed: bool = False
     chunk_id: str | None = None
     created: int | None = None
@@ -356,14 +358,18 @@ class RequestServer:
             code = "e2e_model_mismatch" if req.e2e_response_pk is not None else "engine_unavailable"
             await self._error(send, req.request_id, code)
             return
+        sealed = req.e2e_response_pk is not None
         try:
             resume = resume_options(req)
+            # Phase 1 (28 Dec): sealed requests only; the gateway still maps a plain one.
+            effort = box_effort(req.params, settings) if sealed else {}
         except CustomerInputError as refused:
             await self._error(send, req.request_id, refused.code)
             return
         payload = {
             **safe_params(req.params),
             **resume,
+            **effort,
             **tool_markup_guard(req.params),
             "model": model,
             "messages": keep_quoted_think(
@@ -730,6 +736,7 @@ class RequestServer:
             counts.tool_requests += 1
         counts.tool_calls_parsed += rs.saw_tool_call
         counts.reasoning_replies += rs.saw_reasoning
+        counts.blank_replies += rs.completed and not rs.saw_answer and not rs.saw_tool_call
         if _has_image(req.messages):
             counts.image_requests += 1
             counts.image_failed += not rs.completed
@@ -751,6 +758,7 @@ class RequestServer:
             step = choice.get("delta")
             if isinstance(step, dict):
                 rs.saw_tool_call = rs.saw_tool_call or bool(step.get("tool_calls"))
+                rs.saw_answer = rs.saw_answer or bool(step.get("content"))
                 rs.saw_reasoning = rs.saw_reasoning or bool(
                     step.get("reasoning_content") or step.get("reasoning")
                 )

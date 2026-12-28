@@ -246,3 +246,29 @@ def test_chat_template_symlinked_subfolder_escape_rejected(tmp_path: Path) -> No
     (d / "tokenizer-compat").symlink_to(tmp_path / "elsewhere")
     with pytest.raises(EngineError):
         parse_settings({"chat_template": "tokenizer-compat/chat_template.jinja"}, d, REL)
+
+
+def test_effort_settings_reach_the_agent_and_never_the_engine(tmp_path: Path) -> None:
+    settings = {
+        "reasoning_effort_map": {"low": "low", "medium": "high", "high": "max"},
+        "reasoning_effort_default": "medium",
+        "can_disable_thinking": False,
+    }
+    assert argv_for(tmp_path, settings) == argv_for(tmp_path, {})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"reasoning_effort_map": {}},
+        {"reasoning_effort_map": {"none": "low"}},
+        {"reasoning_effort_map": {"low": "minimal"}},
+        {"reasoning_effort_map": ["low"]},
+        {"reasoning_effort_default": "max"},
+        {"reasoning_effort_default": None},
+        {"can_disable_thinking": "false"},
+    ],
+)
+def test_bad_effort_settings_are_refused(tmp_path: Path, bad: dict[str, Any]) -> None:
+    with pytest.raises(EngineError):
+        parse_settings(bad, tmp_path, REL)
