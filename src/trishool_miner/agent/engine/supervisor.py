@@ -218,6 +218,7 @@ ENGINE_ENV_DROPPED_KNOWN = frozenset(
         "ENGINE_PROFILE",
         "GLM_LOOP_PATCH",
         "HS_CPU_PATCH",
+        "GLM47_THINK_PATCH",
         # BuildKit adds these to every build step (its own tracing): never the engine's.
         "TRACEPARENT",
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
