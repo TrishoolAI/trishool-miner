@@ -79,11 +79,19 @@ class Engine:
     models_calls: int = 0
     connect_error: bool = False
     error: Exception | None = None
+    # The /metrics page (None: 404).
+    metrics: str | Callable[[], str] | None = None
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         if req.url.path == "/v1/models":
             self.models_calls += 1
             return httpx.Response(200, json={"data": [{"id": "served-m"}]})
+        if req.url.path == "/metrics":
+            if self.metrics is None:
+                return httpx.Response(404)
+            return httpx.Response(
+                200, text=self.metrics() if callable(self.metrics) else self.metrics
+            )
         assert req.url.path == "/v1/chat/completions"
         if self.connect_error:
             raise httpx.ConnectError("down")
