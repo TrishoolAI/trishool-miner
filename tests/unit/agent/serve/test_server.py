@@ -191,7 +191,7 @@ async def test_an_earlier_answer_quoting_think_tags_reaches_the_engine_whole(
 
     await r.server.handle(make_req(messages=msgs), Sink())
 
-    assert r.engine.seen[0]["messages"][1] == answer | {"reasoning_content": ""}
+    assert r.engine.seen[0]["messages"][1] == answer | {"reasoning_content": "", "reasoning": ""}
     assert msgs[1] == answer
 
 
