@@ -567,6 +567,9 @@ async def test_the_first_chunk_is_when_a_fingerprint_is_checked(rig: RigFactory)
         def cached_tokens(self, _tokens: list[int]) -> int:
             return 0
 
+        def cached_on_card(self) -> int | None:
+            return None
+
     recorder = Recorder()
     r = rig(Engine(parts=GOOD), cache=recorder)
     req = make_req()

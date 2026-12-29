@@ -439,17 +439,21 @@ of checks. Each refusal is `failed` with `overloaded`: an honest "no room now", 
 
 - `kv_fit`: the box tokenizes the engine's messages (`/tokenize`) and counts the leading prompt
   tokens its cache index already holds (cache events; 0 when they are off). Free KV is capacity
-  (`block_size` × `num_gpu_blocks`) × (1 − cache use), less the uncached tokens of requests
-  admitted that have not yet produced their first token. The answer reserve is the request's
-  `max_completion_tokens` or `max_tokens`, else `answer_reserve_default`, at most
+  (`block_size` × `num_gpu_blocks`) × (1 − cache use), less what the admitted requests will
+  still add: each one's uncached tokens until its first token, and its answer reserve less
+  the tokens it has generated until it ends. With `protect_idle_pct` above 0, free KV is also
+  less the idle cache (tokens the cache index holds beyond what is in use), at most that
+  percentage of the capacity; 0 when cache events are off. The answer reserve is the
+  request's `max_completion_tokens` or `max_tokens`, else `answer_reserve_default`, at most
   `answer_reserve_max`. A box with nothing else running or admitted never refuses on `kv_fit`.
 - Engine numbers the box can't read never refuse.
 - Modes: `off`, `shadow` (counted as "would refuse", the request is served) or `enforce`.
 - Settings: the release's `engine_settings.admission`, all optional:
   `{"engine_queue": {"mode", "limit"}, "kv_fit": {"mode", "headroom_pct",
-  "answer_reserve_default", "answer_reserve_max"}, "state": {"mode": "enforce"},
-  "in_flight": {"mode": "enforce"}, "retry_hint_ms", "detail"}`. Defaults: `engine_queue`
-  shadow, limit 0; `kv_fit` shadow, 10, 4096, 16384; `retry_hint_ms` 1000; `detail` false.
+  "answer_reserve_default", "answer_reserve_max", "protect_idle_pct"}, "state": {"mode":
+  "enforce"}, "in_flight": {"mode": "enforce"}, "retry_hint_ms", "detail"}`. Defaults:
+  `engine_queue` shadow, limit 0; `kv_fit` shadow, 10, 4096, 16384, 0; `retry_hint_ms` 1000;
+  `detail` false.
   Any other key or value is `engine_setting_not_allowed`. A change to `admission` (with or
   without a new `served_model_name`) applies with no engine restart.
 - Detail: only when `detail` is true, a refusal adds `reason` (the check's name),

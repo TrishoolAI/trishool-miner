@@ -47,7 +47,7 @@ from trishool_miner.agent.logs import event_extra, log_event
 from trishool_miner.protocol.messages import check_body
 from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
-from .admission import Admission, EngineNow, Refusal
+from .admission import Admission, EngineNow, Refusal, answer_reserve
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
 from .policy import (
@@ -413,6 +413,7 @@ class RequestServer:
                 model, payload["messages"], tools if isinstance(tools, list) else None
             )
             cached = self.cache.cached_tokens(tokens) if tokens else 0
+            reserve = answer_reserve(req.params, self.admission.current())
             now = await self.engine_now()
             refusal = self.admission.kv_fit(
                 req.request_id,
@@ -421,6 +422,7 @@ class RequestServer:
                 cached_tokens=cached,
                 params=req.params,
                 others_running=self.in_flight - 1,
+                cached_on_card=self.cache.cached_on_card(),
             )
             self.admission.note_cost(int((time.monotonic() - started) * 1000))
             if refusal is not None:
@@ -428,7 +430,7 @@ class RequestServer:
                 await self.refuse(send, req.request_id, refusal)
                 return False
             if tokens:
-                self.admission.book(req.request_id, len(tokens) - cached)
+                self.admission.book(req.request_id, len(tokens) - cached, reserve)
         if req.claim is not None and req.claim():
             rs.refused = True
             await self._error(send, req.request_id, "e2e_replay")
@@ -891,10 +893,11 @@ class RequestServer:
                 )
             if _delta_has_token(choice):
                 rs.deltas += 1
+                self.admission.generated(rs.request_id, rs.deltas)
             if rs.first_token_at is None and _generated_token(choice):
                 rs.first_token_at = self._clock()
                 rs.first_token_mono = time.monotonic()
-                self.admission.unbook(rs.request_id)
+                self.admission.first_token(rs.request_id)
             fr = choice.get("finish_reason")
             if isinstance(fr, str):
                 rs.finish_reason = fr
