@@ -28,6 +28,7 @@ ALLOWED_FIELDS = frozenset(
         "free",
         "booked",
         "headroom_pct",
+        "idle_protected",
         "in_flight",
         "max_in_flight",
         "names",

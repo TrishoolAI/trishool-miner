@@ -34,6 +34,7 @@ class BlockIndex:
 
     def __init__(self) -> None:
         self._children: dict[tuple[bytes | None, tuple[int, ...]], list[bytes]] = {}
+        self.blocks = 0
 
     def add(self, parent: bytes | None, blocks: tuple[tuple[bytes, tuple[int, ...]], ...]) -> None:
         current = parent
@@ -41,12 +42,14 @@ class BlockIndex:
             found = self._children.setdefault((current, tokens), [])
             if digest not in found:
                 found.append(digest)
+                self.blocks += 1
             current = digest
 
     def remove(self, hashes: tuple[bytes, ...]) -> None:
         gone = set(hashes)
         for key, found in list(self._children.items()):
             kept = [digest for digest in found if digest not in gone]
+            self.blocks -= len(found) - len(kept)
             if kept:
                 self._children[key] = kept
             else:
@@ -54,6 +57,7 @@ class BlockIndex:
 
     def clear(self) -> None:
         self._children.clear()
+        self.blocks = 0
 
     def depth(self, tokens: list[int], block: int) -> int:
         """How many leading full blocks of `tokens` some cached chain holds."""
@@ -225,6 +229,12 @@ class CacheReporter:
         if not self.enabled:
             return 0
         return self.index.depth(tokens, self.block_tokens) * self.block_tokens
+
+    def cached_on_card(self) -> int | None:
+        """Tokens the engine's cache holds, idle or in use; None when events are off."""
+        if not self.enabled:
+            return None
+        return self.index.blocks * self.block_tokens
 
     async def tokenize(
         self, model: str, messages: list[Any], tools: list[Any] | None

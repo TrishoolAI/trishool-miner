@@ -15,6 +15,7 @@ from trishool_miner.agent.serve.admission import (
     AdmissionSettingsError,
     EngineNow,
     answer_reserve,
+    idle_protected,
     kv_free,
     kv_need,
     parse_admission,
@@ -60,6 +61,7 @@ def test_absent_settings_put_the_new_checks_in_shadow_and_detail_off() -> None:
         {"kv_fit": {"mode": "loud"}},
         {"kv_fit": {"headroom_pct": 95}},
         {"kv_fit": {"headroom_pct": True}},
+        {"kv_fit": {"protect_idle_pct": 91}},
         {"engine_queue": {"limit": -1}},
         {"state": {"mode": "off"}},
         {"in_flight": {"mode": "shadow"}},
@@ -76,7 +78,12 @@ def test_bad_settings_are_refused(raw: Any) -> None:
 def test_settings_are_read() -> None:
     settings = parse_admission(
         {
-            "kv_fit": {"mode": "enforce", "headroom_pct": 20, "answer_reserve_max": 100},
+            "kv_fit": {
+                "mode": "enforce",
+                "headroom_pct": 20,
+                "answer_reserve_max": 100,
+                "protect_idle_pct": 30,
+            },
             "engine_queue": {"mode": "off", "limit": 3},
             "retry_hint_ms": 250,
             "detail": True,
@@ -89,6 +96,7 @@ def test_settings_are_read() -> None:
         kv_fit_mode="enforce",
         headroom_pct=20,
         answer_reserve_max=100,
+        protect_idle_pct=30,
         retry_hint_ms=250,
         detail=True,
     )
@@ -113,6 +121,30 @@ def test_need_counts_only_uncached_prompt_tokens_plus_the_reserve() -> None:
 
 def test_free_is_the_unused_card_less_bookings() -> None:
     assert kv_free(EngineNow(used_fraction=0.25, capacity_tokens=1000), booked=50) == 700
+
+
+def test_free_also_drops_the_protected_idle_cache() -> None:
+    now = EngineNow(used_fraction=0.25, capacity_tokens=1000)
+
+    assert kv_free(now, booked=50, protected=200) == 500
+
+
+@pytest.mark.parametrize(
+    ("cached_on_card", "protect_idle_pct", "expected"),
+    [
+        (600, 20, 200),  # idle 600-250=350, capped at 20% of 1000
+        (600, 50, 350),  # idle under the cap: all of it
+        (200, 50, 0),  # the cache holds less than running requests use: nothing idle
+        (None, 50, 0),  # cache events off
+        (600, 0, 0),  # setting off
+    ],
+)
+def test_idle_protected_is_idle_cache_up_to_the_share_of_the_card(
+    cached_on_card: int | None, protect_idle_pct: int, expected: int
+) -> None:
+    now = EngineNow(used_fraction=0.25, capacity_tokens=1000)
+
+    assert idle_protected(now, cached_on_card, protect_idle_pct) == expected
 
 
 def test_free_is_unknown_without_capacity() -> None:
@@ -178,11 +210,57 @@ def test_an_idle_box_admits_even_a_prompt_bigger_than_its_free_space() -> None:
 
 def test_bookings_stop_a_burst_from_sharing_the_same_free_space() -> None:
     admission = _admission({"kv_fit": {"mode": "enforce"}})
-    admission.book("r0", 300)
+    admission.book("r0", 300, reserve=0)
 
     assert _fit(admission, prompt=100).check == "kv_fit"  # free 500-300=200, x0.9=180 < 200
     admission.unbook("r0")
     assert _fit(admission, prompt=100) is None
+
+
+def test_a_running_answer_keeps_its_unspent_reserve_booked_until_it_ends() -> None:
+    admission = Admission(settings=lambda: {})
+    admission.book("r0", 300, reserve=100)
+
+    admission.first_token("r0")
+    after_first_token = admission.booked()
+    admission.generated("r0", 40)
+    after_40_tokens = admission.booked()
+    admission.generated("r0", 150)
+    past_the_reserve = admission.booked()
+    admission.unbook("r0")
+
+    assert (after_first_token, after_40_tokens, past_the_reserve) == (100, 60, 0)
+    assert admission.booked() == 0
+
+
+def test_a_wave_of_growing_answers_refuses_what_the_engine_number_alone_would_admit() -> None:
+    """Dev run 3: the card looked half free, but the answers already running would fill it."""
+    admission = _admission({"kv_fit": {"mode": "enforce"}})
+    for index in range(4):
+        admission.book(f"w{index}", 0, reserve=100)  # four answers, 100 tokens still to come
+
+    assert _fit(admission, prompt=50).check == "kv_fit"  # free 500-400=100, x0.9=90 < 150
+    for index in range(4):
+        admission.unbook(f"w{index}")
+    assert _fit(admission, prompt=50) is None
+
+
+def test_protected_idle_cache_refuses_a_prompt_that_would_evict_it() -> None:
+    admission = _admission({"kv_fit": {"mode": "enforce", "protect_idle_pct": 30}})
+
+    refusal = admission.kv_fit(
+        "r1",
+        HALF_FULL,
+        prompt_tokens=200,
+        cached_tokens=0,
+        params={"max_tokens": 100},
+        others_running=1,
+        cached_on_card=900,  # 400 idle beyond the 500 in use, 300 of it protected
+    )
+    unprotected = _fit(_admission({"kv_fit": {"mode": "enforce"}}), prompt=200)
+
+    assert refusal.check == "kv_fit"  # free 500-300=200, x0.9=180 < 300
+    assert unprotected is None  # 300 <= 450
 
 
 def test_unreadable_engine_numbers_never_refuse() -> None:
