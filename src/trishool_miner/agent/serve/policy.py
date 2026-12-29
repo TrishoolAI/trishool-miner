@@ -213,3 +213,64 @@ def parse_request(request_id: str, payload: str) -> ChatRequest:
         client_nonce=extension.client_nonce,
         prefix=prefix,
     )
+
+
+def progress_ids(params: dict[str, Any]) -> dict[str, Any]:
+    """Engine fields that make a request offering tools show each decode step.
+
+    The engine's GLM tool parser holds a tool call back until `</tool_call>`, so a model that
+    goes straight to a long call (a file write) sends nothing for a minute or more and the box
+    would see no first token. With `return_token_ids` every step arrives as a chunk carrying its
+    token ids; the box strips them (`without_token_ids`) before anything reaches the customer.
+    """
+    if params.get("tools") and params.get("tool_choice") != "none":
+        return {"return_token_ids": True}
+    return {}
+
+
+def without_token_ids(event: dict[str, Any]) -> dict[str, Any] | None:
+    """The engine event without the token ids `progress_ids` asked for, or None when it carried
+    none. vLLM's Python front end puts the prompt's ids at the top, its Rust one in `prompt`."""
+    choices = event.get("choices")
+    prompt = event.get("prompt")
+    has_ids = "prompt_token_ids" in event or (
+        isinstance(prompt, dict) and "prompt_token_ids" in prompt
+    )
+    has_ids = has_ids or any(
+        isinstance(choice, dict) and "token_ids" in choice
+        for choice in (choices if isinstance(choices, list) else [])
+    )
+    if not has_ids:
+        return None
+    stripped = {key: value for key, value in event.items() if key != "prompt_token_ids"}
+    if isinstance(prompt, dict):
+        rest = {key: value for key, value in prompt.items() if key != "prompt_token_ids"}
+        if any(value is not None for value in rest.values()):
+            stripped["prompt"] = rest
+        else:
+            del stripped["prompt"]
+    if isinstance(choices, list):
+        stripped["choices"] = [
+            {key: value for key, value in choice.items() if key != "token_ids"}
+            if isinstance(choice, dict)
+            else choice
+            for choice in choices
+        ]
+    return stripped
+
+
+def is_bare_step(event: dict[str, Any]) -> bool:
+    """An event with nothing for the customer: every choice an empty delta, no finish, no
+    logprobs (a decode step whose text the engine's parser is still holding)."""
+    choices = event.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return False
+    for choice in choices:
+        if not isinstance(choice, dict):
+            return False
+        if choice.get("finish_reason") is not None or choice.get("logprobs") is not None:
+            return False
+        step = choice.get("delta")
+        if not isinstance(step, dict) or any(value not in (None, "") for value in step.values()):
+            return False
+    return True
