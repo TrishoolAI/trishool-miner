@@ -80,7 +80,7 @@ class Engine:
     connect_error: bool = False
     error: Exception | None = None
     # Admission reads: the /metrics page (None: 404) and how many tokens /tokenize answers.
-    metrics: str | None = None
+    metrics: str | Callable[[], str] | None = None
     prompt_tokens: int = 10
     tokenize_calls: int = 0
 
@@ -91,7 +91,9 @@ class Engine:
         if req.url.path == "/metrics":
             if self.metrics is None:
                 return httpx.Response(404)
-            return httpx.Response(200, text=self.metrics)
+            return httpx.Response(
+                200, text=self.metrics() if callable(self.metrics) else self.metrics
+            )
         if req.url.path == "/tokenize":
             self.tokenize_calls += 1
             return httpx.Response(200, json={"tokens": list(range(self.prompt_tokens))})

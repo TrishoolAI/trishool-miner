@@ -54,11 +54,14 @@ from .policy import (
     CustomerInputError,
     box_effort,
     engine_stream_options,
+    is_bare_step,
     keep_quoted_think,
+    progress_ids,
     resume_options,
     safe_params,
     tool_markup_guard,
     wants_usage,
+    without_token_ids,
 )
 from .receipts import ReceiptBuilder
 from .sealed import AnswerSeal, proof_commitment
@@ -75,6 +78,10 @@ MODEL_CACHE_S = 30.0
 # bookings cover what the reading can't see yet.
 ENGINE_NOW_TTL_S = 0.25
 METRICS_TIMEOUT_S = 0.5
+# An answer past its first-token wait with nothing shown yet is kept while the engine's token
+# counters move: the counter is read, read again this much later, and the answer gets another
+# first-token wait for as long as it grows.
+PROGRESS_LOOK_S = 5.0
 _CONTEXT_MARKERS = ("context length", "context_length", "maximum context", "too many tokens")
 # A customer image the engine cannot decode. Checked only after the context markers.
 _IMAGE_MARKERS = ("cannot identify image file", "while loading image data")
@@ -196,6 +203,7 @@ class RequestServer:
         http: httpx.AsyncClient | None = None,
         first_token_timeout_s: float = 60.0,
         request_timeout_s: float = 600.0,
+        progress_look_s: float = PROGRESS_LOOK_S,
         clock_ms: Callable[[], int] = _now_ms,
         max_in_flight: int = 128,
         chunk_interval_s: float = CHUNK_INTERVAL_S,
@@ -215,6 +223,7 @@ class RequestServer:
             limits=httpx.Limits(max_connections=None, max_keepalive_connections=max_in_flight),
         )
         self.first_token_timeout_s = first_token_timeout_s
+        self.progress_look_s = progress_look_s
         self.request_timeout_s = request_timeout_s
         self._clock = clock_ms
         self.max_in_flight = max_in_flight
@@ -339,6 +348,18 @@ class RequestServer:
         self._engine_now = (time.monotonic(), now)
         return now
 
+    async def _engine_tokens(self) -> int | None:
+        """The engine's prompt plus generated tokens since it started, read now; None when its
+        /metrics page doesn't say."""
+        try:
+            response = await self._http.get(f"{self.base}/metrics", timeout=METRICS_TIMEOUT_S)
+        except httpx.HTTPError:
+            return None
+        sample = parse_metrics(response.text) if response.status_code == 200 else None
+        if sample is None or sample.generation_tokens_total is None:
+            return None
+        return sample.generation_tokens_total + (sample.prompt_tokens_total or 0)
+
     async def handle(self, req: ChatRequest, send: SendFn) -> None:
         rid = req.request_id
         refusal = await self.precheck(rid, engine_queue=not req.prechecked)
@@ -450,6 +471,7 @@ class RequestServer:
             **resume,
             **effort,
             **tool_markup_guard(req.params),
+            **progress_ids(req.params),
             "model": model,
             "messages": keep_quoted_think(
                 list(req.messages), resuming=bool(resume.get("continue_final_message"))
@@ -495,13 +517,15 @@ class RequestServer:
         intr = asyncio.create_task(rs.interrupt.wait())
         reason: str | None = None
         limit_s = self.time_limit_of(req)
+        first_by = t0 + self.first_token_timeout_s
+        progress: int | None = None
         try:
             while True:
                 now = time.monotonic()
                 total_left = t0 + limit_s - now
                 wait = total_left
                 if rs.first_token_mono is None:
-                    wait = min(wait, t0 + self.first_token_timeout_s - now)
+                    wait = min(wait, first_by - now)
                 done, _ = await asyncio.wait(
                     {pump, intr}, timeout=max(wait, 0), return_when=asyncio.FIRST_COMPLETED
                 )
@@ -511,7 +535,18 @@ class RequestServer:
                 if now >= t0 + limit_s:
                     reason = "request_timeout"
                     break
-                if rs.first_token_mono is None and now >= t0 + self.first_token_timeout_s:
+                if rs.first_token_mono is None and now >= first_by:
+                    # An engine that shows a step of none of its answers can't be told apart
+                    # from one stuck on this one: any token it makes keeps the wait open; the
+                    # answer's own time limit still ends it.
+                    reading = await self._engine_tokens()
+                    if reading is not None and progress is None:
+                        progress, first_by = reading, time.monotonic() + self.progress_look_s
+                        continue
+                    if reading is not None and progress is not None and reading > progress:
+                        progress = reading
+                        first_by = time.monotonic() + self.first_token_timeout_s
+                        continue
                     reason = "first_token_timeout"
                     break
             if reason is None and intr.done() and not pump.done():
@@ -786,6 +821,10 @@ class RequestServer:
                         # to the customer yet, so class it like the same error over HTTP.
                         rs.error_code = self._classify_frame(obj["error"])
                         return
+                    stripped = without_token_ids(obj)
+                    if stripped is not None:
+                        obj = stripped
+                        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
                     self._note(obj, rs)
                     if rs.model != payload["model"] and obj.get("model") == payload["model"]:
                         obj["model"] = rs.model  # the public name (served name update)
@@ -793,6 +832,8 @@ class RequestServer:
                     if not rs.cache_armed:
                         rs.cache_armed = True
                         self.cache.spawn(req, payload["messages"], str(payload["model"]))
+                    if stripped is not None and is_bare_step(obj):
+                        continue  # a step only: counted above, nothing for the customer
                     if rs.hide_usage and "usage" in obj:
                         obj = {key: value for key, value in obj.items() if key != "usage"}
                         if not obj.get("choices"):
