@@ -344,7 +344,21 @@ withholds every engine line and says so. So a vLLM upgrade is a short review, in
 5. **Canary tests.** `make check`. The engine-log tests feed request-bearing lines and a unique
    prompt every way the audit found; none may come out. Add a canary line for each new flagged
    call you dropped.
-6. **Move the pin.** Commit the ruleset, the Dockerfile pin and the audit checklist together, then
+6. **Source patches.** `patch_glm_loop_nvfp4.py`, `patch_hidden_states_cpu.py` and
+   `patch_glm47_later_think_end.py` each match an exact piece of vLLM's source and fail the build if
+   it moved. Re-read the bug each one fixes in the new version: drop the patch if upstream fixed it,
+   or move its anchor.
+7. **Renderer check (GLM).** The box keeps an earlier answer that quotes `</think>` whole by sending
+   it with `reasoning_content: ""`; a renderer that ignores that field brings back blank answers.
+   Run it on the built image (CPU only, offline, no weights; the model's `config.json` and
+   tokenizer files):
+
+       bash image/check_render_keeps_answers.sh <engine image> <model files dir>
+
+   It must print `PASS`. It checks the Rust front end's renderer (`vllm-rs render`). The Python
+   front end's template path drops an empty `reasoning_content`, so a text-only profile
+   (`rust_frontend: false`) does not get this fix.
+8. **Move the pin.** Commit the ruleset, the Dockerfile pin and the audit checklist together, then
    publish the new engine image as a new release (a new compose hash).
 
 **Pools can run different vLLM versions.** Each engine image carries every audited ruleset and

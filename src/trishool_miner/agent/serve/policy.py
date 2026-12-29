@@ -48,6 +48,7 @@ def tool_markup_guard(params: dict[str, Any]) -> dict[str, Any]:
 
 
 THINK_OPEN, THINK_CLOSE = "<think>", "</think>"
+REASONING_FIELDS = ("reasoning_content", "reasoning")
 
 
 def keep_quoted_think(
@@ -60,7 +61,9 @@ def keep_quoted_think(
     the text after the last `</think>`. An agent whose answers quote the tags lost most of its
     history, and the model then never closed its think block: blank answers (27-28 Dec). With a
     `reasoning_content` the renderer keeps such an answer as sent. Only an answer that starts with
-    a think block (a client echoing inline reasoning) is split, at its first `</think>`. Runs in
+    a think block (a client echoing inline reasoning) is split, at its first `</think>`. The
+    reasoning goes under both names, `reasoning_content` and `reasoning`: vLLM's Python front end
+    reads only the second, its Rust one either (29 Dec). Runs in
     the box after decryption, so plain and sealed requests get the same prompt. A resumed final
     answer (`continue_final_message`) is the box's own partial text and is left alone.
     """
@@ -72,19 +75,28 @@ def keep_quoted_think(
 
 
 def _keep_whole(message: dict[str, Any]) -> dict[str, Any]:
-    if message.get("role") != "assistant" or isinstance(message.get("reasoning_content"), str):
+    if message.get("role") != "assistant":
         return message
+    sent = next((message[f] for f in REASONING_FIELDS if isinstance(message.get(f), str)), None)
+    if sent is not None:
+        return _under_both_names(message, sent)
     content = message.get("content")
     if isinstance(content, list):
         text = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-        return message | {"reasoning_content": ""} if THINK_CLOSE in text else message
+        return _under_both_names(message, "") if THINK_CLOSE in text else message
     if not isinstance(content, str) or THINK_CLOSE not in content:
         return message
     lead = content.lstrip()
     if lead.startswith(THINK_OPEN):
         reasoning, _, answer = lead[len(THINK_OPEN) :].partition(THINK_CLOSE)
-        return message | {"reasoning_content": reasoning, "content": answer}
-    return message | {"reasoning_content": ""}
+        return _under_both_names(message | {"content": answer}, reasoning)
+    return _under_both_names(message, "")
+
+
+def _under_both_names(message: dict[str, Any], reasoning: str) -> dict[str, Any]:
+    """vLLM's Rust front end reads either name; its Python one (0.35) reads only `reasoning`."""
+    missing = {f: reasoning for f in REASONING_FIELDS if not isinstance(message.get(f), str)}
+    return message | missing if missing else message
 
 
 def engine_stream_options(params: dict[str, Any], sealed: bool = False) -> dict[str, Any]:

@@ -220,7 +220,12 @@ def test_an_earlier_answer_quoting_think_tags_is_kept_whole() -> None:
 
     kept = keep_quoted_think(messages)
 
-    assert kept[1] == {"role": "assistant", "content": QUOTES, "reasoning_content": ""}
+    assert kept[1] == {
+        "role": "assistant",
+        "content": QUOTES,
+        "reasoning_content": "",
+        "reasoning": "",
+    }
     assert kept[0] is messages[0] and kept[2] is messages[2]
 
 
@@ -238,6 +243,7 @@ def test_an_echoed_inline_reasoning_answer_is_split_at_its_first_close() -> None
         "role": "assistant",
         "content": "Answer quoting </think> literally.",
         "reasoning_content": "plan",
+        "reasoning": "plan",
     }
 
 
@@ -245,8 +251,7 @@ def test_an_echoed_inline_reasoning_answer_is_split_at_its_first_close() -> None
     "message",
     [
         {"role": "assistant", "content": "no tags here"},
-        {"role": "assistant", "content": QUOTES, "reasoning_content": "kept as sent"},
-        {"role": "assistant", "content": QUOTES, "reasoning_content": ""},
+        {"role": "assistant", "content": QUOTES, "reasoning_content": "x", "reasoning": "x"},
         {"role": "assistant", "content": None, "tool_calls": []},
         {"role": "user", "content": QUOTES},
         {"role": "tool", "content": QUOTES, "tool_call_id": "c1"},
@@ -256,6 +261,17 @@ def test_other_messages_reach_the_engine_unchanged(message: dict[str, Any]) -> N
     messages = [{"role": "user", "content": "a"}, message, {"role": "user", "content": "b"}]
 
     assert keep_quoted_think(messages)[1] is message
+
+
+@pytest.mark.parametrize("sent", ["reasoning_content", "reasoning"])
+def test_a_clients_own_reasoning_reaches_the_engine_under_both_names(sent: str) -> None:
+    """vLLM's Python front end reads only `reasoning`, its Rust one either name (29 Dec)."""
+    answer = {"role": "assistant", "content": QUOTES, sent: "kept as sent"}
+    messages = [{"role": "user", "content": "a"}, answer, {"role": "user", "content": "b"}]
+
+    kept = keep_quoted_think(messages)[1]
+
+    assert kept == answer | {"reasoning_content": "kept as sent", "reasoning": "kept as sent"}
 
 
 def test_a_resumed_final_answer_is_left_as_sent() -> None:
@@ -269,7 +285,7 @@ def test_an_earlier_answer_in_text_parts_quoting_think_tags_is_kept_whole() -> N
     answer = {"role": "assistant", "content": [{"type": "text", "text": QUOTES}]}
     messages = [{"role": "user", "content": "a"}, answer, {"role": "user", "content": "b"}]
 
-    assert keep_quoted_think(messages)[1] == answer | {"reasoning_content": ""}
+    assert keep_quoted_think(messages)[1] == answer | {"reasoning_content": "", "reasoning": ""}
 
 
 def test_box_effort_changes_nothing_for_a_release_without_effort_settings() -> None:
