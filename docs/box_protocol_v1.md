@@ -953,8 +953,9 @@ A model rename reaches a serving box with no engine restart. Only a box that dec
    key's signature over the manifest, else `refused`;
 2. no `load_model` or `restart_engine` is running, else `busy`;
 3. the box is `active` and serves exactly that release, else `not_serving`;
-4. the manifest equals the loaded one except `engine_settings.served_model_name`, else
-   `name_update_mismatch`.
+4. the manifest equals the loaded one except `engine_settings.served_model_name` and
+   `engine_settings.admission`, else `name_update_mismatch` (30 Dec 2026: an approved release's
+   admission change reaches its boxes this way, with no drain; see [Admission](#admission)).
 
 Then it switches its name layer. The public name is the new `served_model_name` (the release
 id when absent). The engine keeps the name it started with and is still asked under it.
