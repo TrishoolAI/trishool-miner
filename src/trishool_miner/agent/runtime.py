@@ -64,7 +64,11 @@ from trishool_miner.agent.line.watchdog import (
     read_boot_id,
 )
 from trishool_miner.agent.logs import event_extra, log_event, register_secret
-from trishool_miner.agent.name_layer import Aliases, differs_only_in_name, served_name_of
+from trishool_miner.agent.name_layer import (
+    Aliases,
+    differs_only_live,
+    served_name_of,
+)
 from trishool_miner.agent.serve.policy import (
     BadRequestError,
     CustomerInputError,
@@ -132,6 +136,10 @@ OK = "ok"
 NOT_SERVING = "not_serving"
 NAME_UPDATE_MISMATCH = "name_update_mismatch"
 MAX_DRAIN_S = 900.0
+# The box's own drains (a model switch while serving, "Empty this box") give running answers the
+# platform's 3-minute drain (hub boxline.DrainLimitSeconds, platform servers.DRAIN_LIMIT), not the
+# 15-minute cap a drain order may ask for.
+SELF_DRAIN_S = 180.0
 DEFAULT_ENGINE_READY_S = 3600.0
 # Download progress: a step change goes out at once; the same step at most every 30 s, and at
 # least every 30 s while a load runs (even when no byte moved).
@@ -574,9 +582,14 @@ class AgentRuntime:
             return dict(self._loaded_manifest["engine_settings"])
         return self.engine.engine_settings
 
-    def feature_counts(self) -> dict[str, int]:
+    def feature_counts(self) -> dict[str, Any]:
+        """Feature counts and the admission table's counts for the heartbeat."""
         counts = getattr(self.server, "features", None)
-        return counts.fields() if isinstance(counts, FeatureCounts) else {}
+        fields: dict[str, Any] = counts.fields() if isinstance(counts, FeatureCounts) else {}
+        admission = getattr(self.server, "admission", None)
+        if admission is not None:
+            fields.update(admission.heartbeat_fields())
+        return fields
 
     def _attest_subject(self) -> dict[str, Any]:
         """Card subject; a binding-2 box adds the engine its launcher runs, as the launcher
@@ -723,6 +736,14 @@ class AgentRuntime:
         if self._heartbeat_step is None:
             return {}
         return {"step": self._heartbeat_step, **(self._step_bytes or {})}
+
+    async def _refuse_state(self, request_id: str) -> None:
+        """Not active: the admission table's `state` refusal (counted, detail when on)."""
+        admission = getattr(self.server, "admission", None)
+        if admission is None:
+            await self._failed(request_id, "overloaded")
+            return
+        await self.server.refuse(self._send, request_id, admission.refuse_state(request_id))
 
     async def _failed(self, request_id: str, code: str) -> None:
         with contextlib.suppress(LineDownError):
@@ -1155,8 +1176,8 @@ class AgentRuntime:
         req.time_limit_s = body.get("time_limit_s")
         req.resume = body.get("resume") is True
         req.received_sha256 = plain_sha256(body["payload"])
-        if self.state != ACTIVE or not self.server.accepting:
-            await self._failed(rid, "overloaded")
+        if self.state != ACTIVE:
+            await self._refuse_state(rid)
             return
         try:
             await self.server.handle(req, self._send)
@@ -1176,18 +1197,25 @@ class AgentRuntime:
     async def _e2e_request(self, body: dict[str, Any]) -> None:
         """Open a sealed request. A normal `request` never comes through here."""
         rid = body["request_id"]
-        if self.state != ACTIVE or not self.server.accepting:
-            await self._failed(rid, "overloaded")
+        if self.state != ACTIVE:
+            await self._refuse_state(rid)
             return
-        limit = getattr(self.server, "max_in_flight", None)
-        if isinstance(limit, int) and self.server.in_flight >= limit:
+        # The cheap admission checks run before anything is decrypted (D10).
+        precheck = getattr(self.server, "precheck", None)
+        if precheck is not None:
+            refusal = await precheck(rid)
+            if refusal is not None:
+                await self.server.refuse(self._send, rid, refusal)
+                return
+        elif not self.server.accepting:
             await self._failed(rid, "overloaded")
             return
         if self.config.ssh_ca_pubkeys:
             await self._failed(rid, "e2e_not_confidential")
             return
         try:
-            opened = open_request(self.keys, body["blob"], self._clock_ms())
+            # Marked used only once admitted, so a refused capsule may be sent again (D10).
+            opened = open_request(self.keys, body["blob"], self._clock_ms(), claim=False)
             served = getattr(self.server, "served_name", None)
             model = await served() if served is not None else None
             if model is not None and self._public_name is not None:
@@ -1195,6 +1223,7 @@ class AgentRuntime:
             window = self._served_aliases.get(self.loaded_release or "", Aliases())
             aliases = window.accepted(self._clock_ms())
             req = accept_e2e(rid, opened, body["headers"], body["trishool"], model, aliases)
+            req.prechecked = precheck is not None
             req.receipt_context = body.get("receipt")
             req.time_limit_s = body.get("time_limit_s")
             req.resume = body.get("resume") is True
@@ -1406,16 +1435,17 @@ class AgentRuntime:
             if same:
                 self.loaded_release, self._kept_release = release, None
             settings = dict(args.manifest.engine_settings)
-            # The same release with only a new served name: switch the name layer, no restart.
+            # The same release with only a new served name or admission table: switch the
+            # manifest the agent reads, no engine restart.
             name_only = (
-                same and self._shown_settings() != settings and self._name_only_change(manifest)
+                same and self._shown_settings() != settings and self._live_only_change(manifest)
             )
             # The same release with new engine settings: restart only the engine, in place.
             new_settings = same and not name_only and self._shown_settings() != settings
             if new_settings or (self.loaded_release is not None and self.loaded_release != release):
                 self.state = DRAINING
                 await self._status(DRAINING, step="switching_model")
-                await self.server.drain(MAX_DRAIN_S)
+                await self.server.drain(SELF_DRAIN_S)
             if name_only:
                 # Before the proof, so its evidence already names the new manifest hash.
                 self._switch_name(release, manifest)
@@ -1551,7 +1581,9 @@ class AgentRuntime:
         if not self._serves_loaded(release):
             log_event(log, "name_update_refused", reason=NOT_SERVING)
             return NOT_SERVING
-        if not self._name_only_change(manifest):
+        # 30 Dec: the admission table too (LIVE_KEYS), as a same-release load_model takes it:
+        # the hub sends an approved release's admission change this way, no drain.
+        if not self._live_only_change(manifest):
             log_event(log, "name_update_refused", reason=NAME_UPDATE_MISMATCH)
             return NAME_UPDATE_MISMATCH
         async with self._lifecycle:
@@ -1572,9 +1604,9 @@ class AgentRuntime:
             and self.serving_release == running.name
         )
 
-    def _name_only_change(self, manifest: dict[str, Any]) -> bool:
+    def _live_only_change(self, manifest: dict[str, Any]) -> bool:
         loaded = self._loaded_manifest
-        return loaded is not None and differs_only_in_name(loaded, manifest)
+        return loaded is not None and differs_only_live(loaded, manifest)
 
     def _switch_name(self, release: str, manifest: dict[str, Any]) -> None:
         """The loaded manifest becomes this one: its served name is the public name, and the
@@ -1602,10 +1634,16 @@ class AgentRuntime:
             log_event(log, "weights_event_unavailable", code=exc.code)
 
     def _set_public_name(self, name: str | None) -> None:
+        """The name layer's public name; its settings (admission) follow: None means the
+        engine's own, a name means the loaded manifest's."""
         self._public_name = name
         set_public = getattr(self.server, "set_public_name", None)
         if set_public is not None:
             set_public(name)
+        set_live = getattr(self.server, "set_live_settings", None)
+        if set_live is not None:
+            live = None if name is None or self._loaded_manifest is None else self._loaded_manifest
+            set_live(None if live is None else dict(live["engine_settings"]))
 
     async def _adopt_engine(self, model_dir: Any, release: str, settings: dict[str, Any]) -> bool:
         """Model resume (D62): this agent restarted, but the engine container still serves this
@@ -1954,7 +1992,7 @@ class AgentRuntime:
             self.state = DRAINING
             # Said before the wait for running answers.
             await self._status(DRAINING, step="draining", observe=False)
-            await self.server.drain(MAX_DRAIN_S)
+            await self.server.drain(SELF_DRAIN_S)
         ids = {"server_id": self.client.server_id or "", "release_id": ""}
         if self.serving_release or self._running_model_dir() is not None:
             await self._status(step="unloading_old_model", observe=False)

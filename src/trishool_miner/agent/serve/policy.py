@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from trishool_miner.agent.engine import allowlist as allow_list_engine
 from trishool_miner.agent.interfaces import ChatRequest, PrefixCut
 from trishool_miner.agent.serve import allow_list
 from trishool_miner.protocol.e2e import MAX_BODY_DEPTH, nests_within
@@ -44,6 +45,58 @@ def tool_markup_guard(params: dict[str, Any]) -> dict[str, Any]:
     if params.get("tools") and params.get("tool_choice") != "none":
         return {}
     return {"bad_words": [TOOL_CALL_MARKER]}
+
+
+THINK_OPEN, THINK_CLOSE = "<think>", "</think>"
+REASONING_FIELDS = ("reasoning_content", "reasoning")
+
+
+def keep_quoted_think(
+    messages: list[dict[str, Any]], resuming: bool = False
+) -> list[dict[str, Any]]:
+    """Earlier answers as the engine should render them: whole, even when they quote think tags.
+
+    GLM's renderers (the model's template and vLLM's Rust one alike) read an earlier answer that
+    holds a literal `</think>` and no `reasoning_content` as "reasoning, then answer" and keep only
+    the text after the last `</think>`. An agent whose answers quote the tags lost most of its
+    history, and the model then never closed its think block: blank answers (27-28 Dec). With a
+    `reasoning_content` the renderer keeps such an answer as sent. Only an answer that starts with
+    a think block (a client echoing inline reasoning) is split, at its first `</think>`. The
+    reasoning goes under both names, `reasoning_content` and `reasoning`: vLLM's Python front end
+    reads only the second, its Rust one either (29 Dec). Runs in
+    the box after decryption, so plain and sealed requests get the same prompt. A resumed final
+    answer (`continue_final_message`) is the box's own partial text and is left alone.
+    """
+    last = len(messages) - 1
+    return [
+        message if resuming and index == last else _keep_whole(message)
+        for index, message in enumerate(messages)
+    ]
+
+
+def _keep_whole(message: dict[str, Any]) -> dict[str, Any]:
+    if message.get("role") != "assistant":
+        return message
+    sent = next((message[f] for f in REASONING_FIELDS if isinstance(message.get(f), str)), None)
+    if sent is not None:
+        return _under_both_names(message, sent)
+    content = message.get("content")
+    if isinstance(content, list):
+        text = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        return _under_both_names(message, "") if THINK_CLOSE in text else message
+    if not isinstance(content, str) or THINK_CLOSE not in content:
+        return message
+    lead = content.lstrip()
+    if lead.startswith(THINK_OPEN):
+        reasoning, _, answer = lead[len(THINK_OPEN) :].partition(THINK_CLOSE)
+        return _under_both_names(message | {"content": answer}, reasoning)
+    return _under_both_names(message, "")
+
+
+def _under_both_names(message: dict[str, Any], reasoning: str) -> dict[str, Any]:
+    """vLLM's Rust front end reads either name; its Python one (0.35) reads only `reasoning`."""
+    missing = {f: reasoning for f in REASONING_FIELDS if not isinstance(message.get(f), str)}
+    return message | missing if missing else message
 
 
 def engine_stream_options(params: dict[str, Any], sealed: bool = False) -> dict[str, Any]:
@@ -88,6 +141,37 @@ class CustomerInputError(BadRequestError):
 
     def __init__(self) -> None:
         super().__init__("invalid_input")
+
+
+def box_effort(params: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    """The engine's `reasoning_effort` when the release decides effort (box_protocol_v1.md
+    "Reasoning effort"): the customer's level (`reasoning_effort` or `reasoning.effort`) through
+    `reasoning_effort_map`, `reasoning_effort_default` when the request names none, and "none" or
+    `enable_thinking: false` refused when `can_disable_thinking` is false. A level the map
+    doesn't name is refused too. A release with none of the keys changes nothing.
+    """
+    if not any(key in settings for key in allow_list_engine.EFFORT_KEYS):
+        return {}
+    reasoning = params.get("reasoning")
+    level = params.get("reasoning_effort")
+    if level is None and isinstance(reasoning, dict):
+        level = reasoning.get("effort")
+    kwargs = params.get("chat_template_kwargs")
+    thinking_off = isinstance(kwargs, dict) and kwargs.get("enable_thinking") is False
+    if level == "none" or thinking_off:
+        if settings.get("can_disable_thinking") is False:
+            raise CustomerInputError
+        return {}
+    if level is None:
+        level = settings.get("reasoning_effort_default")
+        if level is None:
+            return {}
+    effort_map = settings.get("reasoning_effort_map")
+    if isinstance(effort_map, dict):
+        if level not in effort_map:
+            raise CustomerInputError
+        level = effort_map[level]
+    return {"reasoning_effort": level}
 
 
 def resume_options(req: ChatRequest) -> dict[str, Any]:
@@ -141,3 +225,64 @@ def parse_request(request_id: str, payload: str) -> ChatRequest:
         client_nonce=extension.client_nonce,
         prefix=prefix,
     )
+
+
+def progress_ids(params: dict[str, Any]) -> dict[str, Any]:
+    """Engine fields that make a request offering tools show each decode step.
+
+    The engine's GLM tool parser holds a tool call back until `</tool_call>`, so a model that
+    goes straight to a long call (a file write) sends nothing for a minute or more and the box
+    would see no first token. With `return_token_ids` every step arrives as a chunk carrying its
+    token ids; the box strips them (`without_token_ids`) before anything reaches the customer.
+    """
+    if params.get("tools") and params.get("tool_choice") != "none":
+        return {"return_token_ids": True}
+    return {}
+
+
+def without_token_ids(event: dict[str, Any]) -> dict[str, Any] | None:
+    """The engine event without the token ids `progress_ids` asked for, or None when it carried
+    none. vLLM's Python front end puts the prompt's ids at the top, its Rust one in `prompt`."""
+    choices = event.get("choices")
+    prompt = event.get("prompt")
+    has_ids = "prompt_token_ids" in event or (
+        isinstance(prompt, dict) and "prompt_token_ids" in prompt
+    )
+    has_ids = has_ids or any(
+        isinstance(choice, dict) and "token_ids" in choice
+        for choice in (choices if isinstance(choices, list) else [])
+    )
+    if not has_ids:
+        return None
+    stripped = {key: value for key, value in event.items() if key != "prompt_token_ids"}
+    if isinstance(prompt, dict):
+        rest = {key: value for key, value in prompt.items() if key != "prompt_token_ids"}
+        if any(value is not None for value in rest.values()):
+            stripped["prompt"] = rest
+        else:
+            del stripped["prompt"]
+    if isinstance(choices, list):
+        stripped["choices"] = [
+            {key: value for key, value in choice.items() if key != "token_ids"}
+            if isinstance(choice, dict)
+            else choice
+            for choice in choices
+        ]
+    return stripped
+
+
+def is_bare_step(event: dict[str, Any]) -> bool:
+    """An event with nothing for the customer: every choice an empty delta, no finish, no
+    logprobs (a decode step whose text the engine's parser is still holding)."""
+    choices = event.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return False
+    for choice in choices:
+        if not isinstance(choice, dict):
+            return False
+        if choice.get("finish_reason") is not None or choice.get("logprobs") is not None:
+            return False
+        step = choice.get("delta")
+        if not isinstance(step, dict) or any(value not in (None, "") for value in step.values()):
+            return False
+    return True

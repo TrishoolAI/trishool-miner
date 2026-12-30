@@ -146,6 +146,7 @@ FAULT_HEAL_ENV = "TRISHOOL_FAULT_HEAL"
 FAULT_HEALS = ("", "container")
 DELETES_AT_ENV = "TRISHOOL_DELETES_AT_MS"
 OWN_HOST = "own"
+PHALA_HOST = "phala"
 KEY_PROVIDERS = ("kms", "local", "tpm")
 STOP_GRACE_PERIOD = "30s"
 
@@ -1497,6 +1498,11 @@ def build_release(
         )
     compose_yaml = render(values, allow_tags)
     app = app_compose_dict(compose_yaml, options)
+    if target == PHALA_HOST:
+        # Phala measures its gateway's port policy into the app-compose: a Phala render
+        # registers it too, so the registered reference and the measured app-compose agree
+        # (admission requires it to be equal). Own hosts have no gateway.
+        app["port_policy"] = copy.deepcopy(PHALA_PORT_POLICY)
     _refuse_free_text(app)
     app_bytes = canonical_json(app)
     chash = compose_hash(app_bytes)

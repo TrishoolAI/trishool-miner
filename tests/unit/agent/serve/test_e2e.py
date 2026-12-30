@@ -517,3 +517,95 @@ async def test_a_sealed_whole_answer_names_the_public_name(rig: Any) -> None:
 
     answer = opener.open_answer(json.loads(sink.of("chunk")[0]["data"]))
     assert answer["model"] == "public-m" and r.engine.seen[0]["model"] == "served-m"
+
+
+EFFORT = {
+    "served_model_name": "served-m",
+    "reasoning_effort_map": {"low": "low", "medium": "high", "high": "max"},
+    "reasoning_effort_default": "medium",
+    "can_disable_thinking": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("asked", "engine_gets"),
+    [
+        ({}, "high"),
+        ({"reasoning_effort": "low"}, "low"),
+        ({"reasoning_effort": "medium"}, "high"),
+        ({"reasoning": {"effort": "high"}}, "max"),
+    ],
+)
+async def test_a_sealed_request_gets_the_releases_effort(
+    rig: Any, asked: dict[str, Any], engine_gets: str
+) -> None:
+    r: Rig = rig(Engine(parts=GOOD), settings=EFFORT)
+    req = _accept(r.keys, Opener(signing.from_text(r.keys.e2e_key)), _body(**asked))
+
+    await r.server.handle(req, Sink())
+
+    assert r.engine.seen[0]["reasoning_effort"] == engine_gets
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"reasoning_effort": "none"},
+        {"reasoning_effort": "minimal"},
+        {"chat_template_kwargs": {"enable_thinking": False}},
+    ],
+)
+async def test_a_sealed_request_the_release_cant_serve_is_refused(
+    rig: Any, asked: dict[str, Any]
+) -> None:
+    r: Rig = rig(Engine(parts=GOOD), settings=EFFORT)
+    req = _accept(r.keys, Opener(signing.from_text(r.keys.e2e_key)), _body(**asked))
+    sink = Sink()
+
+    await r.server.handle(req, sink)
+
+    assert sink.msgs == [("failed", {"request_id": "r1", "code": "invalid_input"})]
+    assert r.engine.seen == []
+
+
+async def test_a_plain_request_keeps_the_gateways_effort(rig: Any) -> None:
+    r: Rig = rig(Engine(parts=GOOD), settings=EFFORT)
+
+    await r.server.handle(make_req(params={"reasoning_effort": "high"}), Sink())
+    await r.server.handle(make_req(params={}), Sink())
+
+    assert r.engine.seen[0]["reasoning_effort"] == "high"
+    assert "reasoning_effort" not in r.engine.seen[1]
+
+
+async def test_a_release_without_effort_settings_leaves_a_sealed_request_alone(rig: Any) -> None:
+    r: Rig = rig(Engine(parts=GOOD))
+    req = _accept(r.keys, Opener(signing.from_text(r.keys.e2e_key)), _body(reasoning_effort="none"))
+
+    await r.server.handle(req, Sink())
+
+    assert r.engine.seen[0]["reasoning_effort"] == "none"
+
+
+async def test_a_thinking_only_answer_counts_as_blank_sealed_or_plain(rig: Any) -> None:
+    r: Rig = rig(
+        Engine(parts=[*sse(ROLE, _step(reasoning_content="Hmm."), finish("stop"), usage())])
+    )
+    await r.server.handle(make_req(), Sink())
+    req = _accept(r.keys, Opener(signing.from_text(r.keys.e2e_key)), _body())
+    await r.server.handle(req, Sink())
+
+    assert r.server.features.blank_replies == 2
+
+
+THINKING_CUT = [*sse(ROLE, _step(reasoning_content="Hmm."), finish("length"), usage())]
+
+
+@pytest.mark.parametrize("parts", [GOOD, TOOLS, THINKING_CUT])
+async def test_an_answer_with_text_a_tool_call_or_cut_short_is_not_blank(
+    rig: Any, parts: Any
+) -> None:
+    r: Rig = rig(Engine(parts=parts))
+    await r.server.handle(make_req(), Sink())
+
+    assert r.server.features.blank_replies == 0

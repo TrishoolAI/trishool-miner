@@ -114,6 +114,7 @@ def accept_e2e(
     request.received_sha256 = opened.plain_sha256
     request.e2ee_proof = opened.proof
     request.cache_scope = scope
+    request.claim = opened.claim
     return request
 
 

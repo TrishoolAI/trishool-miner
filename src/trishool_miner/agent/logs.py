@@ -17,6 +17,20 @@ from typing import Any
 ALLOWED_FIELDS = frozenset(
     {
         "request_id",
+        # Admission decisions (agent/serve/admission.py): check names and token counts only.
+        "check",
+        "queued",
+        "limit",
+        "prompt_tokens",
+        "cached_tokens",
+        "reserve",
+        "need",
+        "free",
+        "booked",
+        "headroom_pct",
+        "idle_protected",
+        "in_flight",
+        "max_in_flight",
         "names",
         "server_id",
         "code",
