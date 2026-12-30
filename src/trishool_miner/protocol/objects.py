@@ -103,6 +103,12 @@ class Declared(Shape):
     resume: Annotated[int, Field(ge=1, strict=True)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # 1: this box refuses a sealed request's level outside e2e_request.reasoning_efforts as
+    # reasoning_effort_disabled (box_protocol_v1.md "Reasoning effort levels"). Left out by an
+    # older box, which is sent no list.
+    reasoning_efforts: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod

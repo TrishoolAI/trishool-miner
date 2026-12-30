@@ -143,6 +143,41 @@ class CustomerInputError(BadRequestError):
         super().__init__("invalid_input")
 
 
+class EffortDisabledError(BadRequestError):
+    """A sealed request's level is outside the levels the platform sent (box_protocol_v1.md
+    "Reasoning effort levels"): `failed` reasoning_effort_disabled names the level and its field,
+    so the gateway words it as it words a plain request's."""
+
+    def __init__(self, effort: str, param: str) -> None:
+        super().__init__("reasoning_effort_disabled")
+        self.effort = effort
+        self.param = param
+
+
+def disabled_effort(
+    params: dict[str, Any], settings: dict[str, Any], allowed: tuple[str, ...] | None
+) -> None:
+    """Refuse a sealed request's level the model doesn't take. none, and enable_thinking false,
+    on a release that can't switch thinking off are left to box_effort's invalid_input, as the
+    gateway checks them first too. With no list sent (an older platform), max is invalid_input,
+    as it was before it was a known level."""
+    reasoning = params.get("reasoning")
+    level, param = params.get("reasoning_effort"), "reasoning_effort"
+    if level is None and isinstance(reasoning, dict):
+        level, param = reasoning.get("effort"), "reasoning.effort"
+    if level is None:
+        return
+    if allowed is None:
+        if level == "max":
+            raise CustomerInputError
+        return
+    is_off = level in ("none", "minimal")
+    if is_off and settings.get("can_disable_thinking") is False:
+        return
+    if level not in allowed:
+        raise EffortDisabledError(level, param)
+
+
 def box_effort(params: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     """The engine's `reasoning_effort` when the release decides effort (box_protocol_v1.md
     "Reasoning effort"): the customer's level (`reasoning_effort` or `reasoning.effort`) through

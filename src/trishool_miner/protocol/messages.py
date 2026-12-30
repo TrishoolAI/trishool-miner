@@ -188,6 +188,8 @@ MESSAGES: dict[str, MessageSpec] = {
         optional=frozenset({"aci_receipt"}),
     ),
     # Admission (refusal detail): only with code overloaded, only when the release turns it on.
+    # effort and effort_param: only with code reasoning_effort_disabled (the refused level and the
+    # field that named it), so the gateway words the refusal exactly as for a plain request.
     "failed": MessageSpec(
         "box",
         {
@@ -197,8 +199,12 @@ MESSAGES: dict[str, MessageSpec] = {
             "prompt_tokens": "int",
             "cached_tokens": "int",
             "retry_hint_ms": "int",
+            "effort": "str",
+            "effort_param": "str",
         },
-        optional=frozenset({"reason", "prompt_tokens", "cached_tokens", "retry_hint_ms"}),
+        optional=frozenset(
+            {"reason", "prompt_tokens", "cached_tokens", "retry_hint_ms", "effort", "effort_param"}
+        ),
     ),
     "order_result": MessageSpec("box", {"order_id": "str", "ok": "bool", "code": "str"}),
     # Platform → box. challenge, admitted, refused and order are signed by the control key.
@@ -250,8 +256,10 @@ MESSAGES: dict[str, MessageSpec] = {
             "receipt": "object",
             "time_limit_s": "int",
             "resume": "bool",
+            # The levels the model takes, sent only to a box that declared reasoning_efforts.
+            "reasoning_efforts": "str_list",
         },
-        optional=frozenset({"receipt", "time_limit_s", "resume"}),
+        optional=frozenset({"receipt", "time_limit_s", "resume", "reasoning_efforts"}),
     ),
     "cancel": MessageSpec("platform", {"request_id": "str"}),
     "order": MessageSpec(
@@ -584,9 +592,30 @@ def _check_refusal_detail(body: dict[str, Any]) -> None:
         raise ProtocolError("bad_field", detail[0])
     if "reason" in body and body["reason"] not in ADMISSION_REASONS:
         raise ProtocolError("bad_field", "reason")
+    _check_effort_detail(body)
     for name in ("prompt_tokens", "cached_tokens", "retry_hint_ms"):
         if name in body and body[name] < 0:
             raise ProtocolError("bad_field", name)
+
+
+# The reasoning_effort levels the protocol knows (box_protocol_v1.md "Reasoning effort levels").
+EFFORT_LEVELS = frozenset({"none", "minimal", "low", "medium", "high", "max"})
+EFFORT_PARAMS = frozenset({"reasoning_effort", "reasoning.effort"})
+EFFORT_DISABLED = "reasoning_effort_disabled"
+
+
+def _check_effort_detail(body: dict[str, Any]) -> None:
+    """A `failed` names the refused level and its field only beside reasoning_effort_disabled,
+    and then always both, each a known value."""
+    named = [name for name in ("effort", "effort_param") if name in body]
+    if body["code"] != EFFORT_DISABLED:
+        if named:
+            raise ProtocolError("bad_field", named[0])
+        return
+    if body.get("effort") not in EFFORT_LEVELS:
+        raise ProtocolError("bad_field", "effort")
+    if body.get("effort_param") not in EFFORT_PARAMS:
+        raise ProtocolError("bad_field", "effort_param")
 
 
 def _partial_name_ok(name: Any) -> bool:
@@ -606,6 +635,10 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", name)
     if message_type == "failed":
         _check_refusal_detail(body)
+    if message_type == "e2e_request" and "reasoning_efforts" in body:
+        levels = body["reasoning_efforts"]
+        if not set(levels) <= EFFORT_LEVELS or len(set(levels)) != len(levels):
+            raise ProtocolError("bad_field", "reasoning_efforts")
     if message_type == "heartbeat" and "kv_cache_pct" in body and body["kv_cache_pct"] > 100:
         raise ProtocolError("bad_field", "kv_cache_pct")
     if message_type == "heartbeat" and body.get("gpu_xid_source", "none") not in XID_SOURCES:

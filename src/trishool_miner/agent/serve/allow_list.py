@@ -23,7 +23,9 @@ MAX_STOPS = 4
 MAX_STOP_BYTES = 1_024
 SAFE_INTEGER = 1 << 53
 ROLES = frozenset({"system", "developer", "user", "assistant", "tool"})
-EFFORTS = frozenset({"none", "minimal", "low", "medium", "high"})
+# max is known (30 Dec) but reaches no engine: a sealed request naming it is refused by policy's
+# disabled_effort (reasoning_effort_disabled, or invalid_input with no list sent).
+EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "max"})
 RESPONSE_FORMATS = frozenset({"text", "json_object", "json_schema"})
 THINKING_KEYS = ("enable_thinking", "thinking_budget", "max_thinking_tokens")
 STREAM_OPTION_KEYS = ("include_usage", "continuous_usage_stats")

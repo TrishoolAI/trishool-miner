@@ -1227,6 +1227,8 @@ class AgentRuntime:
             req.receipt_context = body.get("receipt")
             req.time_limit_s = body.get("time_limit_s")
             req.resume = body.get("resume") is True
+            levels = body.get("reasoning_efforts")
+            req.reasoning_efforts = tuple(levels) if levels is not None else None
         except E2EError as exc:
             await self._failed(rid, exc.code)
             return

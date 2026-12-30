@@ -52,7 +52,9 @@ from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
 from .policy import (
     CustomerInputError,
+    EffortDisabledError,
     box_effort,
+    disabled_effort,
     engine_stream_options,
     is_bare_step,
     keep_quoted_think,
@@ -451,6 +453,12 @@ class RequestServer:
         with contextlib.suppress(LineDownError):
             await send("failed", {"request_id": rid, "code": FAILED_CODES.get(code, "box_error")})
 
+    async def _effort_disabled(self, send: SendFn, rid: str, refused: EffortDisabledError) -> None:
+        log_event(log, "request_error", request_id=rid, code=refused.code)
+        body = {"request_id": rid, "code": refused.code, "effort": refused.effort}
+        with contextlib.suppress(LineDownError):
+            await send("failed", {**body, "effort_param": refused.param})
+
     async def _handle(
         self,
         req: ChatRequest,
@@ -471,7 +479,12 @@ class RequestServer:
         try:
             resume = resume_options(req)
             # Phase 1 (28 Dec): sealed requests only; the gateway still maps a plain one.
+            if sealed:
+                disabled_effort(req.params, settings, req.reasoning_efforts)
             effort = box_effort(req.params, settings) if sealed else {}
+        except EffortDisabledError as refused:
+            await self._effort_disabled(send, req.request_id, refused)
+            return
         except CustomerInputError as refused:
             await self._error(send, req.request_id, refused.code)
             return

@@ -57,6 +57,9 @@ class ChatRequest:
     # The platform marked this request resume (box_protocol_v1.md "Resuming an answer"): only
     # then may continue_final_message reach the engine.
     resume: bool = False
+    # The levels the model takes, as the platform sent them on a sealed request
+    # (box_protocol_v1.md "Reasoning effort levels"); None: no list was sent.
+    reasoning_efforts: tuple[str, ...] | None = None
     # Admission (box_protocol_v1.md "Admission"): the cheap checks already ran before a sealed
     # request was opened, and a sealed capsule is marked used only once admitted.
     prechecked: bool = False
