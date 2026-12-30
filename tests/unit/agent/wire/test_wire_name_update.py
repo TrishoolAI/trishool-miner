@@ -246,3 +246,27 @@ async def test_a_load_with_other_new_settings_still_restarts_and_ends_the_layer(
     assert len(box.engine.started) == starts + 1
     assert box.runtime._public_name is None and box.server.public_name is None
     assert box.runtime.current_settings_digest() == settings_digest(manifest["engine_settings"])
+
+
+@pytest.mark.frames("order_result")
+async def test_an_admission_change_is_taken_live_by_the_name_update(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    """30 Dec: the hub sends an approved release's admission change as served_name_update; the
+    box switches the manifest it reads (the admission table follows), with no engine restart
+    and no drain."""
+    box, conn = await active_box(hub, make_real_box, release)
+    starts = len(box.engine.started)
+    manifest = copy.deepcopy(release.manifest)
+    manifest["engine_settings"] = {
+        **manifest["engine_settings"],
+        "admission": {"engine_queue": {"mode": "enforce", "limit": 2}},
+    }
+
+    assert await update(conn, hub, update_args(release, manifest)) == (True, "ok")
+
+    assert len(box.engine.started) == starts and box.engine.restarts == []
+    assert "switching_model" not in [s["step"] for s in conn.of("status")]
+    assert box.runtime.current_settings_digest() == settings_digest(manifest["engine_settings"])
+    current = box.server.admission.current()
+    assert (current.mode("engine_queue"), current.engine_queue_limit) == ("enforce", 2)

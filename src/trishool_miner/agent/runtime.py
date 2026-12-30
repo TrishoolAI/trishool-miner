@@ -66,7 +66,6 @@ from trishool_miner.agent.line.watchdog import (
 from trishool_miner.agent.logs import event_extra, log_event, register_secret
 from trishool_miner.agent.name_layer import (
     Aliases,
-    differs_only_in_name,
     differs_only_live,
     served_name_of,
 )
@@ -1582,7 +1581,9 @@ class AgentRuntime:
         if not self._serves_loaded(release):
             log_event(log, "name_update_refused", reason=NOT_SERVING)
             return NOT_SERVING
-        if not self._name_only_change(manifest):
+        # 30 Dec: the admission table too (LIVE_KEYS), as a same-release load_model takes it:
+        # the hub sends an approved release's admission change this way, no drain.
+        if not self._live_only_change(manifest):
             log_event(log, "name_update_refused", reason=NAME_UPDATE_MISMATCH)
             return NAME_UPDATE_MISMATCH
         async with self._lifecycle:
@@ -1606,10 +1607,6 @@ class AgentRuntime:
     def _live_only_change(self, manifest: dict[str, Any]) -> bool:
         loaded = self._loaded_manifest
         return loaded is not None and differs_only_live(loaded, manifest)
-
-    def _name_only_change(self, manifest: dict[str, Any]) -> bool:
-        loaded = self._loaded_manifest
-        return loaded is not None and differs_only_in_name(loaded, manifest)
 
     def _switch_name(self, release: str, manifest: dict[str, Any]) -> None:
         """The loaded manifest becomes this one: its served name is the public name, and the
@@ -1637,10 +1634,16 @@ class AgentRuntime:
             log_event(log, "weights_event_unavailable", code=exc.code)
 
     def _set_public_name(self, name: str | None) -> None:
+        """The name layer's public name; its settings (admission) follow: None means the
+        engine's own, a name means the loaded manifest's."""
         self._public_name = name
         set_public = getattr(self.server, "set_public_name", None)
         if set_public is not None:
             set_public(name)
+        set_live = getattr(self.server, "set_live_settings", None)
+        if set_live is not None:
+            live = None if name is None or self._loaded_manifest is None else self._loaded_manifest
+            set_live(None if live is None else dict(live["engine_settings"]))
 
     async def _adopt_engine(self, model_dir: Any, release: str, settings: dict[str, Any]) -> bool:
         """Model resume (D62): this agent restarted, but the engine container still serves this

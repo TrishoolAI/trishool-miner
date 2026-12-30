@@ -239,9 +239,12 @@ class RequestServer:
         # A served name update's public name (agent/name_layer.py): answers and receipts say it;
         # the engine is still asked under its own name. None: the engine's name.
         self.public_name: str | None = None
+        # A live switch's engine settings (served name update, or a load that changes only the
+        # name and admission): the admission table reads them. None: the engine's own.
+        self._live_settings: dict[str, Any] | None = None
         self._seq = 0
         self.cache = cache or CacheReporter(self.base, self._http, events_url=kv_events_url)
-        self.admission = Admission(self._settings)
+        self.admission = Admission(self._admission_settings)
         self._engine_now: tuple[float, EngineNow] | None = None
 
     @classmethod
@@ -271,6 +274,12 @@ class RequestServer:
 
     def set_public_name(self, name: str | None) -> None:
         self.public_name = name
+
+    def set_live_settings(self, settings: dict[str, Any] | None) -> None:
+        self._live_settings = settings
+
+    def _admission_settings(self) -> dict[str, Any]:
+        return self._live_settings if self._live_settings is not None else self._settings()
 
     async def drain(self, deadline_s: float) -> None:
         self.accepting = False
