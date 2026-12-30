@@ -94,6 +94,14 @@ async def test_none_on_a_model_that_always_thinks_keeps_invalid_input(rig: Any) 
     assert [failed["code"] for failed in sink.of("failed")] == ["invalid_input"]
 
 
+async def test_the_list_never_adds_a_level_the_box_cannot_map(rig: Any) -> None:
+    """The release's map stays the floor: a list naming max cannot serve it on a map without max."""
+    r, sink = await sealed(rig, {"reasoning_effort": "max"}, (*ALLOWED, "max"), GLM54)
+
+    assert r.engine.seen == []
+    assert [failed["code"] for failed in sink.of("failed")] == ["invalid_input"]
+
+
 async def test_max_with_no_list_sent_stays_invalid_input(rig: Any) -> None:
     r, sink = await sealed(rig, {"reasoning_effort": "max"}, None, GLM54)
 
