@@ -117,6 +117,7 @@ from trishool_miner.protocol.objects import (
     WeightsSpec,
 )
 from trishool_miner.protocol.receipt_v2 import plain_sha256
+from trishool_miner.protocol.request_rules import read_rules
 
 # The modes that may take a private model's ticket (see _check_weights).
 PRIVATE_MODEL_MODES = frozenset({"dstack", "operator"})
@@ -1175,6 +1176,7 @@ class AgentRuntime:
         req.receipt_context = body.get("receipt")
         req.time_limit_s = body.get("time_limit_s")
         req.resume = body.get("resume") is True
+        req.rules = read_rules(body.get("rules"))
         req.received_sha256 = plain_sha256(body["payload"])
         if self.state != ACTIVE:
             await self._refuse_state(rid)
@@ -1227,6 +1229,7 @@ class AgentRuntime:
             req.receipt_context = body.get("receipt")
             req.time_limit_s = body.get("time_limit_s")
             req.resume = body.get("resume") is True
+            req.rules = read_rules(body.get("rules"))
         except E2EError as exc:
             await self._failed(rid, exc.code)
             return

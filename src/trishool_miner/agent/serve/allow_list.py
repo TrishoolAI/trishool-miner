@@ -221,8 +221,9 @@ READERS: dict[str, Callable[[Any], Any]] = {
     "stream": read_bool,
     "stream_options": read_stream_options,
     "n": read_n,
-    "max_tokens": bounded_int(1, MAX_OUTPUT_TOKENS),
-    "max_completion_tokens": bounded_int(1, MAX_OUTPUT_TOKENS),
+    # Read past the cap: the request gate lowers it, as the gateway does for a plain request.
+    "max_tokens": bounded_int(1, SAFE_INTEGER),
+    "max_completion_tokens": bounded_int(1, SAFE_INTEGER),
     "temperature": bounded_float(0, 2),
     "top_p": bounded_float(0, 1),
     "presence_penalty": bounded_float(-2, 2),

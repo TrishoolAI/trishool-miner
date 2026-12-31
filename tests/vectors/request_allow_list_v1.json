@@ -110,11 +110,11 @@
   ],
   "max_tokens": [
    1,
-   131072
+   9007199254740992
   ],
   "max_completion_tokens": [
    1,
-   131072
+   9007199254740992
   ],
   "thinking_budget": [
    1,
@@ -535,6 +535,12 @@
      }
     ]
    }
+  },
+  {
+   "name": "max_tokens past 131072 is read; the request gate lowers it to the cap",
+   "body": {
+    "max_tokens": 131073
+   }
   }
  ],
  "refused": [
@@ -614,14 +620,6 @@
    "name": "max_tokens 0",
    "body": {
     "max_tokens": 0
-   },
-   "gateway_code": "invalid_request",
-   "gateway_param": "max_tokens"
-  },
-  {
-   "name": "max_tokens past 131072",
-   "body": {
-    "max_tokens": 131073
    },
    "gateway_code": "invalid_request",
    "gateway_param": "max_tokens"

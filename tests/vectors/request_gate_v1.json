@@ -1,0 +1,734 @@
+{
+ "about": "The request gate: the model's request rules the box checks on every request, sealed and plain, and the customer's error for each refusal. Committed identically in both repos; each side's tests read it. box: what the box's gate does with body under rules (pass, rewrite these fields, or refuse with failed request_refused and these fields). customer: what the customer gets, the same on the plain path and on the sealed path. gateway: gateway-only facts about the model that shape the wording.",
+ "version": 1,
+ "rule_order": [
+  "images_disabled",
+  "too_many_images",
+  "thinking_always_on",
+  "effort_disabled",
+  "max_output"
+ ],
+ "refusals": {
+  "images_disabled": "model_does_not_accept_images",
+  "too_many_images": "too_many_images",
+  "thinking_always_on": "unsupported_value",
+  "effort_disabled": "reasoning_effort_disabled"
+ },
+ "cases": [
+  {
+   "name": "images off, one image",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": false,
+     "max_count": 0
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "images_disabled"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "model_does_not_accept_images",
+    "param": null,
+    "message": "this model does not accept images"
+   }
+  },
+  {
+   "name": "images off, text only",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": false,
+     "max_count": 0
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "limit four, four images",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 4
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "limit four, five images",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 4
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 4,
+     "got": 5
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model takes at most 4 images per request; this request has 5"
+   }
+  },
+  {
+   "name": "limit one, two images across two messages",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 1
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "a cat"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 1,
+     "got": 2
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model takes at most 1 image per request; this request has 2"
+   }
+  },
+  {
+   "name": "max_tokens above the request's cap is lowered",
+   "rules": {
+    "v": 1,
+    "max_output": 8192
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "max_tokens": 9000
+   },
+   "box": {
+    "rewrite": {
+     "max_tokens": 8192
+    }
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "max_completion_tokens above the cap is lowered",
+   "rules": {
+    "v": 1,
+    "max_output": 8192
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "max_completion_tokens": 200000
+   },
+   "box": {
+    "rewrite": {
+     "max_completion_tokens": 8192
+    }
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "max_tokens at the cap is kept",
+   "rules": {
+    "v": 1,
+    "max_output": 8192
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "max_tokens": 8192
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "effort none on an always-thinking model",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "none"
+   },
+   "box": {
+    "refuse": {
+     "rule": "thinking_always_on",
+     "param": "reasoning_effort"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "unsupported_value",
+    "param": "reasoning_effort",
+    "message": "this model always thinks and can't switch it off; use low for the least thinking"
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "enable_thinking false on an always-thinking model",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "box": {
+    "refuse": {
+     "rule": "thinking_always_on",
+     "param": "chat_template_kwargs.enable_thinking"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "unsupported_value",
+    "param": "chat_template_kwargs.enable_thinking",
+    "message": "this model always thinks and can't switch it off; use low for the least thinking"
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "reasoning.effort minimal on an always-thinking model",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning": {
+     "effort": "minimal"
+    }
+   },
+   "box": {
+    "refuse": {
+     "rule": "thinking_always_on",
+     "param": "reasoning.effort"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "unsupported_value",
+    "param": "reasoning.effort",
+    "message": "this model always thinks and can't switch it off; use low for the least thinking"
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "effort high left out of the list",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "high"
+   },
+   "box": {
+    "refuse": {
+     "rule": "effort_disabled",
+     "param": "reasoning_effort",
+     "value": "high"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "reasoning_effort_disabled",
+    "param": "reasoning_effort",
+    "message": "reasoning_effort 'high' is disabled for this model. Allowed: low, medium."
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "effort high in the list",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "high"
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "reasoning_effort decides over reasoning.effort",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "low",
+    "reasoning": {
+     "effort": "none"
+    }
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "effort low disabled, empty list",
+   "rules": {
+    "v": 1,
+    "efforts": [],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning": {
+     "effort": "low"
+    }
+   },
+   "box": {
+    "refuse": {
+     "rule": "effort_disabled",
+     "param": "reasoning.effort",
+     "value": "low"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "reasoning_effort_disabled",
+    "param": "reasoning.effort",
+    "message": "reasoning.effort 'low' is disabled for this model. Leave reasoning.effort out."
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "no rules sent: nothing checked",
+   "rules": null,
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ],
+    "reasoning_effort": "high"
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "several rules, images refused first",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 4
+    },
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false,
+    "max_output": 8192
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ],
+    "reasoning_effort": "none",
+    "max_tokens": 9000
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 4,
+     "got": 5
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model takes at most 4 images per request; this request has 5"
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  }
+ ]
+}
