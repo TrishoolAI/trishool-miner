@@ -1363,7 +1363,7 @@ reaches the next request with no order and no change to the manifest or settings
 
 | key | value | rule |
 |---|---|---|
-| `images` | `{"allowed": bool, "max_count": int >= 0}` | count the `image_url` parts of every message: any on `allowed` false, or more than `max_count`, is refused |
+| `images` | `{"allowed": bool, "max_count": int >= 0}` | count the `image_url` parts of every message: any on `allowed` false, or more than `max_count`, is refused. When the release sets the engine's own `limit_mm_per_prompt` lower, more than that is refused instead, with it as `limit`, so the engine's own refusal never reaches the customer |
 | `max_output` | int >= 1 | `max_tokens` and `max_completion_tokens` above it are lowered to it, never refused |
 | `efforts` | list of distinct levels among `none`, `minimal`, `low`, `medium`, `high`, `max` | a level the request names (`reasoning_effort`, else `reasoning.effort`) outside the list is refused |
 | `can_disable_thinking` | bool | false: a level of `none` or `minimal`, or, with no level, `chat_template_kwargs.enable_thinking: false`, is refused (before the list) |

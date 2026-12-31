@@ -494,7 +494,11 @@ class RequestServer:
             return
         sealed = req.e2e_response_pk is not None
         try:
-            req.params = {**req.params, **gate.check(req.params, req.messages, req.rules)}
+            engine_limit = gate.engine_image_limit(settings)
+            req.params = {
+                **req.params,
+                **gate.check(req.params, req.messages, req.rules, engine_limit),
+            }
         except gate.GateRefusedError as refused:
             await self._gate_refused(send, req.request_id, refused)
             return

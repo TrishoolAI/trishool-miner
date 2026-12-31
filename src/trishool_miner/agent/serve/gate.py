@@ -72,7 +72,15 @@ def count_images(messages: list[dict[str, Any]]) -> int:
     return total
 
 
-def _check_images(messages: list[dict[str, Any]], rules: Rules) -> None:
+def engine_image_limit(settings: dict[str, Any]) -> int | None:
+    """The engine's own images-per-request limit (release setting limit_mm_per_prompt), or None."""
+    limit = settings.get("limit_mm_per_prompt")
+    return limit if type(limit) is int and limit >= 1 else None
+
+
+def _check_images(
+    messages: list[dict[str, Any]], rules: Rules, engine_limit: int | None = None
+) -> None:
     if rules.takes_images is None:
         return
     images = count_images(messages)
@@ -80,8 +88,11 @@ def _check_images(messages: list[dict[str, Any]], rules: Rules) -> None:
         return
     if not rules.takes_images:
         raise GateRefusedError("images_disabled")
-    if rules.max_images is not None and images > rules.max_images:
-        raise GateRefusedError("too_many_images", "messages", rules.max_images, images)
+    # The lower of the rules' cap and the engine's own limit: past the engine's, the engine would
+    # refuse in its own words, so the customer gets the gate's at that number instead.
+    limits = [limit for limit in (rules.max_images, engine_limit) if limit is not None]
+    if limits and images > min(limits):
+        raise GateRefusedError("too_many_images", "messages", min(limits), images)
 
 
 def deciding_level(params: dict[str, Any]) -> tuple[str | None, str]:
@@ -124,11 +135,14 @@ def _lowered_output(params: dict[str, Any], rules: Rules | None) -> dict[str, in
 
 
 def check(
-    params: dict[str, Any], messages: list[dict[str, Any]], rules: Rules | None
+    params: dict[str, Any],
+    messages: list[dict[str, Any]],
+    rules: Rules | None,
+    engine_limit: int | None = None,
 ) -> dict[str, Any]:
     """The fields to rewrite (empty: none), or GateRefusedError. With no rules sent only the output
-    cap applies, at the gateway's own 131,072."""
+    cap applies, at the gateway's own 131,072. engine_limit is the engine's images-per-request."""
     if rules is not None:
-        _check_images(messages, rules)
+        _check_images(messages, rules, engine_limit)
         _check_thinking(params, rules)
     return _lowered_output(params, rules)
