@@ -183,6 +183,8 @@ async def test_a_reset_stops_the_engine_empties_the_disk_and_goes_idle(
     assert result["ok"], result
     assert folders(box) == set() and not partial.exists()
     assert box.engine.stops != [] and box.engine.started[-1][1] == RID
+    # Running answers get the platform's 3 minutes (SELF_DRAIN_S), not the 15-minute order cap.
+    assert box.server.drains == [180.0]
     steps = [(s["state"], s["step"]) for s in statuses(conn)[sent_before:]]
     assert [step for _, step in steps[:5]] == [
         "draining",  # before the wait for running answers

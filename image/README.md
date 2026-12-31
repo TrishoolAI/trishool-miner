@@ -106,9 +106,15 @@ the door's own cut never relies on it.
 The sealed (dstack) compose: exactly `trishool-agent`, `engine`, `launcher` and `training`
 (release values `TRAINING_IMAGE`, by digest, and `LAUNCHER_ORDER_PUBKEY`, the admin order keys,
 comma-separated; left out, a release pins the production admin keys, `PRODUCTION_ORDER_KEYS`).
+Two more values go together, and a release that names neither renders as before:
+`LAUNCHER_ROOT_PUBKEY` (one key) and `LAUNCHER_PLATFORM_PUBKEY` (comma-separated), for orders an
+admin approves with a passkey. A box that pins them runs an engine release, hand-signed or not,
+only when its image is on the engine list the root key signed, so send that list first.
+The dev values name the dev root and platform keys. A key left as `REPLACE_WITH_...` stops the
+render.
 The launcher and training follow the v1 box rules below the core ones (`_launcher_box_violations`):
 the launcher alone mounts `/var/run/docker.sock`, runs the agent image as root with no
-capabilities on `launcher_net` only, and is given only the order key (it has no project name: it
+capabilities on `launcher_net` only, and is given only those keys (it has no project name: it
 reads its own compose label);
 training runs its pinned image as uid 20001 with `init`, on exactly `training_net` (internal,
 shared with the agent for the SSH relay) and `training_egress` (its one network with a way out, for
@@ -211,8 +217,10 @@ only 8090 (dstack's guest agent), never 22 and never a port of ours. The policy 
 gateway off too (it is measured either way). Run `phala deploy --no-gateway` from the
 render folder so the CLI sends it, on create and on update; without it a new CVM set up for SSH
 opens 22, and an update keeps whatever the CVM had. The policy is measured into Phala's
-app-compose, so predict that compose hash with it. Our own dstack hosts run no gateway; their
-`app-compose.json` is unchanged.
+app-compose, so a render for the phala host writes it into `app-compose.json` and the registered
+reference too: admission compares the box's measured app-compose with that reference by content,
+and the port policy must be equal. Our own dstack hosts run no gateway; their `app-compose.json`
+has no port policy.
 
 Two things the Phala CLI (1.3.1) does with this file:
 - Deploy with `--compose docker-compose.yml`, never `--app-compose`. From a folder whose
@@ -336,7 +344,21 @@ withholds every engine line and says so. So a vLLM upgrade is a short review, in
 5. **Canary tests.** `make check`. The engine-log tests feed request-bearing lines and a unique
    prompt every way the audit found; none may come out. Add a canary line for each new flagged
    call you dropped.
-6. **Move the pin.** Commit the ruleset, the Dockerfile pin and the audit checklist together, then
+6. **Source patches.** `patch_glm_loop_nvfp4.py`, `patch_hidden_states_cpu.py` and
+   `patch_glm47_later_think_end.py` each match an exact piece of vLLM's source and fail the build if
+   it moved. Re-read the bug each one fixes in the new version: drop the patch if upstream fixed it,
+   or move its anchor.
+7. **Renderer check (GLM).** The box keeps an earlier answer that quotes `</think>` whole by sending
+   it with `reasoning_content: ""`; a renderer that ignores that field brings back blank answers.
+   Run it on the built image (CPU only, offline, no weights; the model's `config.json` and
+   tokenizer files):
+
+       bash image/check_render_keeps_answers.sh <engine image> <model files dir>
+
+   It must print `PASS`. It checks the Rust front end's renderer (`vllm-rs render`). The Python
+   front end's template path drops an empty `reasoning_content`, so a text-only profile
+   (`rust_frontend: false`) does not get this fix.
+8. **Move the pin.** Commit the ruleset, the Dockerfile pin and the audit checklist together, then
    publish the new engine image as a new release (a new compose hash).
 
 **Pools can run different vLLM versions.** Each engine image carries every audited ruleset and
@@ -347,7 +369,7 @@ ruleset here only stops new builds of that vLLM; do it once no pool needs a rebu
 
 ## Render + hash
 
-    cp image/values.dev.json my.json   # fill CONTROL_PUBKEY, SSH_CA_PUBKEYS, LINE_URL, ...
+    cp image/values.dev.json my.json   # fill every REPLACE_WITH_..., LINE_URL, ...
     make compose-hash VALUES=my.json OUT=image/out ALLOW_TAGS=--allow-tags   # dev; releases: no flag
     # -> out/docker-compose.yml, app-compose.json, compose-hash.txt, release.json
 

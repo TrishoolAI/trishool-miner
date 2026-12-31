@@ -72,3 +72,17 @@ def test_no_event_before_the_wait_ends_is_no_start() -> None:
     docker = DockerApi(transport=events_daemon([], []))
 
     assert not docker.engine_started("dstack", "engine", wait_s=2.0)
+
+
+def test_deleting_a_volume_may_take_as_long_as_a_large_scratch_needs() -> None:
+    waits: list[float] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            waits.append(request.extensions["timeout"]["read"])
+            return httpx.Response(204)
+        return httpx.Response(200, text="OK", headers={"Api-Version": "1.52"})
+
+    DockerApi(transport=httpx.MockTransport(answer)).remove_volume("box_training-scratch")
+
+    assert waits == [1800.0]

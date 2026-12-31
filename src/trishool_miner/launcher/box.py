@@ -6,12 +6,14 @@
   images, so a rollback or a boot downloads nothing;
 - engine-only restart (auto-fix);
 - training open (engine stopped) and close (training container recreated, scratch deleted and
-  checked empty, engine started again).
+  checked empty, engine started again); a wipe again does the same with the engine left alone.
 D27: no engine swap or restart while training is open. The launcher never re-sends the engine's
 start file: after each engine container start the agent does (F4); the launcher only waits for
 a real answer, read by exec inside the engine (it has no network path to the engine)."""
 
+import contextlib
 import json
+import logging
 import secrets
 import time
 from collections.abc import Callable
@@ -20,12 +22,16 @@ from typing import Any, Protocol
 
 from trishool_miner.launcher.counter import Counter
 from trishool_miner.launcher.docker_api import DockerError
+from trishool_miner.launcher.lists import ADMIN_LIST, ENGINE_LIST, version_of
 from trishool_miner.launcher.orders import (
     ENGINE_RELEASE,
     ENGINE_RESTART,
     TRAINING_CLOSE,
     TRAINING_OPEN,
+    TRAINING_WIPE,
 )
+
+log = logging.getLogger(__name__)
 
 RELEASE_LABEL = "trishool.release"
 STOP_TIMEOUT_S = 30
@@ -35,6 +41,8 @@ HOLD_STOP_TIMEOUT_S = 5
 PROBE_TIMEOUT_S = 150.0
 PROBE_EVERY_S = 3.0
 SCRATCH_CHECK_TIMEOUT_S = 60.0
+UNKNOWN_FILES = -1  # the wipe broke, or its check could not count
+TRAINING_SPEC_LABEL = "trishool.launcher.training-spec"
 HISTORY = 50
 COMPOSE_LABEL_PREFIX = "com.docker.compose."
 # Image-level settings a recreate leaves to the new image when the compose did not set them.
@@ -156,12 +164,16 @@ class Launcher:
         self.engine_service = engine_service
         self.engine_name = f"{project}-{engine_service}-1"
         self.training_name = f"{project}-{training_service}-1"
+        self.training_spec_name = f"{project}-training-spec"
+        self.scratch_check_name = f"{project}-scratch-check"
         self.scratch_volume = f"{project}_{scratch_volume}"
         self.scratch_volume_short = scratch_volume
         self.ready_timeout_s = ready_timeout_s
         self._sleep = sleep
         self._monotonic = monotonic
         self._now_ms = now_ms
+        # The last finished wipe's failure. The counter already says "unknown" while one runs.
+        self.wipe_failed = counter.memory.wipe_failed
         self.phase = "idle"
         # Events are numbered per launcher process; `boot` tells the agent the numbering restarted.
         self.boot = secrets.token_hex(4)
@@ -183,26 +195,38 @@ class Launcher:
         return self.counter.memory.training_open
 
     def state(self) -> dict[str, Any]:
+        """Read beside a running order, so the order of the reads matters: a wipe sets
+        `wipe_failed`, then closes training, then logs its event. Read backwards, a failed wipe's
+        event or closed training never shows without its failure."""
         engine = self._find_engine()
         kept = self.docker.inspect(self.engine_name + "-prev")
+        events = self.events[-12:]
+        training = "open" if self.training_open else "closed"
+        wipe_failed = self.wipe_failed
         return {
             "launcher_id": self.counter.memory.launcher_id,
             "boot": self.boot,
             "seq": self.counter.memory.seq,
             "phase": self.phase,
-            "training": "open" if self.training_open else "closed",
+            "training": training,
             "engine": _container_view(engine),
             "kept_release": _release(kept) if kept else None,
-            "events": self.events[-12:],
+            "admin_list_version": version_of(self.counter.memory.admin_list),
+            "engine_list_version": version_of(self.counter.memory.engine_list),
+            "wipe_failed": wipe_failed,
+            "events": events,
         }
 
-    def check_allowed(self, kind: str) -> None:
-        """D27 and step order, checked before an order is accepted."""
+    def check_allowed(self, kind: str, *, ends_job: bool = False) -> None:
+        """D27 and step order, checked before an order is accepted. A close that ends its job for
+        good is taken even when training is not open: the job must still never open again."""
         if kind in (ENGINE_RELEASE, ENGINE_RESTART) and self.training_open:
             raise RefusedError("training_open")
         if kind == TRAINING_OPEN and self.training_open:
             raise RefusedError("training_open")
-        if kind == TRAINING_CLOSE and not self.training_open:
+        if kind == TRAINING_WIPE and self.training_open:
+            raise RefusedError("training_open_now")
+        if kind == TRAINING_CLOSE and not self.training_open and not ends_job:
             raise RefusedError("training_not_open")
 
     def run(self, order: dict[str, Any]) -> None:
@@ -214,9 +238,16 @@ class Launcher:
                 ENGINE_RESTART: self.engine_restart,
                 TRAINING_OPEN: self.training_open_now,
                 TRAINING_CLOSE: self.training_close_now,
+                TRAINING_WIPE: self.training_wipe_now,
+                ADMIN_LIST: self.list_taken,
+                ENGINE_LIST: self.list_taken,
             }[kind](order)
         finally:
             self.phase = "idle"
+
+    def list_taken(self, order: dict[str, Any]) -> None:
+        """The list was stored with the order's seq; no container changes."""
+        self.log("list_taken", kind=order["kind"], version=order["list"]["version"])
 
     # ---- engine -----------------------------------------------------------------------------
 
@@ -393,7 +424,7 @@ class Launcher:
     # ---- training ---------------------------------------------------------------------------
 
     def training_open_now(self, order: dict[str, Any]) -> None:
-        self.counter.set_training(True)  # D27 holds from here, also across a launcher restart
+        self.counter.open_training()  # D27 holds from here, also across a launcher restart
         engine = self._engine()
         self.docker.set_restart(engine["Id"], "no")  # stays stopped across a host reboot
         self.docker.stop(engine["Id"], STOP_TIMEOUT_S)
@@ -405,29 +436,13 @@ class Launcher:
         self.log("training_opened")
 
     def training_close_now(self, order: dict[str, Any]) -> None:
-        training = self.docker.inspect(self.training_name)
-        if training is None:
-            raise DockerError(f"no training container {self.training_name}")
-        self.docker.stop(training["Id"], 10)
-        self.docker.remove(training["Id"])  # ends every process the users left behind (D26)
-        self.docker.remove_volume(self.scratch_volume)
-        self.docker.create_volume(
-            self.scratch_volume,
-            {
-                "com.docker.compose.project": self.project,
-                "com.docker.compose.volume": self.scratch_volume_short,
-            },
-        )
-        files = self._scratch_files()
-        image = self.docker.image(training["Image"]) or {}
-        body, extra = recreate_body(training, image, image, training["Config"]["Image"])
-        body["HostConfig"]["RestartPolicy"] = {"Name": "always"}
-        fresh = self.docker.create(self.training_name, body)
-        for network, aliases in extra.items():
-            self.docker.connect(network, fresh, aliases)
-        self.docker.start(fresh)
-        self.log("training_closed" if files == 0 else "training_wipe_failed", scratch_files=files)
-        self.counter.set_training(False)
+        if not self.training_open:
+            self.log("training_job_ended", job_id=order["job_id"])
+            return
+        # A hand-signed close names no job.
+        self._wipe_training(order.get("job_id", ""))
+        if self.training_open:
+            return  # D27: the engine never runs beside users who may still be inside
         engine = self._engine()
         started = self._monotonic()
         self.docker.start(engine["Id"])
@@ -444,11 +459,96 @@ class Launcher:
             "engine_back" if ok else "engine_back_failed", seconds=self._took(started), why=why
         )
 
+    def training_wipe_now(self, order: dict[str, Any]) -> None:
+        """Wipes even with no failure on record: that wipe may have failed on a release that kept
+        none, or its report was lost. `again` tells the agent that no engine start follows."""
+        failed = self.wipe_failed or {"job_id": ""}
+        self._wipe_training(failed["job_id"], again=True)
+
+    def _wipe_training(self, job_id: str, **detail: Any) -> None:
+        """A new training container on an emptied scratch volume, and how that went. A wipe that
+        breaks anywhere counts as failed with an unknown number of files left. Training stays open
+        only when it broke before the old container was gone: its users may still be inside."""
+        unknown = {"job_id": job_id, "scratch_files": UNKNOWN_FILES}
+        are_users_gone = False
+        try:
+            self.counter.wipe_started(unknown)
+            training = self.docker.inspect(self.training_name)
+            spec = self._keep_training_spec(training)
+            if training is not None:
+                self.docker.stop(training["Id"], 10)
+                self.docker.remove(training["Id"])  # ends every process the users left (D26)
+            are_users_gone = True
+            files = self._empty_scratch()
+            self._create_training(spec)
+            self._settle_wipe({"job_id": job_id, "scratch_files": files} if files else None)
+            self.docker.remove(self.training_spec_name)
+        except Exception as error:  # whatever broke, the wipe is not proven
+            log.exception("training_wipe_broke")
+            files, detail["why"] = UNKNOWN_FILES, str(error)[:300]
+            self.wipe_failed = unknown
+            if are_users_gone:
+                with contextlib.suppress(DockerError):  # the mark written first still stands
+                    self._settle_wipe(unknown)
+            if self.training_open:
+                detail["still_open"] = True
+        event = "training_closed" if files == 0 else "training_wipe_failed"
+        self.log(event, scratch_files=files, **detail)
+
+    def _settle_wipe(self, failure: dict[str, Any] | None) -> None:
+        """The result shows before training reads closed: state() reads them the other way round."""
+        self.wipe_failed = failure
+        self.counter.close_training(failure)
+
+    def _keep_training_spec(self, training: dict[str, Any] | None) -> dict[str, Any]:
+        """How to make the training container, kept in a never-started container (which also keeps
+        its image) until the new one runs. A wipe cut off in between left only that, or a new
+        container that never started."""
+        kept = self.docker.inspect(self.training_spec_name)
+        if training is None or (kept is not None and training["State"]["Status"] == "created"):
+            if kept is None:
+                raise DockerError(f"no training container {self.training_name}")
+            return dict(json.loads(kept["Config"]["Labels"][TRAINING_SPEC_LABEL]))
+        image = self.docker.image(training["Image"]) or {}
+        body, networks = recreate_body(training, image, image, training["Config"]["Image"])
+        body["HostConfig"]["RestartPolicy"] = {"Name": "always"}
+        spec = {"body": body, "networks": networks}
+        self.docker.remove(self.training_spec_name)
+        self.docker.create(
+            self.training_spec_name,
+            {
+                "Image": body["Image"],
+                "Entrypoint": ["true"],
+                "Labels": {TRAINING_SPEC_LABEL: json.dumps(spec)},
+                "HostConfig": {"NetworkMode": "none"},
+            },
+        )
+        return spec
+
+    def _create_training(self, spec: dict[str, Any]) -> None:
+        fresh = self.docker.create(self.training_name, spec["body"])
+        for network, aliases in spec["networks"].items():
+            self.docker.connect(network, fresh, aliases)
+        self.docker.start(fresh)
+
+    def _empty_scratch(self) -> int:
+        """A new scratch volume, and how many files it holds."""
+        self.docker.remove(self.scratch_check_name)  # one a crash left would hold the volume
+        self.docker.remove_volume(self.scratch_volume)
+        self.docker.create_volume(
+            self.scratch_volume,
+            {
+                "com.docker.compose.project": self.project,
+                "com.docker.compose.volume": self.scratch_volume_short,
+            },
+        )
+        return self._scratch_files()
+
     def _scratch_files(self) -> int:
         """How many entries the fresh scratch volume holds, read by a throw-away container from
         the launcher's own image: no network, read-only, no capabilities."""
         code, out = self.docker.run_once(
-            f"{self.project}-scratch-check",
+            self.scratch_check_name,
             {
                 "Image": self.self_image,
                 "Entrypoint": ["python3", "-c", SCRATCH_COUNT],
@@ -464,9 +564,9 @@ class Launcher:
             SCRATCH_CHECK_TIMEOUT_S,
         )
         try:
-            return int(out.strip()) if code == 0 else -1
+            return int(out.strip()) if code == 0 else UNKNOWN_FILES
         except ValueError:
-            return -1
+            return UNKNOWN_FILES
 
     # ---- start-up ---------------------------------------------------------------------------
 
@@ -490,6 +590,28 @@ class Launcher:
             self.docker.set_restart(engine["Id"], "always")
             self.log("engine_container_started", release_id=_release(engine), reused=True)
         self.hold_engine_for_training()
+        self._finish_cut_off_wipe()
+
+    def _finish_cut_off_wipe(self) -> None:
+        """A wipe stopped mid-way by a launcher or host restart (or one that broke) leaves its
+        spec: the training container comes back, so that a wipe can be ordered again. Nothing
+        proves the scratch clean, so that wipe is said to have failed."""
+        if self.docker.inspect(self.training_spec_name) is None:
+            return
+        try:
+            training = self.docker.inspect(self.training_name)
+            if training is None or training["State"]["Status"] == "created":
+                spec = self._keep_training_spec(training)
+                self.docker.remove(self.training_name)
+                self._create_training(spec)
+            elif training["State"]["Status"] != "running":
+                self.docker.start(training["Id"])
+            self.docker.remove(self.training_spec_name)
+        except DockerError as error:  # the next wipe tries again from the same spec
+            self.log("training_restore_failed", why=str(error)[:300])
+        if (self.wipe_failed or {}).get("scratch_files") == UNKNOWN_FILES:
+            how = {"still_open": True} if self.training_open else {"again": True}
+            self.log("training_wipe_failed", scratch_files=UNKNOWN_FILES, why="wipe_cut_off", **how)
 
     def hold_engine_for_training(self) -> bool:
         """While training is open the engine stays stopped (D23), whoever started it: dstack's

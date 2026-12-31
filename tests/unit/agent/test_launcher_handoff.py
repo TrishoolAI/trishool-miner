@@ -18,6 +18,8 @@ from .test_runtime import FakePlatform, MakeBox, Release, do_load, statuses
 
 NEW = "sha256:" + "2" * 64
 
+NO_LISTS = {"admin_list_version": 0, "engine_list_version": 0}
+
 
 @pytest.fixture
 def release(tmp_path: Path, plat: FakePlatform) -> Release:
@@ -137,7 +139,7 @@ async def test_a_rollback_says_engine_release_failed_and_keeps_serving_the_kept_
     assert last["detail"] == {
         "release_id": "bad",
         "engine_digest": "sha256:" + "1" * 64,
-        "launcher": {"id": "launcher-test", "seq": 0, "phase": "idle"},
+        "launcher": {"id": "launcher-test", "seq": 0, "phase": "idle", **NO_LISTS},
     }
 
 
@@ -195,6 +197,211 @@ async def test_training_close_brings_the_engine_back_with_a_ready_status(
     assert ("starting", "training_closed", "") in steps(conn)
     assert box.engine.restarts == ["training_closed"]
     assert box.runtime.state == "active"
+
+
+WIPE_FAILED = {"job_id": "job-1", "scratch_files": 3}
+
+
+def wipe_failures(conn: Any) -> list[dict[str, Any]]:
+    return [s for s in statuses(conn) if s["error_code"] == "training_wipe_failed"]
+
+
+async def test_a_failed_wipe_seen_as_it_happens_is_not_said_late_too(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    _, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.value["wipe_failed"] = WIPE_FAILED
+    launcher.event("training_wipe_failed", scratch_files=3)
+    launcher.container_started()
+    await plat.wait_for(lambda: ready_after(conn, "training_closed"), timeout=2)
+    await asyncio.sleep(0.1)
+
+    said = wipe_failures(conn)
+    assert (said[0]["step"], said[0]["detail"]["scratch_files"]) == ("training_closed", 3)
+    assert {s["state"] for s in said} == {"starting"}  # the close's own; none once it serves
+
+
+async def test_an_agent_that_missed_a_failed_wipe_says_so_when_it_starts(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    launcher.value["wipe_failed"] = WIPE_FAILED  # no event: the launcher restarted since
+    box = make_box(plat, http=release.server.client(), launcher=launcher, launcher_poll_s=0.01)
+    conn = await plat.wait_admitted()
+
+    await plat.wait_for(lambda: wipe_failures(conn), timeout=2)
+    await asyncio.sleep(0.1)
+
+    [said] = wipe_failures(conn)
+    assert (said["step"], said["detail"]["scratch_files"]) == ("training_closed", 3)
+    assert said["state"] == box.runtime.state
+    # The platform reads a last step of training_closed as the launcher still holding the engine.
+    assert statuses(conn)[-1]["step"] != "training_closed"
+
+
+async def test_a_new_training_job_is_not_interrupted_by_an_old_failed_wipe(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher(training="open")
+    launcher.value["wipe_failed"] = WIPE_FAILED
+    make_box(plat, http=release.server.client(), launcher=launcher, launcher_poll_s=0.01)
+    conn = await plat.wait_admitted()
+
+    await plat.wait_for(lambda: any(s["state"] == "training" for s in statuses(conn)), timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert wipe_failures(conn) == []
+
+
+def wipes_said(conn: Any) -> list[tuple[str, str]]:
+    return [(s["state"], s["error_code"]) for s in statuses(conn) if s["step"] == "training_closed"]
+
+
+@pytest.mark.parametrize(
+    ("event", "mark", "code"),
+    [
+        ("training_closed", None, ""),
+        ("training_wipe_failed", WIPE_FAILED, "training_wipe_failed"),
+    ],
+)
+async def test_wiping_again_reports_its_result_and_the_box_keeps_serving(
+    plat: FakePlatform,
+    make_box: MakeBox,
+    release: Release,
+    event: str,
+    mark: dict[str, Any] | None,
+    code: str,
+) -> None:
+    """No engine start follows this wipe, so a box that said `starting` would never leave it."""
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.value["wipe_failed"] = mark
+    launcher.event(event, scratch_files=3 if mark else 0, again=True)
+    await plat.wait_for(lambda: wipes_said(conn), timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert wipes_said(conn) == [("active", code)]
+    assert statuses(conn)[-1]["step"] != "training_closed"
+    assert (box.runtime.state, box.engine.restarts) == ("active", [])
+
+
+async def test_a_second_failed_wipe_is_said_even_when_nothing_changed(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    launcher.value["wipe_failed"] = WIPE_FAILED
+    _, conn = await loaded(plat, make_box, release, launcher)
+    await plat.wait_for(lambda: wipes_said(conn), timeout=2)
+    before = len(wipes_said(conn))
+
+    launcher.event("training_wipe_failed", scratch_files=3, again=True)
+    await plat.wait_for(lambda: len(wipes_said(conn)) > before, timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert len(wipes_said(conn)) == before + 1
+
+
+async def test_a_failed_box_says_a_clean_wipe_and_keeps_its_own_failure(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+    box.runtime.state = "failed"
+    await box.runtime._status("failed", error_code="engine_crash")
+
+    launcher.event("training_closed", scratch_files=0, again=True)
+    await plat.wait_for(lambda: wipes_said(conn), timeout=2)
+
+    assert wipes_said(conn) == [("failed", "engine_crash")]
+
+
+async def test_a_failed_wipe_never_replaces_a_failed_boxs_own_failure(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+    box.runtime.state = "failed"
+    await box.runtime._status("failed", error_code="engine_crash")
+
+    launcher.value["wipe_failed"] = WIPE_FAILED
+    launcher.event("training_wipe_failed", scratch_files=3, again=True)
+    await asyncio.sleep(0.1)
+    while_failed = wipes_said(conn)
+    box.runtime.state = "active"
+    await plat.wait_for(lambda: wipes_said(conn), timeout=2)
+
+    assert while_failed == []
+    assert wipes_said(conn) == [("active", "training_wipe_failed")]
+
+
+async def test_a_failed_wipe_with_no_mark_beside_it_is_never_said_clean(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    _, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.event("training_wipe_failed", scratch_files=-1, again=True)
+    await plat.wait_for(lambda: wipes_said(conn), timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert wipes_said(conn) == [("active", "training_wipe_failed")]
+
+
+async def test_a_close_that_failed_with_training_still_open_leaves_the_box_in_training(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+    launcher.value["training"] = "open"
+    launcher.event("training_opened")
+    await plat.wait_for(lambda: box.runtime.state == "training", timeout=2)
+
+    launcher.value["wipe_failed"] = {"job_id": "job-1", "scratch_files": -1}
+    launcher.event("training_wipe_failed", scratch_files=-1, still_open=True)
+    await asyncio.sleep(0.1)
+
+    assert box.runtime.state == "training"
+    assert wipes_said(conn) == []
+
+
+async def test_a_clean_result_that_waited_is_not_said_after_a_newer_failure(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """It would clear the platform's record of a box whose scratch is not empty."""
+    launcher = StubLauncher()
+    box, conn = await loaded(plat, make_box, release, launcher)
+    box.runtime.state = "training"
+    launcher.event("training_closed", scratch_files=0, again=True)
+    await asyncio.sleep(0.05)
+
+    launcher.value["wipe_failed"] = WIPE_FAILED
+    launcher.event("training_wipe_failed", scratch_files=3)
+    launcher.container_started()
+    await plat.wait_for(lambda: ready_after(conn, "training_closed"), timeout=2)
+    await asyncio.sleep(0.1)
+
+    assert {code for _, code in wipes_said(conn)} == {"training_wipe_failed"}
+
+
+async def test_no_status_after_a_failed_wipe_reads_as_a_clean_one(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """The engine's start after the close, and any launcher change meanwhile, repeat the step."""
+    launcher = StubLauncher()
+    _, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.value["wipe_failed"] = WIPE_FAILED
+    launcher.event("training_wipe_failed", scratch_files=3)
+    await plat.wait_for(lambda: wipes_said(conn), timeout=2)
+    launcher.value["seq"] = 7
+    await plat.wait_for(lambda: len(wipes_said(conn)) > 1, timeout=2)
+    launcher.container_started()
+    await plat.wait_for(lambda: ready_after(conn, "training_closed"), timeout=2)
+
+    assert {code for _, code in wipes_said(conn)} == {"training_wipe_failed"}
 
 
 async def test_an_agent_started_during_training_says_training(
@@ -330,6 +537,24 @@ async def test_a_launcher_that_does_not_answer_does_not_end_a_heal_try() -> None
     assert link.polls == 4
 
 
+async def test_a_new_list_sends_a_status_naming_its_version(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """The platform sends the lists a box is missing before an order that needs them."""
+    launcher = StubLauncher()
+    _, conn = await loaded(plat, make_box, release, launcher)
+
+    launcher.value |= {"admin_list_version": 3, "engine_list_version": 7}
+
+    await plat.wait_for(
+        lambda: (
+            launcher_views(conn)[-1].items()
+            >= {"admin_list_version": 3, "engine_list_version": 7}.items()
+        ),
+        timeout=2,
+    )
+
+
 def launcher_views(conn: Any) -> list[dict[str, Any]]:
     return [s["detail"]["launcher"] for s in statuses(conn) if "launcher" in s["detail"]]
 
@@ -342,7 +567,7 @@ async def test_every_status_says_the_launcher_id_seq_and_phase(
     launcher = StubLauncher()
     _, conn = await loaded(plat, make_box, release, launcher)
 
-    want = {"id": "launcher-test", "seq": 0, "phase": "idle"}
+    want = {"id": "launcher-test", "seq": 0, "phase": "idle", **NO_LISTS}
     await plat.wait_for(lambda: want in launcher_views(conn), timeout=2)
 
     assert statuses(conn)[-1]["detail"]["launcher"] == want
@@ -358,7 +583,10 @@ async def test_a_new_seq_or_phase_sends_a_status_at_once(
     launcher.value["seq"] = 7
     launcher.value["phase"] = "swapping"
     await plat.wait_for(
-        lambda: {"id": "launcher-test", "seq": 7, "phase": "swapping"} in launcher_views(conn),
+        lambda: (
+            {"id": "launcher-test", "seq": 7, "phase": "swapping", **NO_LISTS}
+            in launcher_views(conn)
+        ),
         timeout=2,
     )
 

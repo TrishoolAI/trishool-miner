@@ -761,3 +761,133 @@ async def test_verifying_after_a_download_says_every_byte_is_hashed(
     [verifying] = [e for e in rec.events if e.step == "verifying"]
     assert (verifying.bytes_hashed, verifying.bytes_to_hash) == (total, total)
     assert (verifying.files_hashed, verifying.files_to_hash) == (4, 4)
+
+
+# ---- reuse by content: files of another release already on disk (renamed repo, new commit) -----
+
+NEW_COMMIT = "fedcba9876543210fedcba9876543210fedcba98"
+
+
+def release_files(**changes: bytes) -> dict[str, bytes]:
+    files = {
+        "README.md": b"# tiny model\n",
+        "config.json": b'{"model_type": "tiny"}',
+        "model-00001.safetensors": BIG,
+        "sub/tokenizer.json": b'{"v": 1}',
+    }
+    return {**files, **changes}
+
+
+def folder(tmp_path: Path, root: str) -> Path:
+    return tmp_path / "data" / "models" / f"hf-{root}"
+
+
+async def load_old_release(tmp_path: Path) -> FakeHf:
+    old = FakeHf(release_files())
+    await make_loader(tmp_path, old).load(old.spec())
+    return old
+
+
+async def test_a_renamed_repo_at_the_same_commit_downloads_nothing(tmp_path: Path) -> None:
+    """A new box process (image update) and the repo renamed: same files, same root, so the
+    folder on disk is checked by hash and nothing downloads."""
+    old = await load_old_release(tmp_path)
+    renamed = FakeHf(release_files(), repo="acme/tiny-model-renamed")
+
+    report = await make_loader(tmp_path, renamed).load(renamed.spec())
+
+    assert renamed.spec().merkle_root == old.spec().merkle_root
+    assert renamed.requests == [] and report.reused is True
+    assert report.files == {f.path: f.sha256 for f in renamed.spec().manifest}
+
+
+async def test_a_new_commit_that_changed_only_the_readme_downloads_only_the_readme(
+    tmp_path: Path,
+) -> None:
+    old = await load_old_release(tmp_path)
+    new = FakeHf(release_files(**{"README.md": b"# tiny model, now documented\n"}))
+    new.commit = NEW_COMMIT
+    spec = new.spec()
+
+    report = await make_loader(tmp_path, new).load(spec)
+
+    assert spec.merkle_root != old.spec().merkle_root
+    assert {r[0] for r in new.requests} == {"README.md"}
+    assert report.merkle_root == spec.merkle_root and report.linked_files == 3
+    assert on_disk(tmp_path, spec.merkle_root) == new.files
+    shard = "model-00001.safetensors"
+    new_shard = folder(tmp_path, spec.merkle_root) / shard
+    old_shard = folder(tmp_path, old.spec().merkle_root) / shard
+    assert new_shard.stat().st_ino == old_shard.stat().st_ino  # a hard link: no copy
+    assert on_disk(tmp_path, old.spec().merkle_root) == old.files  # the old folder is intact
+
+
+async def test_a_changed_weight_file_is_downloaded_not_reused(tmp_path: Path) -> None:
+    await load_old_release(tmp_path)
+    changed = os.urandom(len(BIG) + 1)
+    new = FakeHf(release_files(**{"model-00001.safetensors": changed}))
+    new.commit = NEW_COMMIT
+    spec = new.spec()
+
+    await make_loader(tmp_path, new).load(spec)
+
+    assert {r[0] for r in new.requests} == {"model-00001.safetensors"}
+    assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == changed
+
+
+async def test_a_file_of_the_right_size_but_another_hash_is_never_reused(tmp_path: Path) -> None:
+    old = await load_old_release(tmp_path)
+    same_size = bytes(len(BIG))
+    new = FakeHf(release_files(**{"model-00001.safetensors": same_size}))
+    new.commit = NEW_COMMIT
+    spec = new.spec()
+
+    report = await make_loader(tmp_path, new).load(spec)
+
+    assert {r[0] for r in new.requests} == {"model-00001.safetensors"}
+    assert on_disk(tmp_path, spec.merkle_root)["model-00001.safetensors"] == same_size
+    assert report.linked_files == 3
+    assert on_disk(tmp_path, old.spec().merkle_root) == old.files  # the donor is untouched
+
+
+async def test_a_file_reused_under_another_path_is_matched_by_content(tmp_path: Path) -> None:
+    old = await load_old_release(tmp_path)
+    files = release_files()
+    files["weights/model-00001.safetensors"] = files.pop("model-00001.safetensors")
+    new = FakeHf(files)
+    new.commit = NEW_COMMIT
+
+    await make_loader(tmp_path, new).load(new.spec())
+
+    assert new.requests == []
+    assert on_disk(tmp_path, old.spec().merkle_root) == old.files
+
+
+async def test_a_reused_load_still_refuses_when_the_root_does_not_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The root is recomputed from the hashes read, after reuse, exactly as after a download."""
+    await load_old_release(tmp_path)
+    new = FakeHf(release_files(**{"README.md": b"# changed\n"}))
+    new.commit = NEW_COMMIT
+    monkeypatch.setattr("trishool_miner.agent.weights.hf.merkle_root", lambda _files: "0" * 64)
+
+    with pytest.raises(WeightsError) as err:
+        await make_loader(tmp_path, new).load(new.spec())
+
+    assert (err.value.code, err.value.path) == ("weights_mismatch", "merkle_root")
+
+
+async def test_the_room_a_load_needs_counts_files_another_folder_can_give(
+    tmp_path: Path,
+) -> None:
+    """Before the load, by size only (no hashing): the folders that hold matching files and the
+    bytes they can give, so making room neither deletes them nor asks for their space."""
+    old = await load_old_release(tmp_path)
+    new = FakeHf(release_files(**{"README.md": b"# changed\n"}))
+    new.commit = NEW_COMMIT
+
+    donors = make_loader(tmp_path, new).donors(new.spec())
+
+    reusable = sum(len(v) for k, v in old.files.items() if k != "README.md")
+    assert donors == {f"hf-{old.spec().merkle_root}": reusable}

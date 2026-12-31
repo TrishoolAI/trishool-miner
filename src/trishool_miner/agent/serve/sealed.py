@@ -15,7 +15,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from trishool_miner.agent.interfaces import ChatRequest
-from trishool_miner.agent.serve.policy import BadRequestError, parse_request
+from trishool_miner.agent.serve.policy import BadRequestError, parse_request, read_body
 from trishool_miner.protocol.e2e import (
     DONE_TEXT,
     INFO_RESP,
@@ -61,6 +61,8 @@ def accept_e2e(
 
     ``e2e_model_mismatch`` when no model is loaded or the body names neither its served name
     nor one of the served aliases its load_model gave (a renamed model's public id).
+    The body's fields are read before they are compared with the headers, so a field the
+    allow-list refuses is the customer's error (CustomerInputError), as on a plain request.
     ``e2e_header_mismatch`` when the headers disagree with the body, the path is not
     ``/v1/chat/completions``, or the body asks for more tokens than the header.
     """
@@ -82,6 +84,8 @@ def accept_e2e(
         or headers["body_bytes"] != opened.plain_len
     ):
         raise E2EError("e2e_header_mismatch")
+    # The body's own fields first, so a bad stream or max_tokens is refused as on a plain request.
+    read_body(opened.body)
     stream = opened.body.get("stream", False)
     if not isinstance(stream, bool) or headers["stream"] is not stream:
         raise E2EError("e2e_header_mismatch")
@@ -114,6 +118,7 @@ def accept_e2e(
     request.received_sha256 = opened.plain_sha256
     request.e2ee_proof = opened.proof
     request.cache_scope = scope
+    request.claim = opened.claim
     return request
 
 

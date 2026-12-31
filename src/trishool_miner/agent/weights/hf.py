@@ -2,10 +2,12 @@
 
 Files live in `data_dir/models/hf-{merkle_root}/{path}` (under `models`, the folder the engine
 reads through its read-only /weights mount), so a settings-only release (same root) reuses
-them. Per file: a cached file of the right size whose SHA-256 matches is kept; anything
-else downloads into `{path}.partial` and resumes from its length after a network error. A file
-whose hash is wrong is deleted and fetched once more, then the load fails `weights_mismatch`.
-The root is recomputed from the hashes actually read. Never logs a ticket or a token.
+them. Per file: a cached file of the right size whose SHA-256 matches is kept; a file missing
+here but held, same size and same SHA-256, by another `hf-*` folder (a renamed repo, a commit
+that changed only a README) is hard-linked in (reuse.py); anything else downloads into
+`{path}.partial` and resumes from its length after a network error. A file whose hash is
+wrong is deleted and fetched once more, then the load fails `weights_mismatch`. The root is
+recomputed from the hashes actually read. Never logs a ticket or a token.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from trishool_miner.agent.logs import log_event
 from trishool_miner.protocol.objects import WeightsFile, WeightsSpec
 
 from .errors import WeightsError, disk_full_on_enospc
@@ -35,6 +38,7 @@ from .loader import (
     hash_reporting,
 )
 from .merkle import merkle_root, validate_weights
+from .reuse import donor_bytes, find_candidates, link_into
 from .stall import StallWatch
 
 log = logging.getLogger(__name__)
@@ -149,6 +153,9 @@ class HfReport:
     merkle_root: str
     files: dict[str, str] = field(default_factory=dict)
     reused: bool = False
+    # Files hard-linked from another release's folder, and their bytes.
+    linked_files: int = 0
+    linked_bytes: int = 0
 
 
 class _CorruptError(Exception):
@@ -243,6 +250,8 @@ class HfLoader:
             return report
 
         todo = await self._check_cached(root_dir, spec.manifest, report)
+        if todo:
+            todo = await self._reuse_other_folders(root_dir, todo, report)
         need = sum(f.size for f in todo)
         if need and shutil.disk_usage(root_dir).free < need:
             raise WeightsError("disk_full")
@@ -271,6 +280,14 @@ class HfLoader:
         report.reused = not todo
         await self._emit("weights_reused" if report.reused else "weights_verified")
         return report
+
+    def donors(self, spec: WeightsSpec) -> dict[str, int]:
+        """{other folder: bytes} it could give this release, by size only (nothing is read):
+        making room keeps these folders and does not ask for their space."""
+        root_dir = self.model_dir(spec.merkle_root)
+        missing = [f for f in spec.manifest if not _has_size(root_dir / f.path, f.size)]
+        candidates = find_candidates(self.data_dir / "models", root_dir.name, missing)
+        return donor_bytes(candidates, missing)
 
     def on_disk(self, spec: WeightsSpec) -> bool:
         """Every file of the release is on disk at its size (hashes are checked by `load`)."""
@@ -320,6 +337,56 @@ class HfLoader:
             await self._emit("checking_disk")
         await asyncio.gather(*(check(f) for f in files))
         return sorted(todo, key=lambda f: f.path.encode())
+
+    async def _reuse_other_folders(
+        self, root_dir: Path, todo: list[WeightsFile], report: HfReport
+    ) -> list[WeightsFile]:
+        """Hard-link files another release already has, each only after its SHA-256 matches
+        (a donor file is read at most once per load). What is left still downloads."""
+        candidates = await asyncio.to_thread(
+            find_candidates, self.data_dir / "models", root_dir.name, todo
+        )
+        if not candidates:
+            return todo
+        firsts = [f for f in todo if f.path in candidates]
+        hashing = self._hashing = Hashing(sum(f.size for f in firsts), len(firsts))
+        limit = asyncio.Semaphore(self._concurrency)
+        digests: dict[tuple[int, int], str] = {}
+        left: list[WeightsFile] = []
+
+        async def digest_of(path: Path, size: int) -> str:
+            stat = path.stat()  # noqa: ASYNC240
+            key = (stat.st_dev, stat.st_ino)
+            if key not in digests:
+                digests[key] = await hash_reporting(
+                    path, size, hashing, self._hash_progress_bytes, self._emit_hashing
+                )
+            return digests[key]
+
+        async def reuse(f: WeightsFile) -> None:
+            for tried, (_folder, path) in enumerate(candidates.get(f.path, [])):
+                if tried:
+                    hashing.to_hash += f.size
+                async with limit:
+                    digest = await digest_of(path, f.size)
+                if digest == f.sha256 and await asyncio.to_thread(
+                    link_into, path, root_dir / f.path
+                ):
+                    report.files[f.path] = digest
+                    report.linked_files += 1
+                    report.linked_bytes += f.size
+                    self._done += f.size
+                    self._files_done += 1
+                    return
+            left.append(f)
+
+        await self._emit("checking_disk")
+        await asyncio.gather(*(reuse(f) for f in todo))
+        if report.linked_files:
+            log_event(
+                log, "weights_files_linked", count=report.linked_files, bytes=report.linked_bytes
+            )
+        return sorted(left, key=lambda f: f.path.encode())
 
     # ---- download ---------------------------------------------------------------------------
 

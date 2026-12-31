@@ -24,6 +24,10 @@ class FeatureCounts:
     tool_requests: int = 0
     tool_calls_parsed: int = 0
     reasoning_replies: int = 0
+    # Answers the model ended itself (finish "stop") with no answer text and no tool call
+    # (thinking only, or nothing): the only sign of blank answers on sealed traffic, whose text
+    # the platform can't read. Answers cut by max_tokens are not counted.
+    blank_replies: int = 0
     image_requests: int = 0
     image_failed: int = 0
     proofs_made: int = 0

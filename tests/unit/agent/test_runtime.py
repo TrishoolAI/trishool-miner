@@ -733,8 +733,24 @@ async def test_new_engine_settings_for_the_loaded_release_restart_only_the_engin
 
     assert result["ok"]
     assert [started[2] for started in box.engine.started] == [{}, {"max_num_seqs": 8}]
-    assert box.runtime.state == "active" and box.server.drains == [900.0]
+    # The box's own drain matches the platform's 3-minute drain (SELF_DRAIN_S).
+    assert box.runtime.state == "active" and box.server.drains == [180.0]
     assert "engine_settings" in [s["step"] for s in statuses(conn)]
+
+
+async def test_a_new_admission_table_applies_with_no_engine_restart(
+    plat: FakePlatform, make_box: MakeBox, release: Release
+) -> None:
+    """Admission design D13: each check's mode changes through release settings, no restart."""
+    box, conn = await start_box(plat, make_box, release)
+    await do_load(plat, conn, release)
+    release.manifest["engine_settings"] = {"admission": {"kv_fit": {"mode": "enforce"}}}
+
+    result = await do_load(plat, conn, release)
+
+    assert result["ok"]
+    assert len(box.engine.started) == 1 and box.server.drains == []
+    assert box.runtime._shown_settings() == {"admission": {"kv_fit": {"mode": "enforce"}}}
 
 
 async def test_settings_that_fail_report_failed_and_a_restart_serves_again(

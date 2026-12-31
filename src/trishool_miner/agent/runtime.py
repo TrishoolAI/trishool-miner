@@ -64,6 +64,11 @@ from trishool_miner.agent.line.watchdog import (
     read_boot_id,
 )
 from trishool_miner.agent.logs import event_extra, log_event, register_secret
+from trishool_miner.agent.name_layer import (
+    Aliases,
+    differs_only_live,
+    served_name_of,
+)
 from trishool_miner.agent.serve.policy import (
     BadRequestError,
     CustomerInputError,
@@ -105,12 +110,14 @@ from trishool_miner.protocol.objects import (
     LoadModelArgs,
     RecheckArgs,
     RestartEngineArgs,
+    ServedNameUpdateArgs,
     Shape,
     TrainingArgs,
     WeightHashes,
     WeightsSpec,
 )
 from trishool_miner.protocol.receipt_v2 import plain_sha256
+from trishool_miner.protocol.request_rules import read_rules
 
 # The modes that may take a private model's ticket (see _check_weights).
 PRIVATE_MODEL_MODES = frozenset({"dstack", "operator"})
@@ -126,7 +133,14 @@ BOOTED, HARDWARE_VERIFIED, STARTING, ACTIVE, DRAINING, FAILED = (
     "failed",
 )
 OK = "ok"
+# served_name_update answers (box_protocol_v1.md "Served name update").
+NOT_SERVING = "not_serving"
+NAME_UPDATE_MISMATCH = "name_update_mismatch"
 MAX_DRAIN_S = 900.0
+# The box's own drains (a model switch while serving, "Empty this box") give running answers the
+# platform's 3-minute drain (hub boxline.DrainLimitSeconds, platform servers.DRAIN_LIMIT), not the
+# 15-minute cap a drain order may ask for.
+SELF_DRAIN_S = 180.0
 DEFAULT_ENGINE_READY_S = 3600.0
 # Download progress: a step change goes out at once; the same step at most every 30 s, and at
 # least every 30 s while a load runs (even when no byte moved).
@@ -356,8 +370,19 @@ class AgentRuntime:
         # Whether dstack took the weights RTMR3 event (dstack 0.6.x refuses it: EmitEvent removed).
         self.weights_event_recorded: bool | None = None
         self._key_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
-        # load_model served_aliases by release: other names a sealed body may give the model.
-        self._served_aliases: dict[str, tuple[str, ...]] = {}
+        # served_aliases (and their end) by release, from its last load or name update: other
+        # names a sealed body may give the model.
+        self._served_aliases: dict[str, Aliases] = {}
+        # The manifest of the release the engine serves, as the last load or name update gave
+        # it; None until an engine this process started (or adopted) is ready.
+        self._loaded_manifest: dict[str, Any] | None = None
+        # The name layer (agent/name_layer.py): the public name a served name update set. None:
+        # the engine's own name. Gone with any engine start for new settings or another release.
+        self._public_name: str | None = None
+        # Receipts keep naming the manifest hash the current check measured until a check
+        # collected after the update is named: (that hash, the update's number).
+        self._name_updates = 0
+        self._receipt_hash_hold: tuple[str, int] | None = None
         self._ticket_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._url_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # The Merkle root of the Hugging Face weights being served; None for wenc releases.
@@ -372,8 +397,9 @@ class AgentRuntime:
         self._engine_watch_s = engine_watch_s
         self._heal_delays_s = heal_delays_s
         self._recheck_budget_s = recheck_budget_s
-        # A recheck's attestation id and when receipts start naming it (N49).
-        self._next_check: tuple[str, int] | None = None
+        # A recheck's attestation id, when receipts start naming it (N49), and how many name
+        # updates there had been when its evidence was collected.
+        self._next_check: tuple[str, int, int] | None = None
         self._last_progress = 0.0
         self._last_step: str | None = None
         self._last_event: ProgressEvent | None = None
@@ -546,12 +572,25 @@ class AgentRuntime:
         return self.weights_root if self.state == ACTIVE else None
 
     def current_settings_digest(self) -> str | None:
-        """The engine settings the serving engine started with, as a digest."""
-        return settings_digest(self.engine.engine_settings) if self.state == ACTIVE else None
+        """The engine settings the serving engine started with, as a digest; after a served
+        name update, with the public name."""
+        return settings_digest(self._shown_settings()) if self.state == ACTIVE else None
 
-    def feature_counts(self) -> dict[str, int]:
+    def _shown_settings(self) -> dict[str, Any]:
+        """The engine settings as the box shows them: the name update's manifest under a name
+        layer, else what the engine started with."""
+        if self._public_name is not None and self._loaded_manifest is not None:
+            return dict(self._loaded_manifest["engine_settings"])
+        return self.engine.engine_settings
+
+    def feature_counts(self) -> dict[str, Any]:
+        """Feature counts and the admission table's counts for the heartbeat."""
         counts = getattr(self.server, "features", None)
-        return counts.fields() if isinstance(counts, FeatureCounts) else {}
+        fields: dict[str, Any] = counts.fields() if isinstance(counts, FeatureCounts) else {}
+        admission = getattr(self.server, "admission", None)
+        if admission is not None:
+            fields.update(admission.heartbeat_fields())
+        return fields
 
     def _attest_subject(self) -> dict[str, Any]:
         """Card subject; a binding-2 box adds the engine its launcher runs, as the launcher
@@ -620,6 +659,8 @@ class AgentRuntime:
         first (not for a download tick or the periodic GPU status, which a hung engine must
         not hold up)."""
         state = state or self.state
+        if self.launcher_watch is not None:
+            error_code = self.launcher_watch.wipe_code(step, error_code)
         body: dict[str, Any] = {
             "state": state,
             "step": step or RESTING_STEPS.get(state, ""),
@@ -645,6 +686,8 @@ class AgentRuntime:
             body["detail"] = {**body["detail"], "launcher": dict(self.launcher_watch.info)}
         if body["state"] == ACTIVE and self.weights_root:
             body["detail"] = {**body["detail"], "weights_root": self.weights_root}
+        if self.config.deletes_at_ms:
+            body["detail"] = {**body["detail"], "deletes_at": self.config.deletes_at_ms}
         if body["state"] == STARTING and step:
             self._step = step
         if body["state"] == FAILED and error_code:
@@ -695,9 +738,32 @@ class AgentRuntime:
             return {}
         return {"step": self._heartbeat_step, **(self._step_bytes or {})}
 
+    async def _refuse_state(self, request_id: str) -> None:
+        """Not active: the admission table's `state` refusal (counted, detail when on)."""
+        admission = getattr(self.server, "admission", None)
+        if admission is None:
+            await self._failed(request_id, "overloaded")
+            return
+        await self.server.refuse(self._send, request_id, admission.refuse_state(request_id))
+
     async def _failed(self, request_id: str, code: str) -> None:
         with contextlib.suppress(LineDownError):
             await self._send("failed", {"request_id": request_id, "code": code})
+
+    async def _request_failed(
+        self, request_id: str, exc: BadRequestError, body: dict[str, Any]
+    ) -> None:
+        """A request the box can't take. A customer's fault the gate can name goes out as
+        request_refused when the platform sent rules (it words that refusal as for a plain
+        request); to an older platform, which sends none, it stays invalid_input."""
+        refused = exc.refused if isinstance(exc, CustomerInputError) else None
+        if refused is None or body.get("rules") is None:
+            await self._failed(request_id, _request_fault(exc))
+            return
+        with contextlib.suppress(LineDownError):
+            await self._send(
+                "failed", {"request_id": request_id, "code": "request_refused", **refused.fields()}
+            )
 
     async def report_status(self, detail: dict[str, Any]) -> None:
         """Periodic status (GPU health) from the heartbeat task."""
@@ -734,8 +800,12 @@ class AgentRuntime:
     def attestation_for_receipts(self) -> str | None:
         """The check receipts name: the newest recheck once its grace has passed (N49)."""
         if self._next_check is not None and self._clock_ms() >= self._next_check[1]:
-            self.client.attestation_id = self._next_check[0]
+            report_data, _, updates = self._next_check
+            self.client.attestation_id = report_data
             self._next_check = None
+            hold = self._receipt_hash_hold
+            if hold is not None and updates >= hold[1]:
+                self._receipt_hash_hold = None  # this check measured the new manifest hash
         return self.client.attestation_id
 
     def receipt_context(self) -> ReceiptContext | None:
@@ -747,6 +817,8 @@ class AgentRuntime:
         c = self.client
         attestation_id = self.attestation_for_receipts()
         manifest_hash = self._weight_report.get("manifest_hash")
+        if self._receipt_hash_hold is not None:
+            manifest_hash = self._receipt_hash_hold[0]
         served_tee = self.collector.served_tee
         if (
             c.server_id is None
@@ -978,6 +1050,8 @@ class AgentRuntime:
             if self.launcher_watch is None:
                 return "launcher_unavailable"
             return relay_code(await self.launcher_watch.link.send_order(args.order))
+        if isinstance(args, ServedNameUpdateArgs):
+            return await self._served_name_update(args)
         if isinstance(args, TrainingArgs):
             if self.training_pipe is None or self.launcher_watch is None:
                 return "training_unavailable"  # no training container or no launcher
@@ -1057,10 +1131,7 @@ class AgentRuntime:
         if isinstance(args, RestartEngineArgs):
             return True
         settings = dict(args.manifest.engine_settings)
-        return (
-            self.serving_release == self._folder_of(args)
-            and self.engine.engine_settings == settings
-        )
+        return self.serving_release == self._folder_of(args) and self._shown_settings() == settings
 
     def _folder_of(self, args: LoadModelArgs) -> str:
         """The model folder a load fills: hf-<root>, the files' release, or the release."""
@@ -1115,12 +1186,15 @@ class AgentRuntime:
         try:
             req = parse_request(rid, body["payload"])
         except BadRequestError as exc:
-            await self._failed(rid, _request_fault(exc))
+            await self._request_failed(rid, exc, body)
             return
         req.receipt_context = body.get("receipt")
+        req.time_limit_s = body.get("time_limit_s")
+        req.resume = body.get("resume") is True
+        req.rules = read_rules(body.get("rules"))
         req.received_sha256 = plain_sha256(body["payload"])
-        if self.state != ACTIVE or not self.server.accepting:
-            await self._failed(rid, "overloaded")
+        if self.state != ACTIVE:
+            await self._refuse_state(rid)
             return
         try:
             await self.server.handle(req, self._send)
@@ -1140,28 +1214,42 @@ class AgentRuntime:
     async def _e2e_request(self, body: dict[str, Any]) -> None:
         """Open a sealed request. A normal `request` never comes through here."""
         rid = body["request_id"]
-        if self.state != ACTIVE or not self.server.accepting:
-            await self._failed(rid, "overloaded")
+        if self.state != ACTIVE:
+            await self._refuse_state(rid)
             return
-        limit = getattr(self.server, "max_in_flight", None)
-        if isinstance(limit, int) and self.server.in_flight >= limit:
+        # The cheap admission checks run before anything is decrypted (D10).
+        precheck = getattr(self.server, "precheck", None)
+        if precheck is not None:
+            refusal = await precheck(rid)
+            if refusal is not None:
+                await self.server.refuse(self._send, rid, refusal)
+                return
+        elif not self.server.accepting:
             await self._failed(rid, "overloaded")
             return
         if self.config.ssh_ca_pubkeys:
             await self._failed(rid, "e2e_not_confidential")
             return
         try:
-            opened = open_request(self.keys, body["blob"], self._clock_ms())
+            # Marked used only once admitted, so a refused capsule may be sent again (D10).
+            opened = open_request(self.keys, body["blob"], self._clock_ms(), claim=False)
             served = getattr(self.server, "served_name", None)
             model = await served() if served is not None else None
-            aliases = self._served_aliases.get(self.loaded_release or "", ())
+            if model is not None and self._public_name is not None:
+                model = self._public_name
+            window = self._served_aliases.get(self.loaded_release or "", Aliases())
+            aliases = window.accepted(self._clock_ms())
             req = accept_e2e(rid, opened, body["headers"], body["trishool"], model, aliases)
+            req.prechecked = precheck is not None
             req.receipt_context = body.get("receipt")
+            req.time_limit_s = body.get("time_limit_s")
+            req.resume = body.get("resume") is True
+            req.rules = read_rules(body.get("rules"))
         except E2EError as exc:
             await self._failed(rid, exc.code)
             return
         except BadRequestError as exc:
-            await self._failed(rid, _request_fault(exc))
+            await self._request_failed(rid, exc, body)
             return
         try:
             await self.server.handle(req, self._send)
@@ -1195,6 +1283,7 @@ class AgentRuntime:
         full_gpu: bool = False,
         switch_evidence: str = "required",
     ) -> str:
+        updates = self._name_updates  # evidence collected from here on has the current hash
         try:
             ev = await asyncio.wait_for(
                 self.collector.collect(
@@ -1219,7 +1308,7 @@ class AgentRuntime:
         await self._send("evidence", {"nonce": nonce, "evidence": ev})
         # Receipts name this check once the platform has had time to record it (N49): it keeps it
         # (or refuses the box, which ends the line), and its quote is the freshest one to look up.
-        self._next_check = (ev["report_data"], self._clock_ms() + RECHECK_SWITCH_MS)
+        self._next_check = (ev["report_data"], self._clock_ms() + RECHECK_SWITCH_MS, updates)
         return OK
 
     async def _restart_engine(
@@ -1350,7 +1439,7 @@ class AgentRuntime:
                 await self._status(error_code=exc.code)
                 return _order_code(exc.code)
             # Signed with the order; kept by release so another release's load can't widen them.
-            self._served_aliases[release] = tuple(args.served_aliases)
+            self._served_aliases[release] = Aliases(tuple(args.served_aliases), args.aliases_until)
             if self._gives_up_other(args):
                 # Load class (review U1): the box keeps serving as it was, nothing is deleted,
                 # and the platform re-sends with `gives_up` from the reported serving_release.
@@ -1364,12 +1453,20 @@ class AgentRuntime:
             if same:
                 self.loaded_release, self._kept_release = release, None
             settings = dict(args.manifest.engine_settings)
+            # The same release with only a new served name or admission table: switch the
+            # manifest the agent reads, no engine restart.
+            name_only = (
+                same and self._shown_settings() != settings and self._live_only_change(manifest)
+            )
             # The same release with new engine settings: restart only the engine, in place.
-            new_settings = same and self.engine.engine_settings != settings
+            new_settings = same and not name_only and self._shown_settings() != settings
             if new_settings or (self.loaded_release is not None and self.loaded_release != release):
                 self.state = DRAINING
                 await self._status(DRAINING, step="switching_model")
-                await self.server.drain(MAX_DRAIN_S)
+                await self.server.drain(SELF_DRAIN_S)
+            if name_only:
+                # Before the proof, so its evidence already names the new manifest hash.
+                self._switch_name(release, manifest)
             self.state = STARTING
             if returning:
                 await self._status(STARTING, step="returning")
@@ -1399,7 +1496,9 @@ class AgentRuntime:
                     return "engine_error"
 
                 if new_settings:
-                    return await self._restart_with_settings(release, settings)
+                    return await self._restart_with_settings(release, manifest)
+                if name_only:
+                    await self._measure_new_manifest(release)
                 if same:
                     self.state = ACTIVE
                     self.server.resume()
@@ -1438,9 +1537,10 @@ class AgentRuntime:
         if spec.source in TICKET_SOURCES and self.config.tee_mode not in PRIVATE_MODEL_MODES:
             raise WeightsError("private_needs_tee")
 
-    async def _restart_with_settings(self, release: str, settings: dict[str, Any]) -> str:
+    async def _restart_with_settings(self, release: str, manifest: dict[str, Any]) -> str:
         """The loaded weights, a new engine generation with these settings. No weights reload,
         no agent restart. A failure reports FAILED and the box stays up for the next order."""
+        settings = dict(manifest["engine_settings"])
         timeout = float(settings.get("ready_timeout_s", DEFAULT_ENGINE_READY_S))
         self._ready_timeout_s = timeout  # restarts of this release wait as long
         reset = getattr(self.server, "cache_reset", None)
@@ -1470,11 +1570,98 @@ class AgentRuntime:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await watcher
         self.engine_started_at = started
+        self._loaded_manifest = manifest
+        self._set_public_name(None)  # the engine now runs under the manifest's own name
         self.state = ACTIVE
         self.server.resume()
         await self._status(ACTIVE, step="engine_ready", detail=await self._engine_detail())
         await self._rotate_e2e()
         return OK
+
+    # ---- served name update -----------------------------------------------------------------
+
+    async def _served_name_update(self, args: ServedNameUpdateArgs) -> str:
+        """A new public name for the serving release, with no engine restart and no drain
+        (agent/name_layer.py). Each refusal changes nothing."""
+        release = args.model_release_id
+        manifest = args.manifest.model_dump(mode="json")
+        if args.manifest.model_release_id != release:
+            return "refused"
+        try:
+            verify_manifest(manifest, args.manifest_sig, self.config.control_key)
+        except WeightsError as exc:
+            log_event(log, "name_update_refused", level=logging.WARNING, reason=exc.code)
+            return "refused"
+        if self._lifecycle.locked() or (
+            self._order_task is not None and not self._order_task.done()
+        ):
+            return BUSY
+        if not self._serves_loaded(release):
+            log_event(log, "name_update_refused", reason=NOT_SERVING)
+            return NOT_SERVING
+        # 30 Dec: the admission table too (LIVE_KEYS), as a same-release load_model takes it:
+        # the hub sends an approved release's admission change this way, no drain.
+        if not self._live_only_change(manifest):
+            log_event(log, "name_update_refused", reason=NAME_UPDATE_MISMATCH)
+            return NAME_UPDATE_MISMATCH
+        async with self._lifecycle:
+            self._served_aliases[release] = Aliases(tuple(args.served_aliases), args.aliases_until)
+            self._switch_name(release, manifest)
+        await self._measure_new_manifest(release)
+        await self._rotate_e2e()  # a new card for the new manifest hash; the hub rechecks
+        return OK
+
+    def _serves_loaded(self, release: str) -> bool:
+        """Active, and the engine serves exactly this release from the folder it was loaded
+        from (`run_order` has just read the engine)."""
+        running = self._running_model_dir()
+        return (
+            self.state == ACTIVE
+            and self.loaded_release == release
+            and running is not None
+            and self.serving_release == running.name
+        )
+
+    def _live_only_change(self, manifest: dict[str, Any]) -> bool:
+        loaded = self._loaded_manifest
+        return loaded is not None and differs_only_live(loaded, manifest)
+
+    def _switch_name(self, release: str, manifest: dict[str, Any]) -> None:
+        """The loaded manifest becomes this one: its served name is the public name, and the
+        card and settings digest follow at once. Receipts keep the hash the current check
+        measured until a check made after this one is named."""
+        old_hash = self._weight_report.get("manifest_hash")
+        new_hash = manifest_hash(manifest)
+        self._loaded_manifest = manifest
+        self._set_public_name(served_name_of(manifest))
+        if new_hash != old_hash:
+            self._name_updates += 1
+            held = self._receipt_hash_hold[0] if self._receipt_hash_hold is not None else old_hash
+            if isinstance(held, str) and held:
+                self._receipt_hash_hold = (held, self._name_updates)
+            self._weight_report = {**self._weight_report, "manifest_hash": new_hash}
+        log_event(log, "served_name_updated", release_id=release)
+
+    async def _measure_new_manifest(self, release: str) -> None:
+        """The new manifest hash into RTMR3 where dstack takes it, as a load does."""
+        try:
+            await self.collector.measure_weights(release, str(self._weight_report["manifest_hash"]))
+            self.weights_event_recorded = True
+        except AttestError as exc:
+            self.weights_event_recorded = False
+            log_event(log, "weights_event_unavailable", code=exc.code)
+
+    def _set_public_name(self, name: str | None) -> None:
+        """The name layer's public name; its settings (admission) follow: None means the
+        engine's own, a name means the loaded manifest's."""
+        self._public_name = name
+        set_public = getattr(self.server, "set_public_name", None)
+        if set_public is not None:
+            set_public(name)
+        set_live = getattr(self.server, "set_live_settings", None)
+        if set_live is not None:
+            live = None if name is None or self._loaded_manifest is None else self._loaded_manifest
+            set_live(None if live is None else dict(live["engine_settings"]))
 
     async def _adopt_engine(self, model_dir: Any, release: str, settings: dict[str, Any]) -> bool:
         """Model resume (D62): this agent restarted, but the engine container still serves this
@@ -1674,7 +1861,8 @@ class AgentRuntime:
                 # a network cut cannot fail the load (disk before network, N62).
                 await tokens.header()
             total = sum(f.size for f in spec.manifest)
-            await self._make_room(args, folder, total)
+            donors = await asyncio.to_thread(self.hf_loader.donors, spec)
+            await self._make_room(args, folder, total, donors)
             report = await self._loading(folder, self.hf_loader.load(spec, tokens))
         except WeightsError as exc:
             self.state = FAILED
@@ -1685,16 +1873,23 @@ class AgentRuntime:
         hashes = WeightHashes(manifest_hash=manifest_hash(manifest), files=report.files)
         return await self._start_loaded(args, hashes, folder, spec.merkle_root)
 
-    async def _make_room(self, args: LoadModelArgs, target: Path, total: int) -> None:
+    async def _make_room(
+        self, args: LoadModelArgs, target: Path, total: int, donors: dict[str, int] | None = None
+    ) -> None:
         """Free disk for the new model as the order says. `keep`: older unprotected models go,
         oldest first, never the running one. `replace`: the running model goes first, room or
         not, after its engine has stopped (an open file's space is not freed), then
-        others if still needed. Raises disk_full, deleting nothing, when that is not enough."""
+        others if still needed. Raises disk_full, deleting nothing, when that is not enough.
+        `donors` ({folder: bytes}) hold files the load will hard-link: they take no new space
+        and are never deleted to make it, not even the running model under `replace`."""
+        donors = donors or {}
         running = self._running_model_dir()
         current = running.name if running is not None and running != target else None
-        protected = {target.name, *args.protect}
+        if current in donors:
+            current = None
+        protected = {target.name, *args.protect, *donors}
         have = await asyncio.to_thread(self.cache.folder_bytes, target.name)
-        need = room_needed(total, have)
+        need = room_needed(total, have + sum(donors.values()))
         if args.disk == "replace" and current is not None:
             first = [current]
         else:
@@ -1815,7 +2010,7 @@ class AgentRuntime:
             self.state = DRAINING
             # Said before the wait for running answers.
             await self._status(DRAINING, step="draining", observe=False)
-            await self.server.drain(MAX_DRAIN_S)
+            await self.server.drain(SELF_DRAIN_S)
         ids = {"server_id": self.client.server_id or "", "release_id": ""}
         if self.serving_release or self._running_model_dir() is not None:
             await self._status(step="unloading_old_model", observe=False)
@@ -1853,6 +2048,8 @@ class AgentRuntime:
         self.weights_root, self.engine_started_at = None, None
         self._weight_report = {}
         self.serving_release = ""
+        self._loaded_manifest, self._receipt_hash_hold = None, None
+        self._set_public_name(None)
 
     async def _serves(self, release: str) -> bool:
         """The engine is up and serving this release: the loaded one, or the one a failed
@@ -1999,6 +2196,9 @@ class AgentRuntime:
     ) -> str:
         """Weights checked and on disk: record them, then start (or adopt) the engine."""
         release = args.model_release_id
+        # Another engine start: a name layer and its held receipt hash end here.
+        self._loaded_manifest, self._receipt_hash_hold = None, None
+        self._set_public_name(None)
         self._weight_report = hashes.model_dump(mode="json")
         self.weights_root = weights_root
         self._model_dir = model_dir
@@ -2043,6 +2243,7 @@ class AgentRuntime:
         # An adopted engine started before this agent: its start time comes from its metrics.
         self.engine_started_at = None if adopted else started
         self.loaded_release, self._kept_release = release, None
+        self._loaded_manifest = args.manifest.model_dump(mode="json")
         with contextlib.suppress(OSError):
             self.cache.mark_used(model_dir.name)
         self.state = ACTIVE

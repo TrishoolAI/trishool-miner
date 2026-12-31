@@ -182,6 +182,19 @@ async def test_messages_are_forwarded_unchanged(rig: RigFactory) -> None:
     assert r.engine.seen[0]["messages"] == msgs
 
 
+async def test_an_earlier_answer_quoting_think_tags_reaches_the_engine_whole(
+    rig: RigFactory,
+) -> None:
+    r = rig(Engine(parts=GOOD), settings={"served_model_name": "m"})
+    answer = {"role": "assistant", "content": "Wrap it as <think>x</think> then answer."}
+    msgs = [{"role": "user", "content": "q"}, answer, {"role": "user", "content": "again"}]
+
+    await r.server.handle(make_req(messages=msgs), Sink())
+
+    assert r.engine.seen[0]["messages"][1] == answer | {"reasoning_content": "", "reasoning": ""}
+    assert msgs[1] == answer
+
+
 async def test_stream_broken_mid_answer_is_interrupted(rig: RigFactory) -> None:
     parts = [*sse(ROLE, delta("a"), delta("b"), done=False), httpx.ReadError("boom")]
     r = rig(Engine(parts=parts))
@@ -547,6 +560,15 @@ async def test_the_first_chunk_is_when_a_fingerprint_is_checked(rig: RigFactory)
 
         def spawn(self, req: object, _messages: object, model: str) -> None:
             self.calls.append(f"{req.request_id}:{model}")  # type: ignore[attr-defined]
+
+        async def tokenize(self, *_args: object) -> list[int]:
+            return [1, 2, 3]
+
+        def cached_tokens(self, _tokens: list[int]) -> int:
+            return 0
+
+        def cached_on_card(self) -> int | None:
+            return None
 
     recorder = Recorder()
     r = rig(Engine(parts=GOOD), cache=recorder)
@@ -957,6 +979,168 @@ async def test_vllms_opening_role_chunk_is_not_a_token_so_a_stall_after_it_times
     }
     eng = Engine(parts=[*sse(vllm_role, done=False), 10.0])
     r = rig(eng, first_token_timeout_s=0.2)
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert rc["outcome"] == "interrupted" and rc["times"]["first_token_at"] is None
+
+
+# ---- served name update: answers name the public name, the engine keeps its own -------------
+
+NAMED = [
+    *sse(
+        {**ROLE, "model": "served-m"},
+        {**delta("Hel"), "model": "served-m"},
+        {**delta("lo"), "model": "served-m"},
+        {**finish("stop"), "model": "served-m"},
+        {**usage(), "model": "served-m"},
+    )
+]
+
+
+async def test_a_public_name_renames_every_frame_and_the_receipt_not_the_engine_call(
+    rig: RigFactory,
+) -> None:
+    r = rig(Engine(parts=NAMED))
+    r.server.set_public_name("public-m")
+    sink = Sink()
+    req = make_req()
+    req.receipt_context = {"receipt_id": "rcpt-06H4RJS6RT593FK4QV8XV6TBB4"}
+
+    await r.server.handle(req, sink)
+
+    assert {event["model"] for event in sink.events} == {"public-m"}
+    assert sink.of("done")[0]["receipt"]["model"] == "public-m"
+    assert r.engine.seen[0]["model"] == "served-m"
+
+
+async def test_without_a_public_name_frames_keep_the_engines_name(rig: RigFactory) -> None:
+    r = rig(Engine(parts=NAMED))
+    sink = Sink()
+
+    await r.server.handle(make_req(), sink)
+
+    assert {event["model"] for event in sink.events} == {"served-m"}
+
+
+# ---- tool calls the engine buffers whole: per-step progress keeps the answer alive -----------
+
+TOOLS = {"tools": [{"type": "function", "function": {"name": "write_file", "parameters": {}}}]}
+STEP = {"choices": [{"index": 0, "delta": {}, "token_ids": [17], "finish_reason": None}]}
+CALL = {
+    "choices": [
+        {
+            "index": 0,
+            "delta": {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "write_file", "arguments": "{}"},
+                    }
+                ]
+            },
+            "token_ids": [18],
+            "finish_reason": None,
+        }
+    ]
+}
+ROLE_WITH_PROMPT_IDS = {
+    **ROLE,
+    "prompt_token_ids": [1, 2, 3],
+    "prompt": {"prompt_token_ids": [1, 2, 3], "prompt_text": None},
+}
+
+
+async def test_a_request_offering_tools_asks_the_engine_for_each_steps_token_ids(
+    rig: RigFactory,
+) -> None:
+    r = rig(Engine(parts=GOOD))
+
+    await r.server.handle(make_req(params={"temperature": 0.2, **TOOLS}), Sink())
+
+    assert r.engine.seen[0]["return_token_ids"] is True
+
+
+async def test_a_request_without_tools_does_not_ask_for_token_ids(rig: RigFactory) -> None:
+    r = rig(Engine(parts=GOOD))
+
+    await r.server.handle(make_req(params={"temperature": 0.2}), Sink())
+
+    assert "return_token_ids" not in r.engine.seen[0]
+
+
+async def test_token_ids_never_reach_the_customer_and_bare_steps_are_not_sent(
+    rig: RigFactory,
+) -> None:
+    eng = Engine(
+        parts=[*sse(ROLE_WITH_PROMPT_IDS, STEP, STEP, CALL, finish("tool_calls"), usage())]
+    )
+    r = rig(eng)
+    sink = Sink()
+
+    await r.server.handle(make_req(params={"temperature": 0.2, **TOOLS}), sink)
+
+    sent = "".join(chunk["data"] for chunk in sink.of("chunk"))
+    assert "token_ids" not in sent
+    assert [e["choices"][0]["delta"] if e["choices"] else "usage" for e in sink.events] == [
+        {"role": "assistant"},
+        CALL["choices"][0]["delta"],
+        {},
+        "usage",
+    ]
+    assert sink.of("done")[0]["receipt"]["outcome"] == "completed"
+
+
+async def test_steps_of_a_buffered_tool_call_keep_the_first_token_timeout_from_firing(
+    rig: RigFactory,
+) -> None:
+    """A model that goes straight to a long tool call shows no text until the call closes; its
+    steps are its first token."""
+    later = sse(CALL, finish("tool_calls"), usage())
+    eng = Engine(parts=[*sse(ROLE, STEP, done=False), 0.4, *later])
+    r = rig(eng, first_token_timeout_s=0.2)
+    sink = Sink()
+
+    await r.server.handle(make_req(params={"temperature": 0.2, **TOOLS}), sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert rc["outcome"] == "completed" and rc["finish_reason"] == "tool_calls"
+
+
+def _metrics(generated: int) -> str:
+    return (
+        'vllm:kv_cache_usage_perc{model_name="m"} 0.1\n'
+        f'vllm:generation_tokens_total{{model_name="m"}} {generated}\n'
+    )
+
+
+async def test_an_engine_still_generating_keeps_a_silent_answer_past_the_first_token_wait(
+    rig: RigFactory,
+) -> None:
+    """Fallback for an engine that sends nothing per step: its token counter still moves."""
+    readings = iter(range(100, 100_000, 50))
+    later = sse(CALL, finish("tool_calls"), usage())
+    eng = Engine(parts=[*sse(ROLE, done=False), 0.5, *later])
+    eng.metrics = lambda: _metrics(next(readings))
+    r = rig(eng, first_token_timeout_s=0.2, progress_look_s=0.05)
+    sink = Sink()
+
+    await r.server.handle(make_req(params={"temperature": 0.2, **TOOLS}), sink)
+
+    rc = sink.of("done")[0]["receipt"]
+    assert rc["outcome"] == "completed" and rc["finish_reason"] == "tool_calls"
+
+
+async def test_an_engine_that_generates_nothing_still_times_out_the_first_token(
+    rig: RigFactory,
+) -> None:
+    eng = Engine(parts=[*sse(ROLE, done=False), 10.0])
+    eng.metrics = _metrics(100)
+    r = rig(eng, first_token_timeout_s=0.2, progress_look_s=0.05)
     sink = Sink()
 
     await r.server.handle(make_req(), sink)

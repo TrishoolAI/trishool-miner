@@ -88,6 +88,7 @@ async def test_an_unreachable_launcher_reads_as_unreachable() -> None:
         ("training_not_open", "launcher_training_not_open"),
         ("not_this_launcher", "launcher_not_this_launcher"),
         ("bad_order", "launcher_bad_order"),
+        ("permit_expired", "launcher_permit_expired"),
         (UNREACHABLE, "launcher_unavailable"),
         ("something_new", "launcher_error"),
     ],

@@ -79,11 +79,24 @@ class Engine:
     models_calls: int = 0
     connect_error: bool = False
     error: Exception | None = None
+    # Admission reads: the /metrics page (None: 404) and how many tokens /tokenize answers.
+    metrics: str | Callable[[], str] | None = None
+    prompt_tokens: int = 10
+    tokenize_calls: int = 0
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         if req.url.path == "/v1/models":
             self.models_calls += 1
             return httpx.Response(200, json={"data": [{"id": "served-m"}]})
+        if req.url.path == "/metrics":
+            if self.metrics is None:
+                return httpx.Response(404)
+            return httpx.Response(
+                200, text=self.metrics() if callable(self.metrics) else self.metrics
+            )
+        if req.url.path == "/tokenize":
+            self.tokenize_calls += 1
+            return httpx.Response(200, json={"tokens": list(range(self.prompt_tokens))})
         assert req.url.path == "/v1/chat/completions"
         if self.connect_error:
             raise httpx.ConnectError("down")

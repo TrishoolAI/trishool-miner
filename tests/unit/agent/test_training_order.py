@@ -185,3 +185,89 @@ async def test_end_reports_a_scratch_the_launcher_could_not_empty() -> None:
     }
 
     assert await box.order(6, "end") == "training_wipe_failed"
+
+
+async def test_a_re_sent_end_still_reports_a_failed_wipe() -> None:
+    """The platform re-sends the last step when a box rejoins; "ok" would call the box clean."""
+    box = Box()
+    await box.order(5, "claim")
+    box.launcher = {"training": "closed", "events": [{"n": 3, "event": "training_wipe_failed"}]}
+    await box.order(6, "end")
+    box.launcher = {"training": "closed", "events": []}  # the launcher shows only its last few
+
+    assert await box.order(6, "end") == "training_wipe_failed"
+    assert box.ended == 1
+
+
+async def test_a_failed_wipe_is_reported_after_the_agent_and_launcher_restart() -> None:
+    """Neither saw it happen: the launcher's kept mark is all that is left."""
+    box = Box()
+    box.launcher = {
+        "training": "closed",
+        "events": [],
+        "wipe_failed": {"job_id": "job-1", "scratch_files": 3},
+    }
+
+    assert await box.order(6, "end") == "training_wipe_failed"
+    assert await box.order(6, "end") == "training_wipe_failed"
+
+
+async def test_a_later_successful_wipe_ends_ok() -> None:
+    box = Box()
+    await box.order(5, "claim")
+    box.launcher = {
+        "training": "closed",
+        "events": [{"n": 2, "event": "training_wipe_failed"}, {"n": 5, "event": "training_closed"}],
+        "wipe_failed": None,
+    }
+
+    assert await box.order(6, "end") == "ok"
+
+
+async def test_a_re_sent_end_is_ok_once_the_box_was_wiped_again() -> None:
+    box = Box()
+    await box.order(5, "claim")
+    failed = {"job_id": "job-1", "scratch_files": 3}
+    box.launcher = {"training": "closed", "events": [], "wipe_failed": failed}
+    before = await box.order(6, "end")
+    box.launcher = {"training": "closed", "events": [], "wipe_failed": None}
+
+    assert (before, await box.order(6, "end")) == ("training_wipe_failed", "ok")
+
+
+async def test_a_re_sent_end_stays_failed_while_the_launcher_does_not_answer() -> None:
+    box = Box()
+    await box.order(5, "claim")
+    failed = {"job_id": "job-1", "scratch_files": 3}
+    box.launcher = {"training": "closed", "events": [], "wipe_failed": failed}
+    await box.order(6, "end")
+    box.launcher = None
+
+    assert await box.order(6, "end") == "training_wipe_failed"
+
+
+async def test_an_end_whose_close_broke_with_training_still_open_says_the_wipe_failed() -> None:
+    """Without this it would answer in_progress for ever. A close ordered again can still end it."""
+    box = Box()
+    await box.order(5, "claim")
+    broken = {"n": 3, "event": "training_wipe_failed", "still_open": True}
+    failed = {"job_id": "job-1", "scratch_files": -1}
+    box.launcher = {"training": "open", "phase": "idle", "events": [broken], "wipe_failed": failed}
+    first = await box.order(6, "end")
+    box.launcher["phase"] = "training_close"
+    closing = await box.order(6, "end")
+    box.launcher = {"training": "closed", "phase": "idle", "events": [], "wipe_failed": None}
+
+    assert (first, closing) == ("training_wipe_failed", "in_progress")
+    assert await box.order(6, "end") == "ok"
+    assert box.ended == 1
+
+
+async def test_an_end_waits_for_its_own_close_despite_an_older_jobs_failure() -> None:
+    box = Box()
+    await box.order(5, "claim")
+    failed = {"job_id": "job-0", "scratch_files": 3}
+    old = {"n": 1, "event": "training_wipe_failed"}
+    box.launcher = {"training": "open", "phase": "idle", "events": [old], "wipe_failed": failed}
+
+    assert await box.order(6, "end") == "in_progress"

@@ -2,10 +2,11 @@
 admin order key (Ed25519 over its canonical bytes, `sig` left out). The launcher obeys one only
 when it is signed by one of the keys pinned in its compose (a comma-separated list), names this
 launcher, is fresh, has a seq higher than any obeyed before, and carries exactly the fields its
-kind allows. Fail closed."""
+kind allows. Fail closed. These are the hand-signed (v1) orders; orders_v2.py checks the ones a
+passkey approved and the platform signed, with the same shape and address rules."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -17,13 +18,15 @@ ENGINE_RELEASE = "engine_release"
 ENGINE_RESTART = "engine_restart"
 TRAINING_OPEN = "training_open"
 TRAINING_CLOSE = "training_close"
+TRAINING_WIPE = "training_wipe"  # v2 only
 # The longest an order may live: signed on an admin's machine, carried to the box, then obeyed.
 MAX_TTL_MS = 15 * 60_000
 DIGEST_REF_RE = re.compile(r"^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$")
 RELEASE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 READY_TIMEOUT_RANGE_S = (60, 7200)
 COMMON = frozenset({"kind", "seq", "to", "expires_at"})
-KIND_FIELDS = {
+Fields = tuple[frozenset[str], frozenset[str]]  # required, optional
+KIND_FIELDS: dict[str, Fields] = {
     ENGINE_RELEASE: (frozenset({"release_id", "image"}), frozenset({"ready_timeout_s"})),
     ENGINE_RESTART: (frozenset(), frozenset()),
     TRAINING_OPEN: (frozenset(), frozenset()),
@@ -64,14 +67,21 @@ def check_order(
     if not any(_signed_by(key, signed) for key in public_keys):
         raise OrderError("bad_signature")
     order = {key: value for key, value in signed.items() if key != "sig"}
-    _check_shape(order)
+    check_shape(order, KIND_FIELDS)
+    check_address(order, launcher_id, last_seq=last_seq, now_ms=now_ms)
+    return order
+
+
+def check_address(
+    order: Mapping[str, Any], launcher_id: str, *, last_seq: int, now_ms: int
+) -> None:
+    """For this launcher, fresh, and newer than any order it obeyed."""
     if order["to"] != launcher_id:
         raise OrderError("not_this_launcher")
     if not now_ms <= order["expires_at"] <= now_ms + MAX_TTL_MS:
         raise OrderError("expired")
     if order["seq"] <= last_seq:
         raise OrderError("replay")
-    return order
 
 
 def _signed_by(public_key: str, signed: dict[str, Any]) -> bool:
@@ -82,15 +92,15 @@ def _signed_by(public_key: str, signed: dict[str, Any]) -> bool:
     return True
 
 
-def _check_shape(order: dict[str, Any]) -> None:
+def check_shape(order: Mapping[str, Any], kinds: Mapping[str, Fields]) -> None:
     kind = order.get("kind")
-    if kind not in KIND_FIELDS:
+    if not isinstance(kind, str) or kind not in kinds:
         raise OrderError("bad_order")
-    required, optional = KIND_FIELDS[kind]
+    required, optional = kinds[kind]
     keys = set(order)
     if not (COMMON | required) <= keys or not keys <= COMMON | required | optional:
         raise OrderError("bad_order")
-    if not _positive_int(order["seq"]) or not _positive_int(order["expires_at"]):
+    if not positive_int(order["seq"]) or not positive_int(order["expires_at"]):
         raise OrderError("bad_order")
     if not isinstance(order["to"], str):
         raise OrderError("bad_order")
@@ -101,9 +111,9 @@ def _check_shape(order: dict[str, Any]) -> None:
             raise OrderError("bad_order")
         low, high = READY_TIMEOUT_RANGE_S
         timeout = order.get("ready_timeout_s", low)
-        if not _positive_int(timeout) or not low <= timeout <= high:
+        if not positive_int(timeout) or not low <= timeout <= high:
             raise OrderError("bad_order")
 
 
-def _positive_int(value: Any) -> bool:
+def positive_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1

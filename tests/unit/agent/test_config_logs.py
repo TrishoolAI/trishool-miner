@@ -23,7 +23,7 @@ ENV = {
 
 def test_from_env_defaults_and_mask() -> None:
     cfg = AgentConfig.from_env(ENV)
-    assert cfg.gpu_every == 4 and cfg.backup_after == 3 and cfg.max_in_flight == 64
+    assert cfg.gpu_every == 4 and cfg.backup_after == 3 and cfg.max_in_flight == 128
     assert (cfg.backoff_base_s, cfg.backoff_cap_s) == (1, 10)
     assert (cfg.refusal_backoff_s, cfg.refusal_backoff_cap_s) == (30, 900)
     assert (cfg.standdown_recheck_s, cfg.standdown_recheck_cap_s) == (60, 900)

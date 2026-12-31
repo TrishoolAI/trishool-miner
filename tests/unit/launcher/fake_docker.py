@@ -3,6 +3,7 @@ restart policy and a start count; images; volumes. `ready` decides what the engi
 
 import copy
 import itertools
+from collections.abc import Callable
 from typing import Any
 
 from trishool_miner.launcher.docker_api import DockerError
@@ -21,13 +22,23 @@ class FakeDocker:
         # image ref -> True (probe answers), False (probe fails), "exit" (container exits)
         self.engine_health: dict[str, Any] = {}
         self.scratch_files = 0
+        self.left_after_wipe = 0  # what the check finds in the fresh volume; more is a failed wipe
         # What the engine's control file says: "model" (a start file names one), "none" (stop
         # file or no file: an emptied box), or None (the check cannot run).
         self.engine_model: str | None = "model"
         self.fail_pull = False
         self.created: list[dict[str, Any]] = []
+        # (call, start of its container's or volume's name) that raises `error`, or None.
+        self.breaks_at: tuple[str, str] | None = None
+        self.error: BaseException = DockerError("broken")
+        self.on_call: Callable[[], None] = lambda: None  # what another thread does meanwhile
 
     # ---- helpers for tests ----
+    def _reach(self, call: str, name: str) -> None:
+        self.on_call()
+        if self.breaks_at and call == self.breaks_at[0] and name.startswith(self.breaks_at[1]):
+            raise self.error
+
     def add_image(self, ref: str, env: list[str] | None = None) -> None:
         self.images[ref] = {"Id": "img-" + ref[-6:], "Config": {"Env": env or [], "Labels": {}}}
 
@@ -85,6 +96,7 @@ class FakeDocker:
     def create(self, name: str, body: dict[str, Any]) -> str:
         if self.by_name(name):
             raise DockerError("name in use")
+        self._reach("create", name)
         self.created.append(copy.deepcopy(body))
         image = body["Image"]
         cid = f"c{next(_ids)}"
@@ -106,6 +118,7 @@ class FakeDocker:
         return cid
 
     def connect(self, network: str, container: str, aliases: list[str]) -> None:
+        self._reach("connect", self._get(container)["Name"][1:])
         self._get(container)["NetworkSettings"]["Networks"][network] = {"Aliases": aliases}
 
     def _started(self, c: dict[str, Any]) -> None:
@@ -116,10 +129,12 @@ class FakeDocker:
         }
 
     def start(self, container: str) -> None:
+        self._reach("start", self._get(container)["Name"][1:])
         self.calls.append(("start", self._get(container)["Name"][1:]))
         self._started(self._get(container))
 
     def stop(self, container: str, timeout_s: int) -> None:
+        self._reach("stop", self._get(container)["Name"][1:])
         self.calls.append(("stop", self._get(container)["Name"][1:]))
         self.stop_grace_s.append(timeout_s)
         self._get(container)["State"]["Status"] = "exited"
@@ -131,6 +146,7 @@ class FakeDocker:
     def remove(self, container: str) -> None:
         c = self.containers_by_id.get(container) or self.by_name(container)
         if c:
+            self._reach("remove", c["Name"][1:])
             del self.containers_by_id[c["Id"]]
 
     def rename(self, container: str, name: str) -> None:
@@ -159,12 +175,17 @@ class FakeDocker:
         ]
 
     def remove_volume(self, name: str) -> None:
+        self._reach("remove_volume", name)
+        if self.by_name("box-scratch-check"):
+            raise DockerError("volume is in use")
         self.volumes.pop(name, None)
 
     def create_volume(self, name: str, labels: dict[str, str]) -> None:
+        self._reach("create_volume", name)
         self.volumes[name] = {"Labels": labels}
-        self.scratch_files = 0
+        self.scratch_files = self.left_after_wipe
 
     def run_once(self, name: str, body: dict[str, Any], timeout_s: float) -> tuple[int, str]:
         self.calls.append(("run_once", name))
+        self._reach("run_once", name)
         return 0, f"{self.scratch_files}\n"

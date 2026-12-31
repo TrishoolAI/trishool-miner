@@ -9,6 +9,7 @@ import pytest
 from tests.unit.launcher.fake_docker import FakeDocker
 from tests.unit.launcher.test_box import NEW, OLD, SELF, P, launcher
 from trishool_miner.launcher.orders import make_order
+from trishool_miner.launcher.orders_v2 import Pins
 from trishool_miner.launcher.server import Api
 from trishool_miner.protocol import signing
 
@@ -44,7 +45,7 @@ def api(
     t = clock if clock is not None else [0.0]
     return Api(
         launcher(docker),
-        (signing.public_key_text(ADMIN),),
+        Pins((signing.public_key_text(ADMIN),)),
         spawn=spawner or Spawner(),
         now_ms=lambda: NOW_MS,
         monotonic=lambda: t[0],
@@ -117,6 +118,16 @@ def test_one_order_at_a_time(docker: FakeDocker) -> None:
     assert a.handle("POST", "/order", signed(a, "engine_restart", 1))[0] == 202
 
     assert code(a.handle("POST", "/order", signed(a, "engine_restart", 2))) == (409, "busy")
+
+
+@pytest.mark.parametrize("running", ["training_wipe", "training_close", "engine_release"])
+def test_a_second_order_is_busy_while_a_wipe_close_or_swap_runs(
+    docker: FakeDocker, running: str
+) -> None:
+    a = api(docker, Spawner(run_now=False))
+    a._start(lambda: {"kind": running, "seq": 1})
+
+    assert code(a.handle("POST", "/order", signed(a, "training_open", 2))) == (409, "busy")
 
 
 def test_the_agent_restart_needs_no_signature_but_is_spaced(docker: FakeDocker) -> None:

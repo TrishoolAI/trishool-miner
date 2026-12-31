@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from trishool_miner.protocol import training
+from trishool_miner.protocol import request_rules, training
 from trishool_miner.protocol.binding import ENGINE_DIGEST
 from trishool_miner.protocol.errors import ProtocolError
 
@@ -22,7 +22,7 @@ MAX_FRAME_BYTES = 64 * 1024 * 1024
 Sender = Literal["box", "platform"]
 SpecSender = Literal["box", "platform", "both"]
 KeyRole = Literal["session", "control", "line"]
-FieldType = Literal["int", "str", "bool", "object", "str_list"]
+FieldType = Literal["int", "str", "bool", "object", "str_list", "object_list"]
 FINGERPRINT = r"^[0-9a-f]{32}$"
 MAX_FINGERPRINTS = 2000
 # engine_log: the supervisor run's id, and each line `<unix ms, 13 digits> <text>`.
@@ -108,6 +108,7 @@ FEATURE_FIELDS = (
     "tool_requests",
     "tool_calls_parsed",
     "reasoning_replies",
+    "blank_replies",
     "image_requests",
     "image_failed",
     "proofs_made",
@@ -150,6 +151,10 @@ MESSAGES: dict[str, MessageSpec] = {
             "engine_phase": "str",
             # The worst design §12a GPU fault XID latched in this boot; 0 = none (never lower).
             "gpu_fault_xid": "int",
+            # Admission: {check: {would_refuse, refused}} since the agent started, and the
+            # median admission cost in ms since the previous beat.
+            "admission": "object",
+            "admission_ms": "int",
         },
         optional=frozenset(
             {
@@ -167,6 +172,8 @@ MESSAGES: dict[str, MessageSpec] = {
                 *ENGINE_BYTES,
                 "engine_phase",
                 "gpu_fault_xid",
+                "admission",
+                "admission_ms",
                 *HEALTH_FIELDS,
                 *FEATURE_FIELDS,
             }
@@ -180,7 +187,39 @@ MESSAGES: dict[str, MessageSpec] = {
         {"request_id": "str", "receipt": "object", "aci_receipt": "object"},
         optional=frozenset({"aci_receipt"}),
     ),
-    "failed": MessageSpec("box", {"request_id": "str", "code": "str"}),
+    # Admission (refusal detail): only with code overloaded, only when the release turns it on.
+    "failed": MessageSpec(
+        "box",
+        {
+            "request_id": "str",
+            "code": "str",
+            "reason": "str",
+            "prompt_tokens": "int",
+            "cached_tokens": "int",
+            "retry_hint_ms": "int",
+            # Request gate: only with code request_refused (request_rules.refusal_detail_ok).
+            "rule": "str",
+            "param": "str",
+            "limit": "int",
+            "got": "int",
+            "value": "str",
+            "problems": "object_list",
+        },
+        optional=frozenset(
+            {
+                "reason",
+                "prompt_tokens",
+                "cached_tokens",
+                "retry_hint_ms",
+                "rule",
+                "param",
+                "limit",
+                "got",
+                "value",
+                "problems",
+            }
+        ),
+    ),
     "order_result": MessageSpec("box", {"order_id": "str", "ok": "bool", "code": "str"}),
     # Platform → box. challenge, admitted, refused and order are signed by the control key.
     # On a plaintext line, request, e2e_request and cancel are signed by the line key
@@ -208,10 +247,19 @@ MESSAGES: dict[str, MessageSpec] = {
     ),
     "refused": MessageSpec("platform", {"code": "str"}),
     # `receipt` (receipt v2): sent only to a box that declared receipt_versions with 2.
+    # `time_limit_s`: when the box ends the answer, sent only to a box that declared time_limit.
+    # `resume`: the request may resume the answer so far, sent only to a box that declared resume.
     "request": MessageSpec(
         "platform",
-        {"request_id": "str", "payload": "str", "receipt": "object"},
-        optional=frozenset({"receipt"}),
+        {
+            "request_id": "str",
+            "payload": "str",
+            "receipt": "object",
+            "time_limit_s": "int",
+            "resume": "bool",
+            "rules": "object",
+        },
+        optional=frozenset({"receipt", "time_limit_s", "resume", "rules"}),
     ),
     "e2e_request": MessageSpec(
         "platform",
@@ -221,8 +269,11 @@ MESSAGES: dict[str, MessageSpec] = {
             "headers": "object",
             "trishool": "object",
             "receipt": "object",
+            "time_limit_s": "int",
+            "resume": "bool",
+            "rules": "object",
         },
-        optional=frozenset({"receipt"}),
+        optional=frozenset({"receipt", "time_limit_s", "resume", "rules"}),
     ),
     "cancel": MessageSpec("platform", {"request_id": "str"}),
     "order": MessageSpec(
@@ -520,9 +571,44 @@ def _check_declared_box_state(declared: dict[str, Any]) -> None:
         "binding",
         "customer_gpu",
         "served_aliases",
+        "served_name_update",
     ):
         if name in declared and not _has_type(declared[name], "int"):
             raise ProtocolError("bad_field", f"declared.{name}")
+
+
+ADMISSION_CHECKS = frozenset({"state", "in_flight", "engine_queue", "kv_fit"})
+ADMISSION_COUNTS = frozenset({"would_refuse", "refused"})
+ADMISSION_REASONS = ADMISSION_CHECKS
+
+
+def _admission_ok(value: Any) -> bool:
+    """`{check: {would_refuse: int, refused: int}}`, known checks, counts >= 0."""
+    if not isinstance(value, dict) or not set(value) <= ADMISSION_CHECKS:
+        return False
+    for counts in value.values():
+        if not isinstance(counts, dict) or set(counts) != ADMISSION_COUNTS:
+            return False
+        for count in counts.values():
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                return False
+    return True
+
+
+def _check_refusal_detail(body: dict[str, Any]) -> None:
+    """A `failed` carries admission detail only beside `overloaded`, with a known reason."""
+    detail = [
+        name
+        for name in ("reason", "prompt_tokens", "cached_tokens", "retry_hint_ms")
+        if name in body
+    ]
+    if detail and body["code"] != "overloaded":
+        raise ProtocolError("bad_field", detail[0])
+    if "reason" in body and body["reason"] not in ADMISSION_REASONS:
+        raise ProtocolError("bad_field", "reason")
+    for name in ("prompt_tokens", "cached_tokens", "retry_hint_ms"):
+        if name in body and body[name] < 0:
+            raise ProtocolError("bad_field", name)
 
 
 def _partial_name_ok(name: Any) -> bool:
@@ -540,6 +626,16 @@ def check_body(message_type: str, body: Any) -> None:
     for name in body:
         if not _has_type(body[name], spec.fields[name]):
             raise ProtocolError("bad_field", name)
+    if message_type == "failed":
+        _check_refusal_detail(body)
+        bad = request_rules.refusal_detail_ok(body)
+        if bad is not None:
+            raise ProtocolError("bad_field", bad)
+    if message_type in ("request", "e2e_request") and "rules" in body:
+        try:
+            request_rules.read_rules(body["rules"])
+        except request_rules.BadRulesError:
+            raise ProtocolError("bad_field", "rules") from None
     if message_type == "heartbeat" and "kv_cache_pct" in body and body["kv_cache_pct"] > 100:
         raise ProtocolError("bad_field", "kv_cache_pct")
     if message_type == "heartbeat" and body.get("gpu_xid_source", "none") not in XID_SOURCES:
@@ -552,6 +648,10 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", "step")
         if "engine_phase" in body and body["engine_phase"] not in ENGINE_PHASES:
             raise ProtocolError("bad_field", "engine_phase")
+        if "admission" in body and not _admission_ok(body["admission"]):
+            raise ProtocolError("bad_field", "admission")
+        if body.get("admission_ms", 0) < 0:
+            raise ProtocolError("bad_field", "admission_ms")
         for name in (*HEALTH_FIELDS, *FEATURE_FIELDS, *STEP_BYTES, *HASH_BYTES, *ENGINE_BYTES):
             value = body.get(name)
             if isinstance(value, int) and (value < 0 or (name.endswith("_pct") and value > 100)):
@@ -619,6 +719,8 @@ def _has_type(value: Any, field_type: FieldType) -> bool:
             return isinstance(value, dict)
         case "str_list":
             return isinstance(value, list) and all(isinstance(item, str) for item in value)
+        case "object_list":
+            return isinstance(value, list) and all(isinstance(item, dict) for item in value)
 
 
 def _is_int(value: Any) -> bool:

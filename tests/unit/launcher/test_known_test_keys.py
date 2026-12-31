@@ -2,6 +2,7 @@
 seed from this repo's tests: anyone can read the seed and sign orders with it. The list lives
 in one place (launcher/known_test_keys.py) and must cover every fixed seed the tests use."""
 
+import json
 import re
 from pathlib import Path
 
@@ -40,6 +41,13 @@ def test_the_list_holds_the_public_keys_of_those_seeds() -> None:
     expected = {signing.public_key_text(signing.private_key_from_bytes(seed)) for seed in SEEDS}
 
     assert frozenset(expected) == KNOWN_TEST_KEYS
+
+
+def test_every_key_of_the_shared_order_vectors_is_on_the_list() -> None:
+    """The vectors' script derives its keys from words anyone can read."""
+    box = json.loads((REPO / "tests/vectors/launcher_order_v2.json").read_text())["box"]
+
+    assert {*box["root_keys"], *box["platform_keys"], *box["admin_order_keys"]} <= KNOWN_TEST_KEYS
 
 
 @pytest.mark.parametrize("key", sorted(KNOWN_TEST_KEYS))

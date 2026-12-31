@@ -10,12 +10,26 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from trishool_miner.agent.serve.admission import (
+    SETTINGS_KEY,
+    AdmissionSettingsError,
+    parse_admission,
+)
+
 from . import engine_cmd
 from .errors import EngineError
 
 NOT_ALLOWED = "engine_setting_not_allowed"
 
-AGENT_KEYS = frozenset({"ready_timeout_s", "cache_events"})
+# Reasoning effort the box decides (28 Dec): the customer's level becomes the engine's own word,
+# a request naming none gets the release's default, and "none" is refused where the model can't
+# stop thinking. Read by serve/policy.py box_effort; never a vLLM flag.
+EFFORT_KEYS = frozenset(
+    {"reasoning_effort_map", "reasoning_effort_default", "can_disable_thinking"}
+)
+CUSTOMER_EFFORTS = ("low", "medium", "high")
+ENGINE_EFFORTS = ("low", "medium", "high", "max")
+AGENT_KEYS = frozenset({"ready_timeout_s", "cache_events", SETTINGS_KEY}) | EFFORT_KEYS
 ALLOWED_KEYS = engine_cmd.VLLM_KEYS | AGENT_KEYS
 
 
@@ -64,12 +78,35 @@ def parse_settings(
             raise _bad()
         cache_events = settings["cache_events"]
 
+    _check_effort(settings)
+    try:
+        parse_admission(settings.get(SETTINGS_KEY))
+    except AdmissionSettingsError:
+        raise _bad() from None
     return EngineSettings(
         engine_settings,
         engine_settings["served_model_name"],
         ready,
         cache_events,
     )
+
+
+def _check_effort(settings: dict[str, Any]) -> None:
+    effort_map = settings.get("reasoning_effort_map")
+    if effort_map is not None and (
+        not isinstance(effort_map, dict)
+        or not effort_map
+        or any(key not in CUSTOMER_EFFORTS for key in effort_map)
+        or any(value not in ENGINE_EFFORTS for value in effort_map.values())
+    ):
+        raise _bad()
+    default = settings.get("reasoning_effort_default")
+    if "reasoning_effort_default" in settings and default not in CUSTOMER_EFFORTS:
+        raise _bad()
+    if "can_disable_thinking" in settings and not isinstance(
+        settings["can_disable_thinking"], bool
+    ):
+        raise _bad()
 
 
 def build_argv(model_dir: Path, parsed: EngineSettings) -> list[str]:

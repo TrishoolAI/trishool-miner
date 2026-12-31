@@ -42,6 +42,7 @@ _WRONG = {
     "bool": "true",
     "object": [],
     "str_list": "x",
+    "object_list": ["x"],
 }
 
 
@@ -83,6 +84,8 @@ def _wrong_type(value: Any, field_type: str) -> bool:
         return isinstance(value, bool) or not isinstance(value, int) or value < 0
     if field_type == "str_list":
         return not isinstance(value, list) or not all(isinstance(item, str) for item in value)
+    if field_type == "object_list":
+        return not isinstance(value, list) or not all(isinstance(item, dict) for item in value)
     return not isinstance(value, {"str": str, "bool": bool, "object": dict}[field_type])
 
 

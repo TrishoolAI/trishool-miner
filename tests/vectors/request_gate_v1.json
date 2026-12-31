@@ -1,0 +1,2919 @@
+{
+ "about": "The request gate: the model's request rules the box checks on every request, sealed and plain, and the customer's error for each refusal. Committed identically in both repos; each side's tests read it. box: what the box's gate does with body under rules (pass, rewrite these fields, or refuse with failed request_refused and these fields). customer: what the customer gets, the same on the plain path and on the sealed path. gateway: gateway-only facts about the model that shape the wording.",
+ "version": 1,
+ "rule_order": [
+  "images_disabled",
+  "too_many_images",
+  "thinking_always_on",
+  "effort_disabled",
+  "max_output"
+ ],
+ "refusals": {
+  "images_disabled": "model_does_not_accept_images",
+  "too_many_images": "too_many_images",
+  "thinking_always_on": "unsupported_value",
+  "effort_disabled": "reasoning_effort_disabled",
+  "invalid_param": "invalid_request",
+  "content_part": "unsupported_content_part",
+  "image_not_data": "image_url_not_data"
+ },
+ "cases": [
+  {
+   "name": "images off, one image",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": false,
+     "max_count": 0
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "images_disabled"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "model_does_not_accept_images",
+    "param": null,
+    "message": "this model does not accept images"
+   }
+  },
+  {
+   "name": "images off, text only",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": false,
+     "max_count": 0
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "limit four, four images",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 4
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "limit four, five images",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 4
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 4,
+     "got": 5
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model accepts at most 4 images per request, and this request has 5 (images in earlier messages count too): send fewer, or drop older images from the conversation"
+   }
+  },
+  {
+   "name": "limit twenty, twenty images",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 20
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "limit twenty, twenty-one images across the conversation",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 20
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "two cats"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 20,
+     "got": 21
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model accepts at most 20 images per request, and this request has 21 (images in earlier messages count too): send fewer, or drop older images from the conversation"
+   }
+  },
+  {
+   "name": "limit one, two images across two messages",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 1
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "a cat"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 1,
+     "got": 2
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model accepts at most 1 images per request, and this request has 2 (images in earlier messages count too): send fewer, or drop older images from the conversation"
+   }
+  },
+  {
+   "name": "max_tokens above the request's cap is lowered",
+   "rules": {
+    "v": 1,
+    "max_output": 8192
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "max_tokens": 9000
+   },
+   "box": {
+    "rewrite": {
+     "max_tokens": 8192
+    }
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "max_completion_tokens above the cap is lowered",
+   "rules": {
+    "v": 1,
+    "max_output": 8192
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "max_completion_tokens": 200000
+   },
+   "box": {
+    "rewrite": {
+     "max_completion_tokens": 8192
+    }
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "max_tokens at the cap is kept",
+   "rules": {
+    "v": 1,
+    "max_output": 8192
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "max_tokens": 8192
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "effort none on an always-thinking model",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "none"
+   },
+   "box": {
+    "refuse": {
+     "rule": "thinking_always_on",
+     "param": "reasoning_effort"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "unsupported_value",
+    "param": "reasoning_effort",
+    "message": "this model always thinks and can't switch it off; use low for the least thinking"
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "enable_thinking false on an always-thinking model",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "box": {
+    "refuse": {
+     "rule": "thinking_always_on",
+     "param": "chat_template_kwargs.enable_thinking"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "unsupported_value",
+    "param": "chat_template_kwargs.enable_thinking",
+    "message": "this model always thinks and can't switch it off; use low for the least thinking"
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "reasoning.effort minimal on an always-thinking model",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning": {
+     "effort": "minimal"
+    }
+   },
+   "box": {
+    "refuse": {
+     "rule": "thinking_always_on",
+     "param": "reasoning.effort"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "unsupported_value",
+    "param": "reasoning.effort",
+    "message": "this model always thinks and can't switch it off; use low for the least thinking"
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "effort high left out of the list",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "high"
+   },
+   "box": {
+    "refuse": {
+     "rule": "effort_disabled",
+     "param": "reasoning_effort",
+     "value": "high"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "reasoning_effort_disabled",
+    "param": "reasoning_effort",
+    "message": "reasoning_effort 'high' is disabled for this model. Allowed: low, medium."
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "effort high in the list",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "high"
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "reasoning_effort decides over reasoning.effort",
+   "rules": {
+    "v": 1,
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "low",
+    "reasoning": {
+     "effort": "none"
+    }
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "effort low disabled, empty list",
+   "rules": {
+    "v": 1,
+    "efforts": [],
+    "can_disable_thinking": false
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning": {
+     "effort": "low"
+    }
+   },
+   "box": {
+    "refuse": {
+     "rule": "effort_disabled",
+     "param": "reasoning.effort",
+     "value": "low"
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "reasoning_effort_disabled",
+    "param": "reasoning.effort",
+    "message": "reasoning.effort 'low' is disabled for this model. Leave reasoning.effort out."
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  },
+  {
+   "name": "no rules sent: nothing checked",
+   "rules": null,
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ],
+    "reasoning_effort": "high"
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "several rules, images refused first",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 4
+    },
+    "efforts": [
+     "low",
+     "medium",
+     "high"
+    ],
+    "can_disable_thinking": false,
+    "max_output": 8192
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ],
+    "reasoning_effort": "none",
+    "max_tokens": 9000
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 4,
+     "got": 5
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model accepts at most 4 images per request, and this request has 5 (images in earlier messages count too): send fewer, or drop older images from the conversation"
+   },
+   "gateway": {
+    "effort_map": true
+   }
+  }
+ ],
+ "field_refusals": [
+  {
+   "name": "temperature above 2",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "temperature": 2.5
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "temperature"
+     }
+    ]
+   }
+  },
+  {
+   "name": "temperature below 0",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "temperature": -0.1
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "temperature"
+     }
+    ]
+   }
+  },
+  {
+   "name": "top_p above 1",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "top_p": 1.5
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "top_p"
+     }
+    ]
+   }
+  },
+  {
+   "name": "presence_penalty above 2",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "presence_penalty": 3
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "presence_penalty"
+     }
+    ]
+   }
+  },
+  {
+   "name": "frequency_penalty below -2",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "frequency_penalty": -3
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "frequency_penalty"
+     }
+    ]
+   }
+  },
+  {
+   "name": "seed past 2^53",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "seed": 9007199254740994
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "seed",
+      "got": 9007199254740994
+     }
+    ]
+   }
+  },
+  {
+   "name": "top_logprobs above 20",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "top_logprobs": 21
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "top_logprobs",
+      "got": 21
+     }
+    ]
+   }
+  },
+  {
+   "name": "top_logprobs not a number",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "top_logprobs": "many"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "top_logprobs"
+     }
+    ]
+   }
+  },
+  {
+   "name": "logprobs not a bool",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "logprobs": {}
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "logprobs"
+     }
+    ]
+   }
+  },
+  {
+   "name": "parallel_tool_calls not a bool",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "parallel_tool_calls": "maybe"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "parallel_tool_calls"
+     }
+    ]
+   }
+  },
+  {
+   "name": "stream not a bool",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "stream": "fast"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "stream"
+     }
+    ]
+   }
+  },
+  {
+   "name": "n above 1",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "n": 2
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "n",
+      "got": 2
+     }
+    ]
+   }
+  },
+  {
+   "name": "max_tokens 0",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "max_tokens": 0
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "max_tokens",
+      "got": 0
+     }
+    ]
+   }
+  },
+  {
+   "name": "max_tokens not a number",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "max_tokens": "lots"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "max_tokens"
+     }
+    ]
+   }
+  },
+  {
+   "name": "max_completion_tokens 0",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "max_completion_tokens": 0
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "max_completion_tokens",
+      "got": 0
+     }
+    ]
+   }
+  },
+  {
+   "name": "five stops",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "stop": [
+     "a",
+     "b",
+     "c",
+     "d",
+     "e"
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "stop"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a stop past 1 KiB",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "stop": [
+     "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "stop"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a stop that is not text",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "stop": [
+     1
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "stop"
+     }
+    ]
+   }
+  },
+  {
+   "name": "unknown reasoning_effort",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "extreme"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "reasoning_effort"
+     }
+    ]
+   }
+  },
+  {
+   "name": "unknown reasoning.effort",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning": {
+     "effort": "extreme"
+    }
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "reasoning.effort"
+     }
+    ]
+   }
+  },
+  {
+   "name": "reasoning not an object",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning": "deep"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "reasoning"
+     }
+    ]
+   }
+  },
+  {
+   "name": "enable_thinking not a bool",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "chat_template_kwargs": {
+     "enable_thinking": {}
+    }
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "chat_template_kwargs.enable_thinking"
+     }
+    ]
+   }
+  },
+  {
+   "name": "thinking_budget 0",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "chat_template_kwargs": {
+     "thinking_budget": 0
+    }
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "chat_template_kwargs.thinking_budget",
+      "got": 0
+     }
+    ]
+   }
+  },
+  {
+   "name": "chat_template_kwargs not an object",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "chat_template_kwargs": "x"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "chat_template_kwargs"
+     }
+    ]
+   }
+  },
+  {
+   "name": "response_format structural_tag",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "response_format": {
+     "type": "structural_tag",
+     "format": {}
+    }
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "response_format.type"
+     }
+    ]
+   }
+  },
+  {
+   "name": "response_format not an object",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "response_format": "json"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "response_format"
+     }
+    ]
+   }
+  },
+  {
+   "name": "tools not a list",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": "x"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "tools"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a tool that is not an object",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     1
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "tools[0]"
+     }
+    ]
+   }
+  },
+  {
+   "name": "tool_choice a number",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tool_choice": 5
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "tool_choice"
+     }
+    ]
+   }
+  },
+  {
+   "name": "logit_bias value not a number",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "logit_bias": {
+     "1": "high"
+    }
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "logit_bias"
+     }
+    ]
+   }
+  },
+  {
+   "name": "stream_options not an object",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "stream_options": "x"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "stream_options"
+     }
+    ]
+   }
+  },
+  {
+   "name": "include_usage not a bool",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "stream_options": {
+     "include_usage": "x"
+    }
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "stream_options.include_usage"
+     }
+    ]
+   }
+  },
+  {
+   "name": "model too long",
+   "body": {
+    "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "model"
+     }
+    ]
+   }
+  },
+  {
+   "name": "model null",
+   "body": {
+    "model": null,
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "model",
+      "required": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "messages missing",
+   "body": {
+    "model": "m"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "messages",
+      "required": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "no messages",
+   "body": {
+    "model": "m",
+    "messages": []
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "messages",
+      "got": 0
+     }
+    ]
+   }
+  },
+  {
+   "name": "messages not a list",
+   "body": {
+    "model": "m",
+    "messages": "hi"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "messages"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a message that is not an object",
+   "body": {
+    "model": "m",
+    "messages": [
+     "hi"
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "messages[0]"
+     }
+    ]
+   }
+  },
+  {
+   "name": "unknown role",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "robot",
+      "content": "hi"
+     }
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "messages[0].role"
+     }
+    ]
+   }
+  },
+  {
+   "name": "no role",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "content": "hi"
+     }
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "messages[0].role"
+     }
+    ]
+   }
+  },
+  {
+   "name": "content a number",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": 5
+     }
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "messages[0].content"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a part that is not an object",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       "hi"
+      ]
+     }
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "messages[0].content[0]"
+     }
+    ]
+   }
+  },
+  {
+   "name": "part with no type",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "text": "hi"
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "rule": "content_part"
+   }
+  },
+  {
+   "name": "part with an unknown type",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "x"
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "rule": "content_part"
+   }
+  },
+  {
+   "name": "text part whose text is not text",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": 5
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "rule": "content_part"
+   }
+  },
+  {
+   "name": "image_url with no url",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "detail": "low"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "rule": "content_part"
+   }
+  },
+  {
+   "name": "part with a uuid",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "uuid": "shared-cache-id"
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "rule": "content_part"
+   }
+  },
+  {
+   "name": "image_url web link",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "rule": "image_not_data"
+   }
+  },
+  {
+   "name": "web link before a bad part: the first decides",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.png"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "x"
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "rule": "image_not_data"
+   }
+  },
+  {
+   "name": "bad part before a web link: the first decides",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "x"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "rule": "content_part"
+   }
+  },
+  {
+   "name": "two fields: both named",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "temperature": 3,
+    "top_p": 2
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "temperature"
+     },
+     {
+      "param": "top_p"
+     }
+    ]
+   }
+  },
+  {
+   "name": "two bad tools: both named",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     1,
+     "x"
+    ]
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "tools[0]"
+     },
+     {
+      "param": "tools[1]"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a field and a web link: only the field",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.png"
+        }
+       }
+      ]
+     }
+    ],
+    "temperature": 3
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "temperature"
+     }
+    ]
+   }
+  },
+  {
+   "name": "seven fields: five named, and 2 more",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "temperature": 3,
+    "top_p": 2,
+    "presence_penalty": 9,
+    "frequency_penalty": 9,
+    "logprobs": {},
+    "n": 3,
+    "seed": "x"
+   },
+   "box": {
+    "rule": "invalid_param",
+    "problems": [
+     {
+      "param": "frequency_penalty"
+     },
+     {
+      "param": "logprobs"
+     },
+     {
+      "param": "n",
+      "got": 3
+     },
+     {
+      "param": "presence_penalty"
+     },
+     {
+      "param": "seed"
+     },
+     {
+      "param": "temperature"
+     },
+     {
+      "param": "top_p"
+     }
+    ]
+   }
+  },
+  {
+   "name": "user past 256 is dropped unread",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "user": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+   },
+   "box": {
+    "pass": {}
+   }
+  },
+  {
+   "name": "xhigh is served as high",
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "xhigh"
+   },
+   "box": {
+    "pass": {}
+   }
+  }
+ ],
+ "sealed_efforts": [
+  {
+   "name": "none on a model that always thinks",
+   "settings": {
+    "reasoning_effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high"
+    },
+    "can_disable_thinking": false
+   },
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "none"
+   },
+   "box": {
+    "refuse": {
+     "rule": "thinking_always_on",
+     "param": "reasoning_effort"
+    }
+   }
+  },
+  {
+   "name": "minimal in reasoning.effort",
+   "settings": {
+    "reasoning_effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high"
+    },
+    "can_disable_thinking": false
+   },
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning": {
+     "effort": "minimal"
+    }
+   },
+   "box": {
+    "refuse": {
+     "rule": "thinking_always_on",
+     "param": "reasoning.effort"
+    }
+   }
+  },
+  {
+   "name": "enable_thinking false with no level",
+   "settings": {
+    "reasoning_effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high"
+    },
+    "can_disable_thinking": false
+   },
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "box": {
+    "refuse": {
+     "rule": "thinking_always_on",
+     "param": "chat_template_kwargs.enable_thinking"
+    }
+   }
+  },
+  {
+   "name": "a level wins over enable_thinking",
+   "settings": {
+    "reasoning_effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high"
+    },
+    "can_disable_thinking": false
+   },
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "low",
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "box": {
+    "engine": "low"
+   }
+  },
+  {
+   "name": "low is low",
+   "settings": {
+    "reasoning_effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high"
+    },
+    "can_disable_thinking": false
+   },
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "low"
+   },
+   "box": {
+    "engine": "low"
+   }
+  },
+  {
+   "name": "xhigh is high",
+   "settings": {
+    "reasoning_effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high"
+    },
+    "can_disable_thinking": false
+   },
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "xhigh"
+   },
+   "box": {
+    "engine": "high"
+   }
+  },
+  {
+   "name": "xhigh in reasoning.effort is high",
+   "settings": {
+    "reasoning_effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high"
+    },
+    "can_disable_thinking": false
+   },
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning": {
+     "effort": "xhigh"
+    }
+   },
+   "box": {
+    "engine": "high"
+   }
+  },
+  {
+   "name": "no level: the release's default",
+   "settings": {
+    "reasoning_effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high"
+    },
+    "can_disable_thinking": false,
+    "reasoning_effort_default": "medium"
+   },
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "box": {
+    "engine": "medium"
+   }
+  },
+  {
+   "name": "xhigh with no high in the map is an unknown level",
+   "settings": {
+    "reasoning_effort_map": {
+     "low": "low",
+     "medium": "medium"
+    },
+    "can_disable_thinking": false
+   },
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "xhigh"
+   },
+   "box": {
+    "refuse": {
+     "rule": "invalid_param",
+     "problems": [
+      {
+       "param": "reasoning_effort"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "high the map doesn't name: the template's default",
+   "settings": {
+    "reasoning_effort_map": {
+     "low": "low",
+     "medium": "medium"
+    },
+    "can_disable_thinking": false
+   },
+   "body": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "reasoning_effort": "high"
+   },
+   "box": {
+    "engine": null
+   }
+  }
+ ],
+ "engine_image_limit": [
+  {
+   "name": "engine 4 under a cap of 20: four pass",
+   "settings": {
+    "limit_mm_per_prompt": 4
+   },
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 20
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "engine 4 under a cap of 20: five refused at 4",
+   "settings": {
+    "limit_mm_per_prompt": 4
+   },
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 20
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 4,
+     "got": 5
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model accepts at most 4 images per request, and this request has 5 (images in earlier messages count too): send fewer, or drop older images from the conversation"
+   }
+  },
+  {
+   "name": "engine 64 over a cap of 20: the cap decides",
+   "settings": {
+    "limit_mm_per_prompt": 64
+   },
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 20
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 20,
+     "got": 21
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model accepts at most 20 images per request, and this request has 21 (images in earlier messages count too): send fewer, or drop older images from the conversation"
+   }
+  },
+  {
+   "name": "engine 2 under a cap of 3 (the dev proof): refused at 2",
+   "settings": {
+    "limit_mm_per_prompt": 2
+   },
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 3
+    }
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 2,
+     "got": 3
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model accepts at most 2 images per request, and this request has 3 (images in earlier messages count too): send fewer, or drop older images from the conversation"
+   }
+  }
+ ]
+}

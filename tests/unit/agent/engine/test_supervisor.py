@@ -381,6 +381,11 @@ def test_the_engine_gets_only_allow_listed_environment_at_info() -> None:
         "CUDA_ENABLE_COREDUMP_ON_EXCEPTION": "1",
         "NCCL_DEBUG_FILE": "/data/nccl.%h.%p",
         "TRISHOOL_DATA_DIR": "/data",
+        # The Rust front end: RUST_LOG would raise its log level, and only the image profile
+        # may switch it on (engine_cmd.profile_env).
+        "RUST_LOG": "debug",
+        "VLLM_USE_RUST_FRONTEND": "1",
+        "VLLM_RUST_FRONTEND_PATH": "/opt/other/vllm-rs",
     }
 
     env = sup.engine_env(inherited)
@@ -1170,3 +1175,23 @@ def test_a_base_image_setting_a_compile_cache_still_builds() -> None:
     image_env = dict.fromkeys(COMPILE_CACHES, "/root/.cache/x")
 
     assert sup.unreviewed_env(image_env) == []
+
+
+def test_the_log_guard_follows_the_image_profile_s_front_end() -> None:
+    """The Rust front end's lines are audited apart: its rules only with its profile switch."""
+    version = "0.1.dev26450+g3f71d086c"
+
+    python = sup.log_rules(version, lambda: None)
+    rust = sup.log_rules(version, lambda: {"rust_frontend": True})
+
+    assert python is sup.engine_log.ruleset_for(version)
+    assert rust is sup.engine_log.ruleset_for(version, rust_frontend=True)
+    assert rust is not python
+    assert sup.log_rules("0.35.0", lambda: {"rust_frontend": True}) is None
+
+
+def test_an_unreadable_profile_withholds_every_engine_line() -> None:
+    def bad() -> None:
+        raise sup.engine_cmd.SettingsError("bad_profile")
+
+    assert sup.log_rules("0.1.dev26450+g3f71d086c", bad) is None

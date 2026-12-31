@@ -62,12 +62,12 @@ other key.
 | `evidence` | box | `nonce: str`, `evidence: object` |
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
-| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `box_disk_total_gib?: int`, `disk_models?: object`†, `step?: str`†, `bytes_done?: int`†, `bytes_total?: int`†, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int` |
-| `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)) |
-| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
+| `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `box_disk_total_gib?: int`, `disk_models?: object`†, `step?: str`†, `bytes_done?: int`†, `bytes_total?: int`†, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `blank_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int`, `admission?: object`, `admission_ms?: int` |
+| `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`; see [Answer time limit](#answer-time-limit)), `resume?: bool` (only to a box that declared `resume`; see [Resuming an answer](#resuming-an-answer)), `rules?: object` (only to a box that declared `request_gate`; see [Request gate](#request-gate)) |
+| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`), `resume?: bool` (only to a box that declared `resume`), `rules?: object` (only to a box that declared `request_gate`; see [Request gate](#request-gate)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
 | `done` | box | `request_id: str`, `receipt: object`, `aci_receipt?: object` (see [ACI receipt](#aci-receipt-phala-format-next-to-v2)) |
-| `failed` | box | `request_id: str`, `code: str` |
+| `failed` | box | `request_id: str`, `code: str`, `reason?: str`, `prompt_tokens?: int`, `cached_tokens?: int`, `retry_hint_ms?: int` (the four only beside `overloaded`; see [Admission](#admission)), `rule?: str`, `param?: str`, `limit?: int`, `got?: int`, `value?: str`, `problems?: list of object` (the six only beside `request_refused`, `rule` then always; see [Request gate](#request-gate)) |
 | `cancel` | platform | `request_id: str` |
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
 | `order_result` | box | `order_id: str`, `ok: bool`, `code: str` |
@@ -119,6 +119,10 @@ all listed fields are always present unless a default is given.
 | `switch_evidence?` | int; `1` = the box takes `switch_evidence` (`required` or `learn`) in challenge, attest, recheck and load_model (see [NVSwitch reports: required or learn](#nvswitch-reports-required-or-learn)). A hub from before 13 Dec 2026 refuses it |
 | `customer_gpu?` | int; `1` = the box takes `gpu_evidence: "fresh"` in `attest` and may answer `gpu_error` (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)). A hub from before 20 Dec 2026 refuses it |
 | `served_aliases?` | int; `1` = the box takes `served_aliases` in `load_model`: other names a sealed body may give the model (see [Sealed requests](#sealed-requests)). A hub from before 23 Dec 2026 refuses it |
+| `served_name_update?` | int; `1` = the box takes the `served_name_update` order and `aliases_until` in `load_model` (see [Served name update](#served-name-update)). A hub from before 26 Dec 2026 refuses it |
+| `time_limit?` | int; `1` = the box ends an answer at the `request` / `e2e_request` `time_limit_s` (see [Answer time limit](#answer-time-limit)). A hub from before 26 Dec 2026 refuses it |
+| `resume?` | int; `1` = the box resumes a cut answer on a `request` / `e2e_request` carrying `resume: true` (see [Resuming an answer](#resuming-an-answer)). A hub from before 26 Dec 2026 refuses it |
+| `request_gate?` | int; `1` = the box checks `rules` on `request` / `e2e_request` and refuses with `failed` `request_refused` (see [Request gate](#request-gate)). A hub from before 31 Dec 2026 refuses it |
 
 **`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
 same-session reconnect, see Joining)
@@ -386,7 +390,8 @@ and waits for the next order. An engine that exits while serving is restarted by
 itself, engine only, after 10 s, 60 s and 5 min; if none serves, the box stays `failed` for
 the hub. Each nvidia-smi run is killed after 15 s. `load_model` of the
 loaded release with different `engine_settings` restarts only the engine, in place (status
-step `engine_settings`). A `429` with
+step `engine_settings`), unless they differ only in `served_model_name` and `admission`: then
+the box switches the manifest it reads with no engine restart (see [Admission](#admission)). A `429` with
 `Retry-After` is a floor on the wait,
 as above; any other close code (including `4409` and `4408`) is redialled with the normal wait.
 
@@ -417,20 +422,90 @@ request is the exception in [Sealed requests](#sealed-requests).
   `engine_error`.
 - `done` carries `receipt` (and `aci_receipt` when the receipt context asks for it), never the
   usage: the usage is on the last event of the stream.
+- Before the engine sees a request, the box runs its [admission](#admission) checks.
 - `cancel` stops the answer: the box stops generating for that request and sends nothing
   more for it (a `failed` with `cancelled` is allowed).
+
+### Admission
+
+The box decides whether a request fits right now, plain and sealed alike, with one ordered table
+of checks. Each refusal is `failed` with `overloaded`: an honest "no room now", never a fault.
+
+| check | refuses when | mode |
+|---|---|---|
+| `state` | the box is not `active`, is draining, or runs a GPU proof | always enforced |
+| `in_flight` | requests running ≥ the box's limit (128) | always enforced |
+| `engine_queue` | the engine's waiting requests > `limit` | setting |
+| `kv_fit` | uncached prompt tokens + answer reserve > free KV × (1 − `headroom_pct`/100) | setting |
+
+- `kv_fit`: the box tokenizes the engine's messages (`/tokenize`) and counts the leading prompt
+  tokens its cache index already holds (cache events; 0 when they are off). Free KV is capacity
+  (`block_size` × `num_gpu_blocks`) × (1 − cache use), less what the admitted requests will
+  still add: each one's uncached tokens until its first token, and its answer reserve less
+  the tokens it has generated until it ends. With `protect_idle_pct` above 0, free KV is also
+  less the idle cache (tokens the cache index holds beyond what is in use), at most that
+  percentage of the capacity; 0 when cache events are off. The answer reserve is the
+  request's `max_completion_tokens` or `max_tokens`, else `answer_reserve_default`, at most
+  `answer_reserve_max`. A box with nothing else running or admitted never refuses on `kv_fit`.
+- Engine numbers the box can't read never refuse.
+- Modes: `off`, `shadow` (counted as "would refuse", the request is served) or `enforce`.
+- Settings: the release's `engine_settings.admission`, all optional:
+  `{"engine_queue": {"mode", "limit"}, "kv_fit": {"mode", "headroom_pct",
+  "answer_reserve_default", "answer_reserve_max", "protect_idle_pct"}, "state": {"mode":
+  "enforce"}, "in_flight": {"mode": "enforce"}, "retry_hint_ms", "detail"}`. Defaults:
+  `engine_queue` shadow, limit 0; `kv_fit` shadow, 10, 4096, 16384, 0; `retry_hint_ms` 1000;
+  `detail` false.
+  Any other key or value is `engine_setting_not_allowed`. A change to `admission` (with or
+  without a new `served_model_name`) applies with no engine restart.
+- Detail: only when `detail` is true, a refusal adds `reason` (the check's name),
+  `retry_hint_ms`, and, when `kv_fit` tokenized the prompt, `prompt_tokens` and
+  `cached_tokens`. These fields appear only beside `overloaded`. A hub that does not accept
+  them must not be sent them, so `detail` stays false until it does.
+- Sealed requests: `state`, `in_flight` and `engine_queue` run before the blob is opened;
+  `kv_fit` runs after. The capsule is marked used only when the request is admitted (see
+  [Sealed requests](#sealed-requests)).
+- Heartbeat: `admission` is `{check: {"would_refuse": int, "refused": int}}`, counts since the
+  agent started, only checks with a count above 0, absent when none; `admission_ms` is the
+  median time one admission took since the previous heartbeat (`/tokenize` included).
+- Logs carry the check name and its numbers, never request or answer text.
+
+### Answer time limit
+
+A box that declared `time_limit` gets `time_limit_s` (an integer, 1 or more) on each `request`
+and `e2e_request`: the seconds it has, from receiving the request, to end the answer. When that
+time passes and the answer is still running, the box stops generating and ends the answer as it
+does at any other cut: `done` with an `interrupted` receipt (`finish_reason` `null`) for what it
+served. The platform counts that ending as its own time limit, never as the box's failure. A
+request without `time_limit_s`, or a box that did not declare `time_limit`, keeps the box's own
+limit of 600 seconds. The platform's limit for a streamed answer is a staff setting from 600 to
+3600 seconds, so a box never gets more than 3600 (a box may refuse a larger value as
+`invalid_request`).
+
+### Resuming an answer
+
+A customer may resume a cut answer: they send the answer so far as the last message (role
+`assistant`) with `continue_final_message: true` in the chat body, and the model carries on from
+there instead of starting again. Staff turn this on per model. A box that declared `resume` gets
+`resume: true` on each `request` and `e2e_request` whose model has it on; only then does it pass
+`continue_final_message` and `add_generation_prompt` from the chat body to its engine (checked as
+booleans; with `continue_final_message` true the last message must be the assistant's and
+`add_generation_prompt` must be false or absent, else `invalid_request`). Without `resume`, or
+from a box that did not declare it, both fields are dropped as before. The platform checks the
+same rules on a plain request before sending it; a sealed body only the box can check.
 
 ## Codes a box may send
 
 - `failed.code`: `engine_error`, `context_too_long`, `invalid_input`, `invalid_request`,
   `overloaded`, `cancelled`, `interrupted`, `policy_refused`, `e2e_replay`, `e2e_model_mismatch`,
-  `e2e_header_mismatch`, `e2e_open_failed`, `e2e_not_confidential`. Any other value is treated
+  `e2e_header_mismatch`, `e2e_open_failed`, `e2e_not_confidential`, `request_refused`
+  (31 Dec 2026, [Request gate](#request-gate)). Any other value is treated
   as `box_error`. `policy_refused` stays a known name. The box does not send it. `invalid_input`
   is only a broken customer image. `invalid_request` is any other 4xx the engine gives the
   request before answering (not 404, 408 or 429): the engine refuses it the same way every time.
   The platform does not retry `invalid_input`, `invalid_request`, `context_too_long`,
-  `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, `e2e_open_failed`, or
-  `e2e_not_confidential`, and it does not count them against the box. The box only sends the code.
+  `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, `e2e_open_failed`,
+  `e2e_not_confidential`, or `request_refused`, and it does not count them against the box. The
+  box only sends the code (and, beside `request_refused`, the rule's name and numbers).
 - `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
   `engine_error`, `refused`, `timeout` (a `recheck` whose evidence took over 140 s),
   `internal_error` (the box's handler broke; it still answers).
@@ -441,7 +516,9 @@ A box says in `hello` how many answers it runs at once: `declared.max_in_flight`
 integer from 1 to 256 (missing, not an integer, or below 1 counts as 8; above 256 counts
 as 256). The platform allows about 200 frames a second per line plus 25 per answer it has
 sent the box and not yet seen finish (at least 2 are counted, and never more than the box
-declared; e.g. 64 answers open: 1,800 a second). Chunks for a request the platform never
+declared; e.g. 64 answers open: 1,800 a second), plus 1,000 per sealed streamed answer open
+(never more than the box declared): a sealed stream can't be bundled, so it sends a sealed piece
+and a running-usage object per token. Chunks for a request the platform never
 sent are dropped but still count. The platform may close a line that sends more
 (`4429 too_many_frames`). A box that bundles as above never comes near it. It may also stop
 an answer that grows too large, or that nobody is reading any more, by sending `cancel` for it.
@@ -848,7 +925,8 @@ after the next `admitted` says where the box is (`starting` with the current `st
 | `drain` | `reason: str` (default `""`), `deadline_s: int` (default 900, at most 900) | stops accepting answers, lets running ones finish until the deadline, then ends them (receipt outcome `interrupted`); sends `status` `draining` first | `ok` |
 | `restart_engine` | `reason: str` | restarts its engine; `status` `starting`, then back to its earlier state, or `failed` | `ok`, `busy`, `engine_error` |
 | `recheck` | `nonce: str`, `full_gpu?: bool`† (default false), `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`) | sends `evidence` for `nonce` (bound to the loaded release, or none), then the result. `full_gpu` matters only to a [PPCIe](#ppcie-proof) box: fresh GPU + NVSwitch evidence at a quiet moment instead of the TDX side only | `ok`, `refused` if the nonce is expired, malformed or already answered, `timeout` if the evidence took over 140 s, or `busy` if `full_gpu` found no quiet moment in 20 s, or met a customer's fresh GPU collection or its back-off (see [Fresh GPU evidence on request](#fresh-gpu-evidence-on-request)) (no `evidence` is sent for either) |
-| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`), `served_aliases?: str[]` (only to a box that declared `served_aliases`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `load_model` | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `nonce: str`, `weights?: object`†, `weights_release_id?: str`†, `disk?: str`†, `protect?: str[]`†, `switch_evidence?: "required" \| "learn"` (only to a box that declared `switch_evidence`), `served_aliases?: str[]` (only to a box that declared `served_aliases`), `aliases_until?: int` (only to a box that declared `served_name_update`) | see below | `ok`, `busy`, `refused`, `unknown_model`, `weights_hash_mismatch`, `engine_error` |
+| `served_name_update`† | `model_release_id: str`, `manifest: object`, `manifest_sig: str`, `served_aliases?: str[]` (0 to 4, default `[]`), `aliases_until?: int` (only to a box that declared `served_name_update`) | gives the serving release a new public name, with no engine restart and no drain. See [Served name update](#served-name-update) | `ok`, `busy`, `refused`, `not_serving`, `name_update_mismatch` |
 | `launcher_order`† | `order: str` (1 to 8192 characters: a launcher order an admin signed) | hands the order's bytes to its launcher unchanged and answers with what the launcher said. See [Launcher order relay](#launcher-order-relay-box_statelauncher_order) | `ok`, `launcher_unavailable`, `launcher_error`, `launcher_<code>` |
 
 `load_model` in order: check that `manifest.model_release_id` equals `model_release_id` and that
@@ -862,7 +940,45 @@ the box not serving (fail closed), with a `status` whose `error_code` says why. 
 leaves the old engine running while it downloads; if it fails, a later `load_model` for that old
 release (the platform's roll back) counts as "already serving": proof, then `active` at once.
 
+A `load_model` of the release already serving whose manifest differs from the loaded one only
+in `engine_settings.served_model_name` does not restart the engine on a box that declared
+`served_name_update`: proof, then the [served name update](#served-name-update), then `active`
+at once. A load whose other settings differ still restarts the engine.
+
 A `weights_key` nobody is waiting for is ignored.
+
+### Served name update†
+
+A model rename reaches a serving box with no engine restart. Only a box that declared
+`served_name_update` gets the order. The box checks, in order, and each failure changes nothing:
+
+1. `manifest.model_release_id` equals `model_release_id` and `manifest_sig` is the control
+   key's signature over the manifest, else `refused`;
+2. no `load_model` or `restart_engine` is running, else `busy`;
+3. the box is `active` and serves exactly that release, else `not_serving`;
+4. the manifest equals the loaded one except `engine_settings.served_model_name` and
+   `engine_settings.admission`, else `name_update_mismatch` (30 Dec 2026: an approved release's
+   admission change reaches its boxes this way, with no drain; see [Admission](#admission)).
+
+Then it switches its name layer. The public name is the new `served_model_name` (the release
+id when absent). The engine keeps the name it started with and is still asked under it.
+
+- A sealed body is accepted under the public name, or under one of `served_aliases` before
+  `aliases_until` (unix ms; absent: until the next order or load replaces them). Any other name
+  is `e2e_model_mismatch`.
+- Every answer frame's `model` is the public name: plain and sealed, streamed and whole. The
+  receipt's `model` is the public name too.
+- The loaded manifest is the new one. The card subject's `manifest_hash` and the heartbeat
+  `settings_digest` follow at once. The box sends a new end-to-end key (`keys`), so the
+  platform rechecks it and the next proof carries the new card. Where dstack takes it, the box
+  extends RTMR3 with a `trishool.model-weights` event for the new hash.
+- Receipts' `weights_manifest_hash` keeps the old hash until receipts name a check whose
+  evidence was collected after the update, so a receipt never names a check that measured
+  another hash.
+
+The answer is `ok`. The same order again is `ok`, with its aliases replaced. A load of another
+release, or an engine restart with other settings, ends the name layer. So does an agent
+restart; the platform sends the order again.
 
 ### Signed ciphertext links†
 
@@ -1147,7 +1263,7 @@ Updating ("–": none).
 | `engine_rolled_back` | – | v1 box: that release failed its first answer (or a restart cut the swap off) and the kept engine serves again; `error_code` `engine_release_failed`, `detail.release_id` (the failed one), `engine_digest` (the running one) |
 | `engine_rollback_failed` | – | v1 box: the rollback failed too; state `failed`, `error_code` `engine_release_failed` |
 | `training_open` | – | v1 box: a training claim is open and the engine is stopped on purpose; state `training` |
-| `training_closed` | `engine_starting` | v1 box: training container recreated, scratch deleted and checked (`detail.scratch_files`); the engine starts again |
+| `training_closed` | `engine_starting` | v1 box: training container recreated, scratch deleted and checked (`detail.scratch_files`); the engine starts again. With `error_code` `training_wipe_failed` files may remain. A restarted agent sends that again, in the box's current state, while the launcher still holds the failure, then its usual status |
 
 **Engine start-up steps (13 Dec 2026).** Every engine start (a join, a model switch for a
 rollout or rollback, a settings change, an engine restart or self-heal) goes
@@ -1218,6 +1334,71 @@ such as `chat_template_kwargs`, `parallel_tool_calls`, `user`, `reasoning_effort
 tools (none listed, or `tool_choice` `"none"`) also gets `bad_words: ["<tool_call>"]`, so the
 model writes its answer as text instead of an invented tool call the engine would strip (B5).
 
+**Earlier answers that quote think tags (28 Dec).** An earlier `assistant` message whose text
+holds a literal `</think>` and that has no string `reasoning_content` reaches the engine with
+`reasoning_content` set: `""`, or, when its text starts with `<think>`, the text up to the first
+`</think>` (and `content` the rest). GLM chat renderers otherwise keep only the text after the
+last `</think>` of such an answer. Every other message, and the last message of a resumed
+answer, is unchanged. The same holds for plain and sealed requests (it runs after decryption).
+
+**Reasoning effort (28 Dec, sealed requests only).** A release's `engine_settings` may carry
+`reasoning_effort_map` (an object whose keys are among `low`, `medium`, `high` and whose values
+are among `low`, `medium`, `high`, `max`), `reasoning_effort_default` (`low`, `medium` or
+`high`) and `can_disable_thinking` (boolean). They are the box's, never engine flags. When any
+of them is present, a sealed request's level (`reasoning_effort`, else `reasoning.effort`) or,
+when it names none, `reasoning_effort_default` goes through the map and reaches the engine as
+`reasoning_effort`. A level the map doesn't name is refused `invalid_input`. With
+`can_disable_thinking` false, `"none"` and `chat_template_kwargs.enable_thinking: false` are
+refused `invalid_input`. A plain request is unchanged: the gateway already sent the engine's word.
+
+#### Request gate
+
+31 Dec 2026. The model's request rules, checked by the box on every request, plain and sealed
+alike, so a sealed request is refused, or changed, exactly as the platform treats a plain one.
+Only to a box that declared `request_gate`, the platform adds `rules` to `request` and
+`e2e_request`: the rules of the release it picked, as it checks them itself, so a staff change
+reaches the next request with no order and no change to the manifest or settings digest.
+
+`rules` is an object with `v: 1` and any of:
+
+| key | value | rule |
+|---|---|---|
+| `images` | `{"allowed": bool, "max_count": int >= 0}` | count the `image_url` parts of every message: any on `allowed` false, or more than `max_count`, is refused. When the release sets the engine's own `limit_mm_per_prompt` lower, more than that is refused instead, with it as `limit`, so the engine's own refusal never reaches the customer |
+| `max_output` | int >= 1 | `max_tokens` and `max_completion_tokens` above it are lowered to it, never refused |
+| `efforts` | list of distinct levels among `none`, `minimal`, `low`, `medium`, `high`, `max` | a level the request names (`reasoning_effort`, else `reasoning.effort`) outside the list is refused |
+| `can_disable_thinking` | bool | false: a level of `none` or `minimal`, or, with no level, `chat_template_kwargs.enable_thinking: false`, is refused (before the list) |
+
+A key left out is no rule. A key the box doesn't know is ignored: the platform adds rules only as
+new keys and changes a rule's meaning only with a new `v`. Anything else (another `v`, a wrong
+type, a negative count, an unknown or repeated level) is `bad_field`. With no `rules` sent, only
+the output cap applies, at 131,072. The rules are checked in the order images, thinking, levels,
+after the request is opened and before anything reaches the engine.
+
+A refusal is `failed` with code `request_refused` and `rule`: `images_disabled`,
+`too_many_images` (with `param` `messages`, `limit` and `got`), `thinking_always_on` (with
+`param`, the field that decided) or `effort_disabled` (with `param` and `value`, the level).
+`param` is one of `messages`, `reasoning_effort`, `reasoning.effort`,
+`chat_template_kwargs.enable_thinking`; `value` a known level; `limit` and `got` ints >= 0.
+
+The box's own field checks (the allow-list, the same as the platform's on a plain request) refuse
+a body the same way, plain and sealed, but only when the request carried `rules` (to an older
+platform they stay `invalid_input`). Every failing field is `invalid_param` with `problems`: 1 to
+64 objects `{param, got?, required?}`, sorted by `param` and each `param` once, where `param` is
+the field's JSON path (`temperature`, `chat_template_kwargs.thinking_budget`, `tools[1]`,
+`messages[0].content[2]`), `got` the integer sent where the platform's words show it (any int),
+and `required: true` a required field missing or null; `invalid_param` has no `param` of its own.
+With no field failing, the first content part in message order that the engine can't take is
+`content_part`, or `image_not_data` for an image sent as a link, both with `param` `messages`. On
+a sealed request the body's fields are read before they are compared with `headers`, so a bad
+`stream` or `max_tokens` is the customer's `invalid_param`, not `e2e_header_mismatch`. With rules,
+a sealed level the release's `reasoning_effort_map` doesn't name is served at the template's
+default, as a plain one; `xhigh` is `high`, and an unknown level where the map has no `high`.
+
+These fields appear only beside `request_refused`; anything else is `bad_field`. Only the rule's
+name, the field paths and numbers leave the seal, and only on that refusal. The platform words the customer's error
+from them exactly as for a plain request (vectors `request_gate_v1.json`, in both repos), and
+neither retries it nor counts it against the box.
+
 ### Sealed requests†
 
 A normal `request` is unchanged. A sealed request is a separate hub message, `e2e_request`.
@@ -1243,16 +1424,20 @@ is the last 16 bytes. There is no associated data. The plaintext is gzip of a JS
 The box decapsulates with the current end-to-end private key, then the previous one while that
 key is still inside its one hour. It stops gunzip at 64 MiB. A truncated blob, a bad tag, a
 gzip error, or output past 64 MiB is `failed` `e2e_open_failed`. No plaintext is kept. The
-SHA-256 of `ct` is remembered per private key, for that key's life, and only after the open
-succeeds. A repeat is `failed` `e2e_replay` and is not served. A failed open does not record
-the hash.
+SHA-256 of `ct` is remembered per private key, for that key's life, and only once the
+request is admitted ([Admission](#admission)): a capsule refused with `overloaded` may be sent
+again and is served then. A repeat of an admitted capsule is `failed` `e2e_replay` and is not
+served; of two copies admitted at once exactly one runs. A failed open does not record the
+hash. Nothing opened is kept after a refusal; each try decrypts again.
 
 The JSON object holds the customer's chat body plus `e2e_response_pk` (standard base64 of the
 customer's ML-KEM-768 public key) and, when the customer sent one, `cache_salt`. Both are
 removed and are not passed to the engine. Then:
 
-- The body `model` must equal the loaded served model name, or one of the `served_aliases` the
-  `load_model` of the loaded release gave. No model loaded is `e2e_model_mismatch`, and so is any
+- The body `model` must equal the loaded served model name (after a
+  [served name update](#served-name-update), its public name), or one of the `served_aliases`
+  the last `load_model` or `served_name_update` of the loaded release gave, before its
+  `aliases_until` when it has one. No model loaded is `e2e_model_mismatch`, and so is any
   other name. `served_aliases` is 0 to 4 names of the served-name shape (letters, digits and
   `. _ / : -`, starting with a letter or digit, up to 128); a renamed model's public id is one.
   The list is signed with the order and is outside the manifest, so `manifest_hash` and the
@@ -1284,6 +1469,12 @@ member (`{"toploc": {...}}`, the same as a plain answer's last chunk), and the r
 `toploc_commitment` is `sha256:` of that member's canonical JSON. A sealed stream carries the
 same proof once, in its end piece (v1.1, below); a v1 box makes none for a stream, and its
 commitment is null.
+
+**Running usage.** For a sealed request the box asks its engine for `continuous_usage_stats`,
+whatever the sealed body says, so usage objects on a sealed stream carry the running counts.
+The platform can't count sealed text: a sealed stream that is cut is billed from the last of
+these (its input and cached counts, and the larger of its output count and the pieces
+delivered).
 
 A streamed answer uses one key for the whole answer. The first chunk is
 `{"e2e_init": base64(ct)}`. Each content piece is
@@ -1782,7 +1973,14 @@ revisions. Vectors: `box_state.training.rev1.valid` / `.invalid`; `key_rotated` 
   "end" | "reboot"}`; anything else is `bad_field`. Answers `ok`, `refused` (no training container,
   step out of order), `stale` (lower gen), `in_progress`, `busy`, and `training_network_open`,
   `training_unavailable`, `key_rotation_failed`, `training_wipe_failed`; a same-gen re-send of a
-  step already done is answered at once.
+  step already done is answered at once, an `end` whose wipe failed with `training_wipe_failed`
+  again. The launcher keeps a failed wipe (its `/state`: `wipe_failed`, `{job_id, scratch_files}`
+  or `null`; `job_id` is `""` after a hand-signed close) across launcher and agent restarts. Every
+  `end` answers `training_wipe_failed` until a later training close or `training_wipe` succeeds; the staff
+  full reset does not touch training scratch, so it does not clear it. A close that broke while
+  users may still be inside leaves training open and the engine stopped: `end` answers
+  `training_wipe_failed`, `training_wipe` is refused (`training_open_now`), and a new
+  `training_close` is what tries again.
   - `claim` → status `state: "training"`, steps `claimed` → `emptying` → `empty` (engine stopped,
     every model folder deleted, as the staff full reset does; `inventory` empty).
   - `open` (after `empty`) → `access_open`: SSH certificates with principal **`trishool-train`** land
@@ -1921,6 +2119,80 @@ and the two orders those frames carry).
   `launcher_unavailable` when the box has no launcher or it did not answer. A box from before this
   relay answers `refused` (an unknown action).
 
+### Launcher orders, version 2
+
+Added 24 Dec 2026. `launcher_order` also carries a second kind of order: an admin approves with a
+passkey, and the platform signs the order itself when it sends it. The launcher obeys only when it
+sees both. The relay is unchanged. Hand-signed orders (above) keep working as they are.
+Vectors: `tests/vectors/launcher_order_v2.json`, written by the script beside it.
+
+- **Which keys:** the box's compose pins one root key (`TRISHOOL_LAUNCHER_ROOT_PUBKEY`) and the
+  platform's order keys (`TRISHOOL_LAUNCHER_PLATFORM_PUBKEY`, comma-separated), all Ed25519. A
+  launcher missing either refuses every version 2 order (`v2_not_configured`).
+- **The order:** `{v: 2, order, sig, permit?}`. `sig` is the platform's signature over `order`'s
+  canonical bytes. `order` has `kind`, `seq`, `to` and `expires_at` as a hand-signed order has,
+  with one `seq` shared by both kinds, plus:
+
+| `kind` | More fields | Permit |
+|---|---|---|
+| `training_open` | `job_id`, `permit_hash` | `training_permit` |
+| `training_close` | `job_id`, `final` (bool), and with `final: true` also `permit_issued_at` (unix ms) | none |
+| `training_wipe` | none | none |
+| `engine_release` | `release_id`, `image`, `permit_hash`, `ready_timeout_s?` | `engine_permit`, `action: release` |
+| `engine_restart` | `permit_hash` | `engine_permit`, `action: restart` |
+| `admin_list`, `engine_list` | `list` | none: the list carries its own signature |
+
+- **The permit:** `{body, webauthn}`. `body` names the box (`to`), the job (`job_id`, `owner`) or
+  the engine change (`action`, `release_id`, `image`), the admin (`admin_id`, `list_version`) and
+  its life (`issued_at` to `not_after`: at most 7 days for training, 60 minutes for an engine).
+  It is accepted from 120 000 ms before `issued_at`, so a box whose clock runs a little behind
+  does not refuse a new permit; `not_after` has no allowance.
+  `permit_hash` is the SHA-256 (hex) of its canonical bytes; the same 32 bytes are the passkey's
+  challenge. `webauthn` is the ES256 assertion: `authenticator_data`, `client_data_json`,
+  `signature` (DER), each base64url with no padding. User presence and verification are required.
+  Client data with `crossOrigin: true` (signed inside another site's page) is `permit_bad_origin`.
+- **Once or many times:** a training permit opens its job as often as needed while it lives. A
+  `training_close` with `final: true` ends the job for good (`job_ended` afterwards), and is
+  accepted even when training is not open. Its `permit_issued_at` is the `issued_at` of that job's
+  permit. The box keeps the last 64 ended job ids and the highest `permit_issued_at` it has seen; a
+  `training_open` whose permit was issued at or before that time is `job_ended` too. So the
+  permit for a new job must be issued after the last job on the box ended.
+  An engine permit is obeyed once (`permit_used`).
+- **Wiping again:** `training_wipe` (version 2 only) empties the training scratch as a close does,
+  for a box whose wipe failed. It is taken only while training is not open (`training_open_now`),
+  whether or not the box holds a failure, and leaves the engine alone. `ok` means only that the
+  order was taken. The result is a status with step `training_closed` in the box's current state:
+  `error_code` `training_wipe_failed` when files may remain, else clean. Its usual status follows.
+  While the box holds a failure, no status names step `training_closed` without that code, the
+  engine's start after a close included. A box from before `training_wipe` has no such rule: only
+  a clean status after an accepted `training_wipe` proves a clean wipe.
+  A box in state `failed` says a clean result with its own `error_code`, and a failed one only
+  once it has left that state. A wipe that broke or was cut off by a restart is a
+  failed one too, with `scratch_files` `-1` (not known). Deleting a large scratch may take up to 30
+  minutes, and the launcher answers `busy` meanwhile. No result after that: the agent restarted
+  meanwhile; send the order again.
+- **Refusals:** as above, plus `v2_not_configured`, `permit_mismatch`, `permit_expired`,
+  `admin_list_behind`, `admin_unknown`, `permit_bad_challenge`, `permit_bad_origin`,
+  `permit_bad_rp`, `permit_no_user_check`, `permit_bad_signature`, `job_ended`, `permit_used`,
+  `training_open_now`.
+  They reach the platform as `launcher_<code>`.
+- **The admin list** `{kind, version, prev_hash, admins, signed_by}` names the admins whose
+  passkeys count (at most 16), each `{id, name, alg: "ES256", public_key, rp_id, origins}`.
+  `signed_by` is `{root}` (the root key's signature over the list without `signed_by`) or
+  `{admin_id, webauthn}` (a passkey assertion over the same bytes by an admin on the list the box
+  holds). The root signs version 1 and may skip versions; an admin's list is exactly one version
+  up, names the held list by `prev_hash` and keeps at least 2 admins. `prev_hash` is the SHA-256
+  (hex) of the list before without `signed_by`, 64 zeros in version 1; on a list the root signed
+  only its form is checked.
+- **The engine list** `{kind, version, engines: [{release_id, image}], sig}` (at most 64) is signed
+  by the root alone. On a box that pins a root key, an `engine_release` of an image that is not on
+  it is refused, **hand-signed or not**.
+- **List refusals:** `engine_not_listed`, `engine_list_missing`, `admin_list_bad_signature`,
+  `admin_list_bad_version`, `admin_list_bad_prev_hash`, `admin_list_too_small`,
+  `engine_list_bad_signature`, `engine_list_bad_version`.
+- **New root key:** a launcher whose compose pins another root key drops both lists and waits for
+  new ones.
+
 ### Launcher view in status (`box_state.launcher_view`)
 
 Added 15 Dec 2026. A signed launcher order names the launcher it is for (`to`, the
@@ -1928,15 +2200,19 @@ launcher's id, made at random the first time it starts) and carries a `seq` abov
 accepted. Neither was visible outside the box, so on a sealed box (no shell) staff could not build
 an order. The box now says both.
 
-- **Where:** `status.detail.launcher`, an object `{id, seq, phase}`, on every status of a box with
+- **Where:** `status.detail.launcher`, an object `{id, seq, phase}` (and, from 24 Dec 2026,
+  `admin_list_version` and `engine_list_version`), on every status of a box with
   a launcher, from its first look at the launcher on. A box without a launcher (or before its
   first look) leaves the key out. No new message field: `detail` is already a free object, so a
   platform from before this section accepts it unchanged.
   - `id` (string): the launcher's id, the `to` of an order for it, e.g. `launcher-1a2b3c4d5e6f7a8b`.
   - `seq` (int >= 0): the last order seq the launcher accepted; a new order must carry a larger one.
   - `phase` (string): what the launcher is doing: `idle`, or the order it is running.
+  - `admin_list_version`, `engine_list_version` (int >= 0): the lists it holds, 0 for none. The
+    platform sends a missing list before an order that needs it. A hub that takes exactly three
+    fields must take these before boxes that send them join.
 - **When:** with every status the box sends anyway (after joining, after each step), and at once
-  in a status of its own when any of the three changes (an accepted order, a phase change, a new
+  in a status of its own when any of them changes (an accepted order, a phase change, a new
   launcher after a reset). That status repeats the box's current `state`, `step` and `error_code`
   unchanged.
 - **Trust:** the values are the box's report of its own launcher, for addressing orders only. The
@@ -1944,6 +2220,12 @@ an order. The box now says both.
   value only gets an order refused (`launcher_not_this_launcher`, `launcher_replay`), never run.
 - **Platform:** keep the latest `detail.launcher` per box (a newer status replaces it) and show
   `id` and `seq + 1` where staff build a launcher order.
+
+### Lease end in status
+
+Added 24 Dec 2026. `status.detail.deletes_at` (int, unix ms), in every status of a leased test box
+that knows when its lease deletes it; absent on every other box. The platform refuses a training
+job that would end after it. A box's own report, for planning only.
 
 ## Changes from the tested draft
 
@@ -2054,7 +2336,8 @@ which release it names. The platform must recompute it.
   started and sent only above 0 (so a feature that is off sends nothing): `spec_drafted_tokens`
   and `spec_accepted_tokens` (the engine's speculative-decoding counters), `tool_requests`
   (requests that offered tools), `tool_calls_parsed` (answers that carried `tool_calls`),
-  `reasoning_replies` (answers with a reasoning field), `image_requests` and `image_failed`
+  `reasoning_replies` (answers with a reasoning field), `blank_replies` (answers that ended
+  with finish reason `stop` and no answer text or tool call; 28 Dec), `image_requests` and `image_failed`
   (requests with an image part, and those that did not complete), `proofs_made` (TOPLOC proofs
   attached). Never request or answer text.
 - `engine_settings` may include `tokenizer_mode`, `language_model_only` and a `chat_template`
@@ -2144,6 +2427,33 @@ which release it names. The platform must recompute it.
   Vectors: `box_state.declared_added.served_aliases?`, `box_state.order_args.load_model.served_aliases?`.
   A hub that refuses unknown declared fields must take `served_aliases` before boxes that send
   it join.
+- Served name update (26 Dec 2026): `hello.declared.served_name_update`, the order action
+  `served_name_update` (`order_result` `not_serving`, `name_update_mismatch`) and
+  `load_model.aliases_until`: a renamed model's new name reaches a serving box with no engine
+  restart. See [Served name update](#served-name-update). Vectors:
+  `box_state.declared_added.served_name_update?`, `box_state.order_args.load_model.aliases_until?`,
+  `box_state.order_args.served_name_update`, frames `bs_order_served_name_update*`. A hub that refuses unknown declared fields must take
+  `served_name_update` before boxes that send it join.
+- Answer time limit (26 Dec 2026): `hello.declared.time_limit` and `request.time_limit_s` /
+  `e2e_request.time_limit_s`: the box ends an answer at the platform's time limit (60 minutes by
+  default for a streamed answer) instead of its own 600 seconds. See [Answer time limit](#answer-time-limit).
+  Vectors: `messages.request` and `messages.e2e_request` (`time_limit_s`), frames
+  `contract_request_time_limit*` and `contract_e2e_request_time_limit*`,
+  `box_state.declared_added.time_limit?`. A hub that refuses unknown declared fields must take
+  `time_limit` before boxes that send it join.
+- Resuming an answer (26 Dec 2026): `hello.declared.resume` and `request.resume` /
+  `e2e_request.resume`: the box passes `continue_final_message` and `add_generation_prompt` to its
+  engine only on a request carrying `resume: true`. See [Resuming an answer](#resuming-an-answer).
+  Vectors: `messages.request` and `messages.e2e_request` (`resume`),
+  `box_state.declared_added.resume?`. A hub that refuses unknown declared fields must take
+  `resume` before boxes that send it join.
+- Request gate (31 Dec 2026): `hello.declared.request_gate`, `rules` on `request` and
+  `e2e_request`, and `failed` code `request_refused` with `rule`, `param`, `limit`, `got`,
+  `value`. See [Request gate](#request-gate). Vectors: `messages.request`,
+  `messages.e2e_request` and `messages.failed`, `contract_*_rules*`,
+  `contract_failed_request_refused*` and their refusals, `box_state.declared_added.request_gate?`.
+  A hub that refuses unknown declared fields must take `request_gate` before boxes that send it
+  join.
 - Binding-1 fallback (23 Dec 2026): `evidence.binding_fallback`. A binding 2 box whose launcher
   gives no answer in time proves by binding 1 and says why. See [Evidence binding](#evidence-binding).
   A hub from before 23 Dec 2026 refuses such a proof (no `engine` from a binding 2 box).

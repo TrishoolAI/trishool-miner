@@ -172,3 +172,24 @@ async def test_a_drop_is_reported_on_the_next_tick() -> None:
 def _reporter() -> CacheReporter:
     http = httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(200)))
     return CacheReporter("http://engine:8000", http)
+
+
+def test_cached_on_card_counts_stored_blocks_less_removed_and_is_unknown_with_events_off() -> None:
+    reporter = _reporter()
+    stored = {
+        "type": "BlockStored",
+        "block_hashes": [b"\x01", b"\x02"],
+        "parent_block_hash": None,
+        "token_ids": [1, 2, 3, 4, 5, 6, 7, 8],
+        "block_size": 4,
+    }
+    events_off = reporter.cached_on_card()
+    reporter.enabled, reporter.block_tokens = True, 4  # as configure would, without a listener
+
+    reporter.apply_batch([0, [stored, stored]])
+    after_store = reporter.cached_on_card()
+    reporter.apply_batch([0, [{"type": "BlockRemoved", "block_hashes": [b"\x01", b"\x09"]}]])
+    after_remove = reporter.cached_on_card()
+    reporter.apply_batch([0, [{"type": "AllBlocksCleared"}]])
+
+    assert (events_off, after_store, after_remove, reporter.cached_on_card()) == (None, 8, 4, 0)
