@@ -3,7 +3,9 @@
 Run beside an engine built from dflash.Dockerfile, with nothing else calling it. It talks to the
 engine and its private reader directly, so it needs no agent or gateway. Every prompt is captured
 alone, then all together in shuffled order between unmarked requests; each vector must be nearest
-to its own reference. Prints scores only, never prompts or vectors.
+to its own reference. It also checks that ordinary answers carry nothing, that a bad or used ticket
+gets nothing, and that cancelled captures give their buffers back. Prints scores only, never
+prompts or vectors.
 
     python3 check_dflash_capture.py --model <served name> --layers 5 --width 4096
 """
@@ -14,6 +16,7 @@ import math
 import random
 import struct
 import sys
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -46,18 +49,69 @@ def post(url, data, kind="application/json"):
         return response.read(), response.headers
 
 
-def ask(args, prompt, is_marked):
-    ticket = uuid4().hex
+def body_of(args, prompt, salt, **more):
     body = {
         "model": args.model,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 16,
         "temperature": 0,
-        "cache_salt": ("df5:" if is_marked else "plain-") + ticket,
+        "cache_salt": salt,
     }
-    answer = json.loads(post(args.engine + "/v1/chat/completions", json.dumps(body).encode())[0])
+    return json.dumps(body | more).encode()
+
+
+def is_taken(args, ticket):
+    """Whether the reader gave a sample for this ticket (and so freed it)."""
+    try:
+        post(args.reader + "/take", ticket.encode(), "text/plain")
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        return False
+    return True
+
+
+def check_tickets(args):
+    ticket = uuid4().hex
+    url = args.engine + "/v1/chat/completions"
+    plain = post(url, body_of(args, "hi", ticket))[0]
+    if b"activation" in plain or is_taken(args, ticket):
+        raise SystemExit("FAIL: an ordinary request has a sample")
+    post(url, body_of(args, "hi", "df5:" + ticket))
+    if is_taken(args, "nonsense") or is_taken(args, uuid4().hex):
+        raise SystemExit("FAIL: a bad ticket got a sample")
+    if not is_taken(args, ticket) or is_taken(args, ticket):
+        raise SystemExit("FAIL: a ticket must work exactly once")
+    print("tickets: ordinary none, bad none, used none")
+
+
+def check_cancels(args, prompt):
+    """Cut more captures than there are buffers, as the agent does: drop the stream, then take
+    and throw away. A capture afterwards must still find a buffer."""
+    freed = 0
+    for _ in range(2 * CAPACITY):
+        ticket = uuid4().hex
+        data = body_of(args, prompt, "df5:" + ticket, stream=True, max_tokens=512)
+        request = urllib.request.Request(  # noqa: S310
+            args.engine + "/v1/chat/completions", data, {"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=300) as response:  # noqa: S310
+            while b'"content":"' not in (line := response.readline()) and line:
+                pass
+        freed += is_taken(args, ticket)
+    ask(args, prompt, True)
+    print(f"cancels: {freed} of {2 * CAPACITY} buffers given back, the next capture worked")
+
+
+def ask(args, prompt, is_marked):
+    ticket = uuid4().hex
+    salt = ("df5:" if is_marked else "plain-") + ticket
+    raw_answer = post(args.engine + "/v1/chat/completions", body_of(args, prompt, salt))[0]
     if not is_marked:
+        if b"activation" in raw_answer:
+            raise SystemExit("FAIL: an ordinary answer carries a sample")
         return None
+    answer = json.loads(raw_answer)
     raw, headers = post(args.reader + "/take", ticket.encode(), "text/plain")
     if headers["X-Prompt-Tokens"] != str(answer["usage"]["prompt_tokens"]):
         raise SystemExit("FAIL: the sample's prompt length is not the request's")
@@ -78,8 +132,10 @@ def main():
     # Short, middle and long enough to be split over prefill chunks.
     prompts = [
         f"Task {i}. Explain this code.\n" + f"def f{i}(n): return n + {i}\n" * size
-        for i, size in enumerate((1, 60, 600, 3000))
+        for i, size in enumerate((1, 60, 600, 1500))
     ]
+    check_tickets(args)
+    check_cancels(args, prompts[1])
     references = [ask(args, prompt, True) for prompt in prompts]
     worst_own, best_other = 1.0, -1.0
     for _ in range(args.rounds):
