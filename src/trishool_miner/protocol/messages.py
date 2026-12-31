@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from trishool_miner.protocol import training
+from trishool_miner.protocol import request_rules, training
 from trishool_miner.protocol.binding import ENGINE_DIGEST
 from trishool_miner.protocol.errors import ProtocolError
 
@@ -197,8 +197,26 @@ MESSAGES: dict[str, MessageSpec] = {
             "prompt_tokens": "int",
             "cached_tokens": "int",
             "retry_hint_ms": "int",
+            # Request gate: only with code request_refused (request_rules.refusal_detail_ok).
+            "rule": "str",
+            "param": "str",
+            "limit": "int",
+            "got": "int",
+            "value": "str",
         },
-        optional=frozenset({"reason", "prompt_tokens", "cached_tokens", "retry_hint_ms"}),
+        optional=frozenset(
+            {
+                "reason",
+                "prompt_tokens",
+                "cached_tokens",
+                "retry_hint_ms",
+                "rule",
+                "param",
+                "limit",
+                "got",
+                "value",
+            }
+        ),
     ),
     "order_result": MessageSpec("box", {"order_id": "str", "ok": "bool", "code": "str"}),
     # Platform → box. challenge, admitted, refused and order are signed by the control key.
@@ -237,8 +255,9 @@ MESSAGES: dict[str, MessageSpec] = {
             "receipt": "object",
             "time_limit_s": "int",
             "resume": "bool",
+            "rules": "object",
         },
-        optional=frozenset({"receipt", "time_limit_s", "resume"}),
+        optional=frozenset({"receipt", "time_limit_s", "resume", "rules"}),
     ),
     "e2e_request": MessageSpec(
         "platform",
@@ -250,8 +269,9 @@ MESSAGES: dict[str, MessageSpec] = {
             "receipt": "object",
             "time_limit_s": "int",
             "resume": "bool",
+            "rules": "object",
         },
-        optional=frozenset({"receipt", "time_limit_s", "resume"}),
+        optional=frozenset({"receipt", "time_limit_s", "resume", "rules"}),
     ),
     "cancel": MessageSpec("platform", {"request_id": "str"}),
     "order": MessageSpec(
@@ -606,6 +626,14 @@ def check_body(message_type: str, body: Any) -> None:
             raise ProtocolError("bad_field", name)
     if message_type == "failed":
         _check_refusal_detail(body)
+        bad = request_rules.refusal_detail_ok(body)
+        if bad is not None:
+            raise ProtocolError("bad_field", bad)
+    if message_type in ("request", "e2e_request") and "rules" in body:
+        try:
+            request_rules.read_rules(body["rules"])
+        except request_rules.BadRulesError:
+            raise ProtocolError("bad_field", "rules") from None
     if message_type == "heartbeat" and "kv_cache_pct" in body and body["kv_cache_pct"] > 100:
         raise ProtocolError("bad_field", "kv_cache_pct")
     if message_type == "heartbeat" and body.get("gpu_xid_source", "none") not in XID_SOURCES:

@@ -47,6 +47,7 @@ from trishool_miner.agent.logs import event_extra, log_event
 from trishool_miner.protocol.messages import check_body
 from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
+from . import gate
 from .admission import Admission, EngineNow, Refusal, answer_reserve
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
@@ -105,6 +106,7 @@ FAILED_CODES = {
     "e2e_header_mismatch": "e2e_header_mismatch",
     "e2e_open_failed": "e2e_open_failed",
     "e2e_not_confidential": "e2e_not_confidential",
+    "request_refused": "request_refused",
 }
 
 
@@ -469,6 +471,11 @@ class RequestServer:
         with contextlib.suppress(LineDownError):
             await send("failed", {"request_id": rid, "code": FAILED_CODES.get(code, "box_error")})
 
+    async def _gate_refused(self, send: SendFn, rid: str, refused: gate.GateRefusedError) -> None:
+        log_event(log, "request_error", request_id=rid, code="request_refused", rule=refused.rule)
+        with contextlib.suppress(LineDownError):
+            await send("failed", {"request_id": rid, "code": "request_refused", **refused.fields()})
+
     async def _handle(
         self,
         req: ChatRequest,
@@ -486,6 +493,11 @@ class RequestServer:
             await self._error(send, req.request_id, code)
             return
         sealed = req.e2e_response_pk is not None
+        try:
+            req.params = {**req.params, **gate.check(req.params, req.messages, req.rules)}
+        except gate.GateRefusedError as refused:
+            await self._gate_refused(send, req.request_id, refused)
+            return
         try:
             resume = resume_options(req)
             # Phase 1 (28 Dec): sealed requests only; the gateway still maps a plain one.
