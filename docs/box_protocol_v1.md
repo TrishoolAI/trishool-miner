@@ -1309,7 +1309,8 @@ status.
 ### Request payload†
 
 `request.payload` is the customer's chat request as JSON text, plus one key set by the
-platform: `"trishool": {"client_nonce": str or null, "cache_salt": str, "prefix"?: list}`.
+platform: `"trishool": {"client_nonce": str or null, "cache_salt": str, "prefix"?: list,
+"activation_capture"?: bool}` (the last one: see "Activation capture" below).
 `trishool` may contain only those keys. `tier` is refused the same way as any other unknown
 key. `cache_salt` is required and non-empty: one value per customer, set by the platform. The
 box copies it onto the engine request as `cache_salt` and ignores any `cache_salt` the customer
@@ -1320,6 +1321,17 @@ joined; an image or file part is included only when it sits before that cut. A p
 `trishool`, without `cache_salt`, or with other keys inside `trishool`, is not a request the box
 can serve (`failed` `engine_error`). The box removes `trishool` before the payload reaches the
 engine.
+
+**Activation capture (31 Dec 2026, research boxes only).** The platform sends
+`"activation_capture": true` only for a request it granted, and only to a model release whose boxes
+run an agent that knows the key: an older agent refuses it as any unknown key (`failed`
+`engine_error`). Never on a sealed request, a resume, an image or a proof request (`failed`
+`invalid_input`). The box runs the prompt under a fresh one-use cache salt, and after the engine's
+last event of a completed answer sends one more event with `choices: []` and
+`"activation_capture": {"status": "ok", "layers", "position", "shape", "dtype", "encoding", "data"}`,
+or `{"status": "unavailable"}`. It holds that request's own final-prompt-token states and nothing of
+any other request. The receipt does not cover it: `resp_sha256` stays over the answer text. A box
+never sends the event unasked, and the platform removes one it did not ask for.
 
 Every other payload field is passed to the engine, except these. `model` is set to the served
 model. `stream` is `true`. `n` is 1. `cache_salt` comes from `trishool.cache_salt` only.

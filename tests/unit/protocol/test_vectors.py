@@ -272,6 +272,10 @@ def test_payload_examples_accept_prefix_and_refuse_a_missing_salt() -> None:
     for name in ("missing_cache_salt", "unknown_trishool_key", "with_tier"):
         with pytest.raises(BadRequestError):
             parse_request("r-1", json.dumps(payloads[name]))
+    assert not request.activation_capture
+    assert parse_request("r-1", json.dumps(payloads["with_activation_capture"])).activation_capture
+    with pytest.raises(BadRequestError):
+        parse_request("r-1", json.dumps(payloads["activation_capture_not_bool"]))
 
 
 def test_line_crypt_vectors_match_the_published_keys_and_frames() -> None:

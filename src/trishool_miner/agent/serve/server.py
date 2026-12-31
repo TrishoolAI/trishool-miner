@@ -47,6 +47,7 @@ from trishool_miner.agent.logs import event_extra, log_event
 from trishool_miner.protocol.messages import check_body
 from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
+from . import capture
 from .admission import Admission, EngineNow, Refusal, answer_reserve
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
@@ -421,7 +422,9 @@ class RequestServer:
             tokens = await self.cache.tokenize(
                 model, payload["messages"], tools if isinstance(tools, list) else None
             )
-            cached = self.cache.cached_tokens(tokens) if tokens else 0
+            # A capture has its own cache domain, so nothing already on the card helps it.
+            reuses = bool(tokens) and not req.activation_capture
+            cached = self.cache.cached_tokens(tokens) if tokens and reuses else 0
             reserve = answer_reserve(req.params, self.admission.current())
             now = await self.engine_now()
             refusal = self.admission.kv_fit(
@@ -492,6 +495,24 @@ class RequestServer:
             ),
             "cache_salt": req.cache_salt,
         }
+        ticket = None
+        if req.activation_capture:
+            if (
+                req.e2e_response_pk is not None
+                or req.resume
+                or _has_image(req.messages)
+                or engine_cmd.toploc_enabled(settings)
+                or wants_proof(req.params)
+            ):
+                await self._error(send, req.request_id, "invalid_input")
+                return
+            # A unique private cache domain both isolates research prefixes and
+            # binds the worker result to this invocation, including on retries.
+            ticket = uuid4().hex
+            payload["cache_salt"] = "df5:" + ticket
+        elif req.cache_salt.startswith("df5:"):
+            await self._error(send, req.request_id, "invalid_input")
+            return
         rs.cache = cache_block(payload["cache_salt"], req.cache_scope)
         if not await self._admit(req, send, rs, model, payload):
             return
@@ -599,6 +620,18 @@ class RequestServer:
                 sealer.seal_done = finished
             if rs.toploc_name is not None and finished:
                 await self._add_proof(rs, bundler)
+            if ticket is not None and finished:
+                result = await capture.take(self._http, self.base, ticket, usage["prompt_tokens"])
+                ticket = None
+                event = {
+                    "id": rs.chunk_id or rs.request_id,
+                    "model": rs.model,
+                    "object": "chat.completion.chunk",
+                    "created": rs.created or 0,
+                    "choices": [],
+                    "activation_capture": result,
+                }
+                await bundler.add("data: " + json.dumps(event, separators=(",", ":")) + "\n\n")
             await bundler.close()
             if reason is None and rs.error_code is not None:
                 reason = "engine_error"
@@ -638,6 +671,9 @@ class RequestServer:
                 ),
             )
         finally:
+            if ticket is not None:
+                # Cancelled or cut: free the engine's buffer now, not at its 30-minute expiry.
+                await capture.drop(self._http, self.base, ticket)
             if sealer is not None:
                 sealer.wipe()
 
@@ -840,7 +876,8 @@ class RequestServer:
                         data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
                     if not rs.cache_armed:
                         rs.cache_armed = True
-                        self.cache.spawn(req, payload["messages"], str(payload["model"]))
+                        if not req.activation_capture:
+                            self.cache.spawn(req, payload["messages"], str(payload["model"]))
                     if stripped is not None and is_bare_step(obj):
                         continue  # a step only: counted above, nothing for the customer
                     if rs.hide_usage and "usage" in obj:
