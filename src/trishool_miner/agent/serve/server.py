@@ -47,10 +47,11 @@ from trishool_miner.agent.logs import event_extra, log_event
 from trishool_miner.protocol.messages import check_body
 from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
-from . import capture
+from . import capture, gate
 from .admission import Admission, EngineNow, Refusal, answer_reserve
 from .bundle import CHUNK_INTERVAL_S, ChunkBundler
 from .cachemap import CacheReporter
+from .glm_calls import CallGuard, UnclearCallsError, wants_guard
 from .policy import (
     CustomerInputError,
     box_effort,
@@ -105,6 +106,7 @@ FAILED_CODES = {
     "e2e_header_mismatch": "e2e_header_mismatch",
     "e2e_open_failed": "e2e_open_failed",
     "e2e_not_confidential": "e2e_not_confidential",
+    "request_refused": "request_refused",
 }
 
 
@@ -182,6 +184,23 @@ def _generated_token(choice: dict[str, Any]) -> bool:
     if not isinstance(delta, dict):
         return False
     return "role" not in delta or _delta_has_token(choice)
+
+
+def _step_tokens(event: dict[str, Any]) -> int:
+    """How many tokens the engine says this event's step made (`return_token_ids`)."""
+    choices = event.get("choices")
+    return sum(
+        len(choice["token_ids"])
+        for choice in (choices if isinstance(choices, list) else [])
+        if isinstance(choice, dict) and isinstance(choice.get("token_ids"), list)
+    )
+
+
+def _finished(event: dict[str, Any]) -> bool:
+    choices = event.get("choices")
+    return isinstance(choices, list) and any(
+        isinstance(choice, dict) and choice.get("finish_reason") is not None for choice in choices
+    )
 
 
 def _delta_has_token(choice: dict[str, Any]) -> bool:
@@ -454,6 +473,11 @@ class RequestServer:
         with contextlib.suppress(LineDownError):
             await send("failed", {"request_id": rid, "code": FAILED_CODES.get(code, "box_error")})
 
+    async def _gate_refused(self, send: SendFn, rid: str, refused: gate.GateRefusedError) -> None:
+        log_event(log, "request_error", request_id=rid, code="request_refused", rule=refused.rule)
+        with contextlib.suppress(LineDownError):
+            await send("failed", {"request_id": rid, "code": "request_refused", **refused.fields()})
+
     async def _handle(
         self,
         req: ChatRequest,
@@ -472,11 +496,23 @@ class RequestServer:
             return
         sealed = req.e2e_response_pk is not None
         try:
+            engine_limit = gate.engine_image_limit(settings)
+            req.params = {
+                **req.params,
+                **gate.check(req.params, req.messages, req.rules, engine_limit),
+            }
+        except gate.GateRefusedError as refused:
+            await self._gate_refused(send, req.request_id, refused)
+            return
+        try:
             resume = resume_options(req)
             # Phase 1 (28 Dec): sealed requests only; the gateway still maps a plain one.
-            effort = box_effort(req.params, settings) if sealed else {}
+            effort = box_effort(req.params, settings, req.rules is not None) if sealed else {}
         except CustomerInputError as refused:
-            await self._error(send, req.request_id, refused.code)
+            if refused.refused is not None and req.rules is not None:
+                await self._gate_refused(send, req.request_id, refused.refused)
+            else:
+                await self._error(send, req.request_id, refused.code)
             return
         payload = {
             **safe_params(req.params),
@@ -513,6 +549,8 @@ class RequestServer:
         elif req.cache_salt.startswith("df5:"):
             await self._error(send, req.request_id, "invalid_input")
             return
+        if "reasoning_effort" in effort and effort["reasoning_effort"] is None:
+            del payload["reasoning_effort"]  # the release decides; this level reaches no engine
         rs.cache = cache_block(payload["cache_salt"], req.cache_scope)
         if not await self._admit(req, send, rs, model, payload):
             return
@@ -543,7 +581,8 @@ class RequestServer:
             # shows the customer the usage frame only when they asked for it.
             bundler = ChunkBundler(send_chunk, on_line_down, self._chunk_interval_s)
             rs.hide_usage = not wants_usage(req.params)
-        pump = asyncio.create_task(self._pump(req, payload, rs, bundler))
+        guard = CallGuard(req.params.get("tools")) if wants_guard(req.params, settings) else None
+        pump = asyncio.create_task(self._pump(req, payload, rs, bundler, guard))
         intr = asyncio.create_task(rs.interrupt.wait())
         reason: str | None = None
         limit_s = self.time_limit_of(req)
@@ -832,8 +871,10 @@ class RequestServer:
         payload: dict[str, Any],
         rs: _Req,
         bundler: ChunkBundler | AnswerSeal,
+        guard: CallGuard | None = None,
     ) -> None:
-        """Stream from the engine, forwarding chunks. Records the outcome on `rs`."""
+        """Stream from the engine, forwarding chunks. Records the outcome on `rs`. A GLM call
+        guard, when given, sees every event first and decides what the customer gets."""
         try:
             async with self._http.stream(
                 "POST",
@@ -866,11 +907,12 @@ class RequestServer:
                         # to the customer yet, so class it like the same error over HTTP.
                         rs.error_code = self._classify_frame(obj["error"])
                         return
+                    step_tokens = _step_tokens(obj)
                     stripped = without_token_ids(obj)
                     if stripped is not None:
                         obj = stripped
                         data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
-                    self._note(obj, rs)
+                    self._note_progress(obj, rs)
                     if rs.model != payload["model"] and obj.get("model") == payload["model"]:
                         obj["model"] = rs.model  # the public name (served name update)
                         data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
@@ -878,16 +920,28 @@ class RequestServer:
                         rs.cache_armed = True
                         if not req.activation_capture:
                             self.cache.spawn(req, payload["messages"], str(payload["model"]))
-                    if stripped is not None and is_bare_step(obj):
-                        continue  # a step only: counted above, nothing for the customer
-                    if rs.hide_usage and "usage" in obj:
-                        obj = {key: value for key, value in obj.items() if key != "usage"}
-                        if not obj.get("choices"):
-                            continue
-                        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
-                    if "\n" in data:  # an event is one `data:` line on the wire
-                        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
-                    await bundler.add(f"data: {data}\n\n")
+                    if guard is None:
+                        await self._forward(obj, data, stripped is not None, rs, bundler)
+                        continue
+                    try:
+                        events = guard.feed(obj, step_tokens)
+                    except UnclearCallsError:
+                        rs.error_code = "tool_call_unclear"
+                        log_event(log, "tool_call_unclear", request_id=req.request_id)
+                        return
+                    for event in events:
+                        if event is not obj:
+                            text = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
+                        else:
+                            text = data
+                        await self._forward(event, text, stripped is not None, rs, bundler)
+                    if guard.recovered and events and _finished(events[-1]):
+                        log_event(
+                            log,
+                            "tool_calls_recovered",
+                            request_id=req.request_id,
+                            calls=guard.recovered,
+                        )
         except LineDownError:
             rs.line_down = True
         except httpx.HTTPError:
@@ -897,6 +951,27 @@ class RequestServer:
                 rs.stream_broken = True
         except (ValueError, KeyError, TypeError):
             rs.stream_broken = True
+
+    async def _forward(
+        self,
+        obj: dict[str, Any],
+        data: str,
+        had_ids: bool,
+        rs: _Req,
+        bundler: ChunkBundler | AnswerSeal,
+    ) -> None:
+        """Send one event to the customer (plain bundler or sealer) and add it to the answer."""
+        self._note_answer(obj, rs)
+        if had_ids and is_bare_step(obj):
+            return  # a step only: counted, nothing for the customer
+        if rs.hide_usage and "usage" in obj:
+            obj = {key: value for key, value in obj.items() if key != "usage"}
+            if not obj.get("choices"):
+                return
+            data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+        if "\n" in data:  # an event is one `data:` line on the wire
+            data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+        await bundler.add(f"data: {data}\n\n")
 
     def _count(self, req: ChatRequest, rs: _Req) -> None:
         counts = self.features
@@ -917,8 +992,8 @@ class RequestServer:
             counts.image_failed += not rs.completed
         counts.proofs_made += rs.toploc_commitment is not None
 
-    def _note(self, obj: dict[str, Any], rs: _Req) -> None:
-        rs.answer.add(obj)
+    def _note_progress(self, obj: dict[str, Any], rs: _Req) -> None:
+        """What the engine generated, sent or not: first token, steps, ids, usage."""
         if isinstance(obj.get("id"), str):
             rs.chunk_id = obj["id"]
         if isinstance(obj.get("created"), int):
@@ -930,13 +1005,6 @@ class RequestServer:
         for choice in choices if isinstance(choices, list) else []:
             if not isinstance(choice, dict):
                 continue
-            step = choice.get("delta")
-            if isinstance(step, dict):
-                rs.saw_tool_call = rs.saw_tool_call or bool(step.get("tool_calls"))
-                rs.saw_answer = rs.saw_answer or bool(step.get("content"))
-                rs.saw_reasoning = rs.saw_reasoning or bool(
-                    step.get("reasoning_content") or step.get("reasoning")
-                )
             if _delta_has_token(choice):
                 rs.deltas += 1
                 self.admission.generated(rs.request_id, rs.deltas)
@@ -944,6 +1012,21 @@ class RequestServer:
                 rs.first_token_at = self._clock()
                 rs.first_token_mono = time.monotonic()
                 self.admission.first_token(rs.request_id)
+
+    def _note_answer(self, obj: dict[str, Any], rs: _Req) -> None:
+        """What the customer gets: the receipt's answer hash, what it carried, its finish."""
+        rs.answer.add(obj)
+        choices = obj.get("choices")
+        for choice in choices if isinstance(choices, list) else []:
+            if not isinstance(choice, dict):
+                continue
+            step = choice.get("delta")
+            if isinstance(step, dict):
+                rs.saw_tool_call = rs.saw_tool_call or bool(step.get("tool_calls"))
+                rs.saw_answer = rs.saw_answer or bool(step.get("content"))
+                rs.saw_reasoning = rs.saw_reasoning or bool(
+                    step.get("reasoning_content") or step.get("reasoning")
+                )
             fr = choice.get("finish_reason")
             if isinstance(fr, str):
                 rs.finish_reason = fr

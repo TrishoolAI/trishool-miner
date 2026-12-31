@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from trishool_miner.agent.engine import allowlist as allow_list_engine
 from trishool_miner.agent.interfaces import ChatRequest, PrefixCut
 from trishool_miner.agent.serve import allow_list
+from trishool_miner.agent.serve.gate import GateRefusedError, deciding_level
 from trishool_miner.protocol.e2e import MAX_BODY_DEPTH, nests_within
 from trishool_miner.protocol.objects import Extension
 
@@ -25,6 +26,8 @@ def safe_params(params: dict[str, Any]) -> dict[str, Any]:
     The caller sets `model`, `stream`, `n`, `cache_salt` and `stream_options` itself.
     """
     fields = {name: params[name] for name in allow_list.ENGINE_FIELDS if name in params}
+    if fields.get("reasoning_effort") == "xhigh":
+        fields["reasoning_effort"] = "high"  # the most our engines take, as the gateway serves it
     kwargs = fields.pop("chat_template_kwargs", None)
     if isinstance(kwargs, dict):
         thinking = {key: kwargs[key] for key in allow_list.THINKING_KEYS if key in kwargs}
@@ -137,38 +140,62 @@ class BadRequestError(ValueError):
 
 
 class CustomerInputError(BadRequestError):
-    """The chat request breaks the allow-list: the customer's to fix, never the box's fault."""
+    """The chat request breaks the allow-list: the customer's to fix, never the box's fault.
 
-    def __init__(self) -> None:
+    `refused` is the request gate's detail (box_protocol_v1.md "Request gate"), sent as
+    request_refused when the platform sent rules; without rules the box answers invalid_input,
+    as before the gate.
+    """
+
+    def __init__(self, refused: GateRefusedError | None = None) -> None:
         super().__init__("invalid_input")
+        self.refused = refused
 
 
-def box_effort(params: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+def decides_effort(settings: dict[str, Any]) -> bool:
+    """The release decides the engine's reasoning_effort: the customer's own never reaches it."""
+    return any(key in settings for key in allow_list_engine.EFFORT_KEYS)
+
+
+def box_effort(
+    params: dict[str, Any], settings: dict[str, Any], follows_plain: bool = False
+) -> dict[str, Any]:
     """The engine's `reasoning_effort` when the release decides effort (box_protocol_v1.md
     "Reasoning effort"): the customer's level (`reasoning_effort` or `reasoning.effort`) through
     `reasoning_effort_map`, `reasoning_effort_default` when the request names none, and "none" or
-    `enable_thinking: false` refused when `can_disable_thinking` is false. A level the map
-    doesn't name is refused too. A release with none of the keys changes nothing.
+    `enable_thinking: false` refused when `can_disable_thinking` is false. xhigh is high. A
+    release with none of the keys changes nothing.
+
+    follows_plain (the platform sent rules): a level the map doesn't name is served at the
+    template's default (reasoning_effort None: none reaches the engine), as the platform serves a
+    plain request, and xhigh with no high in the
+    map is an unknown level; refusals carry the gate's detail. Otherwise an unnamed level is
+    refused, as before the gate.
     """
-    if not any(key in settings for key in allow_list_engine.EFFORT_KEYS):
+    if not decides_effort(settings):
         return {}
-    reasoning = params.get("reasoning")
-    level = params.get("reasoning_effort")
-    if level is None and isinstance(reasoning, dict):
-        level = reasoning.get("effort")
+    level, param = deciding_level(params)
     kwargs = params.get("chat_template_kwargs")
     thinking_off = isinstance(kwargs, dict) and kwargs.get("enable_thinking") is False
-    if level == "none" or thinking_off:
+    if level in ("none", "minimal") or (level is None and thinking_off):
         if settings.get("can_disable_thinking") is False:
-            raise CustomerInputError
+            if level is None:
+                param = "chat_template_kwargs.enable_thinking"
+            raise CustomerInputError(GateRefusedError("thinking_always_on", param))
         return {}
+    effort_map = settings.get("reasoning_effort_map")
+    if level == "xhigh":
+        if follows_plain and isinstance(effort_map, dict) and "high" not in effort_map:
+            raise CustomerInputError(GateRefusedError.fields_refused([allow_list.Problem(param)]))
+        level = "high"
     if level is None:
         level = settings.get("reasoning_effort_default")
         if level is None:
             return {}
-    effort_map = settings.get("reasoning_effort_map")
     if isinstance(effort_map, dict):
         if level not in effort_map:
+            if follows_plain:
+                return {"reasoning_effort": None}
             raise CustomerInputError
         level = effort_map[level]
     return {"reasoning_effort": level}
@@ -194,6 +221,17 @@ def resume_options(req: ChatRequest) -> dict[str, Any]:
     return {"continue_final_message": True, "add_generation_prompt": False}
 
 
+def read_body(body: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The chat body's messages and known fields, or CustomerInputError with the gate's detail:
+    every failing field, else the first content part the engine can't take."""
+    try:
+        return allow_list.read_request(body)
+    except allow_list.FieldsRefusedError as refused:
+        raise CustomerInputError(GateRefusedError.fields_refused(refused.problems)) from None
+    except allow_list.PartRefusedError as refused:
+        raise CustomerInputError(GateRefusedError(refused.rule, "messages")) from None
+
+
 def parse_request(request_id: str, payload: str) -> ChatRequest:
     """Read a `request` payload: the customer's chat body plus the platform's `trishool` key,
     which never reaches the engine."""
@@ -211,11 +249,7 @@ def parse_request(request_id: str, payload: str) -> ChatRequest:
         ValidationError,
     ) as exc:
         raise BadRequestError("bad_payload") from exc
-    try:
-        messages = allow_list.read_messages(body.get("messages"))
-        params = allow_list.read_params(body)
-    except allow_list.RefusedError:
-        raise CustomerInputError from None
+    messages, params = read_body(body)
     prefix = tuple(PrefixCut(entry.fp, entry.msg, entry.end) for entry in (extension.prefix or []))
     return ChatRequest(
         request_id=request_id,

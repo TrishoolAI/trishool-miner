@@ -25,6 +25,7 @@ _CODE_TYPE = {
     "bool": "bool",
     "object": "object",
     "str_list": "list of str",
+    "object_list": "list of object",
 }
 
 
