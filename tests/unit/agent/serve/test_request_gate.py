@@ -141,3 +141,30 @@ async def test_with_no_rules_a_sealed_level_is_refused_as_before(
     await r.server.handle(req, sink)
 
     assert sink.of("failed") == [{"request_id": "r1", "code": "invalid_input"}]
+
+
+ENGINE_LIMIT = VECTOR["engine_image_limit"]
+
+
+@pytest.mark.parametrize("case", ENGINE_LIMIT, ids=[c["name"] for c in ENGINE_LIMIT])
+async def test_the_engines_image_limit_is_refused_in_the_gates_words(
+    rig: Any, case: dict[str, Any]
+) -> None:
+    async def run(build: Any) -> Any:
+        r: Rig = rig(Engine(parts=GOOD), settings=SETTINGS | case["settings"])
+        req = build(r, case["body"])
+        req.rules = gate.read_rules(case["rules"])
+        sink = Sink()
+        await r.server.handle(req, sink)
+        failed = sink.of("failed")
+        if failed:
+            assert r.engine.seen == []
+            return {
+                "refuse": {k: v for k, v in failed[0].items() if k not in ("request_id", "code")}
+            }
+        return {"pass": {}}
+
+    from_sealed = await run(sealed)
+    from_plain = await run(plain)
+
+    assert from_sealed == from_plain == case["box"]
