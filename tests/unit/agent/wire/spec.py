@@ -30,7 +30,9 @@ _ATTEST_OK = frozenset({"attestation", "info", "gpu", "keyset_digest", "card"})
 class DocMessage:
     type: str
     sender: str  # "box", "platform" or "both"
-    fields: dict[str, str]  # name -> "str" | "int" | "bool" | "object" | "list of str"
+    fields: dict[
+        str, str
+    ]  # name -> "str" | "int" | "bool" | "object" | "list of str" | "list of object"
     optional: frozenset[str]
 
     def sent_by(self, who: str) -> bool:
@@ -128,6 +130,8 @@ def _has_type(value: Any, ftype: str) -> bool:
         return isinstance(value, dict)
     if ftype == "list of str":
         return isinstance(value, list) and all(isinstance(x, str) for x in value)
+    if ftype == "list of object":
+        return isinstance(value, list) and all(isinstance(x, dict) for x in value)
     raise AssertionError(f"type {ftype!r} in the spec table is not one the harness knows")
 
 

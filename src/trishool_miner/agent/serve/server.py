@@ -501,9 +501,12 @@ class RequestServer:
         try:
             resume = resume_options(req)
             # Phase 1 (28 Dec): sealed requests only; the gateway still maps a plain one.
-            effort = box_effort(req.params, settings) if sealed else {}
+            effort = box_effort(req.params, settings, req.rules is not None) if sealed else {}
         except CustomerInputError as refused:
-            await self._error(send, req.request_id, refused.code)
+            if refused.refused is not None and req.rules is not None:
+                await self._gate_refused(send, req.request_id, refused.refused)
+            else:
+                await self._error(send, req.request_id, refused.code)
             return
         payload = {
             **safe_params(req.params),
@@ -522,6 +525,8 @@ class RequestServer:
             ),
             "cache_salt": req.cache_salt,
         }
+        if "reasoning_effort" in effort and effort["reasoning_effort"] is None:
+            del payload["reasoning_effort"]  # the release decides; this level reaches no engine
         rs.cache = cache_block(payload["cache_salt"], req.cache_scope)
         if not await self._admit(req, send, rs, model, payload):
             return

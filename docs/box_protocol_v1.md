@@ -67,7 +67,7 @@ other key.
 | `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`), `resume?: bool` (only to a box that declared `resume`), `rules?: object` (only to a box that declared `request_gate`; see [Request gate](#request-gate)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
 | `done` | box | `request_id: str`, `receipt: object`, `aci_receipt?: object` (see [ACI receipt](#aci-receipt-phala-format-next-to-v2)) |
-| `failed` | box | `request_id: str`, `code: str`, `reason?: str`, `prompt_tokens?: int`, `cached_tokens?: int`, `retry_hint_ms?: int` (the four only beside `overloaded`; see [Admission](#admission)), `rule?: str`, `param?: str`, `limit?: int`, `got?: int`, `value?: str` (the five only beside `request_refused`, `rule` then always; see [Request gate](#request-gate)) |
+| `failed` | box | `request_id: str`, `code: str`, `reason?: str`, `prompt_tokens?: int`, `cached_tokens?: int`, `retry_hint_ms?: int` (the four only beside `overloaded`; see [Admission](#admission)), `rule?: str`, `param?: str`, `limit?: int`, `got?: int`, `value?: str`, `problems?: list of object` (the six only beside `request_refused`, `rule` then always; see [Request gate](#request-gate)) |
 | `cancel` | platform | `request_id: str` |
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
 | `order_result` | box | `order_id: str`, `ok: bool`, `code: str` |
@@ -1378,9 +1378,24 @@ A refusal is `failed` with code `request_refused` and `rule`: `images_disabled`,
 `too_many_images` (with `param` `messages`, `limit` and `got`), `thinking_always_on` (with
 `param`, the field that decided) or `effort_disabled` (with `param` and `value`, the level).
 `param` is one of `messages`, `reasoning_effort`, `reasoning.effort`,
-`chat_template_kwargs.enable_thinking`; `value` a known level; `limit` and `got` ints >= 0. These
-fields appear only beside `request_refused`; anything else is `bad_field`. Only the rule's name
-and numbers leave the seal, and only on that refusal. The platform words the customer's error
+`chat_template_kwargs.enable_thinking`; `value` a known level; `limit` and `got` ints >= 0.
+
+The box's own field checks (the allow-list, the same as the platform's on a plain request) refuse
+a body the same way, plain and sealed, but only when the request carried `rules` (to an older
+platform they stay `invalid_input`). Every failing field is `invalid_param` with `problems`: 1 to
+64 objects `{param, got?, required?}`, sorted by `param` and each `param` once, where `param` is
+the field's JSON path (`temperature`, `chat_template_kwargs.thinking_budget`, `tools[1]`,
+`messages[0].content[2]`), `got` the integer sent where the platform's words show it (any int),
+and `required: true` a required field missing or null; `invalid_param` has no `param` of its own.
+With no field failing, the first content part in message order that the engine can't take is
+`content_part`, or `image_not_data` for an image sent as a link, both with `param` `messages`. On
+a sealed request the body's fields are read before they are compared with `headers`, so a bad
+`stream` or `max_tokens` is the customer's `invalid_param`, not `e2e_header_mismatch`. With rules,
+a sealed level the release's `reasoning_effort_map` doesn't name is served at the template's
+default, as a plain one; `xhigh` is `high`, and an unknown level where the map has no `high`.
+
+These fields appear only beside `request_refused`; anything else is `bad_field`. Only the rule's
+name, the field paths and numbers leave the seal, and only on that refusal. The platform words the customer's error
 from them exactly as for a plain request (vectors `request_gate_v1.json`, in both repos), and
 neither retries it nor counts it against the box.
 

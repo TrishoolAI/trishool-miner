@@ -22,7 +22,7 @@ MAX_FRAME_BYTES = 64 * 1024 * 1024
 Sender = Literal["box", "platform"]
 SpecSender = Literal["box", "platform", "both"]
 KeyRole = Literal["session", "control", "line"]
-FieldType = Literal["int", "str", "bool", "object", "str_list"]
+FieldType = Literal["int", "str", "bool", "object", "str_list", "object_list"]
 FINGERPRINT = r"^[0-9a-f]{32}$"
 MAX_FINGERPRINTS = 2000
 # engine_log: the supervisor run's id, and each line `<unix ms, 13 digits> <text>`.
@@ -203,6 +203,7 @@ MESSAGES: dict[str, MessageSpec] = {
             "limit": "int",
             "got": "int",
             "value": "str",
+            "problems": "object_list",
         },
         optional=frozenset(
             {
@@ -215,6 +216,7 @@ MESSAGES: dict[str, MessageSpec] = {
                 "limit",
                 "got",
                 "value",
+                "problems",
             }
         ),
     ),
@@ -717,6 +719,8 @@ def _has_type(value: Any, field_type: FieldType) -> bool:
             return isinstance(value, dict)
         case "str_list":
             return isinstance(value, list) and all(isinstance(item, str) for item in value)
+        case "object_list":
+            return isinstance(value, list) and all(isinstance(item, dict) for item in value)
 
 
 def _is_int(value: Any) -> bool:

@@ -7,9 +7,11 @@ platform words it as it words a plain request's. Tested against tests/vectors/re
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from trishool_miner.protocol.request_rules import (
+    MAX_PROBLEMS,
     OFF_LEVELS,
     RULES,
     BadRulesError,
@@ -17,7 +19,7 @@ from trishool_miner.protocol.request_rules import (
     read_rules,
 )
 
-from .allow_list import MAX_OUTPUT_TOKENS
+from .allow_list import MAX_OUTPUT_TOKENS, Problem
 
 __all__ = ["RULES", "BadRulesError", "GateRefusedError", "Rules", "check", "read_rules"]
 
@@ -38,9 +40,25 @@ class GateRefusedError(Exception):
         super().__init__(rule)
         self.rule = rule
         self.detail = {"param": param, "limit": limit, "got": got, "value": value}
+        self.problems: list[dict[str, Any]] = []
+
+    @classmethod
+    def fields_refused(cls, problems: Iterable[Problem]) -> GateRefusedError:
+        """invalid_param: every failing field, by path, with the integer sent where shown."""
+        refused = cls("invalid_param")
+        for problem in list(problems)[:MAX_PROBLEMS]:
+            named: dict[str, Any] = {"param": problem.param}
+            if problem.got is not None:
+                named["got"] = problem.got
+            if problem.is_required:
+                named["required"] = True
+            refused.problems.append(named)
+        return refused
 
     def fields(self) -> dict[str, Any]:
         named = {name: value for name, value in self.detail.items() if value is not None}
+        if self.problems:
+            named["problems"] = self.problems
         return {"rule": self.rule, **named}
 
 
@@ -66,7 +84,7 @@ def _check_images(messages: list[dict[str, Any]], rules: Rules) -> None:
         raise GateRefusedError("too_many_images", "messages", rules.max_images, images)
 
 
-def _deciding_level(params: dict[str, Any]) -> tuple[str | None, str]:
+def deciding_level(params: dict[str, Any]) -> tuple[str | None, str]:
     """The level that decides and its field: reasoning_effort, else reasoning.effort."""
     level = params.get("reasoning_effort")
     if level is not None:
@@ -80,7 +98,9 @@ def _deciding_level(params: dict[str, Any]) -> tuple[str | None, str]:
 def _check_thinking(params: dict[str, Any], rules: Rules) -> None:
     """The gateway's order: a level wins over enable_thinking; off on a model that always
     thinks is refused before the level list is looked at."""
-    level, param = _deciding_level(params)
+    level, param = deciding_level(params)
+    if level == "xhigh":
+        level = "high"  # served as high, as the gateway serves it
     is_off = level in OFF_LEVELS
     if level is None:
         kwargs = params.get("chat_template_kwargs")
