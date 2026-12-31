@@ -335,13 +335,16 @@ unchanged. It refuses to start unless the model matches: GLM-5.4's layers, width
 ```bash
 docker build --platform linux/amd64 -f image/dflash.Dockerfile \
   --build-arg CAPTURE_SHAPE=2,10,18,26,34:4096:1 -t trishool-engine:capture-1gpu .
-# start it with: --model Qwen/Qwen3-8B --enable-prefix-caching --max-num-batched-tokens 4096
-#   --speculative-config '{"method":"dflash","model":"z-lab/Qwen3-8B-DFlash-b16","num_speculative_tokens":5}'
-python3 image/check_dflash_capture.py --model Qwen/Qwen3-8B --layers 5 --width 4096   # inside the container
+docker run -d --gpus all --ipc host --network host -e HF_HUB_OFFLINE=0 -e NVIDIA_DISABLE_REQUIRE=1 \
+  --entrypoint vllm trishool-engine:capture-1gpu serve Qwen/Qwen3-8B --host 127.0.0.1 --port 8000 \
+  --enable-prefix-caching --max-num-batched-tokens 4096 --max-model-len 32768 \
+  --speculative-config '{"method":"dflash","model":"z-lab/Qwen3-8B-DFlash-b16","num_speculative_tokens":5}'
+python3 image/check_dflash_capture.py --model Qwen/Qwen3-8B --layers 5 --width 4096
 ```
 
 The draft's config names layers 1, 9, 17, 25, 33; vLLM counts the state after each, hence plus one.
-This proves the right row reaches the right request in mixed, split batches. It does not prove
+It passed on one H100 on 31 Dec 2026. It proves the right row reaches the right request in mixed,
+split batches. (Host networking is safe here: the reader is on loopback.) It does not prove
 4-GPU behaviour, GLM-5.4's looped layers or serving speed.
 
 ## Upgrading vLLM
