@@ -103,6 +103,11 @@ class Declared(Shape):
     resume: Annotated[int, Field(ge=1, strict=True)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # 1: this box checks `rules` on `request` and `e2e_request` and refuses with `failed`
+    # request_refused (box_protocol_v1.md "Request gate"). An older box is sent no rules.
+    request_gate: Annotated[int, Field(ge=1, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("e2e_key", "receipt_key")
     @classmethod

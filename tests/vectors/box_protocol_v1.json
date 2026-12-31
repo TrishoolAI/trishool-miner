@@ -854,6 +854,62 @@
       "name": "contract_heartbeat_admission",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":31403,\"body\":{\"in_flight\":2,\"admission\":{\"kv_fit\":{\"would_refuse\":4,\"refused\":1},\"engine_queue\":{\"would_refuse\":2,\"refused\":0}},\"admission_ms\":12},\"sig\":\"qnje4KOrJIvdedsSxVXNxS1hBkCH5qEBkZ-hYqQrZgKdeMPMEEXqpRCdozAiW3KRnNL1AzUw7zwFOmrIPsqkAw\"}",
       "canonical": "{\"body\":{\"admission\":{\"engine_queue\":{\"refused\":0,\"would_refuse\":2},\"kv_fit\":{\"refused\":1,\"would_refuse\":4}},\"admission_ms\":12,\"in_flight\":2},\"seq\":31403,\"type\":\"heartbeat\",\"v\":1}"
+    },
+    {
+      "name": "contract_request_rules",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"request\",\"seq\":31501,\"body\":{\"request_id\":\"r-1\",\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"h\\u00e9llo \\u2713\\\"}],\\\"temperature\\\":0.7}\",\"rules\":{\"v\":1,\"images\":{\"allowed\":true,\"max_count\":4},\"max_output\":131072,\"efforts\":[\"low\",\"medium\",\"high\"],\"can_disable_thinking\":false}},\"sig\":\"qgE-b9G5te355HUaBveMzr2j0WtVGWsVuBNDlguJ2wayiNufyzi3LUGfmVG9c6eNR07wDJjklLJluQQbhIBiBA\"}",
+      "canonical": "{\"body\":{\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"h\u00e9llo \u2713\\\"}],\\\"temperature\\\":0.7}\",\"request_id\":\"r-1\",\"rules\":{\"can_disable_thinking\":false,\"efforts\":[\"low\",\"medium\",\"high\"],\"images\":{\"allowed\":true,\"max_count\":4},\"max_output\":131072,\"v\":1}},\"seq\":31501,\"type\":\"request\",\"v\":1}"
+    },
+    {
+      "name": "contract_e2e_request_rules",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"e2e_request\",\"seq\":31502,\"body\":{\"request_id\":\"r-1\",\"blob\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"headers\":{\"model\":\"m\",\"max_tokens\":64,\"body_bytes\":42,\"stream\":true,\"path\":\"/v1/chat/completions\"},\"trishool\":{\"client_nonce\":null,\"cache_salt\":\"salt-1\"},\"receipt\":{\"receipt_id\":\"rcpt-1\",\"request_id\":\"r-1\",\"endpoint\":\"/v1/chat/completions\",\"req_sha256\":\"abababababababababababababababababababababababababababababababab\",\"aci\":true},\"rules\":{\"v\":1,\"images\":{\"allowed\":true,\"max_count\":4},\"max_output\":131072,\"efforts\":[\"low\",\"medium\",\"high\"],\"can_disable_thinking\":false}},\"sig\":\"ebynSLd82TL8eYCWAqKdCJboJlUQyU_OhrQy5fUGuqlV_uFzJnIRG6Q1jY7yycJjoTouiV9lDnwFMu6hBETuCQ\"}",
+      "canonical": "{\"body\":{\"blob\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"headers\":{\"body_bytes\":42,\"max_tokens\":64,\"model\":\"m\",\"path\":\"/v1/chat/completions\",\"stream\":true},\"receipt\":{\"aci\":true,\"endpoint\":\"/v1/chat/completions\",\"receipt_id\":\"rcpt-1\",\"req_sha256\":\"abababababababababababababababababababababababababababababababab\",\"request_id\":\"r-1\"},\"request_id\":\"r-1\",\"rules\":{\"can_disable_thinking\":false,\"efforts\":[\"low\",\"medium\",\"high\"],\"images\":{\"allowed\":true,\"max_count\":4},\"max_output\":131072,\"v\":1},\"trishool\":{\"cache_salt\":\"salt-1\",\"client_nonce\":null}},\"seq\":31502,\"type\":\"e2e_request\",\"v\":1}"
+    },
+    {
+      "name": "contract_failed_request_refused_counts",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31503,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"too_many_images\",\"param\":\"messages\",\"limit\":4,\"got\":5},\"sig\":\"Ni-zQMi2DjsjHaTTyZ1-88JUzmLpjdCDxiInTt0Q4h0RPU65_Ozsb3YVRGbD11bD6zQd7y6E77xEpON-YbSNCQ\"}",
+      "canonical": "{\"body\":{\"code\":\"request_refused\",\"got\":5,\"limit\":4,\"param\":\"messages\",\"request_id\":\"r-1\",\"rule\":\"too_many_images\"},\"seq\":31503,\"type\":\"failed\",\"v\":1}"
+    },
+    {
+      "name": "contract_failed_request_refused_level",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31504,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"effort_disabled\",\"param\":\"reasoning.effort\",\"value\":\"high\"},\"sig\":\"rSCnoqfd2vMSeDjI6IyxqGUsFNO7maLDfWDVF4rOE9FaFJspOx56A3F92T7LJez6pi0vPQ6Xqn1-uj5egi4lAw\"}",
+      "canonical": "{\"body\":{\"code\":\"request_refused\",\"param\":\"reasoning.effort\",\"request_id\":\"r-1\",\"rule\":\"effort_disabled\",\"value\":\"high\"},\"seq\":31504,\"type\":\"failed\",\"v\":1}"
+    },
+    {
+      "name": "contract_failed_request_refused_rule_only",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31505,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"images_disabled\"},\"sig\":\"ejI62s4rO33GzKnmxcdcwSOZnRyQMi1Nx4RoQcAZZpTzszHlMZd4epKI7CHW7UbEuLwDrtSp9k2Nv24vPYbdCQ\"}",
+      "canonical": "{\"body\":{\"code\":\"request_refused\",\"request_id\":\"r-1\",\"rule\":\"images_disabled\"},\"seq\":31505,\"type\":\"failed\",\"v\":1}"
+    },
+    {
+      "name": "contract_failed_request_refused_fields",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31601,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"invalid_param\",\"problems\":[{\"param\":\"chat_template_kwargs.thinking_budget\",\"got\":0},{\"param\":\"messages\",\"required\":true},{\"param\":\"seed\",\"got\":-9007199254740994},{\"param\":\"tools[1]\"}]},\"sig\":\"4xBHf6w0JRpAF2b9udTfrSVtuHZ-nKyFRiBC8IKhGZ9_8pcYEeazKD6kg0E49n_6WvtYtmMQY1V9nKh7a4SrCQ\"}",
+      "canonical": "{\"body\":{\"code\":\"request_refused\",\"problems\":[{\"got\":0,\"param\":\"chat_template_kwargs.thinking_budget\"},{\"param\":\"messages\",\"required\":true},{\"got\":-9007199254740994,\"param\":\"seed\"},{\"param\":\"tools[1]\"}],\"request_id\":\"r-1\",\"rule\":\"invalid_param\"},\"seq\":31601,\"type\":\"failed\",\"v\":1}"
+    },
+    {
+      "name": "contract_failed_request_refused_content_part",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31602,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"content_part\",\"param\":\"messages\"},\"sig\":\"EzExonSbDFttAUrWeS5poKyldoKczhnVK9SgprNkaqrQvGikBjHxxVAKjGpmuX8JnETiYn2EkW57EfbDTB32CQ\"}",
+      "canonical": "{\"body\":{\"code\":\"request_refused\",\"param\":\"messages\",\"request_id\":\"r-1\",\"rule\":\"content_part\"},\"seq\":31602,\"type\":\"failed\",\"v\":1}"
+    },
+    {
+      "name": "contract_failed_request_refused_image_not_data",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31603,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"image_not_data\",\"param\":\"messages\"},\"sig\":\"d88RXmAFAFMVpRMU6ryh2IqpCEw_RLYJrJcAVoWP-O5Y3sHvCm3bl1sHuIwU6AZQdBFejPqZwlEy_ir0b_0rDQ\"}",
+      "canonical": "{\"body\":{\"code\":\"request_refused\",\"param\":\"messages\",\"request_id\":\"r-1\",\"rule\":\"image_not_data\"},\"seq\":31603,\"type\":\"failed\",\"v\":1}"
     }
   ],
   "invalid": [
@@ -3103,6 +3159,188 @@
       "signed_by": "box_session",
       "frame": "{\"v\":1,\"type\":\"heartbeat\",\"seq\":31408,\"body\":{\"in_flight\":0,\"admission\":{\"kv_fit\":{\"would_refuse\":-1,\"refused\":0}}},\"sig\":\"rg3TFnpcMqmNM61OoE0qczhxgczHQyEhGGUsh3T9FHDToh_2sIn_QtjqHBozP4BVTL-6u9bFSic0UEYMREABAQ\"}",
       "code": "bad_field"
+    },
+    {
+      "name": "contract_e2e_request_rules_wrong_version",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"e2e_request\",\"seq\":31506,\"body\":{\"request_id\":\"r-1\",\"blob\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"headers\":{\"model\":\"m\",\"max_tokens\":64,\"body_bytes\":42,\"stream\":true,\"path\":\"/v1/chat/completions\"},\"trishool\":{\"client_nonce\":null,\"cache_salt\":\"salt-1\"},\"receipt\":{\"receipt_id\":\"rcpt-1\",\"request_id\":\"r-1\",\"endpoint\":\"/v1/chat/completions\",\"req_sha256\":\"abababababababababababababababababababababababababababababababab\",\"aci\":true},\"rules\":{\"v\":2}},\"sig\":\"oq1rp2-SjNUIm8hUnd5ZEnKGLAra-2ESiej89sYHhK_sLpWXdd4RKTf7V_ufGo3yOnycKQOZbFJNFuqsAY52DQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_e2e_request_rules_unknown_level",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"e2e_request\",\"seq\":31507,\"body\":{\"request_id\":\"r-1\",\"blob\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"headers\":{\"model\":\"m\",\"max_tokens\":64,\"body_bytes\":42,\"stream\":true,\"path\":\"/v1/chat/completions\"},\"trishool\":{\"client_nonce\":null,\"cache_salt\":\"salt-1\"},\"receipt\":{\"receipt_id\":\"rcpt-1\",\"request_id\":\"r-1\",\"endpoint\":\"/v1/chat/completions\",\"req_sha256\":\"abababababababababababababababababababababababababababababababab\",\"aci\":true},\"rules\":{\"v\":1,\"efforts\":[\"low\",\"huge\"]}},\"sig\":\"8SfDAH1JLjbo6GIaEB63dnzV81pfJLKzHSNMTxC-brZ8gMrxOGVI2GGZ_yrd2KEiqKZ-GKcK_M40WGcNqNCIAQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_request_rules_bad_count",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"request\",\"seq\":31508,\"body\":{\"request_id\":\"r-1\",\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"h\\u00e9llo \\u2713\\\"}],\\\"temperature\\\":0.7}\",\"rules\":{\"v\":1,\"images\":{\"allowed\":true,\"max_count\":-1}}},\"sig\":\"tLKidB2UukICAbcGmaVbLKcXpgsy45mtL2COGZ_pyHlRzQMCvBOvfFpcIigyahzur3e-ojegKYtCrjFXXGtFAA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_request_rules_wrong_type",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"request\",\"seq\":31509,\"body\":{\"request_id\":\"r-1\",\"payload\":\"{\\\"model\\\":\\\"m\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"h\\u00e9llo \\u2713\\\"}],\\\"temperature\\\":0.7}\",\"rules\":\"images off\"},\"sig\":\"10HQyuWA2MWWOCuBFCJ1T6-mGgrpi2DE0Qu5SNt1er7U18a3K4nxtjRJB2iVbqtNIIym-sw5PfjgyGV2hU1qAA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_request_refused_unknown_rule",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31510,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"too_long\"},\"sig\":\"weSEDwMw-aQZd60hPrH7I2FzsKJ43avvKsvkIdJjwTk049DxfFc8zNVDnDESkpArg4n0FhvowCrNS1GHQ3jgAQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_request_refused_without_rule",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31511,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\"},\"sig\":\"rK3mGCPzcBtTPIgK31ksuhx4WPiL5644mWhaxFTbejFHU73bPb8wZE0j6f3ZvHkxLbjw6XG84Vtb6FuH4qMpCw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_rule_beside_another_code",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31512,\"body\":{\"request_id\":\"r-1\",\"code\":\"invalid_input\",\"rule\":\"too_many_images\"},\"sig\":\"UGxFUgDvYxNBLQOBV4bOOQjUiaOCpUILGxa4scPU41nnKxC1atBVslwUHCAfI2gFJBaYBalpMNwFeeXLf7T8Bg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_request_refused_negative_count",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31513,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"too_many_images\",\"limit\":-1,\"got\":5},\"sig\":\"AX-EMGBC3A8Ds-DbK01f3Ke394G6GBy0SAGQ-KJ9A697-yTaHcWbKSAlXAIKICuLClpbnc6iz_5XyFDDGOkuCg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_e2e_request_rules_wrong_type",
+      "sender": "platform",
+      "signed_by": "line",
+      "frame": "{\"v\":1,\"type\":\"e2e_request\",\"seq\":31514,\"body\":{\"request_id\":\"r-1\",\"blob\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"headers\":{\"model\":\"m\",\"max_tokens\":64,\"body_bytes\":42,\"stream\":true,\"path\":\"/v1/chat/completions\"},\"trishool\":{\"client_nonce\":null,\"cache_salt\":\"salt-1\"},\"receipt\":{\"receipt_id\":\"rcpt-1\",\"request_id\":\"r-1\",\"endpoint\":\"/v1/chat/completions\",\"req_sha256\":\"abababababababababababababababababababababababababababababababab\",\"aci\":true},\"rules\":\"images off\"},\"sig\":\"Tano03g27l-DIeWRYL0VnHa0_2qenGlzkw9-gjsLT8gxZP0eWBsSw7xE-GlggwKhTYl9EZuwdwOc-mOuzrVoDA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_rule_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31515,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":1},\"sig\":\"kUaqzx_pePXuHd5NUOUyyX2LTotxatP6ZmE3c25fl7U7jOgfqwAswTezXMDtRsNwHQrxsMHjQTIRZ6o8gPDABA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_param_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31516,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"too_many_images\",\"param\":1},\"sig\":\"U2Za1sQEcYZwcEx7SeCwaBjetBLUOLopUSzemzzO00b8Jvk_QL6rNBH1byALENxU8p_d1JGZ9AjcxXSyOzW2Bg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_limit_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31517,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"too_many_images\",\"limit\":\"4\"},\"sig\":\"-USWeaQP2VMjDmeJ91gFYyKpdxppPkXI6KUolaATlKeerlJ7ZLPWoCGCmp__zipy977pVf0fT8OKgKkf5mW5BQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_got_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31518,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"too_many_images\",\"got\":\"5\"},\"sig\":\"rMLTYpPd7VCArBZBcTI-Oo0SvgqmFt26T4uGzsEnROjfOUEwcpbLtYGjNkVnuAmG5EbzRPsdZvmSWoNMzgpQCg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_value_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31519,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"effort_disabled\",\"value\":1},\"sig\":\"jF_P8e4xm03nJDyDN3AtyNiFqfndSU8FnwJym0GA8Knk-HDHcJdWxmQEdC8tUJW2XMeiV5VrNmkS1U8OxdTABQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_request_refused_unknown_param",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31520,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"effort_disabled\",\"param\":\"effort\",\"value\":\"high\"},\"sig\":\"PzuiT3P-L_sibLw9c0yvoDp50Ecx9xHGOtWwlW8gzqQ1OfQ8CMaRufOXws1EakGQYSuU5Ljzw__twY1xjJKQAw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_fields_without_problems",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31604,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"invalid_param\"},\"sig\":\"qYtUKyM3bl1VBMjp2wSnJmk96NjWTk0E7g_a4kW7zMP3Tjqd7JCW3b4NCdbAAL47A3DhYP-wLjxMp8WaqxNfDw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_fields_empty_problems",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31605,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"invalid_param\",\"problems\":[]},\"sig\":\"0KBeQMsi4dSMOHPOWmzOY0VoNUy8C2O6CaKSCj3OzOzA3uY4709hSUwcMlt4BsUlbvv2kWEglkyiklPnWs_5Aw\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_fields_too_many_problems",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31606,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"invalid_param\",\"problems\":[{\"param\":\"tools[0]\"},{\"param\":\"tools[1]\"},{\"param\":\"tools[2]\"},{\"param\":\"tools[3]\"},{\"param\":\"tools[4]\"},{\"param\":\"tools[5]\"},{\"param\":\"tools[6]\"},{\"param\":\"tools[7]\"},{\"param\":\"tools[8]\"},{\"param\":\"tools[9]\"},{\"param\":\"tools[10]\"},{\"param\":\"tools[11]\"},{\"param\":\"tools[12]\"},{\"param\":\"tools[13]\"},{\"param\":\"tools[14]\"},{\"param\":\"tools[15]\"},{\"param\":\"tools[16]\"},{\"param\":\"tools[17]\"},{\"param\":\"tools[18]\"},{\"param\":\"tools[19]\"},{\"param\":\"tools[20]\"},{\"param\":\"tools[21]\"},{\"param\":\"tools[22]\"},{\"param\":\"tools[23]\"},{\"param\":\"tools[24]\"},{\"param\":\"tools[25]\"},{\"param\":\"tools[26]\"},{\"param\":\"tools[27]\"},{\"param\":\"tools[28]\"},{\"param\":\"tools[29]\"},{\"param\":\"tools[30]\"},{\"param\":\"tools[31]\"},{\"param\":\"tools[32]\"},{\"param\":\"tools[33]\"},{\"param\":\"tools[34]\"},{\"param\":\"tools[35]\"},{\"param\":\"tools[36]\"},{\"param\":\"tools[37]\"},{\"param\":\"tools[38]\"},{\"param\":\"tools[39]\"},{\"param\":\"tools[40]\"},{\"param\":\"tools[41]\"},{\"param\":\"tools[42]\"},{\"param\":\"tools[43]\"},{\"param\":\"tools[44]\"},{\"param\":\"tools[45]\"},{\"param\":\"tools[46]\"},{\"param\":\"tools[47]\"},{\"param\":\"tools[48]\"},{\"param\":\"tools[49]\"},{\"param\":\"tools[50]\"},{\"param\":\"tools[51]\"},{\"param\":\"tools[52]\"},{\"param\":\"tools[53]\"},{\"param\":\"tools[54]\"},{\"param\":\"tools[55]\"},{\"param\":\"tools[56]\"},{\"param\":\"tools[57]\"},{\"param\":\"tools[58]\"},{\"param\":\"tools[59]\"},{\"param\":\"tools[60]\"},{\"param\":\"tools[61]\"},{\"param\":\"tools[62]\"},{\"param\":\"tools[63]\"},{\"param\":\"tools[64]\"}]},\"sig\":\"u2PAxt8zREPLb3bvmpYAjxidcaFE3UFhswMxi5qO7LXoHvthUDvrMtuc_fSOrJ932TjYQx64CAVIjZPqDpMuCQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_fields_bad_path",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31607,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"invalid_param\",\"problems\":[{\"param\":\"Temperature\"}]},\"sig\":\"cu0WNyivNTod187bCN8Sxag0hkVy0yMEZiiLgu7WStxuBmcLCJbw0Y-kky-TzGMHcLM4Zkcn5SfSVChM8ArUBQ\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_fields_extra_key",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31608,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"invalid_param\",\"problems\":[{\"param\":\"n\",\"why\":\"x\"}]},\"sig\":\"6aLqtoNR7znPj6P-n_k4V7X5jprbklNiKjdpoOZDQYUE5ELdi2So0Vp6BKaSDdVtT6U3-ga0oTnWCpMiottnBA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_fields_required_false",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31609,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"invalid_param\",\"problems\":[{\"param\":\"n\",\"required\":false}]},\"sig\":\"RmN_Wsa-vDwhvJSoeadH3lSo_d1PphWe4dNsFVnhE7S2GGC31Czvw5VZoOxDkr4p-Ha-EwITvBMZ6cm8ZYU-BA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_fields_with_param",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31610,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"invalid_param\",\"param\":\"messages\",\"problems\":[{\"param\":\"n\"}]},\"sig\":\"9SEnfdYSwAT-hepOd3FXBERyIts2NjGpp7FBO3L3dN8UDx9EVNLpSrytNAhieH9PYl-6CCusdMoWUzyafousDg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_problems_beside_another_rule",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31611,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"too_many_images\",\"param\":\"messages\",\"problems\":[{\"param\":\"n\"}]},\"sig\":\"uDfpkKEvhffzdNH8pJr8bV1gIC1hEipTlnV5OC3HJe2Gl_T6LYhAxFsy-0iSgEAlR7LT79GAhORG0xbe-8izBg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_problems_beside_another_code",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31612,\"body\":{\"request_id\":\"r-1\",\"code\":\"invalid_input\",\"problems\":[{\"param\":\"n\"}]},\"sig\":\"U_yQ3RApR_l1BgYE1e0W2GoFBzBz445zhx3fGPN_d-TA8mU1PLzQyLUb7g4AfFEnWO-NyoQRDRZNQmNyxatVAA\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_content_part_without_param",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31613,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"content_part\"},\"sig\":\"0h4h6STSH5O3sHtk_UwKBvSD_mqKJ0mGj00MQEuOmRPTMexRBpdrDplwhqZhPswEr9WkVDTi-dHt9uJOFa7PDg\"}",
+      "code": "bad_field"
+    },
+    {
+      "name": "contract_failed_problems_wrong_type",
+      "sender": "box",
+      "signed_by": "box_session",
+      "frame": "{\"v\":1,\"type\":\"failed\",\"seq\":31614,\"body\":{\"request_id\":\"r-1\",\"code\":\"request_refused\",\"rule\":\"invalid_param\",\"problems\":[\"n\"]},\"sig\":\"wQxA9kLSp0Ww7XiER7HO5MCg78TdeM3en_fz9Q5SKXcMDjOUqdmQRyrAu0mjgkt2torzzd4SIClmpE7p60o7BQ\"}",
+      "code": "bad_field"
     }
   ],
   "extensions": "Everything after the original draft cases (later 'valid' and 'invalid' entries, report_data, receipt, manifest, weights_key) covers the additions listed under 'Changes from the tested draft' in docs/box_protocol_v1.md.",
@@ -3581,11 +3819,13 @@
         "payload": "str",
         "receipt": "object",
         "time_limit_s": "int",
-        "resume": "bool"
+        "resume": "bool",
+        "rules": "object"
       },
       "optional": [
         "receipt",
         "resume",
+        "rules",
         "time_limit_s"
       ]
     },
@@ -3598,11 +3838,13 @@
         "trishool": "object",
         "receipt": "object",
         "time_limit_s": "int",
-        "resume": "bool"
+        "resume": "bool",
+        "rules": "object"
       },
       "optional": [
         "receipt",
         "resume",
+        "rules",
         "time_limit_s"
       ]
     },
@@ -3634,13 +3876,25 @@
         "reason": "str",
         "prompt_tokens": "int",
         "cached_tokens": "int",
-        "retry_hint_ms": "int"
+        "retry_hint_ms": "int",
+        "rule": "str",
+        "param": "str",
+        "limit": "int",
+        "got": "int",
+        "value": "str",
+        "problems": "object_list"
       },
       "optional": [
         "cached_tokens",
+        "got",
+        "limit",
+        "param",
+        "problems",
         "prompt_tokens",
         "reason",
-        "retry_hint_ms"
+        "retry_hint_ms",
+        "rule",
+        "value"
       ]
     },
     "cancel": {
@@ -5381,7 +5635,8 @@
       "served_aliases?": "int >= 1; 1 = this box takes load_model served_aliases (23 Dec 2026). The platform sends served_aliases only to a box that declared it (an older box's order args are strict). A hub that refuses unknown declared fields must take served_aliases before boxes that send it join.",
       "served_name_update?": "int >= 1; 1 = this box takes the served_name_update order and load_model aliases_until (26 Dec 2026). The platform sends them only to a box that declared it (an older box's order args are strict). A hub that refuses unknown declared fields must take served_name_update before boxes that send it join.",
       "time_limit?": "int >= 1; 1 = this box ends an answer at the request's time_limit_s (seconds) with its signed interrupted receipt (26 Dec 2026). The platform sends time_limit_s only to a box that declared it (an older box refuses unknown request fields); without it the box keeps its own 600 s. A hub that refuses unknown declared fields must take time_limit before boxes that send it join.",
-      "resume?": "int >= 1; 1 = this box resumes a cut answer when told (26 Dec 2026): on a request or e2e_request carrying resume true it passes the customer's continue_final_message and add_generation_prompt to its engine; on any other it drops them, as before. The platform sends resume only to a box that declared it (an older box refuses unknown request fields). A hub that refuses unknown declared fields must take resume before boxes that send it join."
+      "resume?": "int >= 1; 1 = this box resumes a cut answer when told (26 Dec 2026): on a request or e2e_request carrying resume true it passes the customer's continue_final_message and add_generation_prompt to its engine; on any other it drops them, as before. The platform sends resume only to a box that declared it (an older box refuses unknown request fields). A hub that refuses unknown declared fields must take resume before boxes that send it join.",
+      "request_gate?": "int >= 1; 1 = this box checks the `rules` object on request and e2e_request and refuses with failed request_refused (31 Dec 2026). The platform sends rules only to a box that declared it (an older box refuses unknown request fields). A hub that refuses unknown declared fields must take request_gate before boxes that send it join."
     },
     "steps": {
       "about": "status.step words (free strings on the wire) and the heartbeat word each maps to. Heartbeat step stays the closed set it is today (finishing_requests, unloading, deleting, downloading, checking_files, loading, self_test): a new status step uses an existing heartbeat word until the hub accepts a new one. Receivers keep an unknown status.step as it is. `rename_of`: the platform accepts both words during rollout.",

@@ -1,8 +1,10 @@
 """The request allow-list: which customer fields the box reads, with the gateway's own bounds.
 
 Plain and sealed requests pass the same rules, so a sealed body can't reach an engine option
-the gateway would have dropped. A value the gateway refuses is refused here (`RefusedError`);
-a field the gateway doesn't know is dropped, as the gateway drops it. Numbers and bools are
+the gateway would have dropped. A value the gateway refuses is refused here, naming every
+failing field by its JSON path as the gateway does (`FieldsRefusedError`), or the first content
+part the engine can't take when no field fails (`PartRefusedError`); a field the gateway doesn't
+know is dropped, as the gateway drops it. Numbers and bools are
 read the way the gateway reads them (pydantic's lax forms: "5", "yes") and kept as real JSON
 types. Both sides are tested against tests/vectors/request_allow_list_v1.json: change them
 together.
@@ -13,17 +15,18 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 MAX_OUTPUT_TOKENS = 131_072
 MAX_MESSAGES = 4_096
 MAX_MODEL_CHARS = 200
-MAX_USER_CHARS = 256
 MAX_STOPS = 4
 MAX_STOP_BYTES = 1_024
 SAFE_INTEGER = 1 << 53
 ROLES = frozenset({"system", "developer", "user", "assistant", "tool"})
-EFFORTS = frozenset({"none", "minimal", "low", "medium", "high"})
+# xhigh is read too: the gateway serves it as high where the model has a high (box_effort).
+EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
 RESPONSE_FORMATS = frozenset({"text", "json_object", "json_schema"})
 THINKING_KEYS = ("enable_thinking", "thinking_budget", "max_thinking_tokens")
 STREAM_OPTION_KEYS = ("include_usage", "continuous_usage_stats")
@@ -62,8 +65,47 @@ _TRUE = frozenset({"1", "on", "t", "true", "y", "yes"})
 _FALSE = frozenset({"0", "off", "f", "false", "n", "no"})
 
 
+@dataclass(frozen=True)
+class Problem:
+    """One failing field: its JSON path (relative while a reader raises it), the integer sent
+    where the gateway's words show it, and whether it was required and missing or null."""
+
+    param: str = ""
+    got: int | None = None
+    is_required: bool = False
+
+
 class RefusedError(ValueError):
-    """The request breaks the allow-list: the customer's to fix."""
+    """The request breaks the allow-list: the customer's to fix. A reader raises it with paths
+    relative to the value it read; read_request gives the whole body's refusal."""
+
+    def __init__(self, *problems: Problem) -> None:
+        super().__init__("invalid_input")
+        self.problems = problems or (Problem(),)
+
+
+class FieldsRefusedError(RefusedError):
+    """Every failing field of the body, by full path, sorted and each path once (the gateway's
+    order)."""
+
+
+class PartRefusedError(RefusedError):
+    """No field fails, but a content part does: `content_part` (a part the engine can't take) or
+    `image_not_data` (an image sent as a link). The first such part in message order decides."""
+
+    def __init__(self, rule: str) -> None:
+        super().__init__()
+        self.rule = rule
+
+
+def _joined(field: str, sub: str) -> str:
+    if not sub:
+        return field
+    return field + sub if sub.startswith("[") else f"{field}.{sub}"
+
+
+def _under(field: str, problems: tuple[Problem, ...]) -> list[Problem]:
+    return [Problem(_joined(field, p.param), p.got, p.is_required) for p in problems]
 
 
 def read_float(value: Any) -> float:
@@ -116,7 +158,7 @@ def bounded_int(least: int, most: int) -> Callable[[Any], int]:
     def read(value: Any) -> int:
         number = read_int(value)
         if not least <= number <= most:
-            raise RefusedError
+            raise RefusedError(Problem(got=number))
         return number
 
     return read
@@ -145,14 +187,20 @@ def read_tool_choice(value: Any) -> str | dict[str, Any]:
 
 
 def read_tools(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, list) or not all(isinstance(tool, dict) for tool in value):
+    if not isinstance(value, list):
         raise RefusedError
+    wrong = [
+        Problem(f"[{index}]") for index, tool in enumerate(value) if not isinstance(tool, dict)
+    ]
+    if wrong:
+        raise RefusedError(*wrong)
     return value
 
 
 def read_response_format(value: Any) -> dict[str, Any]:
-    if an_object(value).get("type") not in RESPONSE_FORMATS:
-        raise RefusedError
+    kind = an_object(value).get("type")
+    if not isinstance(kind, str) or kind not in RESPONSE_FORMATS:
+        raise RefusedError(Problem("type"))
     return value
 
 
@@ -161,27 +209,16 @@ def read_logit_bias(value: Any) -> dict[str, float]:
 
 
 def read_effort(value: Any) -> str:
-    if value not in EFFORTS:
+    if not isinstance(value, str) or value not in EFFORTS:
         raise RefusedError
     return value
 
 
 def read_n(value: Any) -> int:
-    is_one = (isinstance(value, int) and not isinstance(value, bool) and value == 1) or (
-        isinstance(value, str) and value.strip() == "1"
-    )
-    if not is_one:
-        raise RefusedError
+    number = read_int(value)
+    if number != 1:
+        raise RefusedError(Problem(got=number))
     return 1
-
-
-def read_text(most: int) -> Callable[[Any], str]:
-    def read(value: Any) -> str:
-        if not isinstance(value, str) or len(value) > most:
-            raise RefusedError
-        return value
-
-    return read
 
 
 def read_model(value: Any) -> str:
@@ -192,28 +229,39 @@ def read_model(value: Any) -> str:
 
 def read_reasoning(value: Any) -> dict[str, Any]:
     effort = an_object(value).get("effort")
-    return {} if effort is None else {"effort": read_effort(effort)}
+    return {} if effort is None else _read_keys({"effort": effort}, {"effort": read_effort})
 
 
+# Budgets past the output cap are read, as the gateway reads them; thinking stays below max_tokens.
 _THINKING: dict[str, Callable[[Any], Any]] = {
     "enable_thinking": read_bool,
-    "thinking_budget": bounded_int(1, MAX_OUTPUT_TOKENS),
-    "max_thinking_tokens": bounded_int(1, MAX_OUTPUT_TOKENS),
+    "thinking_budget": bounded_int(1, SAFE_INTEGER),
+    "max_thinking_tokens": bounded_int(1, SAFE_INTEGER),
 }
 
 
+def _read_keys(values: dict[str, Any], readers: dict[str, Callable[[Any], Any]]) -> dict[str, Any]:
+    """Each set key read by its reader; every failing key named, as the gateway names them."""
+    read: dict[str, Any] = {}
+    wrong: list[Problem] = []
+    for key, reader in readers.items():
+        if values.get(key) is None:
+            continue
+        try:
+            read[key] = reader(values[key])
+        except RefusedError as refused:
+            wrong.extend(_under(key, refused.problems))
+    if wrong:
+        raise RefusedError(*wrong)
+    return read
+
+
 def read_template_kwargs(value: Any) -> dict[str, Any]:
-    kwargs = an_object(value)
-    return {
-        key: _THINKING[key](kwargs[key]) for key in THINKING_KEYS if kwargs.get(key) is not None
-    }
+    return _read_keys(an_object(value), {key: _THINKING[key] for key in THINKING_KEYS})
 
 
 def read_stream_options(value: Any) -> dict[str, bool]:
-    options = an_object(value)
-    return {
-        key: read_bool(options[key]) for key in STREAM_OPTION_KEYS if options.get(key) is not None
-    }
+    return _read_keys(an_object(value), dict.fromkeys(STREAM_OPTION_KEYS, read_bool))
 
 
 READERS: dict[str, Callable[[Any], Any]] = {
@@ -221,8 +269,9 @@ READERS: dict[str, Callable[[Any], Any]] = {
     "stream": read_bool,
     "stream_options": read_stream_options,
     "n": read_n,
-    "max_tokens": bounded_int(1, MAX_OUTPUT_TOKENS),
-    "max_completion_tokens": bounded_int(1, MAX_OUTPUT_TOKENS),
+    # Read past the cap: the request gate lowers it, as the gateway does for a plain request.
+    "max_tokens": bounded_int(1, SAFE_INTEGER),
+    "max_completion_tokens": bounded_int(1, SAFE_INTEGER),
     "temperature": bounded_float(0, 2),
     "top_p": bounded_float(0, 1),
     "presence_penalty": bounded_float(-2, 2),
@@ -236,7 +285,6 @@ READERS: dict[str, Callable[[Any], Any]] = {
     "tools": read_tools,
     "response_format": read_response_format,
     "logit_bias": read_logit_bias,
-    "user": read_text(MAX_USER_CHARS),
     "reasoning_effort": read_effort,
     "reasoning": read_reasoning,
     "chat_template_kwargs": read_template_kwargs,
@@ -247,47 +295,108 @@ READERS: dict[str, Callable[[Any], Any]] = {
 }
 
 
-def read_params(body: dict[str, Any]) -> dict[str, Any]:
-    """The known fields of a chat body (not messages), checked and in real JSON types.
-
-    A null known field counts as unset, as at the gateway; a null model is refused.
+def read_request(body: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The messages and the known fields of a chat body, checked and in real JSON types, or the
+    body's refusal: every failing field (FieldsRefusedError), else the first content part the
+    engine can't take (PartRefusedError), the gateway's order.
     """
+    problems: list[Problem] = []
+    params = _read_params(body, problems)
+    messages, part_rule = _read_messages(body, problems)
+    if problems:
+        firsts = {problem.param: problem for problem in reversed(problems)}
+        raise FieldsRefusedError(*(firsts[param] for param in sorted(firsts)))
+    if part_rule is not None:
+        raise PartRefusedError(part_rule)
+    return messages, params
+
+
+def _read_params(body: dict[str, Any], problems: list[Problem]) -> dict[str, Any]:
+    """The known fields (not messages). A null known field counts as unset, as at the gateway; a
+    null model is required."""
     if body.get("model") is None and "model" in body:
-        raise RefusedError
-    return {name: read(body[name]) for name, read in READERS.items() if body.get(name) is not None}
+        problems.append(Problem("model", is_required=True))
+    params: dict[str, Any] = {}
+    for name, read in READERS.items():
+        if body.get(name) is None:
+            continue
+        try:
+            params[name] = read(body[name])
+        except RefusedError as refused:
+            problems.extend(_under(name, refused.problems))
+    return params
 
 
-def read_messages(value: Any) -> list[dict[str, Any]]:
-    """The messages, 1 to 4,096 with known roles; each content part rebuilt from known keys."""
-    if not isinstance(value, list) or not 1 <= len(value) <= MAX_MESSAGES:
-        raise RefusedError
-    return [read_message(message) for message in value]
+def _read_messages(
+    body: dict[str, Any], problems: list[Problem]
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The messages, 1 to 4,096 with known roles, each content part rebuilt from known keys;
+    and the rule of the first part the engine can't take, if any."""
+    value = body.get("messages")
+    if value is None:
+        problems.append(Problem("messages", is_required=True))
+        return [], None
+    if not isinstance(value, list):
+        problems.append(Problem("messages"))
+        return [], None
+    if not 1 <= len(value) <= MAX_MESSAGES:
+        problems.append(Problem("messages", got=len(value)))
+    messages: list[dict[str, Any]] = []
+    part_rule: str | None = None
+    for index, message in enumerate(value):
+        read, rule = _read_message(f"messages[{index}]", message, problems)
+        messages.append(read)
+        part_rule = part_rule or rule
+    return messages, part_rule
 
 
-def read_message(message: Any) -> dict[str, Any]:
-    if not isinstance(message, dict) or message.get("role") not in ROLES:
-        raise RefusedError
+def _read_message(
+    path: str, message: Any, problems: list[Problem]
+) -> tuple[dict[str, Any], str | None]:
+    if not isinstance(message, dict):
+        problems.append(Problem(path))
+        return {}, None
+    role = message.get("role")
+    if not isinstance(role, str) or role not in ROLES:
+        problems.append(Problem(f"{path}.role"))
     content = message.get("content")
     if content is None or isinstance(content, str):
-        return message
+        return message, None
     if not isinstance(content, list):
-        raise RefusedError
-    return message | {"content": [read_part(part) for part in content]}
+        problems.append(Problem(f"{path}.content"))
+        return message, None
+    parts: list[dict[str, Any]] = []
+    part_rule: str | None = None
+    for index, part in enumerate(content):
+        if not isinstance(part, dict):
+            problems.append(Problem(f"{path}.content[{index}]"))
+            continue
+        try:
+            parts.append(read_part(part))
+        except PartRefusedError as refused:
+            part_rule = part_rule or refused.rule
+    return message | {"content": parts}, part_rule
 
 
-def read_part(part: Any) -> dict[str, Any]:
-    if not isinstance(part, dict):
-        raise RefusedError
+def read_part(part: dict[str, Any]) -> dict[str, Any]:
+    """One content part rebuilt from its type's known keys, or PartRefusedError."""
     if any(key == "uuid" or key.endswith("_embeds") for key in part):
-        raise RefusedError
+        raise PartRefusedError("content_part")
     kind = part.get("type")
     if not isinstance(kind, str) or kind not in PART_KEYS:
-        raise RefusedError
+        raise PartRefusedError("content_part")
     rebuilt: dict[str, Any] = {"type": kind}
-    for key, inner in PART_KEYS[kind].items():
-        rebuilt[key] = read_part_value(part.get(key), inner)
-    if kind == "image_url" and not str(rebuilt["image_url"].get("url", "")).startswith("data:"):
-        raise RefusedError
+    try:
+        for key, inner in PART_KEYS[kind].items():
+            rebuilt[key] = read_part_value(part.get(key), inner)
+    except RefusedError:
+        raise PartRefusedError("content_part") from None
+    if kind == "image_url":
+        url = rebuilt["image_url"].get("url")
+        if not isinstance(url, str) or not url:
+            raise PartRefusedError("content_part")
+        if not url.startswith("data:"):
+            raise PartRefusedError("image_not_data")
     return rebuilt
 
 

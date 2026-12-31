@@ -110,11 +110,11 @@
   ],
   "max_tokens": [
    1,
-   131072
+   9007199254740992
   ],
   "max_completion_tokens": [
    1,
-   131072
+   9007199254740992
   ],
   "thinking_budget": [
    1,
@@ -535,6 +535,18 @@
      }
     ]
    }
+  },
+  {
+   "name": "max_tokens past 131072 is read; the request gate lowers it to the cap",
+   "body": {
+    "max_tokens": 131073
+   }
+  },
+  {
+   "name": "user past 256 is dropped unread, as the gateway drops it",
+   "body": {
+    "user": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+   }
   }
  ],
  "refused": [
@@ -619,14 +631,6 @@
    "gateway_param": "max_tokens"
   },
   {
-   "name": "max_tokens past 131072",
-   "body": {
-    "max_tokens": 131073
-   },
-   "gateway_code": "invalid_request",
-   "gateway_param": "max_tokens"
-  },
-  {
    "name": "max_completion_tokens 0",
    "body": {
     "max_completion_tokens": 0
@@ -676,14 +680,6 @@
    "gateway_code": "invalid_request"
   },
   {
-   "name": "user past 256",
-   "body": {
-    "user": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
-   },
-   "gateway_code": "invalid_request",
-   "gateway_param": "user"
-  },
-  {
    "name": "unknown reasoning_effort",
    "body": {
     "reasoning_effort": "extreme"
@@ -699,7 +695,7 @@
     }
    },
    "gateway_code": "invalid_request",
-   "gateway_param": "enable_thinking"
+   "gateway_param": "chat_template_kwargs.enable_thinking"
   },
   {
    "name": "thinking_budget 0",
@@ -709,7 +705,7 @@
     }
    },
    "gateway_code": "invalid_request",
-   "gateway_param": "thinking_budget"
+   "gateway_param": "chat_template_kwargs.thinking_budget"
   },
   {
    "name": "chat_template_kwargs not an object",
@@ -728,7 +724,7 @@
     }
    },
    "gateway_code": "invalid_request",
-   "gateway_param": "response_format"
+   "gateway_param": "response_format.type"
   },
   {
    "name": "response_format with no type",
@@ -738,7 +734,7 @@
     }
    },
    "gateway_code": "invalid_request",
-   "gateway_param": "response_format"
+   "gateway_param": "response_format.type"
   },
   {
    "name": "response_format not an object",
@@ -763,14 +759,16 @@
      1
     ]
    },
-   "gateway_code": "invalid_request"
+   "gateway_code": "invalid_request",
+   "gateway_param": "tools[0]"
   },
   {
    "name": "tool_choice a number",
    "body": {
     "tool_choice": 5
    },
-   "gateway_code": "invalid_request"
+   "gateway_code": "invalid_request",
+   "gateway_param": "tool_choice"
   },
   {
    "name": "logit_bias value not a number",
@@ -780,7 +778,7 @@
     }
    },
    "gateway_code": "invalid_request",
-   "gateway_param": "1"
+   "gateway_param": "logit_bias"
   },
   {
    "name": "stream_options not an object",
@@ -809,7 +807,7 @@
     ]
    },
    "gateway_code": "invalid_request",
-   "gateway_param": "role"
+   "gateway_param": "messages[0].role"
   },
   {
    "name": "part with no type",
