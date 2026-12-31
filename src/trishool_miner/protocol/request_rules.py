@@ -6,10 +6,15 @@ fault, never the customer's.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
-RULES = frozenset({"images_disabled", "too_many_images", "thinking_always_on", "effort_disabled"})
+# The model's rules, in the order the box checks them, then the allow-list's own refusals of the
+# body: invalid_param (every failing field), content_part and image_not_data (the first bad part).
+MODEL_RULES = ("images_disabled", "too_many_images", "thinking_always_on", "effort_disabled")
+FIELD_RULES = ("invalid_param", "content_part", "image_not_data")
+RULES = frozenset(MODEL_RULES + FIELD_RULES)
 EFFORT_LEVELS = frozenset({"none", "minimal", "low", "medium", "high", "max"})
 OFF_LEVELS = frozenset({"none", "minimal"})
 VERSION = 1
@@ -76,7 +81,19 @@ def read_rules(raw: Any) -> Rules | None:
 
 
 REFUSED = "request_refused"
-REFUSAL_FIELDS = {"rule": str, "param": str, "limit": int, "got": int, "value": str}
+REFUSAL_FIELDS = {
+    "rule": str,
+    "param": str,
+    "limit": int,
+    "got": int,
+    "value": str,
+    "problems": list,
+}
+# An invalid_param refusal names at most this many fields, each by its JSON path.
+MAX_PROBLEMS = 64
+PATH = re.compile(r"[a-z_]{1,64}(\.[a-z_]{1,64}|\[[0-9]{1,5}\])*")
+MAX_PATH_CHARS = 128
+PROBLEM_FIELDS = frozenset({"param", "got", "required"})
 PARAMS = frozenset(
     {"messages", "reasoning_effort", "reasoning.effort", "chat_template_kwargs.enable_thinking"}
 )
@@ -88,8 +105,17 @@ def refusal_detail_ok(body: dict[str, Any]) -> str | None:
     named = [name for name in REFUSAL_FIELDS if name in body]
     if body["code"] != REFUSED:
         return named[0] if named else None
-    if body.get("rule") not in RULES:
+    rule = body.get("rule")
+    if rule not in RULES:
         return "rule"
+    if ("problems" in body) != (rule == "invalid_param"):
+        return "problems"
+    if "problems" in body and not _problems_ok(body["problems"]):
+        return "problems"
+    if rule == "invalid_param" and "param" in body:
+        return "param"
+    if rule in ("content_part", "image_not_data") and body.get("param") != "messages":
+        return "param"
     if "param" in body and body["param"] not in PARAMS:
         return "param"
     if "value" in body and body["value"] not in EFFORT_LEVELS:
@@ -98,3 +124,22 @@ def refusal_detail_ok(body: dict[str, Any]) -> str | None:
         if name in body and (type(body[name]) is not int or body[name] < 0):
             return name
     return None
+
+
+def _problems_ok(problems: Any) -> bool:
+    """1 to 64 failing fields: each a JSON path, an integer `got`, `required` only as true."""
+    if not isinstance(problems, list) or not 1 <= len(problems) <= MAX_PROBLEMS:
+        return False
+    return all(_problem_ok(problem) for problem in problems)
+
+
+def _problem_ok(problem: Any) -> bool:
+    if not isinstance(problem, dict) or not set(problem) <= PROBLEM_FIELDS:
+        return False
+    param = problem.get("param")
+    if not isinstance(param, str) or len(param) > MAX_PATH_CHARS or not PATH.fullmatch(param):
+        return False
+    got = problem.get("got", 0)
+    if type(got) is not int:
+        return False
+    return problem.get("required", True) is True

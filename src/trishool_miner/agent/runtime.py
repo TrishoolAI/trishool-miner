@@ -750,6 +750,21 @@ class AgentRuntime:
         with contextlib.suppress(LineDownError):
             await self._send("failed", {"request_id": request_id, "code": code})
 
+    async def _request_failed(
+        self, request_id: str, exc: BadRequestError, body: dict[str, Any]
+    ) -> None:
+        """A request the box can't take. A customer's fault the gate can name goes out as
+        request_refused when the platform sent rules (it words that refusal as for a plain
+        request); to an older platform, which sends none, it stays invalid_input."""
+        refused = exc.refused if isinstance(exc, CustomerInputError) else None
+        if refused is None or body.get("rules") is None:
+            await self._failed(request_id, _request_fault(exc))
+            return
+        with contextlib.suppress(LineDownError):
+            await self._send(
+                "failed", {"request_id": request_id, "code": "request_refused", **refused.fields()}
+            )
+
     async def report_status(self, detail: dict[str, Any]) -> None:
         """Periodic status (GPU health) from the heartbeat task."""
         await self._status(detail=detail, observe=False)
@@ -1171,7 +1186,7 @@ class AgentRuntime:
         try:
             req = parse_request(rid, body["payload"])
         except BadRequestError as exc:
-            await self._failed(rid, _request_fault(exc))
+            await self._request_failed(rid, exc, body)
             return
         req.receipt_context = body.get("receipt")
         req.time_limit_s = body.get("time_limit_s")
@@ -1234,7 +1249,7 @@ class AgentRuntime:
             await self._failed(rid, exc.code)
             return
         except BadRequestError as exc:
-            await self._failed(rid, _request_fault(exc))
+            await self._request_failed(rid, exc, body)
             return
         try:
             await self.server.handle(req, self._send)

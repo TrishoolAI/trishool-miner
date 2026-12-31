@@ -101,3 +101,43 @@ async def test_a_sealed_max_tokens_past_the_cap_is_lowered_with_no_rules(rig: An
     got = await outcome(rig, case, sealed)
 
     assert got["engine"]["max_tokens"] == 131072
+
+
+EFFORTS = VECTOR["sealed_efforts"]
+
+
+async def sealed_effort(rig: Any, case: dict[str, Any], rules: dict[str, Any] | None) -> Any:
+    r: Rig = rig(Engine(parts=GOOD), settings=SETTINGS | case["settings"])
+    req = sealed(r, case["body"] | {"model": "served-m"})
+    req.rules = gate.read_rules(rules)
+    sink = Sink()
+    await r.server.handle(req, sink)
+    if sink.of("failed"):
+        assert r.engine.seen == []
+        return {
+            "refuse": {
+                k: v for k, v in sink.of("failed")[0].items() if k not in ("request_id", "code")
+            }
+        }
+    return {"engine": r.engine.seen[0].get("reasoning_effort")}
+
+
+@pytest.mark.parametrize("case", EFFORTS, ids=[c["name"] for c in EFFORTS])
+async def test_a_sealed_level_is_served_as_plain_serves_it(rig: Any, case: dict[str, Any]) -> None:
+    assert await sealed_effort(rig, case, {"v": 1}) == case["box"]
+
+
+OLD_REFUSED = [c for c in EFFORTS if "refuse" in c["box"] or c["box"]["engine"] is None]
+
+
+@pytest.mark.parametrize("case", OLD_REFUSED, ids=[c["name"] for c in OLD_REFUSED])
+async def test_with_no_rules_a_sealed_level_is_refused_as_before(
+    rig: Any, case: dict[str, Any]
+) -> None:
+    r: Rig = rig(Engine(parts=GOOD), settings=SETTINGS | case["settings"])
+    req = sealed(r, case["body"] | {"model": "served-m"})
+    sink = Sink()
+
+    await r.server.handle(req, sink)
+
+    assert sink.of("failed") == [{"request_id": "r1", "code": "invalid_input"}]
