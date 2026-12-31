@@ -63,11 +63,11 @@ other key.
 | `admitted` | platform | `server_id: str`, `heartbeat_s: int`, `nonce: str`†, `line_kex: str`†, `enc: str`†, `compress_answers: bool`†, `line_key: str` (required only when `enc` is `none`) † |
 | `refused` | platform | `code: str` |
 | `heartbeat` | box | `in_flight: int`, `kv_cache_pct?: int` (0–100), `queued?: int`, `gpu_errors?: int`, `gpu_slowdown_ms?: int`, `gpu_util_pct?: int` (0–100), `gpu_mem_used_mib?: int`, `gpu_mem_total_mib?: int`, `gpu_temp_c?: int`, `gpu_power_w?: int`, `gpu_throttle_thermal?: int`, `gpu_throttle_power?: int`, `gpu_ecc_errors?: int`, `gpu_xid_errors?: int`, `gpu_xid_last?: int`, `engine_started_at?: int` (unix seconds), `box_booted_at?: int` (unix seconds), `gpu_xid_source?: str` (`nvml`, `kmsg` or `none`), `frames_dropped?: int`, `engine_running?: int`, `engine_preemptions?: int`, `engine_gen_tps?: int`, `box_cpu_pct?: int` (0–100), `box_ram_used_mib?: int`, `box_disk_free_gib?: int`, `box_disk_total_gib?: int`, `disk_models?: object`†, `step?: str`†, `bytes_done?: int`†, `bytes_total?: int`†, `weights_root?: str`†, `settings_digest?: str`, `spec_drafted_tokens?: int`, `spec_accepted_tokens?: int`, `tool_requests?: int`, `tool_calls_parsed?: int`, `reasoning_replies?: int`, `blank_replies?: int`, `image_requests?: int`, `image_failed?: int`, `proofs_made?: int`, `admission?: object`, `admission_ms?: int` |
-| `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`; see [Answer time limit](#answer-time-limit)), `resume?: bool` (only to a box that declared `resume`; see [Resuming an answer](#resuming-an-answer)) |
-| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`), `resume?: bool` (only to a box that declared `resume`), `reasoning_efforts?: list of str` (only to a box that declared `reasoning_efforts`; see [Reasoning effort levels](#reasoning-effort-levels)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
+| `request` | platform | `request_id: str`, `payload: str`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`; see [Answer time limit](#answer-time-limit)), `resume?: bool` (only to a box that declared `resume`; see [Resuming an answer](#resuming-an-answer)), `rules?: object` (only to a box that declared `request_gate`; see [Request gate](#request-gate)) |
+| `e2e_request`† | platform | `request_id: str`, `blob: str`, `headers: object`, `trishool: object`, `receipt?: object` (see [Receipt v2](#receipt-v2)), `time_limit_s?: int` (only to a box that declared `time_limit`), `resume?: bool` (only to a box that declared `resume`), `rules?: object` (only to a box that declared `request_gate`; see [Request gate](#request-gate)). On an encrypted line `sig` is `""` and is not checked, the same rule as `request` |
 | `chunk` | box | `request_id: str`, `index: int` (0, 1, 2… per request), `data: str` |
 | `done` | box | `request_id: str`, `receipt: object`, `aci_receipt?: object` (see [ACI receipt](#aci-receipt-phala-format-next-to-v2)) |
-| `failed` | box | `request_id: str`, `code: str`, `reason?: str`, `prompt_tokens?: int`, `cached_tokens?: int`, `retry_hint_ms?: int` (the four only beside `overloaded`; see [Admission](#admission)), `effort?: str`, `effort_param?: str` (both, and only, beside `reasoning_effort_disabled`; see [Reasoning effort levels](#reasoning-effort-levels)) |
+| `failed` | box | `request_id: str`, `code: str`, `reason?: str`, `prompt_tokens?: int`, `cached_tokens?: int`, `retry_hint_ms?: int` (the four only beside `overloaded`; see [Admission](#admission)), `rule?: str`, `param?: str`, `limit?: int`, `got?: int`, `value?: str`, `problems?: list of object` (the six only beside `request_refused`, `rule` then always; see [Request gate](#request-gate)) |
 | `cancel` | platform | `request_id: str` |
 | `order` | platform | `order_id: str`, `action: str`, `args: object`, `to: str`, `expires_at: int` |
 | `order_result` | box | `order_id: str`, `ok: bool`, `code: str` |
@@ -122,7 +122,7 @@ all listed fields are always present unless a default is given.
 | `served_name_update?` | int; `1` = the box takes the `served_name_update` order and `aliases_until` in `load_model` (see [Served name update](#served-name-update)). A hub from before 26 Dec 2026 refuses it |
 | `time_limit?` | int; `1` = the box ends an answer at the `request` / `e2e_request` `time_limit_s` (see [Answer time limit](#answer-time-limit)). A hub from before 26 Dec 2026 refuses it |
 | `resume?` | int; `1` = the box resumes a cut answer on a `request` / `e2e_request` carrying `resume: true` (see [Resuming an answer](#resuming-an-answer)). A hub from before 26 Dec 2026 refuses it |
-| `reasoning_efforts?` | int; `1` = the box checks a sealed request's level against `e2e_request.reasoning_efforts` (see [Reasoning effort levels](#reasoning-effort-levels)). A hub from before 30 Dec 2026 refuses it |
+| `request_gate?` | int; `1` = the box checks `rules` on `request` / `e2e_request` and refuses with `failed` `request_refused` (see [Request gate](#request-gate)). A hub from before 31 Dec 2026 refuses it |
 
 **`evidence.evidence`** (always the full object; a hub from before 7 Dec 2026 also takes `{}` on a
 same-session reconnect, see Joining)
@@ -497,15 +497,15 @@ same rules on a plain request before sending it; a sealed body only the box can 
 
 - `failed.code`: `engine_error`, `context_too_long`, `invalid_input`, `invalid_request`,
   `overloaded`, `cancelled`, `interrupted`, `policy_refused`, `e2e_replay`, `e2e_model_mismatch`,
-  `e2e_header_mismatch`, `e2e_open_failed`, `e2e_not_confidential`, `reasoning_effort_disabled`
-  (30 Dec 2026, [Reasoning effort levels](#reasoning-effort-levels)). Any other value is treated
+  `e2e_header_mismatch`, `e2e_open_failed`, `e2e_not_confidential`, `request_refused`
+  (31 Dec 2026, [Request gate](#request-gate)). Any other value is treated
   as `box_error`. `policy_refused` stays a known name. The box does not send it. `invalid_input`
   is only a broken customer image. `invalid_request` is any other 4xx the engine gives the
   request before answering (not 404, 408 or 429): the engine refuses it the same way every time.
   The platform does not retry `invalid_input`, `invalid_request`, `context_too_long`,
   `e2e_replay`, `e2e_model_mismatch`, `e2e_header_mismatch`, `e2e_open_failed`,
-  `e2e_not_confidential`, or `reasoning_effort_disabled`, and it does not count them against the
-  box. The box only sends the code (and, beside `reasoning_effort_disabled`, the level and field).
+  `e2e_not_confidential`, or `request_refused`, and it does not count them against the box. The
+  box only sends the code (and, beside `request_refused`, the rule's name and numbers).
 - `order_result.code`: `ok`, `busy`, `unknown_model`, `weights_hash_mismatch`,
   `engine_error`, `refused`, `timeout` (a `recheck` whose evidence took over 140 s),
   `internal_error` (the box's handler broke; it still answers).
@@ -1351,30 +1351,53 @@ when it names none, `reasoning_effort_default` goes through the map and reaches 
 `can_disable_thinking` false, `"none"` and `chat_template_kwargs.enable_thinking: false` are
 refused `invalid_input`. A plain request is unchanged: the gateway already sent the engine's word.
 
-#### Reasoning effort levels
+#### Request gate
 
-30 Dec 2026. The levels are `none`, `minimal`, `low`, `medium`, `high` and `max`; `max` reaches no
-engine as a level of its own. Staff choose the levels each model takes; the platform keeps the one
-list and checks plain requests itself. A box that declared `reasoning_efforts` gets the model's
-list on every `e2e_request` as `reasoning_efforts` (0 to 6 distinct known levels; anything else is
-`bad_field`), so a change reaches sealed requests on the next request, with no order and no change
-to the manifest or settings digest. After opening, the box reads the sealed body's level
-(`reasoning_effort`, else `reasoning.effort`):
+31 Dec 2026. The model's request rules, checked by the box on every request, plain and sealed
+alike, so a sealed request is refused, or changed, exactly as the platform treats a plain one.
+Only to a box that declared `request_gate`, the platform adds `rules` to `request` and
+`e2e_request`: the rules of the release it picked, as it checks them itself, so a staff change
+reaches the next request with no order and no change to the manifest or settings digest.
 
-- no level named: nothing changes;
-- `none` or `minimal` on a release whose `can_disable_thinking` is false: refused `invalid_input`
-  as above (checked before the list, as the platform does);
-- a level not in the list: `failed` with code `reasoning_effort_disabled`, `effort` the level and
-  `effort_param` the field that named it (`reasoning_effort` or `reasoning.effort`). Nothing
-  reaches the engine. The platform words the customer's refusal from its own list, the same
-  words as for a plain request, and neither retries it nor counts it against the box;
-- a level in the list: on as above (`max` is then refused `invalid_input` by a map that doesn't
-  name it).
+`rules` is an object with `v: 1` and any of:
 
-With no list sent (a box or platform from before), `max` is refused `invalid_input`, as before it
-was a known level. `effort` and `effort_param` appear on a `failed` only beside
-`reasoning_effort_disabled`, and then both; anything else is `bad_field`. Only the refused level
-leaves the seal, and only on that refusal.
+| key | value | rule |
+|---|---|---|
+| `images` | `{"allowed": bool, "max_count": int >= 0}` | count the `image_url` parts of every message: any on `allowed` false, or more than `max_count`, is refused. When the release sets the engine's own `limit_mm_per_prompt` lower, more than that is refused instead, with it as `limit`, so the engine's own refusal never reaches the customer |
+| `max_output` | int >= 1 | `max_tokens` and `max_completion_tokens` above it are lowered to it, never refused |
+| `efforts` | list of distinct levels among `none`, `minimal`, `low`, `medium`, `high`, `max` | a level the request names (`reasoning_effort`, else `reasoning.effort`) outside the list is refused |
+| `can_disable_thinking` | bool | false: a level of `none` or `minimal`, or, with no level, `chat_template_kwargs.enable_thinking: false`, is refused (before the list) |
+
+A key left out is no rule. A key the box doesn't know is ignored: the platform adds rules only as
+new keys and changes a rule's meaning only with a new `v`. Anything else (another `v`, a wrong
+type, a negative count, an unknown or repeated level) is `bad_field`. With no `rules` sent, only
+the output cap applies, at 131,072. The rules are checked in the order images, thinking, levels,
+after the request is opened and before anything reaches the engine.
+
+A refusal is `failed` with code `request_refused` and `rule`: `images_disabled`,
+`too_many_images` (with `param` `messages`, `limit` and `got`), `thinking_always_on` (with
+`param`, the field that decided) or `effort_disabled` (with `param` and `value`, the level).
+`param` is one of `messages`, `reasoning_effort`, `reasoning.effort`,
+`chat_template_kwargs.enable_thinking`; `value` a known level; `limit` and `got` ints >= 0.
+
+The box's own field checks (the allow-list, the same as the platform's on a plain request) refuse
+a body the same way, plain and sealed, but only when the request carried `rules` (to an older
+platform they stay `invalid_input`). Every failing field is `invalid_param` with `problems`: 1 to
+64 objects `{param, got?, required?}`, sorted by `param` and each `param` once, where `param` is
+the field's JSON path (`temperature`, `chat_template_kwargs.thinking_budget`, `tools[1]`,
+`messages[0].content[2]`), `got` the integer sent where the platform's words show it (any int),
+and `required: true` a required field missing or null; `invalid_param` has no `param` of its own.
+With no field failing, the first content part in message order that the engine can't take is
+`content_part`, or `image_not_data` for an image sent as a link, both with `param` `messages`. On
+a sealed request the body's fields are read before they are compared with `headers`, so a bad
+`stream` or `max_tokens` is the customer's `invalid_param`, not `e2e_header_mismatch`. With rules,
+a sealed level the release's `reasoning_effort_map` doesn't name is served at the template's
+default, as a plain one; `xhigh` is `high`, and an unknown level where the map has no `high`.
+
+These fields appear only beside `request_refused`; anything else is `bad_field`. Only the rule's
+name, the field paths and numbers leave the seal, and only on that refusal. The platform words the customer's error
+from them exactly as for a plain request (vectors `request_gate_v1.json`, in both repos), and
+neither retries it nor counts it against the box.
 
 ### Sealed requests†
 
@@ -2424,13 +2447,13 @@ which release it names. The platform must recompute it.
   Vectors: `messages.request` and `messages.e2e_request` (`resume`),
   `box_state.declared_added.resume?`. A hub that refuses unknown declared fields must take
   `resume` before boxes that send it join.
-- Reasoning effort levels (30 Dec 2026): `hello.declared.reasoning_efforts`,
-  `e2e_request.reasoning_efforts` and `failed` code `reasoning_effort_disabled` with `effort` and
-  `effort_param`. See [Reasoning effort levels](#reasoning-effort-levels). Vectors:
-  `messages.e2e_request` and `messages.failed`, `contract_e2e_request_reasoning_efforts`,
-  `contract_failed_reasoning_effort_disabled` and their refusals,
-  `box_state.declared_added.reasoning_efforts?`. A hub that refuses unknown declared fields must
-  take `reasoning_efforts` before boxes that send it join.
+- Request gate (31 Dec 2026): `hello.declared.request_gate`, `rules` on `request` and
+  `e2e_request`, and `failed` code `request_refused` with `rule`, `param`, `limit`, `got`,
+  `value`. See [Request gate](#request-gate). Vectors: `messages.request`,
+  `messages.e2e_request` and `messages.failed`, `contract_*_rules*`,
+  `contract_failed_request_refused*` and their refusals, `box_state.declared_added.request_gate?`.
+  A hub that refuses unknown declared fields must take `request_gate` before boxes that send it
+  join.
 - Binding-1 fallback (23 Dec 2026): `evidence.binding_fallback`. A binding 2 box whose launcher
   gives no answer in time proves by binding 1 and says why. See [Evidence binding](#evidence-binding).
   A hub from before 23 Dec 2026 refuses such a proof (no `engine` from a binding 2 box).
