@@ -3,6 +3,7 @@
 server.py    RequestServer: one answer per request, limits, drain, cancel
 bundle.py    ChunkBundler: first event at once, then one chunk per 50 ms
 policy.py    the request payload and which fields reach the engine
+glm_calls.py GLM tool calls the engine's parser loses, read back before sealing
 allow_list.py  the fields and bounds a request may carry (the gateway's own)
 receipts.py  receipt construction
 sse.py       engine event-stream parser
