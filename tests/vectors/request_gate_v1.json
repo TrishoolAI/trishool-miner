@@ -196,7 +196,7 @@
     "status": 400,
     "code": "too_many_images",
     "param": "messages",
-    "message": "this model takes at most 4 images per request; this request has 5"
+    "message": "this model accepts at most 4 images per request, and this request has 5 (images in earlier messages count too): send fewer, or drop older images from the conversation"
    }
   },
   {
@@ -254,7 +254,7 @@
     "status": 400,
     "code": "too_many_images",
     "param": "messages",
-    "message": "this model takes at most 1 image per request; this request has 2"
+    "message": "this model accepts at most 1 images per request, and this request has 2 (images in earlier messages count too): send fewer, or drop older images from the conversation"
    }
   },
   {
@@ -724,7 +724,7 @@
     "status": 400,
     "code": "too_many_images",
     "param": "messages",
-    "message": "this model takes at most 4 images per request; this request has 5"
+    "message": "this model accepts at most 4 images per request, and this request has 5 (images in earlier messages count too): send fewer, or drop older images from the conversation"
    },
    "gateway": {
     "effort_map": true
