@@ -110,3 +110,43 @@ async def test_what_plain_serves_is_served_sealed_too(
     got = await endings(hub, conn, PASSED, {"v": 1})
 
     assert got == {c["name"]: {"p": {"type": "done"}, "s": {"type": "done"}} for c in PASSED}
+
+
+LAST = 100_000  # an entry of this number has six digits; a path in the protocol has five at most
+TEXT = {"type": "text", "text": "a"}
+HI = {"role": "user", "content": "hi"}
+LONG_LISTS = [
+    {
+        "name": "tools",
+        "body": {"messages": [HI], "tools": [{}] * LAST + [1]},
+        "box": {"problems": [{"param": "tools"}]},
+    },
+    {
+        "name": "tools, once, beside an entry that has a path",
+        "body": {"messages": [HI], "tools": [1] + [{}] * (LAST - 1) + [1, 1]},
+        "box": {"problems": [{"param": "tools"}, {"param": "tools[0]"}]},
+    },
+    {
+        "name": "a message's content",
+        "body": {"messages": [{"role": "user", "content": [TEXT] * LAST + [1]}]},
+        "box": {"problems": [{"param": "messages[0].content"}]},
+    },
+    {
+        "name": "messages, whose own refusal keeps the number sent",
+        "body": {"messages": [HI] * LAST + [{"role": "nobody", "content": "hi"}]},
+        "box": {"problems": [{"param": "messages", "got": LAST + 1}]},
+    },
+]
+
+
+@pytest.mark.frames("request", "e2e_request", "failed")
+async def test_an_entry_too_far_for_a_path_is_named_by_its_list(
+    hub: StrictHub, make_real_box: MakeBox, release: Release
+) -> None:
+    """The customer hears what is wrong, not `engine_error` from a refusal the line can't carry."""
+    _box, conn = await active_box(hub, make_real_box, release)
+
+    got = await endings(hub, conn, LONG_LISTS, {"v": 1})
+
+    refused = {c["name"]: wanted({"rule": "invalid_param", **c["box"]}) for c in LONG_LISTS}
+    assert got == {name: {"p": answer, "s": answer} for name, answer in refused.items()}
