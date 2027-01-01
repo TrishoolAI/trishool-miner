@@ -8,6 +8,8 @@ drop the rest. Its reasoning parser also keeps a call the model opens before `</
 reasoning. This guard never invents a call: it only reads GLM call markup the engine left as text
 or reasoning, and raises `UnclearCallsError` (the answer ends interrupted) when the framing can't be
 read one way. It runs before sealing, so plain and sealed answers get the same answer.
+An answer the output limit cut (finish `length`) is not unclear: its whole calls are sent, a
+call left as half-written text stays the text the engine sent, and the finish stays `length`.
 """
 
 from __future__ import annotations
@@ -26,6 +28,8 @@ GLM_PARSERS = ("glm45", "glm47")
 # Steps the engine dropped after a call's `</tool_call>`: one may be whitespace before the
 # end; two or more mean the closer sat inside an argument and the call was cut short.
 MOST_DROPPED_AFTER_CALL = 1
+# The model ended its answer itself; any other finish (`length`) stopped it, maybe inside a call.
+ENDED = ("stop", "tool_calls")
 
 _NAME = re.compile(r"\s*([^\s<]+)\s*")
 _CALL_START = re.compile(r"\s*([^\s<]+)\s*<arg_key>")
@@ -219,11 +223,17 @@ class CallGuard:
     ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         found: list[tuple[str, dict[str, Any]]] = []
+        was_cut = finish not in ENDED
         if self.maybe_content:
             kept = {"content": self.maybe_content, **kept}
         if self.held_content is not None:
             body = self.held_content.lstrip()
-            found = read_calls(body if body.startswith(OPEN) else OPEN + body, self.schemas)
+            try:
+                found = read_calls(body if body.startswith(OPEN) else OPEN + body, self.schemas)
+            except UnclearCallsError:
+                if not was_cut:
+                    raise
+                kept = {**kept, "content": self.held_content}
         elif self.held_reasoning is not None:
             if not self.held_calls:
                 try:
@@ -232,7 +242,11 @@ class CallGuard:
                 except UnclearCallsError:
                     found = []
             out += self._flush_reasoning(event)
-        if self.held_calls and self.dropped_after_call > MOST_DROPPED_AFTER_CALL:
+        if (
+            self.held_calls
+            and self.dropped_after_call > MOST_DROPPED_AFTER_CALL
+            and not was_cut  # the steps of a next call the limit cut are dropped too
+        ):
             raise UnclearCallsError
         out += self.held_calls
         first_index = len(self.held_calls)
@@ -249,7 +263,10 @@ class CallGuard:
             ]
             out.append(_with_delta(event, {"tool_calls": calls}))
         ending = _with_delta(event, kept)
-        ending["choices"][0]["finish_reason"] = "tool_calls" if found or self.held_calls else finish
+        has_calls = bool(found or self.held_calls)
+        ending["choices"][0]["finish_reason"] = (
+            "tool_calls" if has_calls and not was_cut else finish
+        )
         out.append(ending)
         return out
 
