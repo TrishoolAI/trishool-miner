@@ -129,6 +129,46 @@ TEXT_MENTIONS_TAG = sse(
     usage(),
 )
 
+# The output limit ends the answer (finish "length"), with a complete call already made: while the
+# model was writing a second one, or right after the first.
+ONE_CALL = [
+    ROLE,
+    step([THINK_END]),
+    step([TOOL_OPEN]),
+    step([WORD, KEY_OPEN, WORD, KEY_CLOSE, VALUE_OPEN, WORD, VALUE_CLOSE]),
+    call_delta("read_file", '{"path": "parser.py"}', [TOOL_CLOSE]),
+]
+SECOND_CALL_CUT = sse(
+    *ONE_CALL,
+    step([TOOL_OPEN]),
+    step([WORD, KEY_OPEN, WORD]),
+    step([WORD, WORD]),
+    end("length"),
+    usage(),
+)
+CUT_AFTER_A_CALL = sse(*ONE_CALL, end("length"), usage())
+# The same limit inside the plain text the engine falls back to, and inside reasoning.
+FALLBACK_CUT = sse(
+    ROLE,
+    step([THINK_END]),
+    step([TOOL_OPEN]),
+    step([WORD, KEY_OPEN, WORD, KEY_CLOSE, VALUE_OPEN, WORD]),
+    step([TOOL_CLOSE], content="write_file<arg_key>content</arg_key><arg_value>Use </tool_call>"),
+    step([WORD], content=" and"),
+    end("length"),
+    usage(),
+)
+CALL_IN_REASONING_THEN_CUT = sse(
+    ROLE,
+    step([TOOL_OPEN], reasoning_content="<tool_call>"),
+    step([WORD], reasoning_content="read_file"),
+    step([KEY_OPEN, WORD, KEY_CLOSE], reasoning_content="<arg_key>path</arg_key>"),
+    step([VALUE_OPEN, WORD, VALUE_CLOSE], reasoning_content="<arg_value>parser.py</arg_value>"),
+    step([TOOL_CLOSE], reasoning_content="</tool_call>"),
+    end("length"),
+    usage(),
+)
+
 
 GLM_RELEASE = {"served_model_name": "served-m", "tool_call_parser": "glm47"}
 
@@ -256,6 +296,39 @@ async def test_an_ordinary_call_is_unchanged(rig: Any, mode: str) -> None:
     assert answer["text"] == ""
     assert answer["calls"] == [{"name": "read_file", "arguments": '{"path": "parser.py"}'}]
     assert answer["finish"] == "tool_calls"
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "parts",
+    [SECOND_CALL_CUT, CUT_AFTER_A_CALL, CALL_IN_REASONING_THEN_CUT],
+    ids=["in_a_second_call", "right_after_the_call", "right_after_a_call_in_reasoning"],
+)
+async def test_an_answer_cut_by_the_output_limit_keeps_its_whole_calls_and_says_length(
+    rig: Any, mode: str, parts: list[bytes]
+) -> None:
+    """The limit is no unclear framing: the calls made so far arrive and the cut isn't hidden."""
+    answer = await _run(rig, parts, mode)
+
+    assert answer["calls"][0]["name"] == "read_file"
+    assert json.loads(answer["calls"][0]["arguments"]) == {"path": "parser.py"}
+    assert len(answer["calls"]) == 1
+    assert answer["finish"] == "length"
+    assert answer["receipt"]["outcome"] == "completed"
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_call_the_limit_cut_in_the_engines_plain_text_stays_that_text(
+    rig: Any, mode: str
+) -> None:
+    """Never a call from half its arguments: the customer gets what the engine sent, as without
+    the guard, and the finish says why it stops."""
+    answer = await _run(rig, FALLBACK_CUT, mode)
+
+    assert answer["calls"] == []
+    assert answer["text"] == ("write_file<arg_key>content</arg_key><arg_value>Use </tool_call> and")
+    assert answer["finish"] == "length"
+    assert answer["receipt"]["outcome"] == "completed"
 
 
 @pytest.mark.parametrize("mode", MODES)
