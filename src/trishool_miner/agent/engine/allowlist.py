@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from trishool_miner.agent.name_layer import EFFORT_KEYS
 from trishool_miner.agent.serve.admission import (
     SETTINGS_KEY,
     AdmissionSettingsError,
@@ -24,9 +25,6 @@ NOT_ALLOWED = "engine_setting_not_allowed"
 # Reasoning effort the box decides (28 Dec): the customer's level becomes the engine's own word,
 # a request naming none gets the release's default, and "none" is refused where the model can't
 # stop thinking. Read by serve/policy.py box_effort; never a vLLM flag.
-EFFORT_KEYS = frozenset(
-    {"reasoning_effort_map", "reasoning_effort_default", "can_disable_thinking"}
-)
 CUSTOMER_EFFORTS = ("low", "medium", "high")
 ENGINE_EFFORTS = ("low", "medium", "high", "max")
 AGENT_KEYS = frozenset({"ready_timeout_s", "cache_events", SETTINGS_KEY}) | EFFORT_KEYS

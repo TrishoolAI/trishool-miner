@@ -44,6 +44,7 @@ from trishool_miner.agent.interfaces import (
 )
 from trishool_miner.agent.keys import BoxKeys
 from trishool_miner.agent.logs import event_extra, log_event
+from trishool_miner.agent.name_layer import EFFORT_KEYS
 from trishool_miner.protocol.messages import check_body
 from trishool_miner.protocol.receipt_v2 import AnswerHash, cache_block
 
@@ -283,6 +284,13 @@ class RequestServer:
     def _admission_settings(self) -> dict[str, Any]:
         return self._live_settings if self._live_settings is not None else self._settings()
 
+    def _effort_settings(self) -> dict[str, Any]:
+        """The effort settings a live switch set (EFFORT_KEYS, absent ones dropped), else the
+        engine's own: they are never engine flags, so they change without a restart."""
+        if self._live_settings is None:
+            return self._settings() or {}
+        return {key: self._live_settings[key] for key in EFFORT_KEYS if key in self._live_settings}
+
     async def drain(self, deadline_s: float) -> None:
         self.accepting = False
         deadline_s = max(0.0, min(float(deadline_s), MAX_DRAIN_S))
@@ -487,7 +495,10 @@ class RequestServer:
         try:
             resume = resume_options(req)
             # Phase 1 (28 Dec): sealed requests only; the gateway still maps a plain one.
-            effort = box_effort(req.params, settings, req.rules is not None) if sealed else {}
+            follows_plain = req.rules is not None
+            effort = (
+                box_effort(req.params, self._effort_settings(), follows_plain) if sealed else {}
+            )
         except CustomerInputError as refused:
             if refused.refused is not None and req.rules is not None:
                 await self._gate_refused(send, req.request_id, refused.refused)

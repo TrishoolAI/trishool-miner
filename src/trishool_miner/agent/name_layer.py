@@ -14,8 +14,12 @@ from trishool_miner.protocol.messages import canonical_json
 
 NAME_KEY = "served_model_name"
 # Settings the agent reads per request, so a change applies with no engine restart: the served
-# name and the admission table (agent/serve/admission.py).
-LIVE_KEYS = frozenset({NAME_KEY, "admission"})
+# name, the admission table (agent/serve/admission.py) and the effort settings the box decides
+# (serve/policy.py box_effort; never a vLLM flag).
+EFFORT_KEYS = frozenset(
+    {"reasoning_effort_map", "reasoning_effort_default", "can_disable_thinking"}
+)
+LIVE_KEYS = frozenset({NAME_KEY, "admission"}) | EFFORT_KEYS
 
 
 def without_name(manifest: dict[str, Any]) -> bytes:

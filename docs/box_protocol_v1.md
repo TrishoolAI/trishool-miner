@@ -390,8 +390,9 @@ and waits for the next order. An engine that exits while serving is restarted by
 itself, engine only, after 10 s, 60 s and 5 min; if none serves, the box stays `failed` for
 the hub. Each nvidia-smi run is killed after 15 s. `load_model` of the
 loaded release with different `engine_settings` restarts only the engine, in place (status
-step `engine_settings`), unless they differ only in `served_model_name` and `admission`: then
-the box switches the manifest it reads with no engine restart (see [Admission](#admission)). A `429` with
+step `engine_settings`), unless they differ only in `served_model_name`, `admission` and the
+effort settings: then the box switches the manifest it reads with no engine restart (see
+[Served name update](#served-name-update)). A `429` with
 `Retry-After` is a floor on the wait,
 as above; any other close code (including `4409` and `4408`) is redialled with the normal wait.
 
@@ -956,9 +957,12 @@ A model rename reaches a serving box with no engine restart. Only a box that dec
    key's signature over the manifest, else `refused`;
 2. no `load_model` or `restart_engine` is running, else `busy`;
 3. the box is `active` and serves exactly that release, else `not_serving`;
-4. the manifest equals the loaded one except `engine_settings.served_model_name` and
-   `engine_settings.admission`, else `name_update_mismatch` (30 Dec 2026: an approved release's
-   admission change reaches its boxes this way, with no drain; see [Admission](#admission)).
+4. the manifest equals the loaded one except `engine_settings.served_model_name`,
+   `engine_settings.admission` and the effort settings (`reasoning_effort_map`,
+   `reasoning_effort_default`, `can_disable_thinking`), else `name_update_mismatch` (30 Dec 2026:
+   an approved release's admission change reaches its boxes this way, with no drain; see
+   [Admission](#admission); 1 Jan 2027: its effort settings too, read per request by the box and
+   never by the engine; see **Reasoning effort** under Requests).
 
 Then it switches its name layer. The public name is the new `served_model_name` (the release
 id when absent). The engine keeps the name it started with and is still asked under it.
@@ -1344,7 +1348,9 @@ answer, is unchanged. The same holds for plain and sealed requests (it runs afte
 **Reasoning effort (28 Dec, sealed requests only).** A release's `engine_settings` may carry
 `reasoning_effort_map` (an object whose keys are among `low`, `medium`, `high` and whose values
 are among `low`, `medium`, `high`, `max`), `reasoning_effort_default` (`low`, `medium` or
-`high`) and `can_disable_thinking` (boolean). They are the box's, never engine flags. When any
+`high`) and `can_disable_thinking` (boolean). They are the box's, never engine flags, so a
+change to them reaches a serving box with no engine restart (1 Jan 2027, see
+[Served name update](#served-name-update)). When any
 of them is present, a sealed request's level (`reasoning_effort`, else `reasoning.effort`) or,
 when it names none, `reasoning_effort_default` goes through the map and reaches the engine as
 `reasoning_effort`. A level the map doesn't name is refused `invalid_input`. With
