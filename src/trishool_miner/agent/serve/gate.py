@@ -13,6 +13,7 @@ from typing import Any
 from trishool_miner.protocol.request_rules import (
     MAX_PROBLEMS,
     OFF_LEVELS,
+    PATH,
     RULES,
     BadRulesError,
     Rules,
@@ -44,15 +45,22 @@ class GateRefusedError(Exception):
 
     @classmethod
     def fields_refused(cls, problems: Iterable[Problem]) -> GateRefusedError:
-        """invalid_param: every failing field, by path, with the integer sent where shown."""
+        """invalid_param: every failing field, by path, with the integer sent where shown. An entry
+        past number 99,999 has no path in the protocol: the list it is in is named instead, once."""
         refused = cls("invalid_param")
+        by_path: dict[str, dict[str, Any]] = {}
         for problem in list(problems)[:MAX_PROBLEMS]:
+            path = PATH.match(problem.param)
+            if path is not None and path.group() != problem.param:
+                by_path.setdefault(path.group(), {"param": path.group()})
+                continue
             named: dict[str, Any] = {"param": problem.param}
             if problem.got is not None:
                 named["got"] = problem.got
             if problem.is_required:
                 named["required"] = True
-            refused.problems.append(named)
+            by_path[problem.param] = named
+        refused.problems = [by_path[param] for param in sorted(by_path)]
         return refused
 
     def fields(self) -> dict[str, Any]:
