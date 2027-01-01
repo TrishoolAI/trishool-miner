@@ -131,6 +131,34 @@ def test_partial_downloads_count_as_bytes_of_their_model(cache: ModelCache) -> N
     assert cache.folder_bytes("missing") == 0
 
 
+@pytest.mark.parametrize("gone_at_read", [1, 2])
+def test_a_file_removed_while_its_folder_is_measured_is_not_an_error(
+    cache: ModelCache, monkeypatch: pytest.MonkeyPatch, gone_at_read: int
+) -> None:
+    """A parallel download renames or deletes `<file>.partial` while a status report measures
+    its folder: a file listed a moment ago is gone when it is read (at the first or a later
+    read of it). The size counts what is still there; it once raised and failed the whole load
+    as `internal_error`."""
+    put(cache, "hf-new", 100, used_at=1)
+    partial = cache.models_dir / "hf-new" / "config.json.partial"
+    partial.write_bytes(b"x" * 40)
+    read = Path.stat
+    reads = []
+
+    def gone_when_read(path: Path, **kwargs: bool) -> os.stat_result:
+        if path == partial:
+            reads.append(path)
+            if len(reads) == gone_at_read:
+                os.unlink(path)  # the download moved it just before this read
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", gone_when_read)
+
+    size = cache.folder_bytes("hf-new")
+
+    assert size == 100 + (40 if os.path.exists(partial) else 0)
+
+
 def test_every_change_bumps_the_version(cache: ModelCache) -> None:
     start = cache.version
     put(cache, "a", 10, used_at=1)

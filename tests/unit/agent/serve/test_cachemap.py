@@ -142,28 +142,47 @@ async def test_events_off_sends_nothing_and_a_miss_reports_nothing() -> None:
     await http.aclose()
 
 
+class Ticker:
+    """Stands in for the report loop's sleep: each `tick()` lets exactly one wait end and
+    returns once the loop has sent that tick's report and is waiting again."""
+
+    def __init__(self) -> None:
+        self._go = asyncio.Event()
+        self._waiting = asyncio.Event()
+
+    async def sleep(self, _seconds: float) -> None:
+        self._waiting.set()
+        await self._go.wait()
+        self._go.clear()
+
+    async def tick(self) -> None:
+        await asyncio.wait_for(self._waiting.wait(), 30)  # only a guard against a hang
+        self._waiting.clear()
+        self._go.set()
+        await asyncio.wait_for(self._waiting.wait(), 30)
+
+
 @pytest.mark.asyncio
 async def test_a_drop_is_reported_on_the_next_tick() -> None:
     http = httpx.AsyncClient(transport=httpx.MockTransport(_tokenize([1, 2, 3, 4], 8)))
-    reporter = CacheReporter("http://engine:8000", http, interval_s=0.02)
+    ticker = Ticker()
+    reporter = CacheReporter("http://engine:8000", http, sleep=ticker.sleep)
+    sent: list[dict] = []
+
+    async def send(_kind: str, body: dict) -> None:
+        sent.append(body)
+
+    reporter.bind(send)
     reporter.configure(block_tokens=BLOCK, enabled=True)
     reporter.index.add(None, ((b"\x01", (1, 2, 3, 4)),))
     messages = [{"role": "user", "content": "hello world"}]
-    held: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
-    dropped: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
-
-    async def send(_kind: str, body: dict) -> None:
-        if body["held"] and not held.done():
-            held.set_result(body)
-        if body["dropped"] and not dropped.done():
-            dropped.set_result(body)
-
-    reporter.bind(send)
     await reporter.observe(_req((PrefixCut(FP, 0, 5),), messages), messages, "m")
     reporter.joined()
-    assert await asyncio.wait_for(held, 1) == {"held": [FP], "dropped": []}
+    await ticker.tick()
     reporter.apply_batch([0, [{"type": "BlockRemoved", "block_hashes": [b"\x01"]}]])
-    assert await asyncio.wait_for(dropped, 1) == {"held": [], "dropped": [FP]}
+    await ticker.tick()
+
+    assert sent == [{"held": [FP], "dropped": []}, {"held": [], "dropped": [FP]}]
     reporter.enabled = False
     reporter._stop_listener()
     await http.aclose()
