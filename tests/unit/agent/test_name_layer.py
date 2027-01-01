@@ -76,3 +76,18 @@ def test_an_engine_setting_beside_the_admission_table_is_not_live() -> None:
     new = with_settings(toploc_layer=32, admission={"detail": True})
 
     assert not differs_only_live(LOADED, new)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"reasoning_effort_map": {"low": "low", "medium": "high", "high": "max"}},
+        {"reasoning_effort_default": "high"},
+        {"can_disable_thinking": False},
+    ],
+)
+def test_an_effort_setting_is_a_live_change(setting: dict[str, Any]) -> None:
+    new = with_settings(toploc_layer=64, served_model_name="old", **setting)
+
+    assert differs_only_live(LOADED, new)
+    assert not differs_only_in_name(LOADED, new)
