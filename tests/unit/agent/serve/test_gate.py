@@ -57,6 +57,8 @@ def test_no_rules_still_lowers_max_tokens_to_the_gateways_cap() -> None:
         {"v": 1, "images": {"allowed": "yes", "max_count": 1}},
         {"v": 1, "images": {"allowed": True, "max_count": -1}},
         {"v": 1, "max_output": 0},
+        {"v": 1, "max_image_bytes": 0},
+        {"v": 1, "max_image_bytes": "12582912"},
         {"v": 1, "efforts": ["low", "loud"]},
         {"v": 1, "efforts": ["low", "low"]},
         {"v": 1, "can_disable_thinking": 1},

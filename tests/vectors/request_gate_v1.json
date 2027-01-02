@@ -4,6 +4,7 @@
  "rule_order": [
   "images_disabled",
   "too_many_images",
+  "image_too_large",
   "thinking_always_on",
   "effort_disabled",
   "max_output"
@@ -11,6 +12,7 @@
  "refusals": {
   "images_disabled": "model_does_not_accept_images",
   "too_many_images": "too_many_images",
+  "image_too_large": "image_too_large",
   "thinking_always_on": "unsupported_value",
   "effort_disabled": "reasoning_effort_disabled",
   "invalid_param": "invalid_request",
@@ -559,6 +561,201 @@
        {
         "type": "text",
         "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "too_many_images",
+     "param": "messages",
+     "limit": 1,
+     "got": 2
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "too_many_images",
+    "param": "messages",
+    "message": "this model accepts at most 1 images per request, and this request has 2 (images in earlier messages count too): send fewer, or drop older images from the conversation"
+   }
+  },
+  {
+   "name": "image size limit 8, an image of 8 bytes",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 4
+    },
+    "max_image_bytes": 8
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "pass": {}
+   },
+   "customer": {
+    "status": 200
+   }
+  },
+  {
+   "name": "image size limit 8, an earlier image of 11 bytes",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 4
+    },
+    "max_image_bytes": 8
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgoAAAA="
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "a cat"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "image_too_large",
+     "param": "messages",
+     "limit": 8,
+     "got": 11
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "image_too_large",
+    "param": "messages",
+    "message": "this model accepts images of at most 8 bytes each (after base64 decoding), and this request has one of 11 bytes: send a smaller or more compressed image"
+   }
+  },
+  {
+   "name": "image size limit with no images rule: still checked",
+   "rules": {
+    "v": 1,
+    "max_image_bytes": 7
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "box": {
+    "refuse": {
+     "rule": "image_too_large",
+     "param": "messages",
+     "limit": 7,
+     "got": 8
+    }
+   },
+   "customer": {
+    "status": 400,
+    "code": "image_too_large",
+    "param": "messages",
+    "message": "this model accepts images of at most 7 bytes each (after base64 decoding), and this request has one of 8 bytes: send a smaller or more compressed image"
+   }
+  },
+  {
+   "name": "too many images is refused before image size",
+   "rules": {
+    "v": 1,
+    "images": {
+     "allowed": true,
+     "max_count": 1
+    },
+    "max_image_bytes": 7
+   },
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is in these?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
        },
        {
         "type": "image_url",

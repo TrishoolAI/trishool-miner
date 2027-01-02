@@ -12,7 +12,13 @@ from typing import Any
 
 # The model's rules, in the order the box checks them, then the allow-list's own refusals of the
 # body: invalid_param (every failing field), content_part and image_not_data (the first bad part).
-MODEL_RULES = ("images_disabled", "too_many_images", "thinking_always_on", "effort_disabled")
+MODEL_RULES = (
+    "images_disabled",
+    "too_many_images",
+    "image_too_large",
+    "thinking_always_on",
+    "effort_disabled",
+)
 FIELD_RULES = ("invalid_param", "content_part", "image_not_data")
 RULES = frozenset(MODEL_RULES + FIELD_RULES)
 EFFORT_LEVELS = frozenset({"none", "minimal", "low", "medium", "high", "max"})
@@ -32,6 +38,8 @@ class Rules:
 
     takes_images: bool | None = None
     max_images: int | None = None
+    # The model's per-image size in decoded bytes, checked after the image count.
+    max_image_bytes: int | None = None
     max_output: int | None = None
     efforts: tuple[str, ...] | None = None
     can_disable_thinking: bool | None = None
@@ -67,6 +75,7 @@ def read_rules(raw: Any) -> Rules | None:
             raise BadRulesError
         takes_images = _flag(images.get("allowed"))
         max_images = _count(images.get("max_count"), 0)
+    max_image_bytes = _count(raw["max_image_bytes"], 1) if "max_image_bytes" in raw else None
     max_output = _count(raw["max_output"], 1) if "max_output" in raw else None
     efforts = None
     if "efforts" in raw:
@@ -85,6 +94,7 @@ def read_rules(raw: Any) -> Rules | None:
     return Rules(
         takes_images=takes_images,
         max_images=max_images,
+        max_image_bytes=max_image_bytes,
         max_output=max_output,
         efforts=efforts,
         can_disable_thinking=None if can_disable is None else _flag(can_disable),

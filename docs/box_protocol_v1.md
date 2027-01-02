@@ -1374,6 +1374,7 @@ reaches the next request with no order and no change to the manifest or settings
 | key | value | rule |
 |---|---|---|
 | `images` | `{"allowed": bool, "max_count": int >= 0}` | count the `image_url` parts of every message: any on `allowed` false, or more than `max_count`, is refused. When the release sets the engine's own `limit_mm_per_prompt` lower, more than that is refused instead, with it as `limit`, so the engine's own refusal never reaches the customer |
+| `max_image_bytes` | int >= 1 | 2 Jan 2027: the model's per-image size. An `image_url` part whose base64 data decodes to more bytes (worked out from the text's length: three bytes per four characters, less the padding) is refused, checked after the image count |
 | `max_output` | int >= 1 | `max_tokens` and `max_completion_tokens` above it are lowered to it, never refused |
 | `efforts` | list of distinct levels among `none`, `minimal`, `low`, `medium`, `high`, `max` | a level the request names (`reasoning_effort`, else `reasoning.effort`) outside the list is refused |
 | `can_disable_thinking` | bool | false: a level of `none` or `minimal`, or, with no level, `chat_template_kwargs.enable_thinking: false`, is refused (before the list) |
@@ -1386,7 +1387,8 @@ the output cap applies, at 131,072. The rules are checked in the order images, t
 after the request is opened and before anything reaches the engine.
 
 A refusal is `failed` with code `request_refused` and `rule`: `images_disabled`,
-`too_many_images` (with `param` `messages`, `limit` and `got`), `thinking_always_on` (with
+`too_many_images` (with `param` `messages`, `limit` and `got`), `image_too_large` (with `param`
+`messages`, `limit` the rule's bytes and `got` the largest image's), `thinking_always_on` (with
 `param`, the field that decided) or `effort_disabled` (with `param` and `value`, the level).
 `param` is one of `messages`, `reasoning_effort`, `reasoning.effort`,
 `chat_template_kwargs.enable_thinking`; `value` a known level; `limit` and `got` ints >= 0.
