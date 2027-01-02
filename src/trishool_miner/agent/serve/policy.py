@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from trishool_miner.agent.engine import allowlist as allow_list_engine
 from trishool_miner.agent.interfaces import ChatRequest, PrefixCut
 from trishool_miner.agent.serve import allow_list
-from trishool_miner.agent.serve.gate import GateRefusedError, deciding_level
+from trishool_miner.agent.serve.gate import GateRefusedError, Rules, deciding_level
 from trishool_miner.protocol.e2e import MAX_BODY_DEPTH, nests_within
 from trishool_miner.protocol.objects import Extension
 
@@ -199,6 +199,23 @@ def box_effort(
             raise CustomerInputError
         level = effort_map[level]
     return {"reasoning_effort": level}
+
+
+def plain_effort(
+    params: dict[str, Any], rules: Rules | None, settings: dict[str, Any]
+) -> dict[str, Any]:
+    """A plain request's engine `reasoning_effort` (box_protocol_v1.md "Reasoning effort"): with
+    `rules.customer_effort` sent, the customer's own level goes through the release's map as a
+    sealed one does, so engine-only levels reach plain requests too and a live map change reaches
+    them at once. Without it the gateway's word stands (an older platform maps it itself)."""
+    if rules is None or not rules.carries_effort:
+        return {}
+    asked = {
+        key: value for key, value in params.items() if key not in ("reasoning_effort", "reasoning")
+    }
+    if rules.customer_effort is not None:
+        asked["reasoning_effort"] = rules.customer_effort
+    return box_effort(asked, settings, follows_plain=True)
 
 
 def resume_options(req: ChatRequest) -> dict[str, Any]:

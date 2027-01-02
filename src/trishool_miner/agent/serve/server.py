@@ -59,6 +59,7 @@ from .policy import (
     engine_stream_options,
     is_bare_step,
     keep_quoted_think,
+    plain_effort,
     progress_ids,
     resume_options,
     safe_params,
@@ -512,10 +513,11 @@ class RequestServer:
             return
         try:
             resume = resume_options(req)
-            # Phase 1 (28 Dec): sealed requests only; the gateway still maps a plain one.
             follows_plain = req.rules is not None
             effort = (
-                box_effort(req.params, self._effort_settings(), follows_plain) if sealed else {}
+                box_effort(req.params, self._effort_settings(), follows_plain)
+                if sealed
+                else plain_effort(req.params, req.rules, self._effort_settings())
             )
         except CustomerInputError as refused:
             if refused.refused is not None and req.rules is not None:
