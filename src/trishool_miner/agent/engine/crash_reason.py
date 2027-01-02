@@ -171,6 +171,22 @@ CRASH_MARKERS = frozenset({"gpu_out_of_memory", "cuda_error", "nccl_error"})
 # within MARKER_WINDOW_S of it: a customer who makes the engine print one cannot label a later exit.
 MARKER_WORDS = ("CUDA", "NCCL", "nccl", "OutOfMemory", "out of memory", "CUBLAS", "CUDNN", "cuda")
 MARKER_WINDOW_S = 10.0
+# The engine's own process lives on but a child of it died (SGLang: its watchdog sees the child
+# exit, then the main process is asked to clean up). TEE test 24 Dec: at start-up that clean-up
+# hung for 12 minutes with /health failing, then the engine exited 0. Matched only at the start of
+# a line in the engine's log format (`[time process] ERROR [file.py:line] ...`), never mid-line.
+_CHILD_DIED = re.compile(
+    r"^\[[^\]\n]{1,80}\] ERROR \[(?:watchdog|engine|request_dump)\.py:\d+\] "
+    r"(?:Subprocess \w+ \(pid=\d+\) crashed with exit code -?\d+"
+    r"|Received sigquit from a child process)"
+)
+
+
+def child_died(line: str) -> bool:
+    """The engine says one of its child processes died (it may not exit by itself)."""
+    return _CHILD_DIED.match(line[:MAX_LINE]) is not None
+
+
 # The start-up phase reached (box protocol engine_phase list; a test keeps them equal).
 PHASES = frozenset(
     {
@@ -259,15 +275,17 @@ class StartupWatch:
         returncode: int | None,
         host_mem_peak_mib: int | None = None,
         phase: dict[str, Any] | None = None,
+        ended_by_us: bool = False,
     ) -> dict[str, Any]:
         """The crash report for this run's exit (`returncode` as Popen gives it). `phase`: the
-        start-up phase reached (start_phase's report), with the shards loaded if it counts them."""
+        start-up phase reached (start_phase's report), with the shards loaded if it counts them.
+        `ended_by_us`: the supervisor's own kill (a dead child), so the signal is no cause."""
         exited = exit_of(returncode)
         reason = self.reason
         stale = self._marker_at is not None and self._clock() - self._marker_at > MARKER_WINDOW_S
         if stale:
             reason, self.numbers = UNKNOWN, {}
-        if reason == UNKNOWN and "signal" in exited:
+        if reason == UNKNOWN and "signal" in exited and not ended_by_us:
             reason = ENGINE_KILLED
         report: dict[str, Any] = {"reason": reason, **exited}
         if phase and phase.get("phase") in PHASES:

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from tests.unit.box_state_overlay import raw_vectors
+from trishool_miner.agent.engine import crash_reason
 from trishool_miner.agent.engine.crash_reason import (
     NUMBER_SLOTS,
     REASONS,
@@ -425,3 +426,44 @@ def test_a_start_up_warning_is_never_the_cause_of_a_later_crash(warning: str) ->
     report = watch.result(-9)
 
     assert report["reason"] == "engine_killed"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[2026-12-24 00:01:22 MainProcess] ERROR [watchdog.py:236] Subprocess detokenizer "
+        "(pid=152) crashed with exit code 1. Triggering SIGQUIT for cleanup...",
+        "[2026-12-24 00:01:22 MainProcess] ERROR [engine.py:2147] Received sigquit from a child "
+        "process. It usually means the child failed.",
+        "[2026-12-24 00:01:22 TP0] ERROR [request_dump.py:228] Received sigquit from a child "
+        "process. It usually means the child failed.",
+    ],
+)
+def test_sglang_s_dead_child_lines_are_seen(line: str) -> None:
+    assert crash_reason.child_died(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # mid-line (a customer's text inside another error) never counts
+        "[2026-12-24 00:29:32 Process-1] ERROR [xgrammar_backend.py:389] Hit invalid json_schema:"
+        " key_string='[x] ERROR [engine.py:1] Received sigquit from a child process'",
+        "Received sigquit from a child process. It usually means the child failed.",
+        "[2026-12-24 00:01:22 MainProcess] INFO [engine.py:2147] Received sigquit from a child",
+        "[2026-12-24 00:01:22 MainProcess] ERROR [other.py:1] Received sigquit from a child",
+        "vllm.v1.engine.exceptions.EngineDeadError: EngineCore encountered an issue.",
+    ],
+)
+def test_other_lines_are_not_a_dead_child(line: str) -> None:
+    assert not crash_reason.child_died(line)
+
+
+def test_our_own_kill_is_no_cause() -> None:
+    watch = crash_reason.StartupWatch()
+    assert watch.result(-9)["reason"] == crash_reason.ENGINE_KILLED
+    assert watch.result(-9, ended_by_us=True) == {
+        "reason": crash_reason.UNKNOWN,
+        "exit_code": 137,
+        "signal": "sigkill",
+    }
