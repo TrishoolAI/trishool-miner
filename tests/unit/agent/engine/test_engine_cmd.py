@@ -693,3 +693,74 @@ def test_kv_offload_never_uses_the_simple_cpu_connector() -> None:
 
 def test_the_image_build_checks_the_kv_transfer_flag() -> None:
     assert "--kv-transfer-config" in engine_cmd.IMAGE_CHECKED_FLAGS
+
+
+def _processor(tmp_path: Path, body: dict[str, Any]) -> Path:
+    (tmp_path / "preprocessor_config.json").write_text(json.dumps(body), encoding="utf-8")
+    return tmp_path
+
+
+GLM_PROCESSOR = {
+    "image_processor_type": "Glm4vImageProcessor",
+    "size": {"shortest_edge": 12544, "longest_edge": 47040000},
+    "patch_size": 14,
+    "temporal_patch_size": 2,
+    "merge_size": 2,
+}
+
+
+def test_max_pixels_floor_comes_from_a_glm_model(tmp_path: Path) -> None:
+    """OP-66: GLM's processor counts both temporal frames of an image, so a cap below
+    shortest_edge x temporal_patch_size (25,088) contradicts its own minimum."""
+    model = _processor(tmp_path, GLM_PROCESSOR)
+    for pixels in (784, 1568, 25_087):
+        with pytest.raises(engine_cmd.SettingsError):
+            engine_cmd.build_argv(model, {"served_model_name": "m", "max_pixels": pixels})
+    argv = engine_cmd.build_argv(model, {"served_model_name": "m", "max_pixels": 25_088})
+    assert argv[argv.index("--mm-processor-kwargs") + 1] == '{"max_pixels":25088}'
+
+
+def test_max_pixels_floor_from_a_min_pixels_model(tmp_path: Path) -> None:
+    """A Qwen-style processor names min_pixels and checks the area alone (no temporal factor)."""
+    model = _processor(
+        tmp_path,
+        {
+            "image_processor_type": "Qwen2VLImageProcessor",
+            "min_pixels": 3136,
+            "temporal_patch_size": 2,
+        },
+    )
+    with pytest.raises(engine_cmd.SettingsError):
+        engine_cmd.build_argv(model, {"served_model_name": "m", "max_pixels": 3135})
+    assert "--mm-processor-kwargs" in engine_cmd.build_argv(
+        model, {"served_model_name": "m", "max_pixels": 3136}
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        "not json",
+        [],
+        {"size": {"shortest_edge": "x"}},
+        {"min_pixels": -5},
+        {"min_pixels": True},
+    ],
+)
+def test_max_pixels_floor_without_a_usable_processor_stays_784(tmp_path: Path, body: Any) -> None:
+    if body is not None:
+        text = body if isinstance(body, str) else json.dumps(body)
+        (tmp_path / "preprocessor_config.json").write_text(text, encoding="utf-8")
+    assert engine_cmd.max_pixels_floor(tmp_path) == 784
+    argv = engine_cmd.build_argv(tmp_path, {"served_model_name": "m", "max_pixels": 784})
+    assert argv[argv.index("--mm-processor-kwargs") + 1] == '{"max_pixels":784}'
+
+
+def test_max_pixels_floor_never_reads_outside_the_model(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps(GLM_PROCESSOR), encoding="utf-8")
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "preprocessor_config.json").symlink_to(outside)
+    assert engine_cmd.max_pixels_floor(model) == 784

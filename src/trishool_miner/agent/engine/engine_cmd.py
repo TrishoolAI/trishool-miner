@@ -273,6 +273,46 @@ def draft_config(profile: dict[str, Any], model_dir: Path) -> dict[str, Any] | N
     }
 
 
+MAX_PIXELS_LOW = 784  # one 28 x 28 cell: the floor when the model names no minimum
+MAX_PIXELS_HIGH = 67_108_864
+PROCESSOR_FILE = "preprocessor_config.json"
+
+
+def max_pixels_floor(model_dir: str | Path) -> int:
+    """The smallest `max_pixels` the model's own image processor can honour (OP-66).
+
+    The processor upscales any picture to its minimum area (`size.shortest_edge`, or
+    `min_pixels`); a cap below that contradicts it. GLM's processor (Glm4v*) counts both temporal
+    frames of a picture against the cap, so its floor is minimum x temporal_patch_size (25,088 on
+    GLM 5.4). A model with no readable processor file keeps MAX_PIXELS_LOW. The file must sit
+    inside the model folder after symlinks."""
+    root = Path(model_dir)
+    path = root / PROCESSOR_FILE
+    try:
+        if path.resolve() != root.resolve() / PROCESSOR_FILE or not path.is_file():
+            return MAX_PIXELS_LOW
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return MAX_PIXELS_LOW
+    if not isinstance(body, dict):
+        return MAX_PIXELS_LOW
+    size = body.get("size")
+    minimum = size.get("shortest_edge") if isinstance(size, dict) else None
+    if minimum is None:
+        minimum = body.get("min_pixels")
+    if not _positive(minimum):
+        return MAX_PIXELS_LOW
+    factor = body.get("temporal_patch_size", 1)
+    kind = body.get("image_processor_type")
+    if not (isinstance(kind, str) and kind.startswith("Glm4v") and _positive(factor)):
+        factor = 1
+    return min(max(MAX_PIXELS_LOW, minimum * factor), MAX_PIXELS_HIGH)
+
+
+def _positive(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def _int(value: Any, low: int, high: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         raise SettingsError("bad_setting")
@@ -413,7 +453,7 @@ def build_argv(
     if "limit_mm_per_prompt" in settings:
         limits["image"] = _int(settings["limit_mm_per_prompt"], 1, 64)
     if "max_pixels" in settings:
-        pixels = _int(settings["max_pixels"], 784, 67_108_864)
+        pixels = _int(settings["max_pixels"], max_pixels_floor(directory), MAX_PIXELS_HIGH)
         put("--mm-processor-kwargs", json.dumps({"max_pixels": pixels}, separators=(",", ":")))
     if "gpu_memory_utilization" in settings:
         put("--gpu-memory-utilization", _gpu_memory_utilization(settings["gpu_memory_utilization"]))
