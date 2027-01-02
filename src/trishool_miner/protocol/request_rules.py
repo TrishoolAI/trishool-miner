@@ -17,6 +17,8 @@ FIELD_RULES = ("invalid_param", "content_part", "image_not_data")
 RULES = frozenset(MODEL_RULES + FIELD_RULES)
 EFFORT_LEVELS = frozenset({"none", "minimal", "low", "medium", "high", "max"})
 OFF_LEVELS = frozenset({"none", "minimal"})
+# The levels a customer may name on a plain request, as `customer_effort` carries them.
+CUSTOMER_LEVELS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
 VERSION = 1
 
 
@@ -33,6 +35,10 @@ class Rules:
     max_output: int | None = None
     efforts: tuple[str, ...] | None = None
     can_disable_thinking: bool | None = None
+    # A plain request's own level (None: it named none), sent so the box maps it by the release's
+    # map as it maps a sealed one. carries_effort False: the gateway's word stands.
+    customer_effort: str | None = None
+    carries_effort: bool = False
 
 
 def _count(value: Any, least: int) -> int:
@@ -71,12 +77,19 @@ def read_rules(raw: Any) -> Rules | None:
             raise BadRulesError
         efforts = tuple(levels)
     can_disable = raw.get("can_disable_thinking")
+    customer_effort = raw.get("customer_effort")
+    if customer_effort is not None and (
+        not isinstance(customer_effort, str) or customer_effort not in CUSTOMER_LEVELS
+    ):
+        raise BadRulesError
     return Rules(
         takes_images=takes_images,
         max_images=max_images,
         max_output=max_output,
         efforts=efforts,
         can_disable_thinking=None if can_disable is None else _flag(can_disable),
+        customer_effort=customer_effort,
+        carries_effort="customer_effort" in raw,
     )
 
 

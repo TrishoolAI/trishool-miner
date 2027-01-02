@@ -1355,7 +1355,11 @@ of them is present, a sealed request's level (`reasoning_effort`, else `reasonin
 when it names none, `reasoning_effort_default` goes through the map and reaches the engine as
 `reasoning_effort`. A level the map doesn't name is refused `invalid_input`. With
 `can_disable_thinking` false, `"none"` and `chat_template_kwargs.enable_thinking: false` are
-refused `invalid_input`. A plain request is unchanged: the gateway already sent the engine's word.
+refused `invalid_input`. A plain request is unchanged (the gateway already sent the engine's word),
+unless its `rules` carry `customer_effort` (2 Jan 2027, see [Request gate](#request-gate)): then
+the customer's own level, or the default when it is `null`, goes through the map exactly as for a
+sealed request and replaces the gateway's `reasoning_effort`, so engine-only levels such as `max`
+reach plain requests too and a live change to the map reaches them at once.
 
 #### Request gate
 
@@ -1373,6 +1377,7 @@ reaches the next request with no order and no change to the manifest or settings
 | `max_output` | int >= 1 | `max_tokens` and `max_completion_tokens` above it are lowered to it, never refused |
 | `efforts` | list of distinct levels among `none`, `minimal`, `low`, `medium`, `high`, `max` | a level the request names (`reasoning_effort`, else `reasoning.effort`) outside the list is refused |
 | `can_disable_thinking` | bool | false: a level of `none` or `minimal`, or, with no level, `chat_template_kwargs.enable_thinking: false`, is refused (before the list) |
+| `customer_effort` | one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `null` | plain requests only (2 Jan 2027): the level the customer named (`null`: none), before the gateway mapped it. The box maps it by the release's effort settings (see **Reasoning effort** under Requests) instead of keeping the gateway's word. Not a rule: it never refuses |
 
 A key left out is no rule. A key the box doesn't know is ignored: the platform adds rules only as
 new keys and changes a rule's meaning only with a new `v`. Anything else (another `v`, a wrong
