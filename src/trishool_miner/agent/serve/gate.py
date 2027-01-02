@@ -103,6 +103,42 @@ def _check_images(
         raise GateRefusedError("too_many_images", "messages", min(limits), images)
 
 
+def decoded_size(url: str) -> int:
+    """The decoded size of a data URL's base64 text, worked out from its length as the gateway
+    does (three bytes per four characters, less the padding); nothing is decoded."""
+    _, comma, text = url.partition(",")
+    if not (url.startswith("data:") and comma):
+        text = url
+    size = len(text) // 4 * 3
+    if text.endswith("=="):
+        size -= 2
+    elif text.endswith("="):
+        size -= 1
+    return max(size, 0)
+
+
+def largest_image(messages: list[dict[str, Any]]) -> int:
+    """The decoded size of the largest image_url part across every message (0: none)."""
+    largest = 0
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if part.get("type") == "image_url":
+                url = (part.get("image_url") or {}).get("url") or ""
+                largest = max(largest, decoded_size(url))
+    return largest
+
+
+def _check_image_size(messages: list[dict[str, Any]], rules: Rules) -> None:
+    if rules.max_image_bytes is None:
+        return
+    largest = largest_image(messages)
+    if largest > rules.max_image_bytes:
+        raise GateRefusedError("image_too_large", "messages", rules.max_image_bytes, largest)
+
+
 def deciding_level(params: dict[str, Any]) -> tuple[str | None, str]:
     """The level that decides and its field: reasoning_effort, else reasoning.effort."""
     level = params.get("reasoning_effort")
@@ -152,5 +188,6 @@ def check(
     cap applies, at the gateway's own 131,072. engine_limit is the engine's images-per-request."""
     if rules is not None:
         _check_images(messages, rules, engine_limit)
+        _check_image_size(messages, rules)
         _check_thinking(params, rules)
     return _lowered_output(params, rules)
