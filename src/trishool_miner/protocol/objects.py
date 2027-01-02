@@ -382,3 +382,4 @@ class Extension(Shape):
     client_nonce: str | None = None
     cache_salt: str = Field(min_length=1)
     prefix: list[PrefixEntry] | None = Field(default=None, max_length=16)
+    activation_capture: bool = Field(default=False, strict=True)

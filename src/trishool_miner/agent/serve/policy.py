@@ -273,6 +273,7 @@ def parse_request(request_id: str, payload: str) -> ChatRequest:
         params=params,
         messages=messages,
         cache_salt=extension.cache_salt,
+        activation_capture=extension.activation_capture,
         client_nonce=extension.client_nonce,
         prefix=prefix,
     )

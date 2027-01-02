@@ -66,6 +66,8 @@ class ChatRequest:
     # request was opened, and a sealed capsule is marked used only once admitted.
     prechecked: bool = False
     claim: Callable[[], bool] | None = None
+    # Granted by the gateway on an approved research request only.
+    activation_capture: bool = False
 
 
 @dataclass

@@ -3613,6 +3613,32 @@
         "client_nonce": null,
         "cache_salt": "salt-1"
       }
+    },
+    "with_activation_capture": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "trishool": {
+        "client_nonce": null,
+        "cache_salt": "salt-1",
+        "activation_capture": true
+      }
+    },
+    "activation_capture_not_bool": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "trishool": {
+        "client_nonce": null,
+        "cache_salt": "salt-1",
+        "activation_capture": 1
+      }
     }
   },
   "line_crypt": {
